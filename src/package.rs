@@ -963,15 +963,17 @@ pub struct IndexEntry {
     pub source: IndexEntrySource,
     /// The [`content_sha256`] of the package.
     pub sha256: String,
-    /// The version requirements of the package's `[dependencies]`.
-    pub dependencies: BTreeMap<String, Version>,
+    /// The version requirements of the package's `[dependencies]`. A package with several
+    /// distinct compatibility series is stored as an ascending list of two or more versions (E34).
+    pub dependencies: BTreeMap<String, Vec<Version>>,
 }
 
 /// Reads the registry index file of package `name`:
 /// `{"name": "<name>", "versions": [{"version", "git", "rev", "sha256", "dependencies"}, ...]}`,
 /// where a version that is published as a `.tzlib` has `tzlib` in place of `git` and `rev`
-/// (E29). Every key is required, unknown and duplicate keys are errors, and each version
-/// occurs once. An error is the detail for the diagnostic.
+/// (E29). A dependency value is a single version string, or an ascending array of two or more
+/// versions with distinct compatibility series (E34). Every key is required, unknown and duplicate
+/// keys are errors, and each version occurs once. An error is the detail for the diagnostic.
 pub fn parse_index(name: &str, text: &str) -> Result<BTreeMap<Version, IndexEntry>, String> {
     use serde_json::Value;
     let value: Value = serde_json::from_str(text).map_err(|error| error.to_string())?;
@@ -1038,15 +1040,51 @@ pub fn parse_index(name: &str, text: &str) -> Result<BTreeMap<Version, IndexEntr
                 .ok_or_else(|| format!("version {number} needs a dependencies object"))?
                 .iter()
                 .map(|(dependency, requirement)| {
-                    let requirement = requirement.as_str().and_then(Version::parse);
-                    match requirement {
-                        Some(requirement) if namespace(dependency, Span::default()).is_ok() => {
-                            Ok((dependency.clone(), requirement))
-                        }
-                        _ => Err(format!(
+                    if namespace(dependency, Span::default()).is_err() {
+                        return Err(format!(
                             "invalid dependency '{dependency}' of version {number}"
-                        )),
+                        ));
                     }
+                    let invalid = |detail: &str| {
+                        format!("invalid dependency '{dependency}' of version {number}: {detail}")
+                    };
+                    let versions = match requirement {
+                        Value::String(text) => {
+                            let version = Version::parse(text).ok_or_else(|| {
+                                format!("invalid dependency '{dependency}' of version {number}")
+                            })?;
+                            vec![version]
+                        }
+                        Value::Array(items) => {
+                            if items.len() < 2 {
+                                return Err(invalid("a version array needs at least two versions"));
+                            }
+                            let mut parsed = Vec::with_capacity(items.len());
+                            let mut series_seen = BTreeSet::new();
+                            for item in items {
+                                let version = item
+                                    .as_str()
+                                    .and_then(Version::parse)
+                                    .ok_or_else(|| invalid("expected a version string in array"))?;
+                                if let Some(&prev) = parsed.last()
+                                    && version <= prev
+                                {
+                                    return Err(invalid("versions must be in ascending order"));
+                                }
+                                if !series_seen.insert(version.series()) {
+                                    return Err(invalid("duplicate version series"));
+                                }
+                                parsed.push(version);
+                            }
+                            parsed
+                        }
+                        _ => {
+                            return Err(format!(
+                                "invalid dependency '{dependency}' of version {number}"
+                            ));
+                        }
+                    };
+                    Ok((dependency.clone(), versions))
                 })
                 .collect::<Result<_, _>>()?,
         };
@@ -1068,7 +1106,8 @@ pub fn parse_index(name: &str, text: &str) -> Result<BTreeMap<Version, IndexEntr
         if !lowercase_hex(&entry.sha256, 64) {
             return Err(format!("invalid sha256 of version {number}"));
         }
-        if entry.dependencies.len() > 1024 {
+        let dependency_count: usize = entry.dependencies.values().map(Vec::len).sum();
+        if dependency_count > 1024 {
             return Err(format!("version {number} has more than 1024 dependencies"));
         }
         if versions.insert(number, entry).is_some() {
@@ -1084,7 +1123,19 @@ pub fn render_index_entry(version: Version, entry: &IndexEntry) -> String {
     let dependencies: Vec<_> = entry
         .dependencies
         .iter()
-        .map(|(name, requirement)| format!("    {}: \"{requirement}\"", json_string(name)))
+        .map(|(name, requirements)| {
+            let rendered = match requirements.as_slice() {
+                [single] => format!("\"{single}\""),
+                many => {
+                    let items: Vec<_> = many
+                        .iter()
+                        .map(|version| format!("\"{version}\""))
+                        .collect();
+                    format!("[{}]", items.join(", "))
+                }
+            };
+            format!("    {}: {rendered}", json_string(name))
+        })
         .collect();
     let source = match &entry.source {
         IndexEntrySource::Git { git, rev } => format!(

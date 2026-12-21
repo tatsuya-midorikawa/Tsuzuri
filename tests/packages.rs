@@ -1902,8 +1902,8 @@ fn index_files_parse_strictly_and_entries_render_canonically() {
     assert_eq!(
         first.dependencies,
         BTreeMap::from([
-            ("alpha".to_owned(), version("1.0.0")),
-            ("delta".to_owned(), version("0.2.0"))
+            ("alpha".to_owned(), vec![version("1.0.0")]),
+            ("delta".to_owned(), vec![version("0.2.0")])
         ])
     );
     assert_eq!(
@@ -1972,10 +1972,55 @@ fn index_files_parse_strictly_and_entries_render_canonically() {
             ]),
             "duplicate key 'version'",
         ),
+        // E34: array-form dependency validation.
+        (
+            file(&[version_entry("1.1.0", "\"common\": []")]),
+            "a version array needs at least two versions",
+        ),
+        (
+            file(&[version_entry("1.1.0", "\"common\": [\"1.0.0\"]")]),
+            "a version array needs at least two versions",
+        ),
+        (
+            file(&[version_entry("1.1.0", "\"common\": [\"2.0.0\", \"1.0.0\"]")]),
+            "versions must be in ascending order",
+        ),
+        (
+            file(&[version_entry("1.1.0", "\"common\": [\"1.0.0\", \"1.2.0\"]")]),
+            "duplicate version series",
+        ),
+        (
+            file(&[version_entry("1.1.0", "\"common\": [\"1.0.0\", \"2.0\"]")]),
+            "expected a version string in array",
+        ),
+        (
+            file(&[version_entry("1.1.0", "\"common\": [\"1.0.0\", 2]")]),
+            "expected a version string in array",
+        ),
     ] {
         let error = parse_index("gamma", &text).unwrap_err();
         assert!(error.contains(detail), "{detail}: {error}");
     }
+    // E34: round-trip for a multi-series dependency array.
+    let multi = parse_index(
+        "gamma",
+        &file(&[version_entry("1.2.0", "\"common\": [\"1.0.0\", \"2.0.0\"]")]),
+    )
+    .unwrap();
+    let multi_entry = &multi[&version("1.2.0")];
+    assert_eq!(
+        multi_entry.dependencies,
+        BTreeMap::from([(
+            "common".to_owned(),
+            vec![version("1.0.0"), version("2.0.0")]
+        )])
+    );
+    assert_eq!(
+        render_index_entry(version("1.2.0"), multi_entry),
+        format!(
+            "{{\n  \"version\": \"1.2.0\",\n  \"git\": \"https://example.org/gamma.git\",\n  \"rev\": \"{REV}\",\n  \"sha256\": \"{sha}\",\n  \"dependencies\": {{\n    \"common\": [\"1.0.0\", \"2.0.0\"]\n  }}\n}}\n"
+        )
+    );
 }
 
 /// A registry: one repository per package with a commit per version, and an index
@@ -4846,7 +4891,7 @@ fn manifest_lock_and_index_name_tzlib_urls() {
     );
     assert_eq!(
         published.dependencies,
-        BTreeMap::from([("common".to_owned(), version("1.1.0"))])
+        BTreeMap::from([("common".to_owned(), vec![version("1.1.0")])])
     );
     assert_eq!(
         render_index_entry(version("1.2.0"), published),
@@ -7504,33 +7549,144 @@ fn published_entries_name_the_packages_of_aliased_dependencies() {
         "program exited with code 2",
     );
 
-    // Two versions of one package: the index lists one version for each name, so neither form
-    // of `publish` prints an entry.
-    let (url, rev, _) = library(
+    // E34: two distinct series of one package are published with an array dependency entry by
+    // both `publish --git` and `publish --tzlib-url`, and fetched into `Tsuzuri.lock` (format 3
+    // when published as `.tzlib`).
+    let pair_source =
+        "def value :: i64\nfn value = CommonV1::Value.value() + CommonV2::Value.value()\n";
+    let (url, rev, pair_manifest) = library(
         "pair",
         "common-v1 = { package = \"common\", version = \"1.2.0\", namespace = \"CommonV1\" }\ncommon-v2 = { package = \"common\", version = \"2.0.0\", namespace = \"CommonV2\" }\n",
-        "def value :: i64\nfn value = CommonV1::Value.value() + CommonV2::Value.value()\n",
+        pair_source,
     );
     let pair = scratch.path("pair");
-    let pair = pair.to_str().unwrap();
-    for arguments in [
-        &["--git", url.as_str(), "--rev", rev.as_str()][..],
-        &["--tzlib-url", "https://example.com/pair-1.0.0.tzlib"],
-    ] {
-        let output = scratch.tsuzuri(&[&["publish", pair][..], arguments].concat());
-        assert_error(
-            &output,
-            "E1011",
-            "a published package can require one version of each package; 'common-v1' and 'common-v2' both require 'common', and a registry index entry lists one version for each package name",
-        );
-        assert!(output.stdout.is_empty());
-    }
+    let pair_str = pair.to_str().unwrap();
+    let git_out = scratch.tsuzuri(&["publish", pair_str, "--git", &url, "--rev", &rev]);
+    assert_success(&git_out);
+    let pair_sha = sha256_of(&[("Tsuzuri.toml", &pair_manifest), ("Value.tz", pair_source)]);
+    let expected_git = format!(
+        "{{\n  \"version\": \"1.0.0\",\n  \"git\": \"{url}\",\n  \"rev\": \"{rev}\",\n  \"sha256\": \"{pair_sha}\",\n  \"dependencies\": {{\n    \"common\": [\"1.2.0\", \"2.0.0\"]\n  }}\n}}\n"
+    );
+    assert_eq!(String::from_utf8(git_out.stdout).unwrap(), expected_git);
+
+    let pair_tzlib = scratch.path("dist/pair-1.0.0.tzlib");
+    fs::create_dir_all(pair_tzlib.parent().unwrap()).unwrap();
+    assert_success(&scratch.tsuzuri(&[
+        "build",
+        pair_str,
+        "--emit",
+        "tzlib",
+        "-o",
+        pair_tzlib.to_str().unwrap(),
+    ]));
+    let tzlib_url = file_url(&pair_tzlib);
+    let tzlib_out = scratch.tsuzuri(&[
+        "publish",
+        pair_str,
+        "--tzlib-url",
+        &tzlib_url,
+        "--tzlib",
+        pair_tzlib.to_str().unwrap(),
+    ]);
+    assert_success(&tzlib_out);
+    let tzlib_entry = String::from_utf8(tzlib_out.stdout).unwrap();
+    assert!(
+        tzlib_entry.contains("\"dependencies\": {\n    \"common\": [\"1.2.0\", \"2.0.0\"]\n  }"),
+        "{tzlib_entry}"
+    );
+    registry
+        .versions
+        .insert("pair".to_owned(), vec![tzlib_entry.trim_end().to_owned()]);
+    let index_rev = registry.commit_index();
+    scratch.write(
+        "pair-app/Tsuzuri.toml",
+        &format!(
+            "[package]\nname = \"pair-app\"\nversion = \"0.1.0\"\n[dependencies]\npair = {{ version = \"1.0.0\" }}\n[registry]\nindex = \"{index}\"\nrev = \"{index_rev}\"\n"
+        ),
+    );
+    scratch.write(
+        "pair-app/Main.tz",
+        "def main :: unit -> i32 = \\() -> Pair::Value.value() as i32\n",
+    );
+    let pair_app = scratch.path("pair-app");
+    let pair_app_str = pair_app.to_str().unwrap();
+    assert_success(&scratch.tsuzuri(&["fetch", pair_app_str]));
+    let lock_text = fs::read_to_string(pair_app.join("Tsuzuri.lock")).unwrap();
+    let lock: serde_json::Value = serde_json::from_str(&lock_text).unwrap();
+    assert_eq!(lock["format"], 3, "{lock_text}");
+    let locked: Vec<_> = lock["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["name"].as_str().unwrap(),
+                entry["version"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        locked,
+        [("common", "1.2.0"), ("common", "2.0.0"), ("pair", "1.0.0"),],
+        "{lock_text}"
+    );
+    assert_error(
+        &scratch.tsuzuri(&["run", pair_app_str]),
+        "E2005",
+        "program exited with code 21",
+    );
+
+    // Two entries requiring the same series of one package are still rejected by both forms.
+    registry.publish("common", "1.3.0", &[], &value(2));
+    let same_rev = registry.commit_index();
+    let same_manifest = format!(
+        "[package]\nname = \"same\"\nversion = \"1.0.0\"\n\n[dependencies]\ncommon-a = {{ package = \"common\", version = \"1.2.0\", namespace = \"CommonA\" }}\ncommon-b = {{ package = \"common\", version = \"1.3.0\", namespace = \"CommonB\" }}\n\n[registry]\nindex = \"{index}\"\nrev = \"{same_rev}\"\n"
+    );
+    let same_source =
+        "def value :: i64\nfn value = CommonA::Value.value() + CommonB::Value.value()\n";
+    scratch.write("same/Tsuzuri.toml", &same_manifest);
+    scratch.write("same/Value.tz", same_source);
+    let same_repo = scratch.repository("same");
+    let same_commit = same_repo.commit(&[
+        ("Tsuzuri.toml", same_manifest.as_bytes()),
+        ("Value.tz", same_source.as_bytes()),
+    ]);
+    let same_url = same_repo.url();
+    let same = scratch.path("same");
+    let same_str = same.to_str().unwrap();
+    assert_success(&scratch.tsuzuri(&["fetch", same_str]));
+    let git_same = scratch.tsuzuri(&[
+        "publish",
+        same_str,
+        "--git",
+        &same_url,
+        "--rev",
+        &same_commit,
+    ]);
+    assert_error(
+        &git_same,
+        "E1011",
+        "a published package can require one version of each series of a package; 'common-a' and 'common-b' both require the same series of 'common'",
+    );
+    assert!(git_same.stdout.is_empty());
+    let tzlib_same = scratch.tsuzuri(&[
+        "publish",
+        same_str,
+        "--tzlib-url",
+        "https://example.com/same-1.0.0.tzlib",
+    ]);
+    assert_error(
+        &tzlib_same,
+        "E1011",
+        "a published package can require one version of each series of a package; 'common-a' and 'common-b' both require the same series of 'common'",
+    );
+    assert!(tzlib_same.stdout.is_empty());
     assert_eq!(
         kinds(&scratch.tsuzuri(&[
             "publish",
-            pair,
+            same_str,
             "--tzlib-url",
-            "https://example.com/pair-1.0.0.tzlib",
+            "https://example.com/same-1.0.0.tzlib",
             "--json"
         ])),
         ["incompatible_dependency_versions"]

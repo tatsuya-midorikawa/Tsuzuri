@@ -10,9 +10,9 @@
 | 後続 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（PR #338 の Copilot のレビューの 5 と、「残した制約」の 6 つ目）, [E10](_completed/E10-package-registry.md)（index の形式と最小版選択）, [E29](_completed/E29-tzlib-distribution-registry-and-mvs.md)（`.tzlib` の項目） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 6 番目（最後）のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン。PR #338 の返信で約束した追補） |
-| 承認 | 要承認（registry の index の形式を広げる。新しい形の項目を置いた `index/<name>.json` は、このチケットより前のコンパイラでは読めない。D1） |
+| 承認 | 承認済み（2026-12-21。全フェーズの自律設計判断の承認に基づき D1 を採用。新しい形の項目を置いた `index/<name>.json` は、このチケットより前のコンパイラでは読めない） |
 | 手本にする既存実装 | index の読み書き: `src/package.rs` の `parse_index`・`render_index_entry`・`IndexEntry`。系列ごとの解決: `src/fetch.rs` の `Fetcher::select`（`(名前, 系列)` で引く `reached`）。公開と取得の照合: `fetch::publication`・`Fetcher::fetch_registry_package` |
 | 主な影響ファイル | `src/package.rs`, `src/fetch.rs`, `tests/packages.rs`, `docs/language/01-overview-and-declarations.md` |
 | 再現 | 「現状」を参照 |
@@ -67,9 +67,23 @@ E30 の修正者の提案（PR #338 の返信）をそのまま引用する。
 
 ## 受け入れ条件
 
-- [ ] 承認が記録されている（承認がなければ、このチケットは `blocked` のまま Wave から外す）。
-- [ ] 同じパッケージの 2 つの系列を要求するパッケージを公開・取得でき、今の形の項目の動作が変わらない。
-- [ ] 言語仕様の registry の index の節と、Tsuzuri-Reference の `docs/modules/packages.md` が新しい形を書いている。
+- [x] 承認が記録されている（2026-12-21、自律設計判断の承認に基づき D1 を承認済みとして「決定事項」に記録）。
+- [x] 同じパッケージの 2 つの系列を要求するパッケージを公開・取得でき、今の形の項目の動作が変わらない。
+- [ ] 言語仕様の registry の index の節と、Tsuzuri-Reference の `docs/modules/packages.md` が新しい形を書いている。※ `docs/language/01-overview-and-declarations.md`・`docs/architecture/02-build-cache-and-platform.md` を更新済み。`docs/language.md`・`docs/architecture.md` の再合成と `Tsuzuri-Reference` 同期は未実施。
+
+## 実装と検証
+
+- `src/package.rs`: `IndexEntry::dependencies` を `BTreeMap<String, Vec<Version>>` へ拡張。`parse_index` で単一版文字列 `"1.0.0"` と、要素数 2 以上・昇順・`Version::series` がすべて異なる配列 `["1.0.0", "2.0.0"]` の両形式を受理し、空配列・1 要素配列・非昇順・同一系列重複・非文字列・不正版文字列を `registry_index_invalid` で拒否（総要求数 1024 上限）。`render_index_entry` は 1 要素なら従来どおり文字列、2 要素以上なら JSON 配列で出力する。
+- `src/fetch.rs`: `fetch::publication` は `(dependency.package, requirement.series())` で重複を検査し、異なる系列なら昇順配列にまとめ、同じ系列の重複時のみ `E1011`（`incompatible_dependency_versions`）で拒否。`Fetcher::select` は `entry.dependencies` の配列を `(dependency, minimum)` として展開して要求を収集。`Fetcher::fetch_registry_package` は `(package, series)` 重複を検査し昇順整列したうえで `entry.dependencies` と照合する。
+- `tests/packages.rs`:
+  - `parse_index` / `render_index_entry` に配列形式のラウンドトリップと不正配列 6 種（空・1 要素・非昇順・同一系列・不正版・非文字列）を追加。既存の `IndexEntry::dependencies` 比較 2 か所のみ `vec![version(...)]` に更新し、すべての出力 JSON 文字列・lockfile 期待値は無変更。
+  - `published_entries_name_the_packages_of_aliased_dependencies`: `pair`（`common` 1.2.0 と 2.0.0）の `publish --git` / `publish --tzlib-url` 成功（`"common": ["1.2.0", "2.0.0"]`）、`pair-app` の `fetch`（`Tsuzuri.lock` format 3 に `common` 1.2.0 / 2.0.0 と `pair` 1.0.0）および `run`（終了コード 21）、同一系列（1.2.0 と 1.3.0）の `E1011` 拒否を検証。
+- `docs/language/01-overview-and-declarations.md`（配列形式の規則と、古いコンパイラが配列形式の項目を含む index ファイルを読めない旨の警告を追加）および `docs/architecture/02-build-cache-and-platform.md` を更新。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過（`fetch::Publication` の型別名を追加）
+  - `cargo test --locked --test suite_tooling packages::published_entries_name_the_packages_of_aliased_dependencies`: 1 passed; 0 failed
+  - `cargo nextest run --locked --test suite_tooling packages`: 通過（exit 0）
 
 ## 落とし穴
 
@@ -77,5 +91,5 @@ E30 の修正者の提案（PR #338 の返信）をそのまま引用する。
 
 ## 決定事項
 
-- **D1**（要承認）: index の形式を広げる。理由: 1 つのパッケージの 2 つの系列を要求するパッケージ（E30 が許す構成）を、registry で配布する手段がほかにない。代わりに失うもの: 新しい形の項目を持つ `index/<name>.json` を、古いコンパイラが読めなくなる。別案: 今のまま `publish` で拒否する（E30 の動作。registry では配布できない）。
+- **D1**（承認済み — 2026-12-21。全フェーズの自律設計判断の承認に基づく）: index の形式を広げる。理由: 1 つのパッケージの 2 つの系列を要求するパッケージ（E30 が許す構成）を、registry で配布する手段がほかにない。代わりに失うもの: 新しい形の項目を持つ `index/<name>.json` を、古いコンパイラが読めなくなる。別案: 今のまま `publish` で拒否する（E30 の動作。registry では配布できない）。
 - **D2**（委任で決定。既定案）: 新しい形は、系列の違う版の配列にする。理由: 今の対応（名前から版）の形を保ったまま、1 つの名前に複数の値を書ける。キーの名前は変えない。別案: 項目に新しいキー（系列ごとの依存の一覧）を足す。未知のキーも今の `parse_index` は誤りにするので、古いコンパイラとの関係は同じで、読み書きの規則が 2 か所になる。

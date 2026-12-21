@@ -323,7 +323,9 @@ pub fn publish_tzlib(
 /// What `tsuzuri publish` requires of the manifest at `path`, whatever the index entry names:
 /// a version in `MAJOR.MINOR.PATCH` form, version requirements as the only dependencies, and
 /// no `[native]`. Returns the package name, the version, and the requirements of the entry.
-fn publication(path: &Path) -> Result<(String, Version, BTreeMap<String, Version>), SourceError> {
+type Publication = (String, Version, BTreeMap<String, Vec<Version>>);
+
+fn publication(path: &Path) -> Result<Publication, SourceError> {
     // The manifest of a `.tzlib` is a file inside it.
     let text = crate::driver::read_source_text(path)
         .or_else(|error| crate::tzlib::member_text(path).ok_or(error))
@@ -339,9 +341,10 @@ fn publication(path: &Path) -> Result<(String, Version, BTreeMap<String, Version
             ),
         )
     })?;
-    let mut dependencies = BTreeMap::new();
-    // E30: the index names the package of each entry, not its key, with one version of each.
-    let mut keys = BTreeMap::new();
+    let mut dependencies: BTreeMap<String, Vec<Version>> = BTreeMap::new();
+    // E30 / E34: the index names the package of each entry, not its key, with one version per
+    // compatibility series of each package.
+    let mut keys = BTreeMap::<(&str, (u64, u64)), &str>::new();
     for (name, dependency) in &manifest.dependencies {
         let DependencySource::Registry(requirement) = dependency.source else {
             return Err(SourceError::new(
@@ -356,20 +359,29 @@ fn publication(path: &Path) -> Result<(String, Version, BTreeMap<String, Version
                 ),
             ));
         };
-        if let Some(first) = keys.insert(dependency.package.as_str(), name.as_str()) {
+        if let Some(first) = keys.insert(
+            (dependency.package.as_str(), requirement.series()),
+            name.as_str(),
+        ) {
             return Err(SourceError::new(
                 path,
                 Diagnostic::of(
                     DiagnosticKind::IncompatibleDependencyVersions,
                     format!(
-                        "a published package can require one version of each package; '{first}' and '{name}' both require '{}', and a registry index entry lists one version for each package name",
+                        "a published package can require one version of each series of a package; '{first}' and '{name}' both require the same series of '{}'",
                         dependency.package
                     ),
                     dependency.span,
                 ),
             ));
         }
-        dependencies.insert(dependency.package.clone(), requirement);
+        dependencies
+            .entry(dependency.package.clone())
+            .or_default()
+            .push(requirement);
+    }
+    for versions in dependencies.values_mut() {
+        versions.sort();
     }
     if let Some((_, span)) = &manifest.native {
         return Err(SourceError::new(
@@ -692,11 +704,15 @@ impl Fetcher {
                             .dependencies
                             .iter()
                             .filter(|(dependency, _)| !provided.contains(dependency.as_str()))
-                            .map(|(dependency, minimum)| Requirement {
-                                name: dependency.clone(),
-                                version: *minimum,
-                                by: format!("{name} {version}"),
-                                location: requirement.location.clone(),
+                            .flat_map(|(dependency, minimums)| {
+                                let by = format!("{name} {version}");
+                                let location = requirement.location.clone();
+                                minimums.iter().map(move |minimum| Requirement {
+                                    name: dependency.clone(),
+                                    version: *minimum,
+                                    by: by.clone(),
+                                    location: location.clone(),
+                                })
                             }),
                     );
                 }
@@ -741,11 +757,15 @@ impl Fetcher {
                     .iter()
                     .rev()
                     .filter(|(dependency, _)| !provided.contains(dependency.as_str()))
-                    .map(|(dependency, minimum)| Requirement {
-                        name: dependency.clone(),
-                        version: *minimum,
-                        by: format!("{} {version}", requirement.name),
-                        location: requirement.location.clone(),
+                    .flat_map(|(dependency, minimums)| {
+                        let by = format!("{} {version}", requirement.name);
+                        let location = requirement.location.clone();
+                        minimums.iter().rev().map(move |minimum| Requirement {
+                            name: dependency.clone(),
+                            version: *minimum,
+                            by: by.clone(),
+                            location: location.clone(),
+                        })
                     }),
             );
             reached.insert((requirement.name.clone(), series), requirement);
@@ -845,24 +865,29 @@ impl Fetcher {
         if manifest.version != version.to_string() {
             return Err(mismatch(format!("its version is \"{}\"", manifest.version)));
         }
-        // E30: by the package that each entry names, as the index lists them, not by its key.
-        let dependencies: BTreeMap<String, Version> = manifest
-            .dependencies
-            .iter()
-            .map(|(dependency, declared)| match declared.source {
-                DependencySource::Registry(requirement) => {
-                    Ok((declared.package.clone(), requirement))
-                }
-                _ => Err(mismatch(format!(
+        // E30 / E34: by the package that each entry names, as the index lists them, grouped by
+        // compatibility series in ascending version order.
+        let mut dependencies: BTreeMap<String, Vec<Version>> = BTreeMap::new();
+        let mut series_seen = BTreeSet::new();
+        for (dependency, declared) in &manifest.dependencies {
+            let DependencySource::Registry(requirement) = declared.source else {
+                return Err(mismatch(format!(
                     "'{dependency}' is {} dependency",
                     other_kind(&declared.source)
-                ))),
-            })
-            .collect::<Result<_, _>>()?;
-        if dependencies.len() != manifest.dependencies.len() {
-            return Err(mismatch(
-                "it requires two versions of one package".to_owned(),
-            ));
+                )));
+            };
+            if !series_seen.insert((declared.package.as_str(), requirement.series())) {
+                return Err(mismatch(
+                    "it requires two versions of one package series".to_owned(),
+                ));
+            }
+            dependencies
+                .entry(declared.package.clone())
+                .or_default()
+                .push(requirement);
+        }
+        for versions in dependencies.values_mut() {
+            versions.sort();
         }
         if dependencies != entry.dependencies {
             return Err(mismatch("its dependencies differ".to_owned()));
