@@ -496,7 +496,7 @@ registry の版として取得した `.tzlib` の項目には、`name` の次に
 }
 ```
 
-1 つの項目に `tzlib` と `git`・`rev` の両方がある、またはどちらもないと、`E2007`（`registry_index_invalid`）です。版の選び方（最小版選択）、マニフェストの名前・版・依存が index の項目と一致することの検査、registry のパッケージが版の要求だけを依存に持てることは、git の項目と同じです。`https://` から取得した index は、`file:///` の `.tzlib` を指せません（`E2007`）。
+1 つの項目に `tzlib` と `git`・`rev` の両方がある、またはどちらもないと、`E2007`（`registry_index_invalid`）です。`dependencies` の値は、1 つの版なら文字列（`"1.1.0"`）、同じパッケージの異なる互換の範囲の版を 2 つ以上要求する場合は昇順の配列（`["1.0.0", "2.0.0"]`）です（E34）。配列の要素数が 2 未満、昇順でない、同じ互換の範囲の版を含む、または版文字列でない場合は `E2007`（`registry_index_invalid`）です。なお、配列形式の項目を含む `index/<name>.json` は、E34 より前のコンパイラではファイル全体を読み込めません（同じパッケージのほかの版も古いコンパイラからは取得できません）。版の選び方（最小版選択）、マニフェストの名前・版・依存が index の項目と一致することの検査、registry のパッケージが版の要求だけを依存に持てることは、git の項目と同じです。`https://` から取得した index は、`file:///` の `.tzlib` を指せません（`E2007`）。
 
 **公開（`tsuzuri publish --tzlib-url`）**: `tsuzuri publish <directory|pkg.tzlib> --tzlib-url <URL> [--tzlib <built.tzlib>] [--json]` は、上の形の項目を標準出力に出します。index への反映は、git の項目と同じく index リポジトリへの commit です。
 
@@ -557,7 +557,7 @@ common-v2 = { package = "common", version = "2.0.0", namespace = "Acme::CommonV2
 - 1 つのパッケージの直接依存の名前空間は、互いに違い、そのパッケージ自身の名前空間とも違う必要があります。同じになると `E1011`（`duplicate_dependency_namespace`。`direct dependencies 'common-v1' and 'common-v2' both use namespace 'Acme::Common'; add namespace = "..." to one entry`）で、片方に `namespace` を書いて解消します。別々のパッケージが、それぞれ同じ名前空間の依存を持つことは衝突になりません。
 - 診断やドキュメントに出るモジュール名は、`namespace` で置き換えた名前ではなく、依存先が宣言した名前です。名前空間を別のパッケージと共有しているパッケージの型と型クラスには、パッケージ名と版が付きます（`no instance for Acme.Common.Shape.Shape<i32> (package common 1.2.0)`）。ただし、無修飾の名前が 2 つの版の宣言に当たって曖昧になったときの案内は、そのパッケージが書ける名前、つまり `namespace` で置き換えた名前を示します（`qualify it as Acme::CommonV1::Value.Token or Acme::CommonV2::Value.Token`）。`tsuzuri api-diff --effective` は、依存パッケージの型を、そのパッケージと版の互換の範囲で区別して比べます。公開関数の引数を `ref C1::Value.Token` から `ref C2::Value.Token` に変えると breaking で、使わない 2 つ目の版を `[dependencies]` に足すことや、同じ互換の範囲の新しい版（1.2.0 から 1.3.0）への更新は変更になりません。公開した型の依存パッケージを互換の範囲が違う版に変えると、型の名前が同じでもルートの利用者には別の型になるので、変更（breaking）として報告されます。報告には宣言がソースの形のまま出ます。
 - `package` の値が依存先のパッケージ名と違うと `E1011`（`dependency_name_mismatch`。`package = "comon" must match the dependency package name 'common'`）です。
-- `tsuzuri publish` が出力する index の項目の `dependencies` には、キーではなく `package` のパッケージ名が入ります（`common-v1 = { package = "common", version = "1.2.0", namespace = "CommonV1" }` は `"common": "1.2.0"`）。index の項目はパッケージ名ごとに 1 つの版を持つので、同じパッケージの 2 つの版を要求するパッケージは公開できません。`publish` は `E1011`（`incompatible_dependency_versions`）で拒否し、項目を出力しません。
+- `tsuzuri publish` が出力する index の項目の `dependencies` には、キーではなく `package` のパッケージ名が入ります（`common-v1 = { package = "common", version = "1.2.0", namespace = "CommonV1" }` は `"common": "1.2.0"`）。同じパッケージの異なる互換の範囲を要求する 2 つ以上の項目は、昇順の配列にまとまります（`"common": ["1.2.0", "2.0.0"]`。E34。配列形式の項目を含む `index/<name>.json` は、E34 より前のコンパイラでは読めません）。同じ互換の範囲の版を 2 回要求するパッケージは公開できず、`publish` は `E1011`（`incompatible_dependency_versions`）で拒否して項目を出力しません。
 
 **依存パッケージの `export def`（以前との違い）**: ホストへ公開される C／WASM のシンボル `tz_<name>` になるのは、ルートパッケージの `export def` だけです。依存パッケージの `export def` は、そのパッケージの公開関数として呼べますが、シンボルは出力されず、ヘッダーとバインディングにも現れません。同じ名前の `export def` を持つ 2 つの依存パッケージ（同じパッケージの 2 つの版を含む）を、同じビルドに入れられます。ホストへ公開する関数は、ルートパッケージに `export def` として書きます。
 
