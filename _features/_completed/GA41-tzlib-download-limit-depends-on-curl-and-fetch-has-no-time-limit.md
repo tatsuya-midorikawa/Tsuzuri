@@ -7,9 +7,9 @@
 | 優先度 | P2（悪意のある、または壊れたサーバーが、`Content-Length` を送らずに書き続けると、キャッシュのあるボリュームを一時ファイルで埋められる。応答を終えないサーバーでは `tsuzuri fetch` が止まり続ける。Ubuntu 22.04（curl 7.81）・Debian 12（7.88）・RHEL 9 の既定の curl が当たる。ネットワークに触れるのは `fetch` と `publish` だけで、読み込む大きさは今も 64 MiB と 1 バイトまでに限っている） |
 | 規模 | M（`fetch::download_tzlib` の取得の形、curl と git の引数、stand-in の curl のテスト、文書） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
-| 後続 | [GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md), [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E29](_completed/E29-tzlib-distribution-registry-and-mvs.md)（レビュー指摘の 3 と、「残した制約」の 5 つ目）, [E10](_completed/E10-package-registry.md)（git の取得）, [GA40](GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md)（同じ `src/fetch.rs` を変える） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 1 番目のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 1 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（大きさと時間の上限を足す。成功する取得の結果と lockfile は変えない）。時間の上限の値は D2 の既定案 |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 1 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 1 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - 大きさの上限は、curl の版に頼らず、コンパイラが curl の出力を読む側で守ります。時間の上限は、接続と停滞に置き、取得の全体には置きません。
 
 ## 現状

@@ -6,10 +6,10 @@
 | 分類 | 機能の追補（E30 の決定の残り。パッケージを作る時点の検査） |
 | 優先度 | P2（`--emit tzlib` と `publish` が、依存にするとどの利用者でも `E1016` になるパッケージを、エラーなしで作って公開する） |
 | 規模 | M（解析の入口から `validate_orphan_instance` まで、ルートを依存として扱う指定を通す。4 つのコマンドでの指定、テスト、文書） |
-| 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([PB52](../_perfs/PB52-reduced-analysis-root-name-rule-under-package-scope.md)) |
-| 後続 | [E36](E36-diagnostics-and-editor-for-names-out-of-package-scope.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([PB52](../../_perfs/_completed/PB52-reduced-analysis-root-name-rule-under-package-scope.md)) |
+| 後続 | [E36](E36-diagnostics-and-editor-for-names-out-of-package-scope.md), [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（仕様 3 の 2026-12-17 の訂正と、「残した制約」の 1 つ目）, [E28](_completed/E28-tzlib-portable-package-archive.md)・[E29](_completed/E29-tzlib-distribution-registry-and-mvs.md)（`--emit tzlib`・`publish`・`.tzlib` の入力）, [GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)（ライブラリのディレクトリの `check`） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 2 番目のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 2 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（依存として読まれると必ず `E1016` になるパッケージを、作る時点で拒否する。ルートとして検査するプログラムとアプリケーションの規則は変えない）。パッケージの作成の拒否が増えるので、PR の説明に書く |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 2 の 2 番目のコミットにする（`PB52` → `E35` → `E36` → `E37` → `E33` → `E34`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 2 の 2 番目のコミットにする（`PB52` → `E35` → `E36` → `E37` → `E33` → `E34`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - 1 行では直りません。`dependency_package`（または `Names::dependency`）がルートを返すようにする変更では、エクスポートの絞り込み、`W1005`、`package_summary::is_root` の判定も変わるので、使いません（E30 のレビュアーの注記）。インスタンスの規則だけが読む指定を、解析の入口から通します。
 
 ## 現状

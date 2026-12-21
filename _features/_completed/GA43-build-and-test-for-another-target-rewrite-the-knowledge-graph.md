@@ -7,9 +7,9 @@
 | 優先度 | P3（知識グラフが、ホストではないターゲットのソースを何も示さずに表す。`kg` のコマンドの既定（グラフを作り直してから答える）と、ホストの `check` は直る。誤ったコードは作らない） |
 | 規模 | M（知識グラフの書き出しの条件、`manifest.json` のフィールド 1 つ、`E2009` の理由、`test --affected`・`kg impact` の BASE の確認、テスト、文書） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([GA38](GA38-fmt-and-package-hash-walks-ignore-nested-package-roots.md)) |
-| 後続 | [GA42](GA42-tool-outputs-show-instance-segments-of-coexisting-series.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [GA42](GA42-tool-outputs-show-instance-segments-of-coexisting-series.md), [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E31](_completed/E31-manifest-target-sources-and-check-target.md)（レビュー指摘への対応の 5 と、「残した課題」の 2 つ目）, [E32](_completed/E32-cfg-conditional-compilation-attribute.md)（`@cfg` もソースをターゲットで変える。E32 の統合で、知識グラフの入力のハッシュにターゲットが入った）, [E37](E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md)（E32 の統合の報告の 2 項目を、このチケットに入れた。E37 の D1）, [G27](_completed/G27-build-time-kb.md)・[G28](_completed/G28-kb-query-and-impact.md)（知識グラフと `test --affected`）, [PB41](../_perfs/_completed/PB41-elide-release-kg-and-parallel-debug-kg-publish.md)（既定で知識グラフを書くのは `check` と `-O0` の実行） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 8 番目のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 8 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン）。2026-12-18 に、E32 の統合の報告の 2 項目（ほかのターゲットのグラフの `E2009` の理由と、`test --affected` の比較）を足した |
 | 承認 | 不要（E31 が `check` に決めた規則（知識グラフはホストのターゲットのソースを表す。委任で決定）を、ほかのコマンドに広げる） |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 8 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 8 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - E31 の `check` の規則を `build`・`run`・`test` にそろえ、ソースがターゲットで変わるプロジェクトのグラフにはターゲットを記録します。読む側は、そのターゲットで `E2009` の理由を書き、`test --affected`・`kg impact` の BASE のターゲットの違いを見つけます。
 
 ## 現状

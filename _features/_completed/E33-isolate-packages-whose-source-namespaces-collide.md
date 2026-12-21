@@ -7,9 +7,9 @@
 | 優先度 | P3（マニフェストの名前空間を変えた 2 つの系列と、ソースが同じ名前空間を宣言する 2 つのパッケージだけで起きる。今の動作は明示的な拒否で、誤った結果は出さない） |
 | 規模 | L（依存パッケージのソースのヘッダーを、キーを決める前に読む段。セグメントの規則の拡張。`relative_path`・`PackageScope`・キャッシュのキーを、セグメントを決めた後に作る。字句解析を 2 回しない受け渡し） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([E37](E37-cfg-residuals-duplicate-notes-hints-and-declaration-order.md)) |
-| 後続 | [E34](E34-registry-index-entry-with-several-series-of-one-package.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
-| 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（仕様 2。PR #338 の Copilot のレビューの 4 と、「残した制約」の 7 つ目）, [GA42](GA42-tool-outputs-show-instance-segments-of-coexisting-series.md)（セグメントの表示）, [PB52](../_perfs/PB52-reduced-analysis-root-name-rule-under-package-scope.md)（`package_summary::applies` はセグメントのあるグラフで縮小解析を使わない）, [G17](_completed/G17-incremental-compilation.md)（構文のキャッシュ） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 5 番目のコミット） |
+| 後続 | [E34](E34-registry-index-entry-with-several-series-of-one-package.md), [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（仕様 2。PR #338 の Copilot のレビューの 4 と、「残した制約」の 7 つ目）, [GA42](GA42-tool-outputs-show-instance-segments-of-coexisting-series.md)（セグメントの表示）, [PB52](../../_perfs/_completed/PB52-reduced-analysis-root-name-rule-under-package-scope.md)（`package_summary::applies` はセグメントのあるグラフで縮小解析を使わない）, [G17](_completed/G17-incremental-compilation.md)（構文のキャッシュ） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 5 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン。PR #338 の返信で約束した追補） |
 | 承認 | 不要（[GUIDE D-73](GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30) で承認済みの E30 の仕様 2「manifest.namespace（またはモジュールフルパス）が重なる」を実装する。今受理されるグラフのキーと IR は変えない） |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 2 の 5 番目のコミットにする（`PB52` → `E35` → `E36` → `E37` → `E33` → `E34`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 2 の 5 番目のコミットにする（`PB52` → `E35` → `E36` → `E37` → `E33` → `E34`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - セグメントを付けるかどうかを、マニフェストの名前空間だけでなく、ソースが作るモジュールの名前でも決めます。重なりのないグラフのキーと IR は 1 byte も変えません。
 - PR の前に、独立したレビューを受けます（キーとキャッシュのキーを変えるため。PW09 の「承認とレビューの一覧」）。
 
@@ -90,7 +90,7 @@ E30 の修正者の提案（PR #338 の返信）をそのまま引用する。
 ## 落とし穴
 
 - `[sources]`（E31）と `@cfg`（E32）でソースはターゲットで変わる。ヘッダーを読む対象は、読み込みのすべてのソース（`Project::inactive` を含む）にするか、ターゲットのソースだけにするかで、セグメントがターゲットで変わりうる。セグメントがターゲットで変わらないように、すべてのターゲットのソースのヘッダーで決める。
-- `package_summary::applies` は、セグメントを持つパッケージのあるグラフで縮小解析を使わない。セグメントを付けるグラフが増えると、縮小解析を使わないグラフも増える（意図どおり）。[PB52](../_perfs/PB52-reduced-analysis-root-name-rule-under-package-scope.md) の計測には、セグメントのないグラフを使う。
+- `package_summary::applies` は、セグメントを持つパッケージのあるグラフで縮小解析を使わない。セグメントを付けるグラフが増えると、縮小解析を使わないグラフも増える（意図どおり）。[PB52](../../_perfs/_completed/PB52-reduced-analysis-root-name-rule-under-package-scope.md) の計測には、セグメントのないグラフを使う。
 - 言語サーバーの `ModuleNames` も、同じ規則のキーを使う（`scoped`）。
 
 ## 対象外

@@ -7,9 +7,9 @@
 | 優先度 | P2（ライブラリの作者が最初に使う `check <dir>` と、権限を確かめる `audit <dir>` が使えない。回避は、型検査も行う `test <dir>` か、`--emit tzlib` で作った `.tzlib` の `check`。誤った結果は出さない） |
 | 規模 | S〜M（読み込み方を選ぶ関数 1 つと、それを使う 4 か所、テスト、文書） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([GA41](GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md)) |
-| 後続 | [E38](E38-api-diff-and-doc-read-only-the-host-target.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [E38](E38-api-diff-and-doc-read-only-the-host-target.md), [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E28](_completed/E28-tzlib-portable-package-archive.md)（`.tzlib` の入力と `--emit tzlib` は入口なしで読み込む）, [E31](_completed/E31-manifest-target-sources-and-check-target.md)（`check --target`・`audit --target`）, [E35](E35-dependency-orphan-rule-when-packaging.md)（ライブラリのディレクトリの `check` に依存パッケージのインスタンスの規則を使わない理由）, [E38](E38-api-diff-and-doc-read-only-the-host-target.md)（同じ読み込みの関数に、`api-diff`・`doc` のターゲットを渡す） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 2 番目のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 2 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（今 `E2001` で止まる入力を、`test`・`doc` と同じ読み込みで検査する。`Main.tz` のあるディレクトリと、マニフェストのないディレクトリの動作は変えない） |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 2 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 2 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - 入口なしで読み込む条件を 1 つの関数にまとめ、`check`・`audit`・`fix`・`watch check` がそれを使います。`build`・`run` は変えません。
 
 ## 現状

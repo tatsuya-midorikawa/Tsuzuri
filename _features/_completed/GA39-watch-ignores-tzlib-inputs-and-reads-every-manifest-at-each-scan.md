@@ -7,9 +7,9 @@
 | 優先度 | P3（`watch` が再実行しないだけで、誤った結果は出さない。回避は `watch` の再起動か、ソースの保存。走査の費用は、ディレクトリの一覧に比べて小さい） |
 | 規模 | M（`src/watch.rs` の監視の項目にバイト列の比較を足す、`Observation` に `[sources]` を持たせる、テスト、設計文書） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([GA36](GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md)) |
-| 後続 | [GA40](GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [GA40](GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md), [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E28](_completed/E28-tzlib-portable-package-archive.md)（「残した制約」の 1 つ目）, [E31](_completed/E31-manifest-target-sources-and-check-target.md)（レビュー指摘への対応の 8）, [PB06](../_perfs/_completed/PB06-build-server.md)（`watch` の監視の仕組み）, [GA36](GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md)・[GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)（同じ `observe` を変える） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 5 番目のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 5 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（監視の対象を足し、走査で開くファイルを減らす。各実行の出力は変えない） |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 5 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 5 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - 2 つの直し方は独立しています。(1) `.tzlib` のファイルを監視の項目に足す。(2) 走査が使う `[sources]` を、読み込みが読んだマニフェストから取る。
 
 ## 現状

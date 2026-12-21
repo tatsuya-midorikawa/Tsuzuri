@@ -7,9 +7,9 @@
 | 優先度 | P3（同じパッケージの 2 つの系列が共存するグラフと、依存パッケージの `export def` だけで起きる。brief は AI のエージェントが読むので、2 つの系列の項目を取り違えさせる） |
 | 規模 | M（知識グラフの捕捉と brief、`tsuzuri doc` のファイル名、デバッグ情報の名前、MCP のパス、メッセージ 1 つ） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([GA43](GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md)) |
-| 後続 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（仕様 3 の知識グラフの訂正と、「残した制約」の 2・3・5 つ目）, [E29](_completed/E29-tzlib-distribution-registry-and-mvs.md)（ルートが名指しした `.tzlib` の版のメッセージ）, [G27](_completed/G27-build-time-kb.md)（知識グラフ）, [G29](_completed/G29-mcp-server.md)（MCP）, [E33](E33-isolate-packages-whose-source-namespaces-collide.md)（セグメントを付けるグラフを増やす） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 9 番目のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 9 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（表示と brief の修正。知識グラフの `export` の値の意味は D1） |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 9 番目（最後）のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、このコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 9 番目（最後）のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、このコミットにまとめる。
 - 規則は 1 つです: 利用者に見せる名前とパスは、内部のセグメントを使わず、ソースが書く名前とパッケージの名前・版で示す（E30 の診断の `package_note` と同じ考え）。系列が 1 つのグラフの出力は変えません（`export` の値を除く。D1）。
 
 ## 現状

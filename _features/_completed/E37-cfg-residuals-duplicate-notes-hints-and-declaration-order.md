@@ -7,9 +7,9 @@
 | 優先度 | P3（コンパイルの結果は誤らない。診断が原因の場所を示さないか、関数の順序がソースと違う。6 は `audit` の報告のクラスの名前を誤るが、監査のターゲットで成り立たない `@cfg` の `using` だけで届くクラスに限る） |
 | 規模 | M（診断の関連情報 1 か所と help 1 つ、除いた宣言の名前の受け渡し、匿名共用体の印の計算、`@cfg` の `def` の並べ方、`audit` がクラスを解決するターゲット、テスト、文書） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([E36](E36-diagnostics-and-editor-for-names-out-of-package-scope.md)) |
-| 後続 | [E33](E33-isolate-packages-whose-source-namespaces-collide.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [E33](E33-isolate-packages-whose-source-namespaces-collide.md), [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E32](_completed/E32-cfg-conditional-compilation-attribute.md)（「残した課題」の 5 つと、レビュー指摘への対応の 5。6 は、PR #339 の Copilot の 3 回目のレビューを直したときに残した制限）, [GA43](GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md)（E32 の統合の報告の残り 2 つ（ほかのターゲットの知識グラフの `E2009` の理由と `test --affected`）は、知識グラフのファイルを変えるので GA43 に入れた。D1）, [E36](E36-diagnostics-and-editor-for-names-out-of-package-scope.md)（見つからない名前の help を同じ場所で足す）, [A22](_completed/A22-edition-2027-canonical-forms.md)（`W1007`）, [A24](_completed/A24-anonymous-unions.md)（匿名共用体） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 4 番目のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 4 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-18（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン（E32 の最終版 `92a45343`）） |
 | 承認 | 不要（診断の関連情報と help を足し、`@cfg` の `def` をソースの順に並べる。受理するプログラムと、`@cfg` を使わないプログラムの出力は変えない）。`W1007` の扱いは D2 |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-18）。トレイン 2 の 4 番目のコミットにする（`PB52` → `E35` → `E36` → `E37` → `E33` → `E34`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-18）。トレイン 2 の 4 番目のコミットにする（`PB52` → `E35` → `E36` → `E37` → `E33` → `E34`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - 5 つの項目は独立しています（「修正方針」の 1〜4 と 6）。`@cfg` を使わないプログラムの診断・IR・構文キャッシュは変えません（1 の、E32 より前からある重複の関連情報を除く）。
 
 ## 現状
