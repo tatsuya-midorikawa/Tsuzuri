@@ -3828,6 +3828,15 @@ fn emit_program_in_sections(
     } else {
         std::sync::Arc::new([])
     };
+    let tail_reusable_byval: std::sync::Arc<BTreeSet<(usize, usize)>> = if tail_calls {
+        std::sync::Arc::new(facts::tail_reusable_byval_params(
+            module,
+            &tail_groups,
+            instrumentation.multiversion && !wasm,
+        ))
+    } else {
+        std::sync::Arc::new(BTreeSet::new())
+    };
     let wasm_noinline: std::sync::Arc<[bool]> = if wasm {
         wasm_mega_caller_noinline(module, &emitted, &recursive_functions, &tail_groups).into()
     } else {
@@ -3870,6 +3879,7 @@ fn emit_program_in_sections(
         entry_facts,
         tail_calls,
         tail_groups,
+        tail_reusable_byval,
         wasm_noinline,
         range_flags,
         drop_plan,
@@ -5832,6 +5842,7 @@ struct WorkerGlobalsTemplate {
     entry_facts: std::sync::Arc<crate::ranges::EntryTable>,
     tail_calls: bool,
     tail_groups: std::sync::Arc<[usize]>,
+    tail_reusable_byval: std::sync::Arc<BTreeSet<(usize, usize)>>,
     wasm_noinline: std::sync::Arc<[bool]>,
     range_flags: RangeFlags,
     drop_plan: DropPlanMode,
@@ -5871,6 +5882,7 @@ impl WorkerGlobalsTemplate {
             entry_facts: std::sync::Arc::clone(&self.entry_facts),
             tail_calls: self.tail_calls,
             tail_groups: std::sync::Arc::clone(&self.tail_groups),
+            tail_reusable_byval: std::sync::Arc::clone(&self.tail_reusable_byval),
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             drop_plan: self.drop_plan,
@@ -6288,6 +6300,9 @@ struct Globals {
     /// The group of each function for guaranteed tail calls, `escape::tail_groups`; empty unless
     /// `tail_calls`.
     tail_groups: std::sync::Arc<[usize]>,
+    /// GA59: `(function_id, param_index)` pairs whose PR20 promoted `Copy` parameter drops
+    /// `readonly nocapture` so mutually recursive `musttail` calls can reuse `%arg{index}`.
+    tail_reusable_byval: std::sync::Arc<BTreeSet<(usize, usize)>>,
     /// PB14: large non-trivial functions called from a mega-caller on WebAssembly, marked `noinline`
     /// so `LastCallToStaticBonus` does not merge hundreds of thousands of basic blocks into one
     /// structured-CFG `MachineFunction` (`WebAssemblyFixIrreducibleControlFlow` is cubic in size).
@@ -6328,6 +6343,10 @@ impl Globals {
         self.static_serials.get(&id).copied().unwrap_or(id)
     }
 
+    pub(in crate::llvm) fn is_tail_reusable_byval(&self, function: usize, param: usize) -> bool {
+        self.tail_reusable_byval.contains(&(function, param))
+    }
+
     fn worker_template(&self) -> WorkerGlobalsTemplate {
         WorkerGlobalsTemplate {
             spawns: self.spawns,
@@ -6354,6 +6373,7 @@ impl Globals {
             entry_facts: std::sync::Arc::clone(&self.entry_facts),
             tail_calls: self.tail_calls,
             tail_groups: std::sync::Arc::clone(&self.tail_groups),
+            tail_reusable_byval: std::sync::Arc::clone(&self.tail_reusable_byval),
             wasm_noinline: std::sync::Arc::clone(&self.wasm_noinline),
             range_flags: self.range_flags,
             drop_plan: self.drop_plan,
@@ -6503,6 +6523,7 @@ impl Default for Globals {
             entry_facts: std::sync::Arc::default(),
             tail_calls: false,
             tail_groups: std::sync::Arc::new([]),
+            tail_reusable_byval: std::sync::Arc::new(BTreeSet::new()),
             wasm_noinline: std::sync::Arc::new([]),
             range_flags: RangeFlags::DEFAULT,
             drop_plan: DropPlanMode::DEFAULT,
@@ -6918,16 +6939,18 @@ fn closure_wrappers(
             apply.begin(&borrowed);
             if let Some(worker) = worker {
                 let mut values = Vec::new();
+                let specialized = worker.starts_with("@tz.specialized.");
                 for (index, ty) in function.signature.parameters[..count].iter().enumerate() {
                     let pointer = apply.value(format!(
                         "getelementptr inbounds {environment}, ptr %env, i32 0, i32 {index}"
                     ));
-                    if facts::promoted_byval_param(ty, module).is_some()
+                    let reusable = !specialized && apply.globals.is_tail_reusable_byval(id, index);
+                    if (!reusable && facts::promoted_byval_param(ty, module).is_some())
                         || (facts::promoted_owned_param(ty, module).is_some()
                             && ty.needs_drop(&module.types()))
                     {
                         values.push(format!("ptr {pointer}"));
-                    } else if facts::promoted_owned_param(ty, module).is_some() {
+                    } else if reusable || facts::promoted_owned_param(ty, module).is_some() {
                         let value = apply.value(format!("load {}, ptr {pointer}", apply.ty(ty)));
                         let slot = apply.spill(ty, &value);
                         values.push(format!("ptr {slot}"));

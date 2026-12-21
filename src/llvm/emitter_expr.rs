@@ -311,6 +311,8 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         };
         let mut facts = facts::apply(
             self.module,
+            self.function_id,
+            self.borrowed_worker || self.symbol.starts_with("@tz.specialized."),
             self.function,
             &self.allocas,
             &mut self.lines,
@@ -1824,6 +1826,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.spill(&argument.ty, &value)
     }
 
+    /// Evaluates `argument` for a PR20 parameter in `tail_reusable_byval`, storing it into a
+    /// fresh aligned writable stack slot whose lifetime lasts until `end_owned_call_args`.
+    fn eval_tail_reusable_byval_argument(
+        &mut self,
+        argument: &TypedExpr,
+        align: usize,
+        owned_args: &mut OwnedCallArgs,
+    ) -> String {
+        let value = self.expression(argument);
+        let slot = self.slot_aligned(&argument.ty, align);
+        self.emit_lifetime_start_unsized(&slot);
+        self.instruction(format!(
+            "store {} {value}, ptr {slot}",
+            self.ty(&argument.ty)
+        ));
+        self.forget_temporary(&value);
+        owned_args.staged_slots.push(slot.clone());
+        slot
+    }
+
     fn begin_owned_call_args(&mut self) -> OwnedCallArgs {
         OwnedCallArgs::default()
     }
@@ -2068,6 +2090,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if facts::promoted_owned_param(param_ty, self.module).is_some() {
                     return own.parameters.get(index) == Some(param_ty);
                 }
+                if self.globals.is_tail_reusable_byval(id, index) {
+                    return self.globals.is_tail_reusable_byval(self.function_id, index)
+                        && own.parameters.get(index) == Some(param_ty);
+                }
                 let Some(argument) = arguments.get(index) else {
                     return false;
                 };
@@ -2082,6 +2108,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                             param.id == local_id
                                 && !param.mutable
                                 && facts::promoted_byval_param(&param.ty, self.module).is_some()
+                                && !self
+                                    .globals
+                                    .is_tail_reusable_byval(self.function_id, param_index)
                                 && !self.body_rebinds_promoted_param(param_index)
                         }),
                     _ => false,
@@ -2139,7 +2168,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let mut forwarded = BTreeSet::new();
         let mut passed = Vec::with_capacity(arguments.len());
         for (index, (argument, param_ty)) in arguments.iter().zip(&target_params).enumerate() {
-            if facts::promoted_byval_param(param_ty, self.module).is_some() {
+            if self.globals.is_tail_reusable_byval(id, index) {
+                let parameter = &self.function.parameters[index];
+                if !self.has_loop_prologue
+                    && !parameter.mutable
+                    && matches!(argument.kind, TypedExprKind::Local(local) if local == parameter.id)
+                {
+                    passed.push(Passed::Forwarded(index));
+                } else {
+                    let value = self.expression(argument);
+                    passed.push(Passed::Stored(index, argument.ty.clone(), value));
+                }
+            } else if facts::promoted_byval_param(param_ty, self.module).is_some() {
                 passed.push(Passed::Value(match argument.kind {
                     TypedExprKind::Static(_) => self.place(argument),
                     TypedExprKind::Local(local_id) => self.locals[&local_id].clone(),
@@ -6131,10 +6171,20 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let mut values = Vec::new();
             let direct_refs: Vec<&TypedExpr> = direct_args.iter().collect();
             for (index, argument) in direct_args.iter().enumerate() {
-                if function.is_some() {
+                if let Some(id) = function {
                     match facts::promoted_param(&signature.parameters[index], self.module) {
-                        Some(facts::PromotedParam::ReadOnlyByVal { .. }) => {
-                            let ptr = self.eval_promoted_argument(argument, index, direct_args);
+                        Some(facts::PromotedParam::ReadOnlyByVal { align, .. }) => {
+                            let ptr = if !symbol.starts_with("@tz.specialized.")
+                                && self.globals.is_tail_reusable_byval(id, index)
+                            {
+                                self.eval_tail_reusable_byval_argument(
+                                    argument,
+                                    align,
+                                    &mut owned_args,
+                                )
+                            } else {
+                                self.eval_promoted_argument(argument, index, direct_args)
+                            };
                             values.push(format!("ptr {ptr}"));
                             continue;
                         }
@@ -6442,14 +6492,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 facts::promoted_param(&signature.parameters[param_index], self.module)
             {
                 let ptr = match promoted {
-                    facts::PromotedParam::ReadOnlyByVal { .. } => self
-                        .eval_promoted_argument_ordered(
-                            argument,
-                            param_index,
-                            step,
-                            &sat.arguments,
-                            &sat.eval_order,
-                        ),
+                    facts::PromotedParam::ReadOnlyByVal { align, .. } => {
+                        if !symbol.starts_with("@tz.specialized.")
+                            && self.globals.is_tail_reusable_byval(id, param_index)
+                        {
+                            self.eval_tail_reusable_byval_argument(argument, align, &mut owned_args)
+                        } else {
+                            self.eval_promoted_argument_ordered(
+                                argument,
+                                param_index,
+                                step,
+                                &sat.arguments,
+                                &sat.eval_order,
+                            )
+                        }
+                    }
                     facts::PromotedParam::OwnedMove { align, .. } => self
                         .eval_owned_promoted_argument(
                             &sat.arguments,
@@ -6637,14 +6694,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         facts::promoted_param(&signature.parameters[param_index], self.module)
                     {
                         let ptr = match promoted {
-                            facts::PromotedParam::ReadOnlyByVal { .. } => self
-                                .eval_promoted_argument_ordered(
-                                    arg,
-                                    param_index,
-                                    step,
-                                    &sat.arguments,
-                                    &sat.eval_order,
-                                ),
+                            facts::PromotedParam::ReadOnlyByVal { align, .. } => {
+                                if !symbol.starts_with("@tz.specialized.")
+                                    && self
+                                        .globals
+                                        .is_tail_reusable_byval(sat.function, param_index)
+                                {
+                                    self.eval_tail_reusable_byval_argument(
+                                        arg,
+                                        align,
+                                        &mut owned_args,
+                                    )
+                                } else {
+                                    self.eval_promoted_argument_ordered(
+                                        arg,
+                                        param_index,
+                                        step,
+                                        &sat.arguments,
+                                        &sat.eval_order,
+                                    )
+                                }
+                            }
                             facts::PromotedParam::OwnedMove { align, .. } => self
                                 .eval_owned_promoted_argument(
                                     &sat.arguments,
@@ -6708,8 +6778,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             } else if let Some(promoted) = facts::promoted_param(&params[bound + idx], self.module)
             {
                 let ptr = match promoted {
-                    facts::PromotedParam::ReadOnlyByVal { .. } => {
-                        self.eval_promoted_argument_ordered(arg, idx, 0, arguments, eval_order)
+                    facts::PromotedParam::ReadOnlyByVal { align, .. } => {
+                        if !symbol.starts_with("@tz.specialized.")
+                            && self
+                                .globals
+                                .is_tail_reusable_byval(target.function, bound + idx)
+                        {
+                            self.eval_tail_reusable_byval_argument(arg, align, &mut owned_args)
+                        } else {
+                            self.eval_promoted_argument_ordered(arg, idx, 0, arguments, eval_order)
+                        }
                     }
                     facts::PromotedParam::OwnedMove { align, .. } => self
                         .eval_owned_promoted_argument(
@@ -6745,8 +6823,18 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             } else if let Some(promoted) = facts::promoted_param(&params[bound + idx], self.module)
             {
                 let ptr = match promoted {
-                    facts::PromotedParam::ReadOnlyByVal { .. } => {
-                        self.eval_promoted_argument_ordered(arg, idx, step, arguments, eval_order)
+                    facts::PromotedParam::ReadOnlyByVal { align, .. } => {
+                        if !call.symbol.starts_with("@tz.specialized.")
+                            && self
+                                .globals
+                                .is_tail_reusable_byval(target.function, bound + idx)
+                        {
+                            self.eval_tail_reusable_byval_argument(arg, align, &mut owned_args)
+                        } else {
+                            self.eval_promoted_argument_ordered(
+                                arg, idx, step, arguments, eval_order,
+                            )
+                        }
                     }
                     facts::PromotedParam::OwnedMove { align, .. } => self
                         .eval_owned_promoted_argument(
