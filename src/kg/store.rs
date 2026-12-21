@@ -1132,8 +1132,12 @@ impl KgData {
     /// The facts row of the node `id`, from its module's file.
     pub fn fact(&self, id: &str) -> Option<&Fact> {
         let node = self.node(id)?;
-        let key = self.module_key(&node.module).unwrap_or(&node.module);
-        self.facts.as_ref()?.find(key, id)
+        let key = self
+            .module_key(&node.module)
+            .map(|key| super::write::module_file_key(key, &node.module));
+        self.facts
+            .as_ref()?
+            .find(key.as_deref().unwrap_or(&node.module), id)
     }
 
     /// The structural invariants of the graph (D-60): node IDs are unique, every edge starts at a

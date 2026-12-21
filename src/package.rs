@@ -109,6 +109,37 @@ pub fn instance_label(dotted: &str) -> Option<String> {
     ))
 }
 
+/// `name-version` of the package whose [`instance_segment`] starts `dotted`, as `common-1.2.0`
+/// (GA42).
+pub fn instance_tag(dotted: &str) -> Option<String> {
+    let label = instance_label(dotted)?;
+    let (name, version) = label.split_once(' ')?;
+    Some(format!("{name}-{version}"))
+}
+
+/// The `/`-separated source path `path` without a leading [`instance_segment`] directory
+/// (`1_2_0_common/Common/Value.tz` becomes `Common/Value.tz`, GA42).
+pub fn without_instance_path(path: &str) -> &str {
+    if !path.starts_with(|first: char| first.is_ascii_digit()) {
+        return path;
+    }
+    let Some((first, rest)) = path.split_once('/') else {
+        return path;
+    };
+    let mut parts = first.splitn(4, '_');
+    if let (Some(major), Some(minor), Some(patch), Some(name)) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+        && [major, minor, patch]
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        && !name.is_empty()
+    {
+        rest
+    } else {
+        path
+    }
+}
+
 /// ` (package <name> <version>)` for a name that starts with an [`instance_segment`], and
 /// nothing otherwise: what a diagnostic writes after such a name, which it shows
 /// [`without_instance`], so that the reader knows which of the packages that share the namespace

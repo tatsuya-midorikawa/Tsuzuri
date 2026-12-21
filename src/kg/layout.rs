@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::ids::type_id_text;
+use super::ids::type_id_text_with;
 use super::model::{LayoutRow, LayoutShape};
 use crate::check::kg_capture::Capture;
 use crate::check::{CheckedModule, Type, TypedExpr};
@@ -116,11 +116,11 @@ pub(crate) fn build_subset(
         .map(|module| module.key.as_str())
         .filter(|key| module_filter.is_none_or(|wanted| wanted.contains(key)))
         .collect();
-    let declarations: BTreeSet<&str> = capture
+    let declarations: BTreeMap<(&str, &str), &str> = capture
         .nodes
         .iter()
         .filter(|node| matches!(node.kind, "record" | "union"))
-        .map(|node| node.id.as_str())
+        .map(|node| ((node.module.as_str(), node.name.as_str()), node.id.as_str()))
         .collect();
     let mut found = BTreeSet::new();
     for (index, function) in module.functions.iter().enumerate() {
@@ -167,14 +167,13 @@ pub(crate) fn build_subset(
             continue;
         };
         // Only the declarations of the graph: a generated type has no node.
-        let declaration = capture
-            .module_ids
-            .get(key)
-            .map(|module| super::ids::item_id(module, declared));
-        if !declaration.is_some_and(|declaration| declarations.contains(declaration.as_str())) {
+        let Some(module_id) = capture.module_ids.get(key) else {
             continue;
-        }
-        let key = key.to_owned();
+        };
+        let Some(&decl_id) = declarations.get(&(module_id.as_str(), declared)) else {
+            continue;
+        };
+        let key = super::write::module_file_key(key, module_id);
         let lower = layout::layout_bound(&ty, module, true);
         let upper = layout::layout_bound(&ty, module, false);
         let (kind, shape) = match &ty {
@@ -243,7 +242,10 @@ pub(crate) fn build_subset(
             }
             _ => continue,
         };
-        let id = type_id_text(&ty, &types, &capture.module_ids);
+        let id = match &ty {
+            Type::Record(_, args) | Type::Union(_, args) if args.is_empty() => decl_id.to_owned(),
+            _ => type_id_text_with(&ty, &types, &capture.module_ids, Some(&capture.type_ids)),
+        };
         rows.entry(key).or_default().insert(
             id.clone(),
             LayoutRow {

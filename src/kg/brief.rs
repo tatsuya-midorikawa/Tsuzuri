@@ -894,10 +894,14 @@ pub(crate) fn add_cards_reusing(
 ) -> (u64, u64) {
     let kg = Kg::new(data);
     files.put("brief/L0.md", l0_of(&kg, L0_LIMIT).into_bytes());
-    let keys: Vec<String> = modules.iter().map(|(_, key)| key.clone()).collect();
-    let names = super::write::unique_names(&keys);
+    let file_keys: Vec<String> = modules
+        .iter()
+        .map(|(id, key)| super::write::module_file_key(key, id))
+        .collect();
+    let names = super::write::unique_names(&file_keys);
     for (id, key) in modules {
-        let path = format!("brief/L1/{}.md", names[key]);
+        let file_key = super::write::module_file_key(key, id);
+        let path = format!("brief/L1/{}.md", names[&file_key]);
         if let Some(prev) = reusable
             && prev.clean_modules.contains(id)
             && let Some(sha) = prev.files.get(&path)

@@ -10,7 +10,7 @@
 | 後続 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（仕様 3 の知識グラフの訂正と、「残した制約」の 2・3・5 つ目）, [E29](_completed/E29-tzlib-distribution-registry-and-mvs.md)（ルートが名指しした `.tzlib` の版のメッセージ）, [G27](_completed/G27-build-time-kb.md)（知識グラフ）, [G29](_completed/G29-mcp-server.md)（MCP）, [E33](E33-isolate-packages-whose-source-namespaces-collide.md)（セグメントを付けるグラフを増やす） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 9 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（表示と brief の修正。知識グラフの `export` の値の意味は D1） |
 | 影響 | 同じパッケージの複数の系列を読み込むプロジェクトの知識グラフ・`tsuzuri doc`・`-g`・MCP。依存パッケージの `export def` の知識グラフの `export`（系列が 1 つのグラフも） |
@@ -66,10 +66,10 @@
 
 ## 受け入れ条件
 
-- [ ] 「現状」の表の出力のどれにも、内部のセグメントが出ない。
-- [ ] brief・facts・layout が、系列ごとに別の項目とファイルになる。
-- [ ] 依存パッケージの `export def` の `export` が偽になり、その理由が設計文書にある。
-- [ ] `kg verify` と、知識グラフの既存のテスト（`tests/kg.rs` と golden）が通る。期待値を変えたものは、理由を PR に書く。
+- [x] 「現状」の表の出力のどれにも、内部のセグメントが出ない。
+- [x] brief・facts・layout が、系列ごとに別の項目とファイルになる。
+- [x] 依存パッケージの `export def` の `export` が偽になり、その理由が設計文書にある。
+- [x] `kg verify` と、知識グラフの既存のテスト（`tests/kg.rs` と golden）が通る。期待値を変えたものは、理由を PR に書く。（golden の更新は 0 件）
 
 ## 落とし穴
 
@@ -82,3 +82,16 @@
 - **D1**（委任で決定。既定案）: 知識グラフの `export` は、ホストのシンボルの有無を示す（言語仕様の「`export` は C 言語や WASM ホスト環境に対する公開指定」）。E30 から依存パッケージの `export def` はホストのシンボルにならないので、偽にする。構文の印は `signature` の文に残る。
 - **D2**（委任で決定。既定案）: 版を `origin` に入れるのは、系列のセグメントを持つパッケージだけにする。系列が 1 つのグラフの知識グラフを変えないためである。
 - **D3**（委任で決定。既定案）: `tsuzuri doc` のファイル名は `Common.Value@common-1.2.0.md`、デバッグ情報の名前は `Common.Value.make@common-1.2.0` の形にする（`@` の後ろはパッケージの名前と版）。実装の時点で、ドキュメントのリンクとデバッガーの名前の表示で使えない文字があれば、別の区切りにして理由を書く。
+
+## 実装と検証
+
+- `src/package.rs`: `instance_tag`（`common-1.2.0`）と `without_instance_path`（先頭の `1_2_0_common/` を除去）を追加。
+- `src/kg_capture.rs`: 依存パッケージの `node.export` を `false` に変更（`signature` の `export def` 表記は維持）、セグメント付きパッケージの `origin` を `dependency:<name>@<version>` に変更（セグメントなしは不変）。`ids::disambiguate` 後に確定したモジュールノード ID を `modules`・`module_ids`・`node.module`・`test.module` へ反映し、2 つの系列の項目が混ざる不具合を解消。
+- `src/kg/write.rs`・`src/kg/model.rs`・`src/kg/layout.rs`・`src/kg/brief.rs`・`src/kg/build.rs`・`src/kg/store.rs`: `write::module_file_key`（`key` からセグメントを除き、ノード ID の `#n` 接尾辞を保持して `%232` で符号化。単一系列および root モジュールのファイル名は完全に不変のため golden 更新 0 件）を追加し、`brief/L1/`・`facts/`・`layout/`・`build_dependency_graph`・`splice`・`KgData::fact` で使用。`SpanTable`・`dependency_paths`・`diagnostics_jsonl`・`ModuleEntry::path` に `without_instance_path` を適用。
+- `src/docgen.rs`: セグメント付きパッケージのファイル名（および `index.md` のリンク）を `<module>@<pkg>-<version>.md` に変更（セグメントなしは不変）。
+- `src/llvm_debug.rs`: `DISubprogram` の `name` のセグメントを除いて `@<pkg>-<version>` を付与（`linkageName` は不変）。
+- `src/mcp/check.rs`: `shown_path` に `without_instance_path` を適用し、単体テストを追加。
+- `src/driver/project.rs`: `incompatible_dependency_versions` を 2 件で `provides versions A and B`、3 件以上で `provides versions A, B, and C` に変更（1 件は `provides version A` のまま）。
+- 文書: `docs/architecture/02-build-cache-and-platform.md` を更新。
+- テスト: `tests/packages.rs` に `coexisting_series_outputs_hide_instance_segments_and_mark_dependency_exports_false` を追加。
+- 検証: `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --lib --bins -- -D warnings`、`cargo nextest run --locked --lib -E 'test(/^mcp::check::/)'`、`cargo nextest run --locked --test suite_tooling -E 'test(/^(packages|kg|kg_brief|kg_build|kg_query|kg_impact)::/)'` 通過。Windows の CodeView 名は `windows.yml` で確認予定。
