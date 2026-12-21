@@ -1,5 +1,39 @@
 use super::*;
 
+struct CallTail<'a> {
+    expression: &'a Expr,
+    callee: TypedExpr,
+    parameters: Vec<Type>,
+    result: Type,
+    arguments: &'a [Expr],
+    piped: Option<Type>,
+    expected: Option<&'a Type>,
+    argument: bool,
+    soft: Option<usize>,
+    parallel: bool,
+    synthetic_callee: bool,
+    constraints_from: (usize, usize),
+}
+
+impl CallTail<'_> {
+    fn clone_for_trial(&self) -> CallTail<'_> {
+        CallTail {
+            expression: self.expression,
+            callee: self.callee.clone(),
+            parameters: self.parameters.clone(),
+            result: self.result.clone(),
+            arguments: self.arguments,
+            piped: self.piped.clone(),
+            expected: self.expected,
+            argument: self.argument,
+            soft: self.soft,
+            parallel: self.parallel,
+            synthetic_callee: self.synthetic_callee,
+            constraints_from: self.constraints_from,
+        }
+    }
+}
+
 struct CheckedIndexMutTarget {
     span: Span,
     raw_target: TypedExpr,
@@ -107,6 +141,7 @@ impl<'a> Checker<'a> {
             call_constraints: Vec::new(),
             in_a40_tree: false,
             in_a40_trial: false,
+            in_callback_retry: false,
             soft_hint_class: None,
             in_mut_place_spine: false,
             multiline_candidates: Vec::new(),
@@ -1361,10 +1396,11 @@ impl<'a> Checker<'a> {
         let signature = self
             .call_signature(&callee.ty, arguments.len(), expression.span)
             .map_err(|error| Self::operator_spacing_hint(error, arguments));
-        let (mut parameters, result) =
+        let (parameters, result) =
             self.recover_signature(signature, arguments.len(), expression.span)?;
         let parallel = matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(instance)) if matches!(instance.builtin, Builtin::ParallelMap | Builtin::ParallelMapRef | Builtin::ParallelReduce | Builtin::ParallelForEachChunk | Builtin::ParallelForEachChunkWith) && arguments.len() == instance.builtin.scheme().parameters.len());
         let mut pending = None;
+        let mut early_hint = None;
         if let Some(expected) = expected {
             if argument && !parallel && self.defers_argument_hint(&result, expected) {
                 pending = Some(PendingHint {
@@ -1383,18 +1419,92 @@ impl<'a> Checker<'a> {
                         && !self.unifies_respecting_constraints(&result, &hint)
                 });
                 if !drop_soft && !self.leaves_hint_to_adapter(&result, &hint, expression.span) {
-                    self.same(&result, &hint, expression.span)
-                        .map_err(|error| {
-                            self.partial_application(
-                                error,
-                                &callee.ty,
-                                arguments.len(),
-                                &result,
-                                &hint,
-                            )
-                        })?;
+                    early_hint = Some(hint);
                 }
             }
+        }
+        let tail = CallTail {
+            expression,
+            callee,
+            parameters,
+            result,
+            arguments,
+            piped,
+            expected,
+            argument,
+            soft,
+            parallel,
+            synthetic_callee,
+            constraints_from,
+        };
+        if !self.in_callback_retry
+            && let Some(hint) = early_hint.as_ref()
+            && self.retries_hint_with_adapter(&tail.result, hint, tail.arguments)
+        {
+            let mark = self.begin_watermark();
+            self.inference.set_quiet(true);
+            let with_hint = self.check_call_tail(tail.clone_for_trial(), Some(hint), None);
+            if with_hint.is_ok()
+                && self.recovered.len() == mark.recovered_len
+                && !self.has_failing_ref_constraint(mark.constraints_len, mark.call_constraints_len)
+            {
+                self.commit_watermark(mark);
+                return with_hint;
+            }
+            self.rollback_watermark(mark);
+
+            let fallback_mark = self.begin_watermark();
+            let saved_recovering = fallback_mark.recovering;
+            self.recovering = false;
+            self.inference.set_quiet(true);
+            let without_hint = self.check_call_tail(tail.clone_for_trial(), None, None);
+            if without_hint.is_ok()
+                && self.recovered.len() == fallback_mark.recovered_len
+                && !self.has_failing_ref_constraint(
+                    fallback_mark.constraints_len,
+                    fallback_mark.call_constraints_len,
+                )
+            {
+                self.recovering = saved_recovering;
+                self.commit_watermark(fallback_mark);
+                return without_hint;
+            }
+            self.rollback_watermark(fallback_mark);
+
+            // Disable nested retries only during diagnostic replay so `wrap (wrap ... missing)`
+            // stays polynomial while independent callbacks inside hinted/fallback lambdas retry.
+            self.in_callback_retry = true;
+            let replay = self.check_call_tail(tail, early_hint.as_ref(), pending);
+            self.in_callback_retry = false;
+            return replay;
+        }
+        self.check_call_tail(tail, early_hint.as_ref(), pending)
+    }
+
+    fn check_call_tail(
+        &mut self,
+        tail: CallTail<'_>,
+        early_hint: Option<&Type>,
+        mut pending: Option<PendingHint>,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let CallTail {
+            expression,
+            callee,
+            mut parameters,
+            result,
+            arguments,
+            piped,
+            expected,
+            argument,
+            soft,
+            parallel,
+            synthetic_callee,
+            constraints_from,
+        } = tail;
+        if let Some(hint) = early_hint {
+            self.same(&result, hint, expression.span).map_err(|error| {
+                self.partial_application(error, &callee.ty, arguments.len(), &result, hint)
+            })?;
         }
         if self.recovering && expected.is_some_and(|ty| matches!(ty, Type::Error)) {
             self.unknown_parameters(&mut parameters);
@@ -6126,11 +6236,9 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// GA31: whether a call whose result is a function leaves the expected function type `hint`
-    /// to `callback_adapter`, which runs after the arguments are checked, instead of taking it
-    /// before them. That is when the adapter's first trial (GA29 D1) would not take `hint` as it
-    /// is: `add 3` passed to `Array.map`, whose callback reads `ref 'a`, is then adapted as the
-    /// same call bound by `let` first is.
+    /// GA31: whether a call whose result is a function leaves the expected function type `hint` to
+    /// `callback_adapter`, which runs after the arguments are checked, instead of taking it before
+    /// them. That is when the adapter's first trial (GA29 D1) would not take `hint` as it is.
     fn leaves_hint_to_adapter(&self, result: &Type, hint: &Type, span: Span) -> bool {
         if !self.read_conventions {
             return false;
@@ -6141,6 +6249,26 @@ impl<'a> Checker<'a> {
         }
         let mut exact = self.inference.clone();
         exact.unify(&result, &hint, &self.types, span).is_err() || !self.keeps_candidates(&exact)
+    }
+
+    /// GA46: whether a call whose open parameter meets `ref T` should retry without the early
+    /// contextual hint when checking with the hint fails or produces an unsatisfiable reference
+    /// constraint, preserving field-access and non-`Copy` lambdas while still adapting nested
+    /// partial applications (`twice (add 3)`) and constrained lambdas (`twice (\x -> x + 1)`).
+    fn retries_hint_with_adapter(&self, result: &Type, hint: &Type, arguments: &[Expr]) -> bool {
+        if !self.read_conventions || arguments.is_empty() {
+            return false;
+        }
+        let (result, hint) = (self.inference.resolve(result), self.inference.resolve(hint));
+        let (Type::Function(result_params, _), Type::Function(hint_params, _)) = (&result, &hint)
+        else {
+            return false;
+        };
+        result_params.len() == hint_params.len()
+            && result_params
+                .iter()
+                .zip(hint_params.iter())
+                .any(|pair| matches!(pair, (Type::Infer(_), Type::Reference(_, false))))
     }
 
     /// Whether a local in scope, or an `@old` local, has a type that mentions the open `root`. It
@@ -10298,6 +10426,48 @@ impl<'a> Checker<'a> {
                                 available.iter().any(|given| {
                                     given.class == class
                                         && trial
+                                            .clone()
+                                            .unify(&given.ty, &bound, &self.types, given.span)
+                                            .is_ok()
+                                })
+                            })
+                    })
+            })
+    }
+
+
+    fn has_failing_ref_constraint(
+        &self,
+        constraints_from: usize,
+        call_constraints_from: usize,
+    ) -> bool {
+        let declared = self
+            .function
+            .and_then(|id| self.signatures.get(id))
+            .map_or(&[][..], |scheme| &scheme.constraints[..]);
+        self.constraints[constraints_from..]
+            .iter()
+            .map(|constraint| (constraint.class, &constraint.ty))
+            .chain(
+                self.call_constraints[call_constraints_from..]
+                    .iter()
+                    .map(|(class, ty)| (*class, ty)),
+            )
+            .any(|(class, ty)| {
+                let bound = self.inference.resolve(ty);
+                matches!(bound, Type::Reference(..))
+                    && !bound.contains_error()
+                    && !self
+                        .classes
+                        .has_direct_candidate(class, &bound, &self.types)
+                    && !declared.iter().any(|constraint| {
+                        self.classes
+                            .normalize(constraint, &self.types)
+                            .is_ok_and(|available| {
+                                available.iter().any(|given| {
+                                    given.class == class
+                                        && self
+                                            .inference
                                             .clone()
                                             .unify(&given.ty, &bound, &self.types, given.span)
                                             .is_ok()

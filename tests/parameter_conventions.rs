@@ -5212,3 +5212,89 @@ fn open_value_expressions_are_lent_to_reference_parameters() {
         }
     }
 }
+
+/// GA46: a nested partial application passed directly as a read callback (`Array.map (twice
+/// (add 3)) (ref xs)`, `twice (twice (add 3))`, `twice (\x -> x + 1)`) defers the outer call's
+/// callback hint until the inner arguments are checked, matching the `let`-bound form while
+/// preserving eager parameter typing for `wrap (\u -> u.tag)`.
+#[test]
+fn nested_partial_applications_pass_read_callbacks_like_their_let_forms() {
+    use tsuzuri::driver::{TestOptions, run_tests};
+
+    let repro = program(&[
+        ADD,
+        "def twice :: own ('a -> 'a) -> own 'a -> 'a = \\f x -> f (f x)",
+        "let xs = [1, 2, 3]",
+        "Array.sum (ref (Array.map (twice (add 3)) (ref xs)))",
+    ]);
+    for edition in ["2026", "2027", "2028"] {
+        check(edition, &repro).unwrap_or_else(|error| panic!("{edition}\n{repro}\n{error:?}"));
+    }
+    let source = r#"
+def add :: i64 -> i64 -> i64 = \a b -> a + b
+def twice :: own ('a -> 'a) -> own 'a -> 'a = \f x -> f (f x)
+def wrap :: own ('a -> 'b) -> own 'a -> 'b = \f x -> f x
+def wrap_unit :: own unit -> own ('a -> 'b) -> own 'a -> 'b = \_ f x -> f x
+record Item { tag: i64 }
+
+test "nested partial applications as read callbacks" =
+    let xs = [1, 2, 3]
+    let t = twice (add 3)
+    let bound = Array.sum (ref (Array.map t (ref xs)))
+    let inline = Array.sum (ref (Array.map (twice (add 3)) (ref xs)))
+    let deeper = Array.sum (ref (Array.map (twice (twice (add 3))) (ref xs)))
+    let lambda = Array.sum (ref (Array.map (twice (\x -> x + 1)) (ref xs)))
+    let unit_add = Array.sum (ref (Array.map (wrap_unit () (add 3)) (ref xs)))
+    let max_two = Array.sum (ref (Array.map (twice (Int.max 2)) (ref xs)))
+    let items = [Item { tag: 10 }, Item { tag: 20 }]
+    let tags = Array.sum (ref (ref items |> Array.map (wrap (\u -> u.tag))))
+    let unit_tags = Array.sum (ref (ref items |> Array.map (wrap_unit () (\u -> u.tag))))
+    let twice_items = ref items |> Array.map (twice (\u -> { let _ = u.tag; u }))
+    let strs = ["a", "b"]
+    let str_unit = ref strs |> Array.map (wrap_unit () (\s -> s == "a"))
+    let str_twice = ref strs |> Array.map (twice (\s -> { let _ = s == "a"; s }))
+    let combined = Array.sum (ref (ref items |> Array.map (wrap_unit () (\u -> { let tag = u.tag; let ys = Array.map (twice (add 3)) (ref xs); tag + Array.sum (ref ys) }))))
+    let twice_nested = Array.sum (ref (ref xs |> Array.map (twice (\x -> { let ys = Array.map (twice (add 3)) (ref xs); x + Array.sum (ref ys) }))))
+    assert (bound == 24)
+    assert (inline == 24)
+    assert (deeper == 42)
+    assert (lambda == 12)
+    assert (unit_add == 15)
+    assert (max_two == 7)
+    assert (tags == 30)
+    assert (unit_tags == 30)
+    assert (twice_items.length == 2)
+    assert (twice_items[0].tag + twice_items[1].tag == 30)
+    assert (str_unit[0] && !str_unit[1])
+    assert (str_twice.length == 2)
+    assert (combined == 78)
+    assert (twice_nested == 150)
+"#;
+    let module = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST).unwrap();
+    let report = run_tests(&module, &TestOptions::default()).unwrap();
+    assert_eq!(report.results.len(), 1);
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+    // Deeply nested invalid callbacks must not trigger exponential retries.
+    let nested = format!(
+        "ref xs |> Array.map ({}missing{})",
+        "wrap (".repeat(16),
+        ")".repeat(16)
+    );
+    let invalid = program(&[
+        "def wrap :: own ('a -> 'b) -> own 'a -> 'b = \\f x -> f x",
+        "let xs = [1, 2, 3]",
+        &nested,
+    ]);
+    let error = check("2028", &invalid).expect_err(&invalid);
+    assert!(
+        error.message.contains("missing"),
+        "{}\n{}",
+        error.code,
+        error.message
+    );
+}
+
