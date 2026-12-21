@@ -62,4 +62,4 @@ two (ref mut it)
 
 ## 対象外
 
-- パイプラインの形（[GA49](../GA49-piped-method-call-keeps-all-argument-borrows.md)）。
+- パイプラインの形（[GA49](GA49-piped-method-call-keeps-all-argument-borrows.md)）。

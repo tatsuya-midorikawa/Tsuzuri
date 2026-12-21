@@ -3065,3 +3065,82 @@ two (ref mut w)
         "E1014",
     );
 }
+
+/// GA49: piped calls of a class method whose instance is determined (`ref mut it |> Iterator.next`)
+/// must resolve via `known_callee` (and apply `region_sources` / `region_slots` when present) just
+/// like direct calls, while lending iterators and escaping borrows remain rejected.
+#[test]
+fn ga49_piped_method_call_resolves_known_callee_and_region_contracts() {
+    let repeat_n = "\
+def f :: ref i64 -> i64 = \\x ->
+    let mut it = Iter.repeat_n 3 x
+    let a = ref mut it |> Iterator.next
+    let b = ref mut it |> Iterator.next
+    match (a, b) with
+    | (Maybe.Some p, Maybe.Some q) -> deref p + deref q
+    | _ -> 0
+f (ref 5)
+";
+    let slice_typed = "\
+let xs: [i64] = [1, 2, 3]
+let mut it = Iter.slice (ref xs)
+let a = ref mut it |> Iterator.next
+let b = ref mut it |> Iterator.next
+match (a, b) with
+| (Maybe.Some p, Maybe.Some q) -> deref p + deref q
+| _ -> 0
+";
+    let lines_bytes = "\
+let hay = \"a\\nbb\\nccc\"B
+let mut it = Iter.lines_bytes (ref hay)
+let a = ref mut it |> Iterator.next
+let b = ref mut it |> Iterator.next
+match (a, b) with
+| (Maybe.Some x, Maybe.Some y) -> x.length + y.length
+| _ -> 0
+";
+    let param_piped = "\
+def two :: ref mut Iter.SliceIter<i64> -> i64 = \\it ->
+    let a = it |> Iterator.next
+    let b = it |> Iterator.next
+    match (a, b) with
+    | (Maybe.Some x, Maybe.Some y) -> deref x + deref y
+    | _ -> 0
+let xs: [i64] = [1, 2, 3]
+let mut it = Iter.slice (ref xs)
+two (ref mut it)
+";
+    for (name, source, expected) in [
+        ("ga49_repeat_n", repeat_n, "10"),
+        ("ga49_slice_typed", slice_typed, "3"),
+        ("ga49_lines_bytes", lines_bytes, "3"),
+        ("ga49_param_piped", param_piped, "3"),
+    ] {
+        tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+            .unwrap_or_else(|e| panic!("{name}:\n{source}\n{}: {}", e.code, e.message));
+        assert_eq!(run_borrowed_record_source(name, source), expected, "{name}");
+    }
+
+    // Negative: lending iterator via pipe must still fail with E1014 (typed `[i64]` until GA50).
+    ga27_rejects(
+        "let items: [i64] = [1, 2, 3]\n\
+         let mut o = Own { items: items, index: 0 }\n\
+         let a = ref mut o |> Iterator.next\n\
+         let b = ref mut o |> Iterator.next\n\
+         match (a, b) with\n\
+         | (Maybe.Some p, Maybe.Some q) -> deref p + deref q\n\
+         | _ -> 0",
+        "E1014",
+    );
+
+    // Negative: piped item escaping the borrowed slice's block must still fail with E1013.
+    ga27_rejects(
+        "def f :: unit -> i64 = \\() ->
+    let r = { let xs: [i64] = [1, 2, 3]; let mut it = Iter.slice (ref xs); ref mut it |> Iterator.next }
+    match r with
+    | Maybe.Some v -> deref v
+    | Maybe.None -> 0
+f ()",
+        "E1013",
+    );
+}

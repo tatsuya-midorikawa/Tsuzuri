@@ -2195,7 +2195,7 @@ pub(in crate::ownership) fn sink_flags(
                     escaping.extend(arguments.iter().map(|value| without_views(&value.ty)));
                 }
                 E::Call(callee, arguments) if !arguments.is_empty() => {
-                    if let Some(id) = direct_callee(callee) {
+                    if let Some(id) = known_callee(module, callee) {
                         let count = module.functions[id].parameters.len();
                         if arguments.len() < count {
                             found(
@@ -2292,7 +2292,7 @@ pub(in crate::ownership) fn sink_flags(
                         }
                     }
                     let mut all = arguments.iter().chain([&**left]);
-                    match direct_callee(callee) {
+                    match known_callee(module, callee) {
                         Some(id) => {
                             let count = module.functions[id].parameters.len();
                             if arguments.len() + 1 < count {
@@ -2392,7 +2392,7 @@ pub(in crate::ownership) fn flag_sites(module: &CheckedModule) -> BTreeSet<usize
                 }
                 E::Binary(BinaryOp::Pipe, _, right) => {
                     let (callee, arguments) = piped_application(right);
-                    if let Some(id) = direct_callee(callee)
+                    if let Some(id) = known_callee(module, callee)
                         && arguments.len() + 1 < module.functions[id].parameters.len()
                     {
                         sites.insert(id);
@@ -2656,7 +2656,7 @@ pub(in crate::ownership) fn drop_environments(module: &CheckedModule) -> DropEnv
                     );
                 }
                 E::Call(callee, arguments) if !arguments.is_empty() => {
-                    if let Some(id) = direct_callee(callee) {
+                    if let Some(id) = known_callee(module, callee) {
                         let count = module.functions[id].parameters.len();
                         if arguments.len() < count {
                             site(
@@ -2779,7 +2779,7 @@ pub(in crate::ownership) fn shown_arity(
             .parameters
             .len()
             .checked_sub(captures.len()),
-        E::Call(callee, arguments) => direct_callee(callee)
+        E::Call(callee, arguments) => known_callee(module, callee)
             .and_then(|id| {
                 module.functions[id]
                     .parameters
@@ -3023,7 +3023,7 @@ pub(in crate::ownership) fn applications(
     made: &mut BTreeSet<Type>,
 ) {
     let result = matches!(expression.ty, Type::Function(..)).then(|| sink_type(&expression.ty));
-    if let Some(id) = direct_callee(callee) {
+    if let Some(id) = known_callee(module, callee) {
         // A partial application of a named function is a site of its own; the arguments beyond
         // its parameters apply the function that it returns.
         if arguments.len() > module.functions[id].parameters.len() {
@@ -4501,12 +4501,12 @@ impl<'m, 'f> OwnerScan<'m, 'f> {
                 self.apply(*id, &[], depth)
             }
             E::Call(function, bound)
-                if direct_callee(function)
+                if known_callee(module, function)
                     .is_some_and(|id| bound.len() < module.functions[id].parameters.len()) =>
             {
                 let bound: Vec<&TypedExpr> = bound.iter().collect();
                 self.apply(
-                    direct_callee(function).expect("checked above"),
+                    known_callee(module, function).expect("checked above"),
                     &bound,
                     depth,
                 )
@@ -4731,7 +4731,7 @@ impl<'m, 'f> OwnerScan<'m, 'f> {
         for argument in arguments {
             values.join(self.own(argument));
         }
-        if let Some(id) = direct_callee(callee) {
+        if let Some(id) = known_callee(module, callee) {
             let count = module.functions[id].parameters.len();
             return match arguments.len().cmp(&count) {
                 std::cmp::Ordering::Less => values,
@@ -4960,7 +4960,7 @@ pub(in crate::ownership) fn known_functions<'a>(
                 true
             }
             E::Call(callee, arguments) => {
-                if let Some(id) = direct_callee(callee) {
+                if let Some(id) = known_callee(module, callee) {
                     if arguments.len() < module.functions[id].parameters.len() {
                         found.push(value);
                         return true;
