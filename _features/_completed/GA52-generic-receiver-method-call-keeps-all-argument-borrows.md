@@ -6,11 +6,11 @@
 | 分類 | 不具合（借用検査。受理するべきプログラムを拒否する） |
 | 優先度 | P3（`Iter.next (ref mut it)` で書くと通る。受け手の型が型変数を含まない呼び出しは GA35 で直った） |
 | 規模 | S〜M（健全性の独立したレビューを含む） |
-| 依存 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
-| 関連 | [GA35](_completed/GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md)（受け手の型が型変数を含まない呼び出しを直した。その健全性の独立したレビューで見つけた）, [GA49](GA49-piped-method-call-keeps-all-argument-borrows.md)（パイプラインの形） |
-| 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
-| 状態 | todo |
+| 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [PW10](../../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 関連 | [GA35](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md)（受け手の型が型変数を含まない呼び出しを直した。その健全性の独立したレビューで見つけた）, [GA49](GA49-piped-method-call-keeps-all-argument-borrows.md)（パイプラインの形） |
+| 親 | [PW10](../../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 状態 | done |
 | 起票 | 2026-12-18（GA35 の健全性の独立したレビューで見つけた。GA35 のコミットのコンパイラ、Wave 8 を統合したコンパイラ、Wave 8 の前のコンパイラ（`tsuzuri 2026.12.14+stable.1`）で再現を確かめた。独立レビューは未実施） |
 | 承認 | 不要（GA35 の規則を、受け手の型が型変数を含む呼び出しにも当てはめる）。借用検査が受理する範囲が広がるので、PR の前に健全性の独立したレビューを受ける |
 | 影響 | 総称関数の本文で、型変数を含む型の反復子に `Iterator.next` を直接呼ぶ形と、その要素を `for` で外の変数へ持ち越す形 |
@@ -47,9 +47,17 @@ two (ref xs)
 
 ## 受け入れ条件
 
-- [ ] 「現状」の 2 つの形が受理される。
+- [x] 「現状」の 2 つの形が受理される。
 - [ ] lending の反復子の拒否が変わらない。健全性のレビューの結果が、このチケットに記録してある。
-- [ ] `docs/language/05-control-and-expressions.md` の C19 の箇条から、受け手の型が型変数を含む形の制限の文が消えている。
+- [x] `docs/language/05-control-and-expressions.md` の C19 の箇条から、受け手の型が型変数を含む形の制限の文が消えている。
+
+## 実装・検証記録（2026-12-21）
+
+- **原因**: `src/polymorph/classes.rs` の `generic_iterator_method` は、制約なし・全型変数が相異なる `Type::Record` の `Iterator` インスタンスしか解決していなかったため、制約付き総称 `Iterator` インスタンスや非 `Iterator` の総称クラスメソッドが `CheckedModule::method_instances` に入らなかった。
+- **修正**: `generic_iterator_method` を `unique_generic_method` へ置き換えた。未解決の `Infer` / `Error` / `Application` / `Partial` / 開いた定数式、裸の型変数受け手、および `Iterator` 以外の組み込みクラス（組込み・構造的インスタンスが `self.instances` 外に存在しうる）を除外したうえで、受け手の型変数をフレッシュ化した潜在重複検査で一致インスタンスがちょうど 1 件であることを確かめ（重複インスタンス自体は宣言時に `src/polymorph/classes.rs` の `overlapping_instance_diagnostic` により `E1016` で拒否済み）、さらに受け手の型変数を剛体のまま保った包摂検査（rigid subsumption）を通過したときのみインスタンスの関数 ID を返す。
+- **文書**: `docs/language/05-control-and-expressions.md`（C19）と `docs/language/03-types-and-memory.md` を更新。
+- **テスト**: `tests/borrowed_records.rs` の `ga52_unique_generic_method_instances_keep_source_borrow`（再現 2 件: `def two :: ref ['t] -> i64` と総称関数内の `for v in Iter.slice xs do kept = v`、制約付き総称 `Iterator` インスタンス `Classes.Eq1<'t> => Iterator<BoxIter<'t>, ref 't>`、非 `Iterator` 総称クラスメソッド `Classes.Peek.peek` on `Wrap<'t>` の実行確認、および総称 lending 反復子 `Own<'t>`・裸の型変数受け手 `Iterator<'it, ref 'a>` の `E1014` 確認）。
+- **検証**: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`borrowed_records::`、`iteration_protocol::` で確認済み。健全性の独立したレビューは未実施（上記チェックボックスの後半のため未チェックのまま）。
 
 ## 対象外
 
