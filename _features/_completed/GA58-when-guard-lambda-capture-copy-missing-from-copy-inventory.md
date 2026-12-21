@@ -6,11 +6,11 @@
 | 分類 | 不具合（複製の一覧の漏れ。dev ビルドの内部検査が panic する） |
 | 優先度 | P3（release ビルドは panic せず、プログラムの結果も正しい。複製を数える診断が、この複製を報告しない見込みである） |
 | 規模 | S |
-| 依存 | [PW06](../_perfs/_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
-| 後続 | [PW11](../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
-| 関連 | [PR65](../_perfs/_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（関数値の最後の呼び出しの複製。PR65 の再確認の独立レビューで見つけたが、`main` の古い dev ビルドでも同じで、PR65 が持ち込んだものではない）, [PM07](../_perfs/_completed/PM07-copy-elision.md)（`copies::sites` の複製の一覧を使う） |
-| 親 | [PW11](../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
-| 状態 | todo |
+| 依存 | [PW06](../../_perfs/_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
+| 後続 | [PW11](../../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
+| 関連 | [PR65](../../_perfs/_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（関数値の最後の呼び出しの複製。PR65 の再確認の独立レビューで見つけたが、`main` の古い dev ビルドでも同じで、PR65 が持ち込んだものではない）, [PM07](../../_perfs/_completed/PM07-copy-elision.md)（`copies::sites` の複製の一覧を使う） |
+| 親 | [PW11](../../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
+| 状態 | done |
 | 起票 | 2026-12-19（PR65 の再確認の独立レビューで、生成プログラムの比較が dev ビルドの内部検査で止まった 5 件（seed 91036・91163・91170・95064・95133）を調べて、最小のプログラムにした。`main` の古い dev ビルド `c57944a8b` でも同じである。独立レビューは未実施） |
 | 承認 | 不要（診断の漏れの修正。生成するコードと結果は変えない） |
 | 影響 | コンパイラの dev ビルド（`debug_assertions`）。release ビルドは検査を走らせない |
@@ -60,10 +60,24 @@ implicit clone at Some(0):359..361 in Main.t is missing from copies::sites
 
 ## 受け入れ条件
 
-- [ ] 上の再現プログラムが、dev ビルドで panic せず、`3` を出力する。
-- [ ] `when` ガードの中のラムダ式が捕捉した変数の複製が、`copies::sites` に載る。
-- [ ] 生成する IR と実行結果が、変わらない（`-O0`・`-O3`、Native と WebAssembly）。
+- [x] 上の再現プログラムが、dev ビルドで panic せず、`3` を出力する。
+- [x] `when` ガードの中のラムダ式が捕捉した変数の複製が、`copies::sites` に載る。
+- [x] 生成する IR と実行結果が、変わらない（`-O0`・`-O3`、Native と WebAssembly）。
 
 ## 対象外
 
 - 関数値の最後の呼び出しの複製を省く規則（PR65）。
+
+## 完了の記録（2026-12-21）
+
+- 原因: `src/closures.rs` が `when` ガード内のラムダ式でパターン束縛 `h2` をキャプチャするとき、`local_value(h2)` が束縛本体のスパン（`h2.span`）を引き継ぐ。ガード評価中は `h2` が `self.state.aliases` に置かれるため、`ownership` は `local: None, binding: None` の `CopyRead` を記録する。`src/copies.rs` の `sites_of` が `read.local.is_none()` を条件に `last_uses.moves_binding(read.span)` で除外していたため、パターン束縛の具象化（`src/ownership_control.rs` の `note_copy`、唯一の `binding: Some(local.id)` コールサイト）ではないガード内キャプチャの複製まで欠落していた。
+- 修正: `src/copies.rs` の `moves_binding` による除外条件を `read.local.is_none()` から `read.binding.is_some()` に限定した。コード生成は `copies::sites` を参照しない（`#[cfg(debug_assertions)]` の `check_copy_inventory` と診断・解析用途のみ）ため、生成する IR と実行結果は不変である。
+- 診断の挙動: `src/effects.rs` は `CopyCost::Length`（配列・リスト等）を `Effect::Copy` と `Effect::Alloc` に、`CopyCost::Environment`（クロージャ環境）を `Effect::Alloc` に計上する。そのため、ガード内ラムダ式による配列束縛キャプチャは `W1006` と `@no_copy`（`E1031` `effect_copy_in_no_copy`）で報告される。
+- テストケース:
+  - `tests/copy_cost.rs`: `ga58_when_guard_lambda_capture_copy_is_listed_and_runs`（`Main.t` の `h2` スパンの `CopySite`、dev ビルドの `llvm::emit_target` の決定性と `check_copy_inventory` 通過、`Target::Native` / `Target::Wasm32` の `-O0`・`-O3` での実行結果 `3`、および `tsuzuri run -O0` / `-O3 --no-cache --backend llvm` での `stderr` 出力 `3` を検証）、`ga58_when_guard_lambda_capture_of_array_reports_w1006`（配列束縛キャプチャでの `W1006` 報告と `llvm::emit_target` 通過を検証）。
+  - `tests/effects_attributes.rs`: `no_copy_rejects_when_guard_lambda_capture_of_pattern_binding`（`@no_copy` 関数内の `when` ガードラムダ式による配列束縛キャプチャが `E1031` `effect_copy_in_no_copy` で拒否されることを検証）。
+- 検証結果:
+  - `cargo test --locked --lib copies`（7 passed）
+  - `cargo test --locked --test suite_ownership copy_cost`（19 passed）
+  - `cargo test --locked --test suite_types effects_attributes`（20 passed）
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`（passed）

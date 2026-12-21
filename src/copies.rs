@@ -104,7 +104,9 @@ fn sites_of(
             {
                 continue;
             }
-            if read.local.is_none()
+            // `moves_binding` applies only to pattern-binding materializations (`read.binding.is_some()`),
+            // not aliased guard reads or lambda captures that share the binding's span (GA58).
+            if read.binding.is_some()
                 && matches!(
                     read.kind,
                     CopyKind::Local | CopyKind::Payload | CopyKind::Field | CopyKind::Tail

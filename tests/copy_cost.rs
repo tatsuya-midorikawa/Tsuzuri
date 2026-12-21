@@ -358,3 +358,123 @@ handoff [|1, 2, 3|] 0 + (match kept [|4, 5, 6|] with | (r, n) -> r.length + n)
     let fn_name = &module.functions[tail_sites[0].function].name;
     assert_eq!(fn_name, "kept", "{tail_sites:?}");
 }
+
+#[test]
+fn ga58_when_guard_lambda_capture_copy_is_listed_and_runs() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    const REPRO: &str = "\
+def total_vec :: own Vec<i64> -> i64 = \\v ->
+    let mut t = 0
+    for i in 0 ..< Vec.len (ref v) do t = (t * 31 + v[i]) % 1000003
+    t
+def eat_vec :: own i64 -> (i64 -> i64) = \\n ->
+    let v = Vec.of_array [n, n + 1, n * 2]
+    \\x -> total_vec (Vec.push_owned x v)
+
+@inline(never)
+def t :: own i64 -> i64 = \\n ->
+    match Some (eat_vec n) with
+    | Some h2 when (Array.fold (\\(x3: i64) (y4: i64) -> (h2 y4 + x3) % 1000003) 0 [1, 2]) % 2 == 0 -> 7
+    | Some _ -> n
+    | None -> n
+def main :: unit -> i32 = \\() ->
+    Debug.print $\"{t 3}\"
+    0
+";
+    let checked = module(REPRO);
+    let h2_start = REPRO.find("Some h2").unwrap() + 5;
+    let h2_end = h2_start + 2;
+    let sites = tsuzuri::copies::sites(&checked);
+    assert!(
+        sites.iter().any(|site| {
+            checked.functions[site.function].qualified_name() == "Main.t"
+                && site.kind == CopyKind::Local
+                && site.cost == CopyCost::Environment
+                && site.span.start == h2_start
+                && site.span.end == h2_end
+        }),
+        "missing GA58 copy site at {h2_start}..{h2_end} in Main.t: {sites:?}"
+    );
+    // Debug builds verify every emitted clone against `copies::sites`.
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&checked, llvm::Entry::Console, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&checked, llvm::Entry::Console, wasm).unwrap()
+        );
+    }
+
+    let test_source = REPRO.replace(
+        "def main :: unit -> i32 = \\() ->\n    Debug.print $\"{t 3}\"\n    0\n",
+        "test \"ga58\" = Test.equal (ref 3i64) (ref (t 3))\n",
+    );
+    assert_ne!(test_source, REPRO);
+    let test_module = module(&test_source);
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &test_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(report.results.len(), 1);
+            let result = &report.results[0];
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization}: {result:?}"
+            );
+        }
+    }
+
+    // Also run the exact `Main.tz` repro with the dev compiler binary (`tsuzuri run`),
+    // confirming no `check_copy_inventory` panic and `Debug.print` output `3` on stderr at `-O0` and `-O3`.
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-ga58-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let input = root.join("Main.tz");
+    std::fs::write(&input, REPRO).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", opt, "--no-cache", "--backend", "llvm"])
+            .arg(&input)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{opt}: {output:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).trim(),
+            "3",
+            "{opt}: {output:?}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn ga58_when_guard_lambda_capture_of_array_reports_w1006() {
+    let source = "\
+@inline(never)
+def t :: own i64 -> i64 = \\n ->
+    match Some [n, n + 1, n * 2] with
+    | Some xs when (Array.fold (\\(acc: i64) (i: i64) -> (acc + xs[i]) % 1000003) 0 [0, 1, 2]) % 2 == 0 -> 7
+    | Some _ -> n
+    | None -> n
+t 3
+";
+    let warnings = assert_warnings(source, &[("xs", ARRAY)]);
+    assert_eq!(warnings[0].span.start, source.find("Some xs").unwrap() + 5);
+    let checked = module(source);
+    for wasm in [false, true] {
+        llvm::emit_target(&checked, llvm::Entry::Library, wasm).unwrap();
+    }
+}
