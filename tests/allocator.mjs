@@ -459,6 +459,7 @@ def main :: unit -> i32 = \\() ->
       };
       const five = footprint(5), twentyFive = footprint(25);
       assert.ok(twentyFive < 2 * five, `${allocator}: peak memory footprint ${twentyFive} B after 25 cycles, ${five} B after 5`);
+      console.log(`allocator darwin footprint (${allocator}): 5 cycles=${five} B, 25 cycles=${twentyFive} B`);
     }
   }
   console.log("allocator: ok");
