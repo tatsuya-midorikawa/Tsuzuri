@@ -50,6 +50,72 @@ pub fn source_hash(project: &Project) -> [u8; 32] {
     hash.finalize()
 }
 
+/// Computes `source_hash` as `project` would have produced it for `profile`, filtering
+/// `project.sources` and `project.inactive` through each package's `[sources]` rules (GA43).
+pub fn source_hash_for_profile(
+    project: &Project,
+    profile: crate::target::TargetProfile,
+) -> [u8; 32] {
+    let mut settings = std::collections::BTreeMap::new();
+    for manifest in project
+        .manifests
+        .iter()
+        .filter(|manifest| manifest.relative_path == std::path::Path::new("Tsuzuri.toml"))
+    {
+        if let Some(package) = manifest.package.as_ref() {
+            settings.insert(package, crate::package::sources_of(&manifest.text));
+        }
+    }
+    let mut inputs: Vec<(&str, String, &str, &str, &[u8])> = project
+        .sources
+        .iter()
+        .chain(&project.inactive)
+        .filter(|source| source.origin == ModuleOrigin::User)
+        .filter(|source| {
+            let Some(package) = source.package.as_ref() else {
+                return true;
+            };
+            let Some(listed) = settings.get(package) else {
+                return true;
+            };
+            let Ok(relative) = source.path.strip_prefix(&package.root) else {
+                return true;
+            };
+            let key = relative
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            listed.selects(&key, profile)
+        })
+        .map(|source| (source, "source"))
+        .chain(project.manifests.iter().map(|source| (source, "manifest")))
+        .map(|(source, kind)| {
+            (
+                source
+                    .package
+                    .as_ref()
+                    .map_or("", |package| package.name.as_str()),
+                source.relative_path.to_string_lossy().replace('\\', "/"),
+                source.namespace.as_str(),
+                kind,
+                source.text.as_bytes(),
+            )
+        })
+        .collect();
+    inputs.sort_by(|a, b| (a.0.as_bytes(), a.1.as_bytes()).cmp(&(b.0.as_bytes(), b.1.as_bytes())));
+    let mut hash = Sha256::new();
+    hash.field("tz-kg-input", &KG_FORMAT.to_le_bytes());
+    for (package, path, namespace, kind, text) in inputs {
+        hash.field("package", package.as_bytes());
+        hash.field("path", path.as_bytes());
+        hash.field("namespace", namespace.as_bytes());
+        hash.field(kind, text);
+    }
+    hash.field("target", profile.cache_key().as_bytes());
+    hash.finalize()
+}
+
 /// The identity of the running compiler and of the graph's format: it differs between two
 /// builds of the compiler, so a graph that another build wrote is rebuilt. It differs between
 /// machines too, so it lives in the marker, not in `manifest.json`.

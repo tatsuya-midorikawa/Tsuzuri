@@ -93,6 +93,7 @@ pub fn files() -> Result<Files, Diagnostic> {
         version: None,
         complete: true,
         source_hash: sources_hash(),
+        target: None,
         counts: vec![
             ("modules".to_owned(), model.modules().len() as u64),
             ("nodes".to_owned(), count("nodes.jsonl")),

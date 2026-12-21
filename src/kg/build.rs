@@ -650,6 +650,7 @@ fn interim_data(
         version,
         complete: true,
         source_hash: String::new(),
+        target: None,
         counts: vec![("warnings".to_owned(), warnings)],
         modules: model_modules
             .iter()
@@ -765,6 +766,9 @@ fn manifest_for_modules(
         version,
         complete,
         source_hash: target_hash.to_owned(),
+        target: project
+            .cache_target
+            .map(|target| target.cache_key().to_owned()),
         counts,
         modules,
         files: parallel_digests(&entries, known_digests),

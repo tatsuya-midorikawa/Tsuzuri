@@ -467,7 +467,7 @@ fn kg_verify(arguments: &KgArguments) -> Result<u8, Diagnostic> {
     let dir = open::directory(&project, kg_dir_of(arguments).as_deref());
     let hash = tsuzuri::kg::input::hex(&tsuzuri::kg::input::source_hash(&project));
     let stamp = tsuzuri::kg::build::current_stamp()?;
-    let freshness = manifest::inspect(&dir, &hash, &stamp);
+    let freshness = open::refine_freshness(&dir, &project, manifest::inspect(&dir, &hash, &stamp));
     match freshness {
         Freshness::Fresh => {}
         Freshness::NotOurs if dir.is_dir() => return Err(manifest::missing(&dir, true)),
@@ -929,6 +929,7 @@ fn impact_graphs(
         base_data.read_all()?;
     }
     let head_data = head.open(refresh, json)?;
+    tsuzuri::kg::impact::check_targets(&base_data, &head_data)?;
     Ok((base_data, head_data))
 }
 

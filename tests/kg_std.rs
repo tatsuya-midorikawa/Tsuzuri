@@ -153,6 +153,7 @@ fn memory_mode_writes_nothing_and_the_project_comes_first() {
         version: None,
         complete: true,
         source_hash: String::new(),
+        target: None,
         counts: Vec::new(),
         modules: Vec::new(),
         files: files

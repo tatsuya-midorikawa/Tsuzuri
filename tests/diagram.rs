@@ -1196,6 +1196,7 @@ fn input_from_kg_matches_input_from_texts() {
         version: None,
         complete: true,
         source_hash: String::new(),
+        target: None,
         counts: Vec::new(),
         modules: Vec::new(),
         files: files

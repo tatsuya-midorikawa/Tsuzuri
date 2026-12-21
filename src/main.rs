@@ -2558,6 +2558,7 @@ fn run_test_action(
     module: &tsuzuri::check::CheckedModule,
     links: &driver::LinkInputs,
     affected_base: Option<Result<tsuzuri::kg::store::KgData, Diagnostic>>,
+    publish_head: bool,
 ) -> u8 {
     let mut options = driver::TestOptions {
         target: arguments.options.target,
@@ -2601,7 +2602,7 @@ fn run_test_action(
         cf_guard: arguments.options.cf_guard,
     };
     if let Some(base) = &arguments.affected {
-        match select_affected(arguments, project, base, affected_base) {
+        match select_affected(arguments, project, base, affected_base, publish_head) {
             Ok(Some(indices)) if indices.is_empty() => return EXIT_SUCCESS,
             Ok(Some(indices)) => options.indices = indices,
             Ok(None) => {}
@@ -4903,15 +4904,15 @@ fn cli(
         }
     };
     let mut project = tsuzuri::resident::DeferDrop::new(project);
-    // E31: a `check` for another target than the machine's own writes no knowledge graph, unless
-    // asked to with `--kg`, when `[sources]` selects sources by target, so that the graph keeps
-    // describing the sources of the machine's own target.
-    let kg_settings = kg_settings.filter(|settings| {
-        settings.mode == tsuzuri::kg::settings::KgMode::On
-            || arguments.action != Action::Check
-            || project.cache_target.is_none()
-            || project.target == TargetProfile::host()
-    });
+    // E31, GA43: a `check`, `build`, `run`, or `test` for another target than the machine's own
+    // writes no knowledge graph by default when `[sources]` or `@cfg` makes sources depend on the
+    // target, so that the graph keeps describing the machine's own target (`--kg` overrides this).
+    let publish_head = kg_settings
+        .as_ref()
+        .is_some_and(|settings| settings.mode == tsuzuri::kg::settings::KgMode::On)
+        || project.cache_target.is_none()
+        || project.target == TargetProfile::host();
+    let kg_settings = kg_settings.filter(|_| publish_head);
     let mut arguments = arguments;
     arguments.options = arguments
         .options
@@ -5323,7 +5324,14 @@ fn cli(
         return run_doctest_action(&arguments, &project);
     }
     if arguments.action == Action::Test {
-        return run_test_action(&arguments, &project, &module, &links, affected_base);
+        return run_test_action(
+            &arguments,
+            &project,
+            &module,
+            &links,
+            affected_base,
+            publish_head,
+        );
     }
     if arguments.action == Action::Bench {
         return run_bench_action(&arguments, &project, &module, &links);
@@ -5453,12 +5461,16 @@ fn select_affected(
     project: &Project,
     value: &str,
     graph: Option<Result<tsuzuri::kg::store::KgData, Diagnostic>>,
+    publish_head: bool,
 ) -> Result<Option<Vec<usize>>, Diagnostic> {
     use tsuzuri::kg::open::{self, Refresh};
     let given = Path::new(value);
     let report = |set: &tsuzuri::diagnostic::DiagnosticSet, project: &Project| {
         print_diagnostics(set, project, arguments.json)
     };
+    let temp = (!publish_head)
+        .then(|| driver::TemporaryDirectory::new(&std::env::temp_dir()))
+        .transpose()?;
     // The checkout lives until the diff has read the base graph's files.
     let mut checkout = None;
     let base = if let Some(graph) = graph {
@@ -5471,7 +5483,9 @@ fn select_affected(
             tsuzuri::parallel::Parallelism::command_line(),
         )
         .map_err(|error| error.diagnostic)?;
-        let dir = open::own_directory(&base);
+        let dir = temp
+            .as_ref()
+            .map_or_else(|| open::own_directory(&base), |temp| temp.path.join("base"));
         open::open_project(&base, &dir, Refresh::Auto, &mut |set, project| {
             report(set, project)
         })?
@@ -5494,7 +5508,15 @@ fn select_affected(
         checkout = Some(made);
         data
     };
-    let dir = open::directory(project, arguments.kg.dir.as_deref());
+    // Reject cross-target comparisons before writing the head knowledge graph (GA43).
+    tsuzuri::kg::impact::check_target_names(
+        base.meta.target.as_deref(),
+        project.cache_target.map(|target| target.cache_key()),
+    )?;
+    let dir = temp.as_ref().map_or_else(
+        || open::directory(project, arguments.kg.dir.as_deref()),
+        |temp| temp.path.join("head"),
+    );
     if base
         .directory()
         .is_some_and(|base| open::same_directory(base, &dir))
@@ -5504,6 +5526,7 @@ fn select_affected(
     let head = open::open_project(project, &dir, Refresh::Auto, &mut |set, project| {
         report(set, project)
     })?;
+    tsuzuri::kg::impact::check_targets(&base, &head)?;
     let impact = tsuzuri::kg::impact::diff(&base, &head, value, "working tree");
     base.intact()?;
     head.intact()?;
