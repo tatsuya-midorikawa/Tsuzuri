@@ -7,9 +7,9 @@
 | 優先度 | P3（ビルドの結果は正しい。リンクのたびに 250 KB 前後が残り、開発機のディスクを使い続ける） |
 | 規模 | S |
 | 依存 | [PW06](../../_perfs/_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
-| 後続 | [PW11](../../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
+| 後続 | [PW11](../../_perfs/_completed/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
 | 関連 | [PB13](../../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)（自動 ThinLTO と `-Wl,-cache_path_lto`）, [PB50](../../_perfs/_completed/PB50-finer-thinlto-partitions-for-edit-rebuilds.md)（ThinLTO の分割） |
-| 親 | [PW11](../../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
+| 親 | [PW11](../../_perfs/_completed/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-19（Wave 6 の計測の最中に、`$TMPDIR` の `thinlto-*` が 7,910 個（0.73 GB）あることに気づいた。後の調査で 28,976 個に増えていた。1 回のビルドで 1 個ずつ残ることと、`clang` のプロセスの環境変数 `TMPDIR` で残る場所を変えられることを、2026-12-19 に確かめた。独立レビューは未実施） |
 | 承認 | 不要（`clang` の一時ファイルの置き場所だけを変える。出力は変えない） |

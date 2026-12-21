@@ -7,9 +7,9 @@
 | 優先度 | P3（引数に 32 バイトを超える `Copy` の record・タプル・固定長配列を持つ相互再帰に限る。結果の値は正しく、深い再帰がスタックを使い切って終了する。`main` でも同じである） |
 | 規模 | M |
 | 依存 | [PW06](../../_perfs/_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
-| 後続 | [PW11](../../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
+| 後続 | [PW11](../../_perfs/_completed/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
 | 関連 | [PM09](../../_perfs/_completed/PM09-stack-and-tail-calls.md)（保証された末尾呼び出し）, [PR20](../../_perfs/_completed/PR20-large-byvalue-readonly-pointer-promotion.md)（32 バイトを超える `Copy` の値を、読み取り専用のポインタで渡す）, [PR64](../../_perfs/_completed/PR64-in-place-owned-parameter-result-abi.md)（解放が要る値で同じ形を、呼び出し元から受け取った仮引数のメモリへ新しい値を書く方式で直した） |
-| 親 | [PW11](../../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
+| 親 | [PW11](../../_perfs/_completed/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-19（PR64 の実装と、その独立レビューの 2 回目で見つけた。`main` のコンパイラ `f74e03dd` と、Wave 6 を統合したコンパイラの両方で、最小のプログラムが同じ結果になることを確かめた。独立レビューは未実施） |
 | 承認 | 不要（実装を言語リファレンスの約束に合わせる修正。観測できる結果は変えない。直さずに文書へ例外を書く場合は、承認が要る） |

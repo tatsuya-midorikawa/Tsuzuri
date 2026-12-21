@@ -7,9 +7,9 @@
 | 優先度 | P3（release ビルドは panic せず、プログラムの結果も正しい。複製を数える診断が、この複製を報告しない見込みである） |
 | 規模 | S |
 | 依存 | [PW06](../../_perfs/_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
-| 後続 | [PW11](../../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
+| 後続 | [PW11](../../_perfs/_completed/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
 | 関連 | [PR65](../../_perfs/_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（関数値の最後の呼び出しの複製。PR65 の再確認の独立レビューで見つけたが、`main` の古い dev ビルドでも同じで、PR65 が持ち込んだものではない）, [PM07](../../_perfs/_completed/PM07-copy-elision.md)（`copies::sites` の複製の一覧を使う） |
-| 親 | [PW11](../../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
+| 親 | [PW11](../../_perfs/_completed/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-19（PR65 の再確認の独立レビューで、生成プログラムの比較が dev ビルドの内部検査で止まった 5 件（seed 91036・91163・91170・95064・95133）を調べて、最小のプログラムにした。`main` の古い dev ビルド `c57944a8b` でも同じである。独立レビューは未実施） |
 | 承認 | 不要（診断の漏れの修正。生成するコードと結果は変えない） |

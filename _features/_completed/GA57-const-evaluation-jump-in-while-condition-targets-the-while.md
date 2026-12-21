@@ -7,9 +7,9 @@
 | 優先度 | P2（診断なしに、実行時と違う値が定数として確定する。ただし、`const def` の `while` の条件の中に `break`・`continue` を書く形はまれ） |
 | 規模 | S |
 | 依存 | [PW06](../../_perfs/_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md) |
-| 後続 | [PW11](../../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
+| 後続 | [PW11](../../_perfs/_completed/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
 | 関連 | [PR62](../../_perfs/_completed/PR62-static-drop-plan-for-moved-values.md)（実行時の下降と `src/last_use.rs` は、同じ形を外側のループへ働かせるように直した。この不具合は、そのレビューで見つけた） |
-| 親 | [PW11](../../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
+| 親 | [PW11](../../_perfs/_completed/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) |
 | 状態 | done |
 | 起票 | 2026-12-19（PR62 の独立レビューで、`while` の条件の中のジャンプを調べたときに見つけた。`main`（`f74e03dd`）から同じ結果で、PR62 が持ち込んだものではない。独立レビューは未実施） |
 | 承認 | 不要（コンパイル時評価の結果を、実行時の意味にそろえる修正） |
