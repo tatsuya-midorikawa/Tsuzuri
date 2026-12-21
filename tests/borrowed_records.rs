@@ -3144,3 +3144,180 @@ f ()",
         "E1013",
     );
 }
+
+fn run_borrowed_record_modules(name: &str, files: &[(&str, &str)]) -> String {
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri_{name}_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Tsuzuri.toml"),
+        "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    for (path, content) in files {
+        std::fs::write(dir.join(path), content).unwrap();
+    }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .arg("run")
+        .arg(&dir)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "{name}\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// GA52: `unique_generic_method` resolves any unique non-overlapping declared instance whose head
+/// rigidly subsumes a generic receiver type (including constrained `Iterator` instances and
+/// non-`Iterator` generic class methods), while rejecting bare type-variable receivers and
+/// preserving lending-iterator rejections with `E1014`.
+#[test]
+fn ga52_unique_generic_method_instances_keep_source_borrow() {
+    let slice_two = "\
+def two :: ref ['t] -> i64 = \\xs ->
+    let mut it = Iter.slice xs
+    let a = Iterator.next (ref mut it)
+    let b = Iterator.next (ref mut it)
+    match (a, b) with
+    | (Maybe.Some _, Maybe.Some _) -> 2
+    | _ -> 0
+let xs = [1, 2, 3]
+two (ref xs)
+";
+    let slice_for = "\
+def last_kept :: ref ['t] -> ref 't -> i64 = \\xs fallback ->
+    let mut kept = fallback
+    let mut count = 0
+    for v in Iter.slice xs do
+        kept = v
+        count += 1
+    let _ = deref kept
+    count
+let fallback = 0
+let xs = [1, 2, 3]
+last_kept (ref xs) (ref fallback)
+";
+    for (name, source, expected) in [
+        ("ga52_slice_two", slice_two, "2"),
+        ("ga52_slice_for", slice_for, "3"),
+    ] {
+        tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+            .unwrap_or_else(|e| panic!("{name}:\n{source}\n{}: {}", e.code, e.message));
+        assert_eq!(run_borrowed_record_source(name, source), expected, "{name}");
+    }
+
+    let classes_tt = "\
+class Eq1<'t> {
+    def same :: ref 't -> ref 't -> bool
+}
+class Peek<'s> {
+    def peek :: ref mut 's -> ref i64
+}
+";
+    let constrained_iter = "\
+instance Classes.Eq1<i64> {
+    fn same a b = deref a == deref b
+}
+record BoxIter<'t> { r } { value: ref { r } 't, done: bool }
+instance Classes.Eq1<'t> => Iterator<BoxIter<'t>, ref 't> {
+    fn next self =
+        if self.done then Maybe.None
+        else
+            self.done = true
+            Maybe.Some self.value
+}
+def two_box :: Classes.Eq1<'t> => ref 't -> i64 = \\x ->
+    let mut it = BoxIter { value: x, done: false }
+    let a = Iterator.next (ref mut it)
+    let b = Iterator.next (ref mut it)
+    match (a, b) with
+    | (Maybe.Some p, Maybe.Some q) -> if Classes.Eq1.same p q then 1 else 0
+    | (Maybe.Some p, Maybe.None) -> if Classes.Eq1.same p x then 2 else 0
+    | _ -> 0
+let v = 42i64
+two_box (ref v)
+";
+    let constrained_files = [("Classes.tt", classes_tt), ("Main.tz", constrained_iter)];
+    tsuzuri::analyze_modules_with_edition(&constrained_files, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|e| panic!("ga52_constrained_iter: {}: {}", e.code, e.message));
+    assert_eq!(
+        run_borrowed_record_modules("ga52_constrained_iter", &constrained_files),
+        "2"
+    );
+
+    let non_iter_class = "\
+record Wrap<'t> { r } { item: ref { r } 't, n: ref { r } i64 }
+instance Classes.Peek<Wrap<'t>> {
+    fn peek self = self.n
+}
+def two_peek :: ref 't -> ref i64 -> i64 = \\item n ->
+    let mut w = Wrap { item: item, n: n }
+    let a = Classes.Peek.peek (ref mut w)
+    let b = Classes.Peek.peek (ref mut w)
+    deref a + deref b
+let item = true
+let n = 5i64
+two_peek (ref item) (ref n)
+";
+    let non_iter_files = [("Classes.tt", classes_tt), ("Main.tz", non_iter_class)];
+    tsuzuri::analyze_modules_with_edition(&non_iter_files, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|e| panic!("ga52_non_iter_class: {}: {}", e.code, e.message));
+    assert_eq!(
+        run_borrowed_record_modules("ga52_non_iter_class", &non_iter_files),
+        "10"
+    );
+
+    // Negative: generic lending iterator (`Own<'t>`) must still fail with E1014.
+    let lending_generic = "\
+record Own<'t> { value: 't }
+instance Iterator<Own<'t>, ref 't> {
+    fn next self = Maybe.Some (ref self.value)
+}
+def bad :: own Own<'t> -> i64 = \\it ->
+    let mut o = it
+    let a = Iterator.next (ref mut o)
+    let b = Iterator.next (ref mut o)
+    match (a, b) with
+    | (Maybe.Some _, Maybe.Some _) -> 2
+    | _ -> 0
+bad (Own { value: 7 })
+";
+    let error = tsuzuri::analyze_with_edition(lending_generic, tsuzuri::syntax::Edition::LATEST)
+        .expect_err(lending_generic);
+    assert_eq!(
+        error.code, "E1014",
+        "{lending_generic}\n{}: {}",
+        error.code, error.message
+    );
+
+    // Negative: bare type-variable receiver must still fail with E1014.
+    let bare_var = "\
+def bad :: Iterator<'it, ref 'a> => own 'it -> i64 = \\it ->
+    let mut cur = it
+    let a = Iterator.next (ref mut cur)
+    let b = Iterator.next (ref mut cur)
+    match (a, b) with
+    | (Maybe.Some _, Maybe.Some _) -> 2
+    | _ -> 0
+let xs = [1, 2, 3]
+bad (Iter.slice (ref xs))
+";
+    let error = tsuzuri::analyze_with_edition(bare_var, tsuzuri::syntax::Edition::LATEST)
+        .expect_err(bare_var);
+    assert_eq!(
+        error.code, "E1014",
+        "{bare_var}\n{}: {}",
+        error.code, error.message
+    );
+}

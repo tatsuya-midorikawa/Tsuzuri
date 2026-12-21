@@ -5306,55 +5306,94 @@ impl Classes {
         ))
     }
 
-    /// GA35: the function that specialization makes each call of a class method in `functions`
-    /// call (`resolved_method`), for the calls whose receiver type has no type variable or
-    /// unsolved part left, by class and method and then by that type. The arithmetic classes,
-    /// whose calls specialization may pass through an adapter, and the intrinsic methods have none.
-    /// For `Iterator` method calls whose receiver is a concrete record type still carrying type
-    /// variables (e.g. `HashMap.Iter<'key, unit>` inside `HashSet.Iter::next`), returns the unique
-    /// unconstrained generic instance when its head covers every instantiation of that record.
-    fn generic_iterator_method(&self, class: usize, method: usize, ty: &Type) -> Option<usize> {
-        if self.declarations[class].name != "Iterator" {
-            return None;
-        }
-        let mut has_infer = false;
+    /// GA35 / GA52: the function that specialization makes a call of `method` of `class` call when
+    /// the receiver type `ty` still carries type variables (`Type::Variable`), provided no
+    /// unsolved inference variable, error, higher-kinded application, partial type, or open const
+    /// expression remains, the receiver head is not a bare type variable, no builtin class other
+    /// than `Iterator` is involved, and a single declared instance both can unify under arbitrary
+    /// instantiation of `ty`'s variables and rigidly subsumes `ty`.
+    fn unique_generic_method(
+        &self,
+        class: usize,
+        method: usize,
+        ty: &Type,
+        types: &TypeContext<'_>,
+    ) -> Option<usize> {
+        let mut rejected = false;
         map_type(ty, &mut |part| {
-            has_infer |= matches!(part, Type::Infer(_));
+            rejected |= matches!(
+                part,
+                Type::Infer(_) | Type::Error | Type::Application(..) | Type::Partial(_)
+            );
             part.clone()
         });
-        if has_infer || const_type_expr::is_open_const_expr(ty) {
+        if rejected || const_type_expr::is_open_const_expr(ty) {
             return None;
         }
-        let Type::Tuple(parts) = ty else {
-            return None;
+        let class_name = self.declarations[class].name.as_str();
+        let receiver_head = if class_name == "Iterator"
+            && let Type::Tuple(parts) = ty
+            && parts.len() == 2
+        {
+            &parts[0]
+        } else {
+            ty
         };
-        let [Type::Record(rec_id, args), _] = parts.as_slice() else {
+        if matches!(receiver_head, Type::Variable(_)) {
             return None;
-        };
+        }
+        // Builtin classes other than `Iterator` may have intrinsic, structural, or built-in
+        // instances that are not listed in `self.instances`.
+        if self.declarations[class].builtin && class_name != "Iterator" {
+            return None;
+        }
         let mut matched = None;
         for instance in self.instances.iter().filter(|inst| inst.class == class) {
-            let Type::Tuple(head_parts) = &instance.head else {
-                continue;
-            };
-            let [Type::Record(head_id, head_args), _] = head_parts.as_slice() else {
-                continue;
-            };
-            if head_id != rec_id || head_args.len() != args.len() {
-                continue;
-            }
-            if matched.is_some() || !instance.constraints.is_empty() {
-                return None;
-            }
-            let mut seen = BTreeSet::new();
-            let all_distinct_vars = head_args
+            let mut inf = Inference::quiet();
+            let mut ty_vars = BTreeMap::new();
+            let freshened_head = map_type(receiver_head, &mut |part| match part {
+                Type::Variable(name) => ty_vars
+                    .entry(name.clone())
+                    .or_insert_with(|| inf.fresh())
+                    .clone(),
+                _ => part.clone(),
+            });
+            let inst_subs: BTreeMap<String, Type> = instance
+                .variables
                 .iter()
-                .all(|arg| matches!(arg, Type::Variable(name) if seen.insert(name.as_str())));
-            if !all_distinct_vars {
-                return None;
+                .map(|name| (name.clone(), inf.fresh()))
+                .collect();
+            let inst_head = if class_name == "Iterator"
+                && let Type::Tuple(parts) = &instance.head
+                && parts.len() == 2
+            {
+                substitute(&parts[0], &inst_subs)
+            } else {
+                substitute(&instance.head, &inst_subs)
+            };
+            if inf
+                .unify(&inst_head, &freshened_head, types, instance.span)
+                .is_ok()
+            {
+                if matched.is_some() {
+                    return None;
+                }
+                matched = Some(instance);
             }
-            matched = instance.methods.get(method).map(|(id, _)| *id);
         }
-        matched
+        let instance = matched?;
+        // Rigid subsumption: keep `ty`'s type variables rigid while instantiating only
+        // `instance.variables`.
+        let mut inf = Inference::quiet();
+        let inst_subs: BTreeMap<String, Type> = instance
+            .variables
+            .iter()
+            .map(|name| (name.clone(), inf.fresh()))
+            .collect();
+        let inst_head = substitute(&instance.head, &inst_subs);
+        inf.unify(&inst_head, ty, types, instance.span)
+            .ok()
+            .and_then(|()| instance.methods.get(method).map(|(id, _)| *id))
     }
 
     pub(in crate::check) fn method_instances<'a>(
@@ -5378,7 +5417,7 @@ impl Classes {
                             self.resolved_method(*class, *index, ty, types)
                                 .map(|(id, _)| id)
                         } else {
-                            self.generic_iterator_method(*class, *index, ty)
+                            self.unique_generic_method(*class, *index, ty, types)
                         };
                         if let Some(id) = resolved {
                             instances
