@@ -8,7 +8,7 @@
 | 規模 | L（子チケット 12 件：`GA44` S〜M・`GA45` S・`GA46` S・`GA47` M・`GA48` M・`GA49` S・`GA50` S・`GA51` S・`GA52` S〜M・`GA53` S〜M・`GA54` S・`GA55` S） |
 | 依存 | [PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md), [GA44](../_features/GA44-pipeline-over-a-temporary-list-fails-with-e1013-in-some-modules.md), [GA45](../_features/GA45-allocator-suite-runs-in-no-workflow.md), [GA46](../_features/GA46-nested-partial-application-as-read-callback-fails-with-e1003.md), [GA47](../_features/GA47-open-element-type-callback-copies-heap-owning-copy-elements.md), [GA48](../_features/GA48-reference-parameter-iterator-next-twice-fails-with-e1014.md), [GA49](../_features/GA49-piped-method-call-keeps-all-argument-borrows.md), [GA50](../_features/GA50-piped-explicit-borrow-of-iterator-fails-with-e1005.md), [GA51](../_features/GA51-ref-mut-temporary-in-function-value-reports-at-the-call.md), [GA52](../_features/GA52-generic-receiver-method-call-keeps-all-argument-borrows.md), [GA53](../_features/GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md), [GA54](../_features/GA54-windows-run-prints-linker-import-library-line.md), [GA55](../_features/GA55-test-runner-spawn-fails-with-text-file-busy.md) |
 | 後続 | – |
-| 関連 | [PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。子チケットを見つけた実装とレビュー）, [PW09](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。同じ時期の、Wave 5 の後続のチケット）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
+| 関連 | [PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)（Wave 8。子チケットを見つけた実装とレビュー）, [PW09](_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。同じ時期の、Wave 5 の後続のチケット）, [G70](../_features/_completed/G70-batch-train-workflow-and-ci-sharding.md)（バッチトレイン） |
 | 子チケット | GA44・GA45・GA46・GA47・GA48・GA49・GA50・GA51・GA52・GA53・GA54・GA55 |
 | 状態 | todo |
 | 起票 | 2026-12-18（Wave 8 の各レーンの実装と独立レビューで見つけた問題を、Wave 8 を統合したコンパイラで再現してから起票した。Wave の外に置かず Wave の親にまとめるのは、2026-12-17 の利用者の指示による。独立レビューは未実施） |
@@ -21,7 +21,7 @@
 ## 実装者向け早見
 
 - このチケットは **Wave 10 の親チケット**です。子チケットは 12 件で、すべて `_features/` にあります。
-- 子チケットは、完了済みの [PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) に依存させました。Wave 9（[PW09](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）の完了を待たずに着手できます（D2）。
+- 子チケットは、完了済みの [PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) に依存させました。Wave 9（[PW09](_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）の完了を待たずに着手できます（D2）。
 - レーンは、型推論（GA46 → GA47 → GA50 → GA51）、借用検査（GA48 → GA49 → GA52）、CI（GA45 → GA55）、原因の調査（GA44・GA54）、実行時（GA53）の 5 本です（D3）。GA44 は、手順 1 で原因の箇所が分かった後に、型推論か借用検査のレーンへ移します。
 - GA48・GA49・GA52 は借用検査が受理する範囲を広げるので、PR の前に健全性の独立したレビューを受けます。
 - **最初に読む**: 子チケット 12 件の「現状」と「進め方」。PW08 の「完了の記録（2026-12-18）」。

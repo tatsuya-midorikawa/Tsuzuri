@@ -7,9 +7,9 @@
 | 優先度 | P3（`[sources]` を持つパッケージの中に、直接の path 依存が path で名指すパッケージを置いたときだけ起きる。`fmt --check` が、ほかのパッケージのファイルを未整形として報告して失敗する） |
 | 規模 | S（`driver::format_sources` が除くルートの集め方、`package_sha256` の文書とテスト、`tests/packages.mjs` の検査 1 つ） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([GA40](GA40-standalone-tzlib-cannot-get-a-lockfile-and-input-messages.md)) |
-| 後続 | [GA43](GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [GA43](GA43-build-and-test-for-another-target-rewrite-the-knowledge-graph.md), [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E31](_completed/E31-manifest-target-sources-and-check-target.md)（D7 と、レビュー指摘への対応の 1。「残した課題」の 1 つ目）, [E04](_completed/E04-packages.md)・[E10](_completed/E10-package-registry.md)（パッケージのファイルと内容のハッシュ）, [GA39](GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md)（`watch` の `discover` も同じ走査を使う） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 7 番目のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 7 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（`fmt` の対象を、読み込みと同じパッケージのファイルにそろえる） |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 7 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 7 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - 規則は 1 つです: パッケージのファイルを集める走査は、同じグラフのほかのパッケージのルートに入らない（読み込みの規則）。`fmt` はこの規則から外れていて、内容のハッシュは今の規則のもとでは外れても違いが出ません。
 
 ## 現状

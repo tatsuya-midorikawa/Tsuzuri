@@ -602,12 +602,29 @@ Tsuzuri のビルド時間では、次の 3 条件を明確に区別して記録
   - **ウォーム無変更ビルド最適化（PB38）**: `protect_sources`・`kg::build::protect` の `canonicalize` ホイストと出力 stat メモ化により、無変更ウォームビルドが合成 200 モジュール **31.0 ms**（旧 197.2 ms）、合成 1,000 モジュール **77.9 ms**（旧 417.0 ms）へ短縮されました。
   - **`fast-backend` 標準有効化と決定論的 ThinLTO バケット適応化（PB37）**: 追加 `--features` なしの標準ビルドで `--backend fast` が動作し（合成 20 モジュール `-O0` 編集のバックエンド＋リンク **72.4 ms**）、PB37 の記録では IR バイト数適応 ThinLTO バケットにより合成 20 モジュール `-O3 --lto thin` が `1,616.6 → 1,486.9 ms` へ改善されました（200・1,000 モジュール非退行）。
 
-### 依存パッケージ縮小解析と LSP 応答レイテンシ（PB08・PB20・PB27・PB28・PB29）
+### 依存パッケージ縮小解析と LSP 応答レイテンシ（PB08・PB20・PB27・PB28・PB29・PB52）
 
 - **大規模依存パッケージの縮小解析（`run-packages.mjs`、500 モジュール SDK のうち 3 モジュールを使用するアプリを毎回編集）**:
   - キャッシュなし全量解析（`check-uncached`）: **1,018.0 ms**（ピーク RSS **405.3 MiB**）
   - 依存要約を利用した高速 `check --no-kg`: **237.8 ms（4.28 倍高速、ピーク RSS 96.4 MiB で約 76% 削減）**
   - 知識グラフ生成込みの既定 `check` / `build -O0` / `build -O3`: それぞれ **2,193.1 ms** / **2,523.0 ms** / **2,788.8 ms**（ビルド時も未使用の 497 モジュールのコード生成を省略）。
+- **root 型名衝突時の縮小解析維持（PB52、Wave 9 / `run-packages.mjs --collide-pair`、9 サンプル中央値、2026-12-21）**:
+  - 計測機: Apple M3 / Darwin 27.2.0 arm64 / `tsuzuri 2026.12.14+stable.1` / Apple clang 21.0.0（`distribution: none`）/ 生データ: `target/perf/{PW09-before,PW09-after,PB52-before-new,PW09-after-collide-pair}`。
+  - ベースライン識別: `main` `afb85e9c`（SHA-256 `85c77dfb…`）。after 識別（train/pw09-all）: tree hash `src` `60143fea…` / `crates` `b861dc2c…` / `std` `48ad3cd1…` / `guide` `99f96874…` / `Cargo.toml` `34233528…` / `Cargo.lock` `cc9a51e3…`（ベンチマーク計測時は `f9776eab`、PB52 対象モジュールは同一）。
+
+  | ワークロード / variant | before 中央値 (ms) | after 中央値 (ms) | after/before | 非衝突比 | ピーク RSS (before → after) |
+  | --- | ---: | ---: | ---: | ---: | --- |
+  | `sdk-500-used-3` / `check` | 355.784 | 354.119 | 0.995× | 1.000× | 186.6 → 190.8 MB |
+  | `sdk-500-used-3` / `check-no-kg` | 68.390 | 68.836 | 1.007× | 1.000× | 59.1 → 59.3 MB |
+  | `sdk-500-used-3` / `build-o0` | 372.150 | 367.244 | 0.987× | 1.000× | 198.1 → 199.8 MB |
+  | `sdk-500-used-3` / `build-o3` | 187.389 | 187.105 | 0.998× | 1.000× | 66.3 → 67.0 MB |
+  | `sdk-500-used-3-collide-pair` / `check` | 1171.824 | 353.130 | 0.301× | 0.997× | 340.6 → 192.8 MB |
+  | `sdk-500-used-3-collide-pair` / `check-no-kg` | 437.327 | 69.135 | 0.158× | 1.004× | 241.3 → 59.4 MB |
+  | `sdk-500-used-3-collide-pair` / `build-o0` | 1171.121 | 368.234 | 0.314× | 1.003× | 369.8 → 201.9 MB |
+  | `sdk-500-used-3-collide-pair` / `build-o3` | 946.257 | 187.253 | 0.198× | 1.001× | 326.6 → 67.0 MB |
+
+  - 全衝突バリアントで `phase_time [parse]` が消失し（`summary-plan` のみで完結）、非衝突ワークロード比は `0.997×〜1.004×`（目標 ≤ 1.10×）、既存ワークロードの変化は `0.987×〜1.007×`（目標 ≤ +2%）。
+  - 注記: 単一試行（9 サンプル）の前後比較であり、3 試行幅基準（規約 4）による順位主張は行わない。
 - **LSP インクリメンタル再解析レイテンシ（`run-lsp.mjs`、PB08、9 サンプル中央値）**:
   - 編集後の `semanticTokens/full` 応答（`refresh-auto`）: `hello` **4.8 ms**、500 モジュール依存 `packages` **77.8 ms**、`big` **112.9 ms**、合成 200 モジュール `syn200` **115.9 ms**（未編集時のトークン取得は **0.2〜1.0 ms**）。
   - 単一診断に対する Quick Fix コードアクション応答（`big`）: **51.9〜52.6 ms**。

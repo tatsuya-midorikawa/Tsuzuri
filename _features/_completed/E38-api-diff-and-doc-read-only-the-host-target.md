@@ -7,9 +7,9 @@
 | 優先度 | P2（言語仕様が公開の前に勧める `api-diff` が、ほかのターゲットだけの公開 API の破壊的な変更を、何も示さずに「変更なし」と報告する。macOS で検査したパッケージを、Windows の利用者が壊れた状態で受け取る） |
 | 規模 | M（2 つのコマンドの `--target`、`api-diff` のすべてのターゲットの比較と出力、読み込みの関数のターゲットの引数、テスト、文書） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)) |
-| 後続 | [GA36](GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [GA36](GA36-watch-runs-twice-for-a-manifest-project-given-by-a-relative-path.md), [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E31](_completed/E31-manifest-target-sources-and-check-target.md)（`[sources]` と `check`・`audit` の `--target`）, [E32](_completed/E32-cfg-conditional-compilation-attribute.md)（`@cfg`。`api-diff` と `doc` は project のターゲットで宣言を除く）, [G19](_completed/G19-editions-compatibility.md)（`api-diff`）, [GA37](GA37-check-audit-and-fix-refuse-a-library-directory-without-main.md)（同じ読み込みの関数を変える）, [GA42](GA42-tool-outputs-show-instance-segments-of-coexisting-series.md)（`tsuzuri doc` のファイル名） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 3 番目のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 3 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-18（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン。トレインの統合のレビューの指摘） |
 | 承認 | 不要（`api-diff` が見落としていた破壊的な変更を報告し、2 つのコマンドに `--target` を足す。ソースがターゲットで変わらないパッケージの出力は変えない）。`api-diff` の既定をすべてのターゲットの比較にするのは D1 |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-18）。トレイン 1 の 3 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-18）。トレイン 1 の 3 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - 勧める形（D1）: `api-diff` は、既定で、パッケージのソースを変えうるすべてのターゲットの公開 API を比べ、`--target` で 1 つに絞れる。`doc` は `--target` を受け付ける。
 
 ## 現状

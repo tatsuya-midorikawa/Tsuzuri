@@ -7,9 +7,9 @@
 | 優先度 | P3（`package` が同じ 2 つの項目を持つマニフェストのパッケージを、registry で配布するときだけ要る。path・git・`.tzlib` の依存では今も使える） |
 | 規模 | M（index の項目の読み書き、版の解決の要求の集め方、`publish` と registry の取得の照合、テスト、文書） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([E33](E33-isolate-packages-whose-source-namespaces-collide.md)) |
-| 後続 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（PR #338 の Copilot のレビューの 5 と、「残した制約」の 6 つ目）, [E10](_completed/E10-package-registry.md)（index の形式と最小版選択）, [E29](_completed/E29-tzlib-distribution-registry-and-mvs.md)（`.tzlib` の項目） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 6 番目（最後）のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 6 番目（最後）のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン。PR #338 の返信で約束した追補） |
 | 承認 | 承認済み（2026-12-21。全フェーズの自律設計判断の承認に基づき D1 を採用。新しい形の項目を置いた `index/<name>.json` は、このチケットより前のコンパイラでは読めない） |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 2 の 6 番目（最後）のコミットにする（`PB52` → `E35` → `E36` → `E37` → `E33` → `E34`）。承認が得られないときは、このコミットだけをトレインから外す（PW09 の D5）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 2 の 6 番目（最後）のコミットにする（`PB52` → `E35` → `E36` → `E37` → `E33` → `E34`）。承認が得られないときは、このコミットだけをトレインから外す（PW09 の D5）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - 今の 1 つの版を書く形は、読み書きとも変えません。新しい形は、1 つの名前に複数の系列を要求するパッケージの項目だけに使います。
 
 ## 現状

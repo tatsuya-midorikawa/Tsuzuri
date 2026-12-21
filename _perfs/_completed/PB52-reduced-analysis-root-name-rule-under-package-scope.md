@@ -7,7 +7,7 @@
 | 優先度 | P2（root が `Pair`・`Point`・`Error` のような、依存パッケージの型・ケース・モジュールと同じ名前を宣言するだけで、依存パッケージの要約が使われず、毎回全体を解析する。起票時の計測で、`check` が約 2.4〜2.9 倍） |
 | 規模 | M（Phase 1 は確認とテスト、Phase 2 は `src/package_summary.rs` の判定の削除か縮小と、`benchmarks/run-packages.mjs` の変種 1 つ） |
 | 依存 | [PW05](_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md) |
-| 後続 | [E35](../_features/E35-dependency-orphan-rule-when-packaging.md), [PW09](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [E35](../../_features/_completed/E35-dependency-orphan-rule-when-packaging.md), [PW09](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [PB27](_completed/PB27-dependency-summary-for-kg-and-resident.md)（Phase 3: `Summary::reaching`）, [PB29](_completed/PB29-dependency-summary-for-language-server-and-generic-graph-rows.md)（Phase 2: `Summary::reaching_names` と知識グラフ）, [PB20](_completed/PB20-dependency-package-analysis-and-object-cache.md)（依存パッケージの要約）, [E30](../_features/_completed/E30-package-series-isolation-and-scoped-deps.md)（パッケージの範囲の規則）, [E33](../_features/E33-isolate-packages-whose-source-namespaces-collide.md)（`package_summary::applies`） |
 | 親 | [PW09](PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 1 番目のコミット） |
 | 状態 | done |
@@ -76,15 +76,15 @@
 ## 受け入れ条件
 
 - [x] Phase 1 の結果（経路ごとの確認とテスト）が、このチケットに書いてある。
-- [ ] 新しいワークロードの `check`・`check-no-kg`・`build-o0` が縮小解析を使い、9 サンプルの中央値が、root の名前の重ならないワークロードの 1.1 倍以内になる。（release ベンチマーク `PB52-before` / `PB52-after` は統合後の計測ステップで実施。`--collide-pair` ワークロードは追加済み）
-- [ ] 既存のワークロードの変種が、`PB52-before` より 2% を超えて遅くならない。（同上）
+- [x] 新しいワークロードの `check`・`check-no-kg`・`build-o0` が縮小解析を使い、9 サンプルの中央値が、root の名前の重ならないワークロードの 1.1 倍以内になる。（`0.997×`・`1.004×`・`1.003×`、`build-o3` `1.001×`。`phase_time [parse]` 消失）
+- [x] 既存のワークロードの変種が、`PB52-before` より 2% を超えて遅くならない。（`PW09-after` vs `PW09-before` で `wall_time` `0.987×〜1.007×`、全項目「差なし」）
 - [x] 縮小解析の診断・IR・知識グラフが完全解析と同じであることを確かめる既存のテストが通る。
-- [ ] `docs/language/01-overview-and-declarations.md` の縮小解析の段落（root の宣言名を書く関数を残す規則）と、`docs/architecture/02-build-cache-and-platform.md` の「root へ到達しないこと」の項目、`docs/benchmarks.md` が新しい規則と結果を書いている。（`01-overview-and-declarations.md` と `02-build-cache-and-platform.md` は更新済み。`docs/benchmarks.md` は統合後の合成ステップで更新）
+- [x] `docs/language/01-overview-and-declarations.md` の縮小解析の段落（root の宣言名を書く関数を残す規則）と、`docs/architecture/02-build-cache-and-platform.md` の「root へ到達しないこと」の項目、`docs/benchmarks.md` が新しい規則と結果を書いている。
 
 ## 落とし穴
 
 - 言語サーバー（`analyze_inputs_for_editor_cached`）と常駐プロセス（`watch`・`serve`）も同じ計画を使う。PB29 の Phase 3・4 のテストを通す。
-- `package_summary::applies` は、系列のセグメントを持つパッケージのあるグラフで縮小解析を使わない（E30）。計測とテストには、セグメントのないグラフを使う（[E33](../_features/E33-isolate-packages-whose-source-namespaces-collide.md) はトレイン 2 の後で、セグメントを付けるグラフを増やす）。
+- `package_summary::applies` は、系列のセグメントを持つパッケージのあるグラフで縮小解析を使わない（E30）。計測とテストには、セグメントのないグラフを使う（[E33](../../_features/_completed/E33-isolate-packages-whose-source-namespaces-collide.md) はトレイン 2 の後で、セグメントを付けるグラフを増やす）。
 - 要約の記録（`words`・`globals`）は変えなくても、計画の結果が変わる。キャッシュの古い要約を使っても結果が完全解析と同じであることを確かめ、必要なら `SUMMARY_FORMAT` を上げる。
 
 ## 対象外
@@ -130,4 +130,8 @@
 - テスト:
   - `src/package_summary.rs`: 単語衝突時に計画・関数削除が働くこと、別モジュールの `private record Pair` と依存の `record Pair` の衝突時に完全解析へフォールバックすること、同一モジュール非別名型と別モジュール非衝突型・クラスが通ること、および `#caller` が `globals` で維持されることを確認（15/15 通過）。
   - `tests/package_summary.rs`: 既存テスト更新に加え、Phase 1 の全経路と漏洩 #1〜#4 を固定する `dependency_cannot_resolve_root_names_across_package_scope` を追加（33/33 通過）。
-  - `docs/language/01-overview-and-declarations.md`・`docs/architecture/02-build-cache-and-platform.md` を更新（`docs/benchmarks.md` と `docs/language.md`・`docs/architecture.md` の再合成はトレイン統合時に実施）。
+  - `docs/language/01-overview-and-declarations.md`・`docs/architecture/02-build-cache-and-platform.md`・`docs/benchmarks.md` を更新。
+  - release ベンチマーク（2026-12-21、Apple M3 / Darwin 27.2.0 arm64 / 9 サンプル中央値、生データ `target/perf/{PW09-before,PW09-after,PB52-before-new,PW09-after-collide-pair}`）:
+    - `sdk-500-used-3-collide-pair`: `check` `1171.824 → 353.130 ms`（`0.301×`、非衝突比 `0.997×`）、`check-no-kg` `437.327 → 69.135 ms`（`0.158×`、非衝突比 `1.004×`）、`build-o0` `1171.121 → 368.234 ms`（`0.314×`、非衝突比 `1.003×`）、`build-o3` `946.257 → 187.253 ms`（`0.198×`、非衝突比 `1.001×`）。全衝突バリアントで `phase_time [parse]` 消失。
+    - `sdk-500-used-3`（既存）: `wall_time` `0.987×〜1.007×`（全項目「差なし」）。
+    - `docs/benchmarks.md` の表を参照。

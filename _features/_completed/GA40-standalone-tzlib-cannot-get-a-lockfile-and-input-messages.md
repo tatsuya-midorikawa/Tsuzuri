@@ -7,9 +7,9 @@
 | 優先度 | P3（回避は、`.tzlib` を作ったプロジェクトのディレクトリで検査するか、その `Tsuzuri.lock` を `.tzlib` の隣に写すこと。誤った結果は出さない） |
 | 規模 | M（`fetch` の入力に `.tzlib` を足す、メッセージ 2 つ、テスト、文書） |
 | 依存 | [PW05](../_perfs/_completed/PW05-wave5-package-distribution-and-target-conditional-sources.md), ([GA39](GA39-watch-ignores-tzlib-inputs-and-reads-every-manifest-at-each-scan.md)) |
-| 後続 | [GA38](GA38-fmt-and-package-hash-walks-ignore-nested-package-roots.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
+| 後続 | [GA38](GA38-fmt-and-package-hash-walks-ignore-nested-package-roots.md), [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E28](_completed/E28-tzlib-portable-package-archive.md)（`.tzlib` の入力）, [E29](_completed/E29-tzlib-distribution-registry-and-mvs.md)（入力の `.tzlib` の lockfile。「残した制約」の 1・2・6 つ目）, [E10](_completed/E10-package-registry.md)（`tsuzuri fetch` と lockfile）, [GA41](GA41-tzlib-download-limit-depends-on-curl-and-fetch-has-no-time-limit.md)（同じ `src/fetch.rs` を変える） |
-| 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 6 番目のコミット） |
+| 親 | [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 1 の 6 番目のコミット） |
 | 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン） |
 | 承認 | 不要（`fetch` が新しい入力の形を受け付け、メッセージを直す。`Tsuzuri.lock` の形式と置き場所は変えない） |
@@ -19,7 +19,7 @@
 
 ## 実装者向け早見
 
-- **Wave 9 の子チケット**: Wave 9（親 [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 6 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
+- **Wave 9 の子チケット**: Wave 9（親 [PW09](../../_perfs/_completed/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)）が子チケットとして引き受ける（2026-12-17）。トレイン 1 の 6 番目のコミットにする（`GA41` → `GA37` → `E38` → `GA36` → `GA39` → `GA40` → `GA38` → `GA43` → `GA42`）。`_features/README.md`・`_perfs/README.md` の行の更新と、`docs/language.md`・`docs/architecture.md` の再合成は、トレインの最後のコミットにまとめる。
 - 入力の `.tzlib` の lockfile は、E29 のとおり `.tzlib` の隣の `Tsuzuri.lock` です（`lockfile_path`）。このチケットは置き場所を変えず、そこへ書く `fetch` を足します。
 
 ## 現状
