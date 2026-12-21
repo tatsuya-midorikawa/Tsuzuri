@@ -10,7 +10,7 @@
 | 後続 | [E34](E34-registry-index-entry-with-several-series-of-one-package.md), [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md) |
 | 関連 | [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)（仕様 2。PR #338 の Copilot のレビューの 4 と、「残した制約」の 7 つ目）, [GA42](GA42-tool-outputs-show-instance-segments-of-coexisting-series.md)（セグメントの表示）, [PB52](../_perfs/PB52-reduced-analysis-root-name-rule-under-package-scope.md)（`package_summary::applies` はセグメントのあるグラフで縮小解析を使わない）, [G17](_completed/G17-incremental-compilation.md)（構文のキャッシュ） |
 | 親 | [PW09](../_perfs/PW09-wave9-follow-ups-from-the-wave5-implementation-and-reviews.md)（Wave 9。トレイン 2 の 5 番目のコミット） |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-17（Wave 5（PW05）の実装・レビューで見つけた問題。HEAD `f934cba6` と Wave 5 のトレイン。PR #338 の返信で約束した追補） |
 | 承認 | 不要（[GUIDE D-73](GUIDE.md#d-73-単一ファイルライブラリパッケージ-tzlib-とパッケージ系列別アイソレーションe28e30) で承認済みの E30 の仕様 2「manifest.namespace（またはモジュールフルパス）が重なる」を実装する。今受理されるグラフのキーと IR は変えない） |
 | 手本にする既存実装 | セグメントの付け方: `src/driver/project.rs` の `load_packages`（`LoadedPackage::instance`）と `src/package.rs` の `instance_segment`。ソースのヘッダーだけを読む処理: `crate::declared_header`（言語サーバーの `ModuleNames` が使う）。モジュールのキー: `src/lib.rs` の `module_identity` |
@@ -66,10 +66,26 @@ E30 の修正者の提案（PR #338 の返信）をそのまま引用する。
 
 ## 受け入れ条件
 
-- [ ] 「現状」のグラフが `E1011` にならずに動く。
-- [ ] 重なりのないグラフのキーと IR が変わらない。
-- [ ] `benchmarks/run-packages.mjs` の変種が 2% を超えて遅くならない（PW09 の D4）。
-- [ ] 言語仕様（セグメントを付ける条件）と設計文書、Tsuzuri-Reference の `docs/modules/packages.md` が同じ内容になっている。
+- [x] 「現状」のグラフが `E1011` にならずに動く。
+- [x] 重なりのないグラフのキーと IR が変わらない（既存の E28/E29/E30 テストと `packages_name_their_direct_dependencies_and_own_their_instances` が変更なしで通過）。
+- [ ] `benchmarks/run-packages.mjs` の変種が 2% を超えて遅くならない（PW09 の D4）。※ release 計測は Phase 2 の合成で確認する。
+- [ ] 言語仕様（セグメントを付ける条件）と設計文書、Tsuzuri-Reference の `docs/modules/packages.md` が同じ内容になっている。※ 章ファイル（`docs/language/01-overview-and-declarations.md`、`docs/architecture/02-build-cache-and-platform.md`）を更新済み。`docs/language.md`・`docs/architecture.md` の再合成と `Tsuzuri-Reference` 同期は未実施。
+
+## 実装と検証
+
+- `src/lexer.rs`: 先頭の `namespace` 宣言（および `include_usings = true` のときは後続の `[@cfg(...)] using` 行）だけを字句解析し、最初の非ヘッダートークンで停止する `lexer::lex_header` を追加。
+- `src/lib.rs`: `read_header_path` を抽出し、`lex_header(..., false)` のみで `namespace` 宣言を読む `declared_namespace` を追加。`declared_header` も `lex_header(..., true)` へ切り替えて本文全体の不要な字句解析を排除。
+- `src/driver/project.rs`: `load_from_root_with` を読み込み段階とキー確定段階へ分割。`packages.len() > 1` のときのみ、全ターゲットのユーザーソース（`inactive` を含む）に対して `declared_namespace` とセグメントなし `module_identity` を計算し、衝突する組に同じパッケージ名かつ `Version::series`（または非 semver）があれば `E1011`（`AmbiguousPackageRoot`）を報告、それ以外は非ルート側のパッケージに `instance_segment` を付与してから `relative_path`・`SourceFile::name`・`PackageScope` を確定する（ルートには付与せず、既存の `load_packages` のセグメントと衝突のないグラフのキー・IR は不変）。
+- `tests/packages.rs` (`packages_whose_source_namespaces_collide_are_isolated`): マニフェストの名前空間が違う 2 つの `common` 系列、別名の 2 パッケージ、入れ子の名前空間パス衝突、ルート対依存（依存側のみセグメント付与）、同じ名前・系列の `ambiguous_package_root` を検証。
+- `tests/packages.mjs`: E33 の `CommonV1`/`CommonV2`（どちらも `namespace Acme::Common`）を native / `wasm32` の `-O0`・`-O3` で検証。
+- `docs/language/01-overview-and-declarations.md`、`docs/architecture/02-build-cache-and-platform.md` を更新。
+- 検証:
+  - `cargo fmt --all` / `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_tooling packages`: 通過
+  - `cargo nextest run --locked --test suite_tooling lsp`: 通過
+  - `node tests/packages.mjs target/debug/tsuzuri`: 通過（E33 の native / `wasm32` `-O0`/`-O3` を含む）
+  - `node tests/frontend_cache.mjs target/debug/tsuzuri`: 通過
+  - `TSUZURI_TIME_PASSES=1`（41 ファイルの 2 パッケージグラフ、debug ビルド）: `load` 0.983 ms（`namespace` なし）/ 1.109 ms（`namespace` あり、warm）、`parse` 1.919 ms / 1.892 ms（warm）、キャッシュファイル 5 個（`m`/`p`/`s`/`std` 各 1 件＋マーカー）で不変。
 
 ## 落とし穴
 

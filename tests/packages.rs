@@ -9613,3 +9613,342 @@ fn out_of_scope_diagnostics_hide_candidates_and_explain_dependencies() {
         stderr(&single_out)
     );
 }
+
+/// E33: in a multi-package graph, packages whose source `namespace` declarations create the same
+/// module full path are separated by `instance_segment` even when their manifest namespaces differ.
+#[test]
+fn packages_whose_source_namespaces_collide_are_isolated() {
+    let scratch = Scratch::new("source_ns_collision");
+    let manifest = |name: &str, version: &str, namespace: &str, dependencies: &str| {
+        format!(
+            "[package]\nname = \"{name}\"\nversion = \"{version}\"\nnamespace = \"{namespace}\"\n[dependencies]\n{dependencies}"
+        )
+    };
+
+    // 1. Two series of `common` with distinct manifest namespaces both declaring `Acme::Common`.
+    scratch.write(
+        "c1/Tsuzuri.toml",
+        &manifest("common", "1.2.0", "CommonV1", ""),
+    );
+    scratch.write(
+        "c1/Value.tz",
+        "namespace Acme::Common\n\nrecord Token { v: i64 }\n\ndef value :: unit -> i64\nfn value _u = 10\n",
+    );
+    scratch.write(
+        "c2/Tsuzuri.toml",
+        &manifest("common", "2.0.0", "CommonV2", ""),
+    );
+    scratch.write(
+        "c2/Value.tz",
+        "namespace Acme::Common\n\nrecord Token { v: i64 }\n\ndef value :: unit -> i64\nfn value _u = 32\n",
+    );
+    scratch.write(
+        "liba/Tsuzuri.toml",
+        &manifest("liba", "1.0.0", "LibA", "common = { path = \"../c1\" }\n"),
+    );
+    scratch.write(
+        "liba/Api.tz",
+        "def get :: unit -> i64\nfn get _u = Acme::Common::Value.value ()\n",
+    );
+    scratch.write(
+        "libb/Tsuzuri.toml",
+        &manifest("libb", "1.0.0", "LibB", "common = { path = \"../c2\" }\n"),
+    );
+    scratch.write(
+        "libb/Api.tz",
+        "def get :: unit -> i64\nfn get _u = Acme::Common::Value.value ()\n",
+    );
+    scratch.write(
+        "app/Tsuzuri.toml",
+        &manifest(
+            "app",
+            "0.1.0",
+            "App",
+            "liba = { path = \"../liba\" }\nlibb = { path = \"../libb\" }\n",
+        ),
+    );
+    scratch.write(
+        "app/Main.tz",
+        "export def answer :: i64\nfn answer = LibA::Api.get () + LibB::Api.get ()\n\nanswer()\n",
+    );
+    let out = scratch.here(&["run", "app"]);
+    assert_success(&out);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+    let ir = llvm_ir(&scratch, "app", &[]);
+    assert!(
+        ir.contains("@tz.fn.1_2_0_common.Acme.Common.Value.value(")
+            && ir.contains("@tz.fn.2_0_0_common.Acme.Common.Value.value("),
+        "expected both segmented symbols in IR"
+    );
+    // Cross-lane check (E33 + GA42): source-namespace-colliding packages also hide segments in
+    // KG outputs, `tsuzuri doc` filenames, and `-g` `DISubprogram` names.
+    assert_success(&scratch.here(&["check", "app"]));
+    let kg_dir = scratch.path("app/target/tz/kg");
+    assert_success(&scratch.here(&["kg", "verify", "app", "--kg-dir", kg_dir.to_str().unwrap()]));
+    let nodes = fs::read_to_string(kg_dir.join("nodes.jsonl")).unwrap();
+    let edges = fs::read_to_string(kg_dir.join("edges.jsonl")).unwrap();
+    assert!(
+        !nodes.contains("1_2_0_common")
+            && !nodes.contains("2_0_0_common")
+            && !edges.contains("1_2_0_common")
+            && !edges.contains("2_0_0_common"),
+        "expected no instance segment in KG nodes/edges"
+    );
+    assert!(
+        nodes.contains("\"origin\":\"dependency:common@1.2.0\"")
+            && nodes.contains("\"origin\":\"dependency:common@2.0.0\""),
+        "expected versioned dependency origins in KG nodes: {nodes}"
+    );
+    let doc_dir = scratch.path("e33_doc");
+    assert_success(&scratch.here(&["doc", "app", "-o", doc_dir.to_str().unwrap()]));
+    let doc_names: std::collections::BTreeSet<String> = fs::read_dir(&doc_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        doc_names.contains("Acme.Common.Value@common-1.2.0.md")
+            && doc_names.contains("Acme.Common.Value@common-2.0.0.md")
+            && doc_names.iter().all(|name| !name.contains("_common")),
+        "unexpected doc filenames: {doc_names:?}"
+    );
+    let dbg_ir_path = scratch.path("e33_dbg.ll");
+    assert_success(&scratch.here(&[
+        "build",
+        "app",
+        "-g",
+        "-O0",
+        "--emit",
+        "llvm",
+        "-o",
+        dbg_ir_path.to_str().unwrap(),
+    ]));
+    let dbg_ir = fs::read_to_string(&dbg_ir_path).unwrap();
+    let subprograms: Vec<&str> = dbg_ir
+        .lines()
+        .filter(|line| line.contains("!DISubprogram(name:"))
+        .collect();
+    assert!(
+        subprograms.iter().all(|line| !line.contains("_common"))
+            && subprograms
+                .iter()
+                .any(|line| line.contains("name: \"Acme.Common.Value.value@common-1.2.0\""))
+            && subprograms
+                .iter()
+                .any(|line| line.contains("name: \"Acme.Common.Value.value@common-2.0.0\"")),
+        "expected versioned DISubprogram names without instance segments: {subprograms:?}"
+    );
+
+    // 2. Two distinct package names declaring the same source namespace.
+    scratch.write(
+        "alpha/Tsuzuri.toml",
+        &manifest("alpha", "1.0.0", "Alpha", ""),
+    );
+    scratch.write(
+        "alpha/Util.tz",
+        "namespace Shared::Tools\n\ndef num :: unit -> i64\nfn num _u = 15\n",
+    );
+    scratch.write("beta/Tsuzuri.toml", &manifest("beta", "1.0.0", "Beta", ""));
+    scratch.write(
+        "beta/Util.tz",
+        "namespace Shared::Tools\n\ndef num :: unit -> i64\nfn num _u = 27\n",
+    );
+    scratch.write(
+        "wrap_a/Tsuzuri.toml",
+        &manifest(
+            "wrap-a",
+            "1.0.0",
+            "WrapA",
+            "alpha = { path = \"../alpha\" }\n",
+        ),
+    );
+    scratch.write(
+        "wrap_a/Api.tz",
+        "def get :: unit -> i64\nfn get _u = Shared::Tools::Util.num ()\n",
+    );
+    scratch.write(
+        "wrap_b/Tsuzuri.toml",
+        &manifest(
+            "wrap-b",
+            "1.0.0",
+            "WrapB",
+            "beta = { path = \"../beta\" }\n",
+        ),
+    );
+    scratch.write(
+        "wrap_b/Api.tz",
+        "def get :: unit -> i64\nfn get _u = Shared::Tools::Util.num ()\n",
+    );
+    scratch.write(
+        "distinct_app/Tsuzuri.toml",
+        &manifest(
+            "distinct-app",
+            "0.1.0",
+            "App",
+            "wrap-a = { path = \"../wrap_a\" }\nwrap-b = { path = \"../wrap_b\" }\n",
+        ),
+    );
+    scratch.write(
+        "distinct_app/Main.tz",
+        "WrapA::Api.get () + WrapB::Api.get ()\n",
+    );
+    let out = scratch.here(&["run", "distinct_app"]);
+    assert_success(&out);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+
+    // 3. Nested namespace path collision (`A` + `Sub/Util.tz` vs `A::Sub` + `Util.tz`).
+    scratch.write(
+        "nest_a/Tsuzuri.toml",
+        &manifest("nest-a", "1.0.0", "Nest", ""),
+    );
+    scratch.write(
+        "nest_a/Sub/Util.tz",
+        "def num :: unit -> i64\nfn num _u = 20\n",
+    );
+    scratch.write(
+        "nest_b/Tsuzuri.toml",
+        &manifest("nest-b", "1.0.0", "Nest::Sub", ""),
+    );
+    scratch.write("nest_b/Util.tz", "def num :: unit -> i64\nfn num _u = 22\n");
+    scratch.write(
+        "nest_wa/Tsuzuri.toml",
+        &manifest(
+            "nest-wa",
+            "1.0.0",
+            "NestWA",
+            "nest-a = { path = \"../nest_a\" }\n",
+        ),
+    );
+    scratch.write(
+        "nest_wa/Api.tz",
+        "def get :: unit -> i64\nfn get _u = Nest::Sub::Util.num ()\n",
+    );
+    scratch.write(
+        "nest_wb/Tsuzuri.toml",
+        &manifest(
+            "nest-wb",
+            "1.0.0",
+            "NestWB",
+            "nest-b = { path = \"../nest_b\" }\n",
+        ),
+    );
+    scratch.write(
+        "nest_wb/Api.tz",
+        "def get :: unit -> i64\nfn get _u = Nest::Sub::Util.num ()\n",
+    );
+    scratch.write(
+        "nest_app/Tsuzuri.toml",
+        &manifest(
+            "nest-app",
+            "0.1.0",
+            "App",
+            "nest-wa = { path = \"../nest_wa\" }\nnest-wb = { path = \"../nest_wb\" }\n",
+        ),
+    );
+    scratch.write(
+        "nest_app/Main.tz",
+        "NestWA::Api.get () + NestWB::Api.get ()\n",
+    );
+    let out = scratch.here(&["run", "nest_app"]);
+    assert_success(&out);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+
+    // 4. Root-vs-dependency source namespace collision segments only the dependency.
+    scratch.write("rdep/Tsuzuri.toml", &manifest("rdep", "1.0.0", "RDep", ""));
+    scratch.write(
+        "rdep/Value.tz",
+        "namespace Shared::Rooted\n\ndef dep_val :: unit -> i64\nfn dep_val _u = 30\n",
+    );
+    scratch.write(
+        "rwrap/Tsuzuri.toml",
+        &manifest("rwrap", "1.0.0", "RWrap", "rdep = { path = \"../rdep\" }\n"),
+    );
+    scratch.write(
+        "rwrap/Api.tz",
+        "def get :: unit -> i64\nfn get _u = Shared::Rooted::Value.dep_val ()\n",
+    );
+    scratch.write(
+        "rapp/Tsuzuri.toml",
+        &manifest("rapp", "0.1.0", "App", "rwrap = { path = \"../rwrap\" }\n"),
+    );
+    scratch.write(
+        "rapp/Value.tz",
+        "namespace Shared::Rooted\n\ndef root_val :: unit -> i64\nfn root_val _u = 12\n",
+    );
+    scratch.write(
+        "rapp/Main.tz",
+        "Shared::Rooted::Value.root_val () + RWrap::Api.get ()\n",
+    );
+    let out = scratch.here(&["run", "rapp"]);
+    assert_success(&out);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+    let root_ir = llvm_ir(&scratch, "rapp", &[]);
+    assert!(
+        root_ir.contains("@tz.fn.Shared.Rooted.Value.root_val(") && !root_ir.contains("0_1_0_rapp"),
+        "root package must not receive an instance segment"
+    );
+    assert!(
+        root_ir.contains("@tz.fn.1_0_0_rdep.Shared.Rooted.Value.dep_val("),
+        "dependency colliding with root must receive an instance segment"
+    );
+
+    // 5. Same package name and `Version::series` still fails with `ambiguous_package_root`.
+    scratch.write(
+        "c1b/Tsuzuri.toml",
+        &manifest("common", "1.3.0", "CommonV1B", ""),
+    );
+    scratch.write(
+        "c1b/Value.tz",
+        "namespace Acme::Common\n\ndef value :: unit -> i64\nfn value _u = 1\n",
+    );
+    scratch.write(
+        "amb_b/Tsuzuri.toml",
+        &manifest("amb-b", "1.0.0", "AmbB", "common = { path = \"../c1b\" }\n"),
+    );
+    scratch.write(
+        "amb_b/Api.tz",
+        "def get :: unit -> i64\nfn get _u = Acme::Common::Value.value ()\n",
+    );
+    scratch.write(
+        "amb_app/Tsuzuri.toml",
+        &manifest(
+            "amb-app",
+            "0.1.0",
+            "App",
+            "liba = { path = \"../liba\" }\namb-b = { path = \"../amb_b\" }\n",
+        ),
+    );
+    scratch.write("amb_app/Main.tz", "LibA::Api.get () + AmbB::Api.get ()\n");
+    assert_error(
+        &scratch.here(&["check", "amb_app"]),
+        "E1011",
+        "package name or namespace resolves to multiple roots",
+    );
+
+    // 6. Unnamespaced root `Value.tz` (`full = "App.Value"`, `key = "Value"`) vs transitive
+    // dependency whose manifest namespace is `RDep` and `Value.tz` declares `namespace App`.
+    scratch.write("fdep/Tsuzuri.toml", &manifest("fdep", "1.0.0", "RDep", ""));
+    scratch.write(
+        "fdep/Value.tz",
+        "namespace App\n\ndef dep_val :: unit -> i64\nfn dep_val _u = 30\n",
+    );
+    scratch.write(
+        "fwrap/Tsuzuri.toml",
+        &manifest("fwrap", "1.0.0", "FWrap", "fdep = { path = \"../fdep\" }\n"),
+    );
+    scratch.write(
+        "fwrap/Api.tz",
+        "def get :: unit -> i64\nfn get _u = App::Value.dep_val ()\n",
+    );
+    scratch.write(
+        "fapp/Tsuzuri.toml",
+        &manifest("fapp", "0.1.0", "App", "fwrap = { path = \"../fwrap\" }\n"),
+    );
+    scratch.write(
+        "fapp/Value.tz",
+        "def root_val :: unit -> i64\nfn root_val _u = 12\n",
+    );
+    scratch.write("fapp/Main.tz", "Value.root_val () + FWrap::Api.get ()\n");
+    let out = scratch.here(&["run", "fapp"]);
+    assert_success(&out);
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+}

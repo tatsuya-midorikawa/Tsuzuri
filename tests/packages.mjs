@@ -371,6 +371,31 @@ try {
   }
   console.log("Packages: incompatible versions of one package side by side (registry .tzlib files, Tsuzuri.lock format 3 with both versions, native/WASM O0/O3, no host export of a dependency)");
 
+  // E33: two versions of a package with distinct manifest namespaces whose sources both declare
+  // `namespace Acme::Common` are separated by instance segment on native and WASM O0/O3.
+  const srcNsRoot = join(directory, "source-ns");
+  writeFiles(srcNsRoot, {
+    "c1/Tsuzuri.toml": '[package]\nname = "common"\nversion = "1.2.0"\nnamespace = "CommonV1"\n',
+    "c1/Value.tz": "namespace Acme::Common\n\nrecord Token { v1: i64 }\n\ndef value :: unit -> i64\nfn value _u = 10\n",
+    "c2/Tsuzuri.toml": '[package]\nname = "common"\nversion = "2.0.0"\nnamespace = "CommonV2"\n',
+    "c2/Value.tz": "namespace Acme::Common\n\nrecord Token { v2: i64 }\n\ndef value :: unit -> i64\nfn value _u = 32\n",
+    "liba/Tsuzuri.toml": '[package]\nname = "liba"\nversion = "1.0.0"\nnamespace = "LibA"\n[dependencies]\ncommon = { path = "../c1" }\n',
+    "liba/Api.tz": "def get :: unit -> i64\nfn get _u = Acme::Common::Value.value ()\n",
+    "libb/Tsuzuri.toml": '[package]\nname = "libb"\nversion = "1.0.0"\nnamespace = "LibB"\n[dependencies]\ncommon = { path = "../c2" }\n',
+    "libb/Api.tz": "def get :: unit -> i64\nfn get _u = Acme::Common::Value.value ()\n",
+    "app/Tsuzuri.toml": '[package]\nname = "src-ns-app"\nversion = "0.1.0"\n[dependencies]\nliba = { path = "../liba" }\nlibb = { path = "../libb" }\n',
+    "app/Main.tz": "export def answer :: i64\nfn answer = LibA::Api.get () + LibB::Api.get ()\n\nanswer()\n",
+  });
+  for (const optimization of ["-O0", "-O3"]) {
+    assert.equal(cli(["run", join(srcNsRoot, "app"), optimization]).stdout, "42\n");
+    const wasm = join(directory, `source-ns${optimization}.wasm`);
+    cli(["build", join(srcNsRoot, "app"), "--target", "wasm32", optimization, "-o", wasm]);
+    const { module, instance } = await WebAssembly.instantiate(readFileSync(wasm));
+    assert.deepEqual(WebAssembly.Module.imports(module), []);
+    assert.equal(instance.exports.tz_answer(), 42n);
+  }
+  console.log("Packages: E33 colliding source namespace declarations isolated across manifest namespaces (native/WASM O0/O3)");
+
   // E31: one package with a directory for each operating system, which declare the same module
   // `Multi::Platform::Backend`, and folders that are no part of it. A check takes the directory
   // of the target that `--target` names; `fmt` and `audit` take those of every target.

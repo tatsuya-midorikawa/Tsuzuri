@@ -1682,7 +1682,7 @@ impl Project {
         } else {
             None
         };
-        let packages = load_packages(directory, &mut |request| {
+        let mut packages = load_packages(directory, &mut |request| {
             if dependencies {
                 offline_package(directory, lock.as_ref(), request)
             } else {
@@ -1732,10 +1732,20 @@ impl Project {
             &Path,
             std::collections::BTreeMap<String, (bool, usize)>,
         >::new();
+        struct PendingSource {
+            package_index: Option<usize>,
+            is_root: bool,
+            relative: PathBuf,
+            source: SourceFile,
+            hash_key: Option<(usize, String)>,
+            active: bool,
+        }
+        let mut pending_sources: Vec<PendingSource> = Vec::new();
         let remember = crate::resident::caching_enabled();
         let no_sources_section = crate::package::SourcesSettings::default();
-        for root in &roots {
-            let package = packages.iter().find(|package| package.id.root == *root);
+        for (root_index, root) in roots.iter().enumerate() {
+            let package_index = (!packages.is_empty()).then_some(root_index);
+            let package = package_index.map(|index| &packages[index]);
             let listed = package.map_or(&no_sources_section, |package| &package.manifest.sources);
             let edition = Edition::LATEST;
             let mut paths: std::collections::BTreeMap<_, _> =
@@ -1771,21 +1781,20 @@ impl Project {
                     paths.insert(path.clone(), Some(text));
                 }
             }
-            struct UnreadSource<'p> {
+            struct UnreadSource {
                 path: PathBuf,
-                relative_path: PathBuf,
-                name: String,
+                relative: PathBuf,
                 edition: Edition,
-                package: Option<crate::package::PackageId>,
-                namespace: String,
-                hash_key: Option<(&'p LoadedPackage, String)>,
+                package_index: Option<usize>,
+                is_root: bool,
+                hash_key: Option<(usize, String)>,
                 active: bool,
             }
-            enum LoadStep<'p> {
+            enum LoadStep {
                 /// The source, its key in the content hash of a fetched package, and whether
                 /// `[sources]` selects it for the target.
-                Ready(SourceFile, Option<(&'p LoadedPackage, String)>, bool),
-                Unread(UnreadSource<'p>),
+                Ready(PendingSource),
+                Unread(UnreadSource),
                 Fail(SourceError),
                 LimitExceeded,
             }
@@ -1822,20 +1831,11 @@ impl Project {
                     continue;
                 }
                 let active = listed.selects(&key, target);
-                let hash_key = package
-                    .filter(|package| package.sha256.is_some())
-                    .map(|package| (package, key));
-                let relative_path = if root != directory {
-                    // E30: the packages of one namespace keep their sources apart by the
-                    // instance segment that starts their module keys.
-                    let package = package.unwrap();
-                    Some(package.instance.as_str())
-                        .filter(|instance| !instance.is_empty())
-                        .into_iter()
-                        .chain(package.manifest.namespace.split('.'))
-                        .collect::<PathBuf>()
-                        .join(relative)
-                } else {
+                let hash_key = package_index
+                    .filter(|&index| packages[index].sha256.is_some())
+                    .map(|index| (index, key));
+                let is_root = root == directory;
+                if is_root {
                     let module = crate::module_name_from_relative(relative).unwrap_or_default();
                     let below = |namespace: &str| {
                         module
@@ -1857,63 +1857,55 @@ impl Project {
                         )));
                         break;
                     }
-                    relative.to_owned()
-                };
-                let name = match crate::module_name_from_relative(&relative_path) {
-                    Ok(name) => name,
-                    Err(error) => {
-                        steps.push(LoadStep::Fail(SourceError::new(&path, error)));
-                        break;
-                    }
-                };
-                let package_id = package.map(|package| package.id.clone());
-                let namespace = if root == directory {
-                    root_namespace.clone()
-                } else {
-                    String::new()
-                };
+                }
+                let relative = relative.to_owned();
                 if let Some(text) = overlay {
-                    steps.push(LoadStep::Ready(
-                        SourceFile {
+                    steps.push(LoadStep::Ready(PendingSource {
+                        package_index,
+                        is_root,
+                        relative,
+                        source: SourceFile {
                             path,
-                            relative_path,
-                            name,
+                            relative_path: PathBuf::new(),
+                            name: String::new(),
                             text: text.clone(),
                             origin: ModuleOrigin::User,
-                            package: package_id,
-                            namespace,
+                            package: None,
+                            namespace: String::new(),
                             edition,
                         },
                         hash_key,
                         active,
-                    ));
+                    }));
                 } else if remember
                     && source_kind(&path).is_some()
                     && let Ok(metadata) = fs::metadata(&path)
                     && metadata.is_file()
                     && let Some(text) = crate::resident::cached_source(&path, &metadata)
-                    && let Ok(mut source) = SourceFile::from_loaded_text(&path, edition, text)
+                    && let Ok(source) = SourceFile::from_loaded_text(&path, edition, text)
                 {
-                    source.relative_path = relative_path;
-                    source.name = name;
-                    source.package = package_id;
-                    source.namespace = namespace;
-                    steps.push(LoadStep::Ready(source, hash_key, active));
+                    steps.push(LoadStep::Ready(PendingSource {
+                        package_index,
+                        is_root,
+                        relative,
+                        source,
+                        hash_key,
+                        active,
+                    }));
                 } else {
                     unread_positions.push(steps.len());
                     steps.push(LoadStep::Unread(UnreadSource {
                         path,
-                        relative_path,
-                        name,
+                        relative,
                         edition,
-                        package: package_id,
-                        namespace,
+                        package_index,
+                        is_root,
                         hash_key,
                         active,
                     }));
                 }
                 file_count += 1;
-                if sources.len() + inactive.len() + file_count > 4096 {
+                if pending_sources.len() + file_count > 4096 {
                     steps.push(LoadStep::LimitExceeded);
                     break;
                 }
@@ -1968,7 +1960,7 @@ impl Project {
                     return Err(error);
                 }
                 for (index, pos) in unread_positions.into_iter().enumerate() {
-                    let mut source = loaded_results[index]
+                    let source = loaded_results[index]
                         .take()
                         .expect("every unread source succeeded");
                     let LoadStep::Unread(unread) =
@@ -1976,25 +1968,19 @@ impl Project {
                     else {
                         unreachable!("unread_positions indexes LoadStep::Unread");
                     };
-                    source.relative_path = unread.relative_path;
-                    source.name = unread.name;
-                    source.package = unread.package;
-                    source.namespace = unread.namespace;
-                    steps[pos] = LoadStep::Ready(source, unread.hash_key, unread.active);
+                    steps[pos] = LoadStep::Ready(PendingSource {
+                        package_index: unread.package_index,
+                        is_root: unread.is_root,
+                        relative: unread.relative,
+                        source,
+                        hash_key: unread.hash_key,
+                        active: unread.active,
+                    });
                 }
             }
             for step in steps {
                 match step {
-                    LoadStep::Ready(source, hash_key, active) => {
-                        let loaded = if active { &mut sources } else { &mut inactive };
-                        if let Some((package, key)) = hash_key {
-                            fetched
-                                .entry(&package.id.root)
-                                .or_default()
-                                .insert(key, (active, loaded.len()));
-                        }
-                        loaded.push(source);
-                    }
+                    LoadStep::Ready(item) => pending_sources.push(item),
                     LoadStep::Fail(error) => return Err(error),
                     LoadStep::LimitExceeded => {
                         return Err(SourceError::new(
@@ -2008,6 +1994,138 @@ impl Project {
                     LoadStep::Unread(_) => unreachable!("all Unread steps resolved above"),
                 }
             }
+        }
+        // E33: in a multi-package graph, inspect every source's leading `namespace` header
+        // (including targets left inactive by `[sources]`) before finalizing keys and scopes so
+        // packages whose source `namespace` declarations create the same module full path are
+        // separated by `instance_segment` just like manifest-namespace collisions (E30).
+        if packages.len() > 1 {
+            let mut owners: std::collections::BTreeMap<(bool, String), Vec<usize>> =
+                std::collections::BTreeMap::new();
+            for item in &pending_sources {
+                let Some(package_index) = item.package_index else {
+                    continue;
+                };
+                let unsegmented = if item.is_root {
+                    item.relative.clone()
+                } else {
+                    packages[package_index]
+                        .manifest
+                        .namespace
+                        .split('.')
+                        .collect::<PathBuf>()
+                        .join(&item.relative)
+                };
+                let rel_str = unsegmented.to_string_lossy();
+                let declared = crate::declared_namespace(&item.source.text, item.source.edition);
+                let namespace = if item.is_root {
+                    root_namespace.as_str()
+                } else {
+                    ""
+                };
+                let Ok((key, resolved_ns)) =
+                    crate::module_identity(&rel_str, declared.as_ref(), namespace, "")
+                else {
+                    continue;
+                };
+                let stem = key.rsplit_once('.').map_or(key.as_str(), |(_, stem)| stem);
+                let full = if resolved_ns.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{resolved_ns}.{stem}")
+                };
+                for entry in [(false, key), (true, full)] {
+                    let list = owners.entry(entry).or_default();
+                    if !list.contains(&package_index) {
+                        list.push(package_index);
+                    }
+                }
+            }
+            for list in owners.values() {
+                if list.len() < 2 {
+                    continue;
+                }
+                for (left_pos, &left) in list.iter().enumerate() {
+                    let left_version =
+                        crate::package::Version::parse(&packages[left].manifest.version);
+                    for &right in &list[left_pos + 1..] {
+                        let right_version =
+                            crate::package::Version::parse(&packages[right].manifest.version);
+                        let same_series = packages[left].manifest.name
+                            == packages[right].manifest.name
+                            && left_version.map(crate::package::Version::series)
+                                == right_version.map(crate::package::Version::series);
+                        if left_version.is_none() || right_version.is_none() || same_series {
+                            let reported = if packages[right].id.root != directory {
+                                &packages[right]
+                            } else {
+                                &packages[left]
+                            };
+                            return Err(SourceError::new(
+                                &reported.id.root.join("Tsuzuri.toml"),
+                                Diagnostic::of(
+                                    DiagnosticKind::AmbiguousPackageRoot,
+                                    "package name or namespace resolves to multiple roots",
+                                    reported.manifest.spans.namespace,
+                                ),
+                            ));
+                        }
+                    }
+                }
+                for &package_index in list {
+                    if packages[package_index].id.root != directory
+                        && packages[package_index].instance.is_empty()
+                    {
+                        let version = crate::package::Version::parse(
+                            &packages[package_index].manifest.version,
+                        )
+                        .expect("packages colliding on a module key have versions");
+                        packages[package_index].instance = crate::package::instance_segment(
+                            &packages[package_index].manifest.name,
+                            version,
+                        );
+                    }
+                }
+            }
+        }
+        for mut item in pending_sources {
+            let relative_path = if item.is_root {
+                item.relative
+            } else {
+                // E30 / E33: packages whose namespaces or module keys collide keep their sources
+                // apart by the instance segment that starts their module keys.
+                let package = &packages[item.package_index.unwrap()];
+                Some(package.instance.as_str())
+                    .filter(|instance| !instance.is_empty())
+                    .into_iter()
+                    .chain(package.manifest.namespace.split('.'))
+                    .collect::<PathBuf>()
+                    .join(item.relative)
+            };
+            let name = match crate::module_name_from_relative(&relative_path) {
+                Ok(name) => name,
+                Err(error) => return Err(SourceError::new(&item.source.path, error)),
+            };
+            item.source.relative_path = relative_path;
+            item.source.name = name;
+            item.source.package = item.package_index.map(|index| packages[index].id.clone());
+            item.source.namespace = if item.is_root {
+                root_namespace.clone()
+            } else {
+                String::new()
+            };
+            let loaded = if item.active {
+                &mut sources
+            } else {
+                &mut inactive
+            };
+            if let Some((package_index, key)) = item.hash_key {
+                fetched
+                    .entry(packages[package_index].id.root.as_path())
+                    .or_default()
+                    .insert(key, (item.active, loaded.len()));
+            }
+            loaded.push(item.source);
         }
         // A git package must still have the content that `Tsuzuri.lock` records.
         for package in &packages {
