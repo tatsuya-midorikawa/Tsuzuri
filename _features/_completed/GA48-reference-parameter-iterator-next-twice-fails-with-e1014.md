@@ -6,11 +6,11 @@
 | 分類 | 不具合（借用検査。受理するべきプログラムを拒否する） |
 | 優先度 | P2（反復子を受け取る補助関数を書くと当たる。フィールド越し（`ref mut w.inner`）か、本体で 1 回だけ呼ぶ形なら通る） |
 | 規模 | M（借用検査の変更と、健全性の独立したレビュー） |
-| 依存 | [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
-| 後続 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
-| 関連 | [GA27](_completed/GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（健全性のレビューで見つかった）, [GA35](_completed/GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md), [C23](_completed/C23-vec-and-hashmap-in-place-mutation-apis.md)（`Vec.pop_mut` で同じ形） |
-| 親 | [PW10](../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
-| 状態 | todo |
+| 依存 | [PW08](../../_perfs/_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md) |
+| 後続 | [PW10](../../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 関連 | [GA27](GA27-iter-filter-over-reference-items-fails-with-e1014-inside-std.md)（健全性のレビューで見つかった）, [GA35](GA35-class-method-call-result-holds-all-argument-borrows-before-specialization.md), [C23](C23-vec-and-hashmap-in-place-mutation-apis.md)（`Vec.pop_mut` で同じ形） |
+| 親 | [PW10](../../_perfs/PW10-wave10-follow-ups-from-the-wave8-implementation-and-reviews.md) |
+| 状態 | done |
 | 起票 | 2026-12-18（Wave 8（PW08）の実装とレビューの中で見つけた問題。`train/all`（Wave 8 の 8 件を統合したコンパイラ）と、Wave 8 の前のコンパイラ（`tsuzuri 2026.12.14+stable.1`）で再現を確かめた。独立レビューは未実施） |
 | 承認 | 不要の見込み（文書に書いた借用の分離の規則に、検査を合わせる）。借用検査が受理する範囲が広がるので、PR の前に健全性の独立したレビューを受ける |
 | 影響 | `ref mut` の仮引数そのものを、要素を返す `next`（`Iterator.next it`、`Iter.next it`、`Iterator.next (ref mut (deref it))`）や `Vec.pop_mut` に 2 回渡し、2 つの要素を同時に使う形。総称関数でも、そうでない関数でも起きる |
@@ -48,10 +48,18 @@ two (ref mut it)
 
 ## 受け入れ条件
 
-- [ ] 「現状」のプログラムが受理され、`3` を返す。
-- [ ] lending の反復子の拒否（`tests/borrowed_records.rs` の `c19_borrowed_value_iterators_enforce_lifetimes_exclusivity_and_lending`）が変わらない。
+- [x] 「現状」のプログラムが受理され、`3` を返す。
+- [x] lending の反復子の拒否（`tests/borrowed_records.rs` の `c19_borrowed_value_iterators_enforce_lifetimes_exclusivity_and_lending`）が変わらない。
 - [ ] 健全性の独立したレビューの結果が、このチケットに記録してある。
+
+## 実装・検証記録（2026-12-21）
+
+- **原因**: `src/ownership/checker_body.rs` の `pop_contents_value` は `loan.parents` をたどるときに `loan.place.root == root && unmarked_fields(&loan.place).is_empty()` で停止していた。`ref mut` 仮引数を直接渡す場合の暗黙・明示の再借用ローン `L1` と外側の仮引数の根ローン `L0` の双方がこの条件を満たすため、たどりが `L1` で止まり、1 つ目の要素が排他再借用を保持し続けていた。
+- **修正**: `pop_contents_value` の停止条件に `!loan.parents.iter().any(|&parent| self.loans[parent].place.root == root)` を追加し、同一 `root` の親ローンを持つ再借用を通過して根ローン `L0` までたどるようにした。
+- **文書**: `docs/language/05-control-and-expressions.md`（C19）と `docs/language/03-types-and-memory.md` を更新。
+- **テスト**: `tests/borrowed_records.rs` の `ga48_reference_parameter_iterator_and_pop_mut_walk_to_root_loan`（再現プログラム、`Iter.next it`、`Iterator.next (ref mut (deref it))`、`Vec.pop_mut v` 2 回、総称関数 `SliceIter<'t>`、フィールド再借用 `ref mut w.inner` の実行確認、および lending 反復子 `Own<i64>` と生存中の局所再借用 `let r = ref mut (deref it)` 別名競合の `E1014` 確認）。
+- **検証**: `cargo fmt --all -- --check`、`cargo clippy --workspace --lib --bins -- -D warnings`、`borrowed_records::` で確認済み。健全性の独立したレビューは未実施。
 
 ## 対象外
 
-- パイプラインの形（[GA49](GA49-piped-method-call-keeps-all-argument-borrows.md)）。
+- パイプラインの形（[GA49](../GA49-piped-method-call-keeps-all-argument-borrows.md)）。

@@ -2945,3 +2945,123 @@ run_map (\\p -> String.len (ref p.s))
         error.code, error.message
     );
 }
+
+/// GA48: `pop_contents_value` must walk past implicit and explicit reborrows of a `ref mut`
+/// parameter to reach the parameter's external root loan, so calling `Iterator.next`, `Iter.next`,
+/// `Iterator.next (ref mut (deref it))`, or `Vec.pop_mut` twice on a `ref mut` parameter does not
+/// falsely conflict with the first element, while lending iterators and live local reborrow
+/// aliasing remain rejected with `E1014`.
+#[test]
+fn ga48_reference_parameter_iterator_and_pop_mut_walk_to_root_loan() {
+    let exact = "\
+def two :: ref mut Iter.SliceIter<i64> -> i64 = \\it ->
+    let a = Iterator.next it
+    let b = Iterator.next it
+    match (a, b) with
+    | (Maybe.Some x, Maybe.Some y) -> deref x + deref y
+    | _ -> 0
+let xs = [1, 2, 3]
+let mut it = Iter.slice (ref xs)
+two (ref mut it)
+";
+    let iter_next = "\
+def two :: ref mut Iter.SliceIter<i64> -> i64 = \\it ->
+    let a = Iter.next it
+    let b = Iter.next it
+    match (a, b) with
+    | (Maybe.Some x, Maybe.Some y) -> deref x + deref y
+    | _ -> 0
+let xs = [1, 2, 3]
+let mut it = Iter.slice (ref xs)
+two (ref mut it)
+";
+    let explicit_reborrow = "\
+def two :: ref mut Iter.SliceIter<i64> -> i64 = \\it ->
+    let a = Iterator.next (ref mut (deref it))
+    let b = Iterator.next (ref mut (deref it))
+    match (a, b) with
+    | (Maybe.Some x, Maybe.Some y) -> deref x + deref y
+    | _ -> 0
+let xs = [1, 2, 3]
+let mut it = Iter.slice (ref xs)
+two (ref mut it)
+";
+    let pop_mut = "\
+def pop_two :: ref mut Vec<ref i64> -> i64 = \\v ->
+    let a = Vec.pop_mut v
+    let b = Vec.pop_mut v
+    match (a, b) with
+    | (Maybe.Some x, Maybe.Some y) -> deref x + deref y
+    | _ -> 0
+let x = 2
+let y = 3
+let mut v: Vec<ref i64> = Vec.empty()
+Vec.push_mut (ref x) (ref mut v)
+Vec.push_mut (ref y) (ref mut v)
+pop_two (ref mut v)
+";
+    let generic = "\
+def two_gen :: ref mut Iter.SliceIter<'t> -> i64 = \\it ->
+    let a = Iterator.next it
+    let b = Iterator.next it
+    match (a, b) with
+    | (Maybe.Some _, Maybe.Some _) -> 2
+    | _ -> 0
+let xs = [1, 2, 3]
+let mut it = Iter.slice (ref xs)
+two_gen (ref mut it)
+";
+    let field_reborrow = "\
+record Wrap {r} { inner: Iter.SliceIter<i64> { r } }
+def two :: ref mut Wrap -> i64 = \\w ->
+    let a = Iterator.next (ref mut w.inner)
+    let b = Iterator.next (ref mut w.inner)
+    match (a, b) with
+    | (Maybe.Some x, Maybe.Some y) -> deref x + deref y
+    | _ -> 0
+let xs = [1, 2, 3]
+let mut w = Wrap { inner: Iter.slice (ref xs) }
+two (ref mut w)
+";
+    for (name, source, expected) in [
+        ("ga48_exact", exact, "3"),
+        ("ga48_iter_next", iter_next, "3"),
+        ("ga48_explicit_reborrow", explicit_reborrow, "3"),
+        ("ga48_pop_mut", pop_mut, "5"),
+        ("ga48_generic", generic, "2"),
+        ("ga48_field_reborrow", field_reborrow, "3"),
+    ] {
+        tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+            .unwrap_or_else(|e| panic!("{name}:\n{source}\n{}: {}", e.code, e.message));
+        assert_eq!(run_borrowed_record_source(name, source), expected, "{name}");
+    }
+
+    // Negative: lending iterator parameter must still fail with E1014.
+    ga27_rejects(
+        "def bad :: ref mut Own<i64> -> i64 = \\it ->\n\
+             let a = Iterator.next it\n\
+             let b = Iterator.next it\n\
+             match (a, b) with\n\
+             | (Maybe.Some x, Maybe.Some y) -> deref x + deref y\n\
+             | _ -> 0\n\
+         let mut o = Own { items: [1, 2, 3], index: 0 }\n\
+         bad (ref mut o)",
+        "E1014",
+    );
+
+    // Negative: live local reborrow aliasing must still fail with E1014.
+    ga27_rejects(
+        "def bad :: ref mut Iter.SliceIter<i64> -> i64 = \\it ->\n\
+             let r = ref mut (deref it)\n\
+             let a = Iterator.next r\n\
+             let b = Iterator.next it\n\
+             let _ = Iterator.next r\n\
+             match (a, b) with\n\
+             | (Maybe.Some x, Maybe.Some y) -> deref x + deref y\n\
+             | _ -> 0\n\
+         let xs = [1, 2, 3]\n\
+         let mut it = Iter.slice (ref xs)\n\
+         bad (ref mut it)",
+        "E1014",
+    );
+}
