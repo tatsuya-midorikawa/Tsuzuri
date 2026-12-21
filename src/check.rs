@@ -13287,6 +13287,8 @@ struct Checker<'a> {
     /// A40: inside the outermost operator tree on today's path, or inside the A40 reference-stripping trial.
     in_a40_tree: bool,
     in_a40_trial: bool,
+    /// GA46: inside a `retries_hint_with_adapter` diagnostic replay to avoid exponential retries.
+    in_callback_retry: bool,
     /// NC19: when `Some(class_id)`, the expected type passed into the next `expression` call is a
     /// soft operator hint for arithmetic class `class_id` (Specification §3.1).
     pub(super) soft_hint_class: Option<usize>,
