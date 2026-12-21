@@ -502,10 +502,10 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA53 | [`--trap-mode return` の Mach-O では、`Vec` などを再確保の 2 倍の伸長で大きくしてから解放すると、そのメモリがプロセスに残り続ける（GA28 の確保・複写・解放の経路を、追跡ヒープでは使えない）](_completed/GA53-trap-return-mach-o-realloc-retains-freed-large-blocks.md) | P3 | S〜M | PW08 | done |
 | GA54 | [Windows（MSVC）の `tsuzuri run` が、リンカーの「Creating library … artifact.lib and object … artifact.exp」の行を標準エラーに出す](_completed/GA54-windows-run-prints-linker-import-library-line.md) | P3 | S | PW08 | done |
 | GA55 | [テストランナーの起動が、並列に動くほかのテストの子プロセスと競合して ETXTBSY（Text file busy）で失敗し、`E2002` になる](_completed/GA55-test-runner-spawn-fails-with-text-file-busy.md) | P3 | S | PW08 | done |
-| GA56 | [macOS の自動 ThinLTO のリンクが、一時ディレクトリ `thinlto-XXXXXX` を `$TMPDIR` に毎回残す](GA56-macos-thinlto-link-leaves-temporary-directory.md) | P3 | S | PW06 | todo |
-| GA57 | [コンパイル時評価で、`while` の条件の中の `break`・`continue` が、外側のループではなくその `while` に働き、実行時と違う値が定数になる](GA57-const-evaluation-jump-in-while-condition-targets-the-while.md) | P2 | S | PW06 | todo |
-| GA58 | [`match` の `when` ガードの中のラムダ式が、束縛した変数を捕捉して呼び出すと、暗黙の複製が `copies::sites` に載らず、dev ビルドのコンパイラが panic する](GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md) | P3 | S | PW06 | todo |
-| GA59 | [32 バイトを超える `Copy` の値を引数に持つ相互再帰が、引数が新しい値のとき保証された末尾呼び出しにならず、深さ 1,000,000 でスタックを使い切る](GA59-mutual-tail-call-loses-guarantee-for-copy-aggregate-over-32-bytes.md) | P3 | M | PW06 | todo |
+| GA56 | [macOS の自動 ThinLTO のリンクが、一時ディレクトリ `thinlto-XXXXXX` を `$TMPDIR` に毎回残す](_completed/GA56-macos-thinlto-link-leaves-temporary-directory.md) | P3 | S | PW06 | done |
+| GA57 | [コンパイル時評価で、`while` の条件の中の `break`・`continue` が、外側のループではなくその `while` に働き、実行時と違う値が定数になる](_completed/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md) | P2 | S | PW06 | done |
+| GA58 | [`match` の `when` ガードの中のラムダ式が、束縛した変数を捕捉して呼び出すと、暗黙の複製が `copies::sites` に載らず、dev ビルドのコンパイラが panic する](_completed/GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md) | P3 | S | PW06 | done |
+| GA59 | [32 バイトを超える `Copy` の値を引数に持つ相互再帰が、引数が新しい値のとき保証された末尾呼び出しにならず、深さ 1,000,000 でスタックを使い切る](_completed/GA59-mutual-tail-call-loses-guarantee-for-copy-aggregate-over-32-bytes.md) | P3 | M | PW06 | done |
 | GA60 | [`src/runtime/generate_checksum.py` が Python 3.9 で `Path.write_text(..., newline="\n")` により `TypeError` を起こす](GA60-generate-checksum-python39-write-text-newline.md) | P3 | S | PW07 | todo |
 | GA61 | [`benchmarks/run-apps.mjs` の `assertStrictFloatIR` が Homebrew LLVM 23.1.7 の `<2 x double>` `fdiv` 出力で失敗する](GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md) | P3 | S | PW07 | todo |
 
@@ -1893,14 +1893,14 @@ Wave 8（親 [PW08](../_perfs/_completed/PW08-wave8-defects-found-by-the-functio
 
 ## 追加チケット（2026-12-19。Wave 6（PW06）の実装とレビューで見つけた問題：GA56〜GA59）
 
-Wave 6（親 [PW06](../_perfs/_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)）の計測と独立レビューの中で、`main` にすでにある問題を 4 件見つけ、Wave 6 を統合したコンパイラで再現してから起票しました。Wave 11 の親チケット [PW11](../_perfs/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) に束ねています。ほかに見つけた 2 件（配列の `map`・`fold` の融合が、後の引数に解放された配列を読む不具合と、一時クロージャの内部エラー）は、Wave 6 の `PR65` の中で直したので、起票していません。
+Wave 6（親 [PW06](../_perfs/_completed/PW06-wave6-ownership-lowering-static-drops-and-in-place-handoff.md)）の計測と独立レビューの中で、`main` にすでにある問題を 4 件見つけ、Wave 6 を統合したコンパイラで再現してから起票しました。Wave 11 の親チケット [PW11](../_perfs/_completed/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md) に束ね、2026-12-21 に全 4 件を完了しました。ほかに見つけた 2 件（配列の `map`・`fold` の融合が、後の引数に解放された配列を読む不具合と、一時クロージャの内部エラー）は、Wave 6 の `PR65` の中で直したので、起票していません。
 
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |
-| [GA56](GA56-macos-thinlto-link-leaves-temporary-directory.md) | 不具合（ビルドの後始末） | macOS の自動 ThinLTO のリンクが、一時ディレクトリ `thinlto-XXXXXX` を `$TMPDIR` に毎回残す | 不要 |
-| [GA57](GA57-const-evaluation-jump-in-while-condition-targets-the-while.md) | 不具合（コンパイル時評価） | コンパイル時評価で、`while` の条件の中の `break`・`continue` が、外側のループではなくその `while` に働き、実行時と違う値が定数になる | 不要 |
-| [GA58](GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md) | 不具合（複製の一覧） | `match` の `when` ガードの中のラムダ式が、束縛した変数を捕捉して呼び出すと、暗黙の複製が `copies::sites` に載らず、dev ビルドのコンパイラが panic する | 不要 |
-| [GA59](GA59-mutual-tail-call-loses-guarantee-for-copy-aggregate-over-32-bytes.md) | 不具合（保証された末尾呼び出し） | 32 バイトを超える `Copy` の値を引数に持つ相互再帰が、引数が新しい値のとき保証された末尾呼び出しにならず、深さ 1,000,000 でスタックを使い切る | 不要（直さずに文書へ例外を書く場合は要） |
+| [GA56](_completed/GA56-macos-thinlto-link-leaves-temporary-directory.md) | 不具合（ビルドの後始末） | macOS の自動 ThinLTO のリンクが、一時ディレクトリ `thinlto-XXXXXX` を `$TMPDIR` に毎回残す | 不要 |
+| [GA57](_completed/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md) | 不具合（コンパイル時評価） | コンパイル時評価で、`while` の条件の中の `break`・`continue` が、外側のループではなくその `while` に働き、実行時と違う値が定数になる | 不要 |
+| [GA58](_completed/GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md) | 不具合（複製の一覧） | `match` の `when` ガードの中のラムダ式が、束縛した変数を捕捉して呼び出すと、暗黙の複製が `copies::sites` に載らず、dev ビルドのコンパイラが panic する | 不要 |
+| [GA59](_completed/GA59-mutual-tail-call-loses-guarantee-for-copy-aggregate-over-32-bytes.md) | 不具合（保証された末尾呼び出し） | 32 バイトを超える `Copy` の値を引数に持つ相互再帰が、引数が新しい値のとき保証された末尾呼び出しにならず、深さ 1,000,000 でスタックを使い切る | 不要（直さずに文書へ例外を書く場合は要） |
 
 ### 進め方
 
