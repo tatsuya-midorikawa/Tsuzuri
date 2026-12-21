@@ -4316,6 +4316,26 @@ impl Checker<'_> {
     pub(super) fn finish(&mut self, body: &mut TypedExpr) -> Result<(), Diagnostic> {
         self.inference.apply_defaults();
         self.solve_families(true)?;
+        // GA47: enforce GA29 D8 for read-callback adapters whose referent was still open when
+        // checked and later resolved to a heap-owning `Copy` type.
+        for adapter in std::mem::take(&mut self.deferred_heap_adapters) {
+            let copies_heap = adapter.referents.iter().any(|referent| {
+                let resolved = self.inference.resolve(referent);
+                !resolved.contains_error()
+                    && read_by_default(&resolved, &self.types)
+                    && resolved.is_copy(&self.types)
+            });
+            if !copies_heap {
+                continue;
+            }
+            for mut constraint in adapter.constraints {
+                constraint.ty = self.inference.resolve(&constraint.ty);
+                if constraint.ty.contains_error() {
+                    continue;
+                }
+                self.classes.validate(&constraint, &self.types)?;
+            }
+        }
         self.check_format_specs()?;
         // A22: `&r` of a reference `r` borrows the reference itself; `ref r` would reborrow.
         for (ty, span) in std::mem::take(&mut self.symbolic_borrows) {

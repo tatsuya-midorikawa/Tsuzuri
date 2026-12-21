@@ -97,6 +97,7 @@ impl<'a> Checker<'a> {
             computation_depth: 0,
             last_value_hints: Vec::new(),
             undecided_borrows: Vec::new(),
+            deferred_heap_adapters: Vec::new(),
             undecided_compound_targets: Vec::new(),
             undecided_compound_elements: Vec::new(),
             compound_assigns: Vec::new(),
@@ -10230,11 +10231,16 @@ impl<'a> Checker<'a> {
         // `ref T` here when every class constraint that this decides keeps a candidate, or when
         // the adapter would copy heap data for each call; otherwise the adapter below reads the
         // value `T`, as the lambda written in place does.
-        if exact
+        let exact_ok = exact
             .unify(&actual, expected, &self.types, value.span)
-            .is_ok()
-            && (self.keeps_candidates(&exact)
-                || self.copies_heap_data(actual_parameters, expected_parameters))
+            .is_ok();
+        let failed = if exact_ok {
+            self.failing_candidates(&exact, value.span)
+        } else {
+            Vec::new()
+        };
+        if exact_ok
+            && (failed.is_empty() || self.copies_heap_data(actual_parameters, expected_parameters))
         {
             self.inference = exact;
             return Ok(value);
@@ -10280,6 +10286,28 @@ impl<'a> Checker<'a> {
                 .is_err()
         {
             return Ok(value);
+        }
+        // GA47: when a read-callback adapter was chosen while a referent was still open, record
+        // the failing constraints against `exact` so `finish` enforces GA29 D8 if that referent
+        // resolves to a heap-owning `Copy` type later in the function.
+        if exact_ok && !failed.is_empty() && reads.iter().any(|&read| read) {
+            let referents: Vec<Type> = expected_parameters
+                .iter()
+                .zip(reads.iter())
+                .filter_map(|(expected, &read)| match expected {
+                    Type::Reference(referent, false) if read => {
+                        let resolved = self.inference.resolve(referent);
+                        self.inference.is_open(&resolved).then_some(resolved)
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !referents.is_empty() {
+                self.deferred_heap_adapters.push(DeferredHeapAdapter {
+                    referents,
+                    constraints: failed,
+                });
+            }
         }
         self.inference = trial;
         let span = value.span;
@@ -10403,38 +10431,8 @@ impl<'a> Checker<'a> {
     /// `Eq<ref 'a>`). The constraints are the body's and those of the generic functions that it
     /// instantiated (`call_constraints`), as for `result_allows_reference`.
     fn keeps_candidates(&self, trial: &Inference) -> bool {
-        let declared = self
-            .function
-            .and_then(|id| self.signatures.get(id))
-            .map_or(&[][..], |scheme| &scheme.constraints[..]);
-        self.constraints
-            .iter()
-            .map(|constraint| (constraint.class, &constraint.ty))
-            .chain(self.call_constraints.iter().map(|(class, ty)| (*class, ty)))
-            .all(|(class, ty)| {
-                let bound = trial.resolve(ty);
-                bound == self.inference.resolve(ty)
-                    || bound.contains_error()
-                    || matches!(bound, Type::Infer(_) | Type::Variable(_))
-                    || self
-                        .classes
-                        .has_direct_candidate(class, &bound, &self.types)
-                    || declared.iter().any(|constraint| {
-                        self.classes
-                            .normalize(constraint, &self.types)
-                            .is_ok_and(|available| {
-                                available.iter().any(|given| {
-                                    given.class == class
-                                        && trial
-                                            .clone()
-                                            .unify(&given.ty, &bound, &self.types, given.span)
-                                            .is_ok()
-                                })
-                            })
-                    })
-            })
+        self.failing_candidates(trial, Span::default()).is_empty()
     }
-
 
     fn has_failing_ref_constraint(
         &self,
@@ -10476,6 +10474,50 @@ impl<'a> Checker<'a> {
                     })
             })
     }
+
+    fn failing_candidates(&self, trial: &Inference, fallback_span: Span) -> Vec<Constraint> {
+        let declared = self
+            .function
+            .and_then(|id| self.signatures.get(id))
+            .map_or(&[][..], |scheme| &scheme.constraints[..]);
+        self.constraints
+            .iter()
+            .map(|constraint| (constraint.class, &constraint.ty, constraint.span))
+            .chain(
+                self.call_constraints
+                    .iter()
+                    .map(|(class, ty)| (*class, ty, fallback_span)),
+            )
+            .filter_map(|(class, ty, span)| {
+                let bound = trial.resolve(ty);
+                let ok = bound == self.inference.resolve(ty)
+                    || bound.contains_error()
+                    || matches!(bound, Type::Infer(_) | Type::Variable(_))
+                    || self
+                        .classes
+                        .has_direct_candidate(class, &bound, &self.types)
+                    || declared.iter().any(|constraint| {
+                        self.classes
+                            .normalize(constraint, &self.types)
+                            .is_ok_and(|available| {
+                                available.iter().any(|given| {
+                                    given.class == class
+                                        && trial
+                                            .clone()
+                                            .unify(&given.ty, &bound, &self.types, given.span)
+                                            .is_ok()
+                                })
+                            })
+                    });
+                (!ok).then_some(Constraint {
+                    class,
+                    ty: bound,
+                    span,
+                })
+            })
+            .collect()
+    }
+
 
     /// GA29: whether the adapter of `callback_adapter` would read, out of a `ref T` parameter, a
     /// `T` that a `def` parameter reads through a reference and that is `Copy`, counting the open
@@ -10993,6 +11035,7 @@ impl<'a> Checker<'a> {
             return_scope: self.return_scope.clone(),
             computation_depth: self.computation_depth,
             undecided_borrows_len: self.undecided_borrows.len(),
+            deferred_heap_adapters_len: self.deferred_heap_adapters.len(),
             undecided_compound_targets_len: self.undecided_compound_targets.len(),
             undecided_compound_elements_len: self.undecided_compound_elements.len(),
             compound_assigns_len: self.compound_assigns.len(),
@@ -11059,6 +11102,8 @@ impl<'a> Checker<'a> {
         self.return_scope = mark.return_scope;
         self.computation_depth = mark.computation_depth;
         self.undecided_borrows.truncate(mark.undecided_borrows_len);
+        self.deferred_heap_adapters
+            .truncate(mark.deferred_heap_adapters_len);
         self.undecided_compound_targets
             .truncate(mark.undecided_compound_targets_len);
         self.undecided_compound_elements

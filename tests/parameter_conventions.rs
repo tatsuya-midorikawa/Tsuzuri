@@ -5298,3 +5298,76 @@ test "nested partial applications as read callbacks" =
     );
 }
 
+/// GA47: when a read-callback adapter is chosen while the element type is still open (`let m =
+/// Array.map eq_self; m (ref bags)` and `Array.mapr eq_self (ref bags)`), `finish` enforces GA29
+/// D8 once the element type resolves to a heap-owning `Copy` type, rejecting with `E1005` just as
+/// when the element type is known upfront while still accepting non-heap `Copy` elements.
+#[test]
+fn open_element_callbacks_enforce_heap_copy_rule_when_resolved_later() {
+    let bag_decl = "record Bag { items: [i64], tag: i64 } deriving (Eq)";
+    let point_decl = "record Point { x: i64, y: i64 } deriving (Eq)";
+    for (source, expected_ty) in [
+        (
+            program(&[
+                bag_decl,
+                "let bags = [Bag { items: [1], tag: 1 }, Bag { items: [2], tag: 2 }]",
+                "let eq_self = \\b -> b == b",
+                "let m = Array.map eq_self",
+                "Array.len (ref (m (ref bags)))",
+            ]),
+            "Eq<ref Main.Bag>",
+        ),
+        (
+            program(&[
+                bag_decl,
+                "let bags = [Bag { items: [1], tag: 1 }, Bag { items: [2], tag: 2 }]",
+                "let eq_self = \\b -> b == b",
+                "Array.len (ref (Array.mapr eq_self (ref bags)))",
+            ]),
+            "Eq<ref Main.Bag>",
+        ),
+        (
+            program(&[
+                "let xss = [[1, 2], [3]]",
+                "let eq_self = \\b -> b == b",
+                "let m = Array.map eq_self",
+                "Array.len (ref (m (ref xss)))",
+            ]),
+            "Eq<ref [i32]>",
+        ),
+    ] {
+        for edition in ["2027", "2028"] {
+            let error = check(edition, &source).expect_err(&source);
+            assert_eq!(
+                error.code, "E1005",
+                "{edition}\n{source}\n{}",
+                error.message
+            );
+            assert!(
+                error.message.contains(expected_ty),
+                "{edition}\n{source}\n{}",
+                error.message
+            );
+        }
+    }
+    for source in [
+        program(&[
+            "let xs = [1, 2, 3]",
+            "let eq_self = \\b -> b == b",
+            "let m = Array.map eq_self",
+            "Array.len (ref (m (ref xs)))",
+        ]),
+        program(&[
+            point_decl,
+            "let ps = [Point { x: 1, y: 2 }, Point { x: 3, y: 4 }]",
+            "let eq_self = \\b -> b == b",
+            "let m = Array.map eq_self",
+            "Array.len (ref (m (ref ps)))",
+        ]),
+    ] {
+        for edition in ["2027", "2028"] {
+            check(edition, &source)
+                .unwrap_or_else(|error| panic!("{edition}\n{source}\n{error:?}"));
+        }
+    }
+}
