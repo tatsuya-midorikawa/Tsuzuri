@@ -513,7 +513,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA64 | [`pure_rules.rs` がパイプ演算子 `\|>`・`NewArray`・`NewList` の呼び出し先を検査せず、`pure def`・`pure` 関数値・`Domain.run`・`Parallel.*` の純粋性・隔離保証を迂回できる](GA64-pure-rules-pipe-and-comprehension-bypass.md) | P1 | S | – | todo |
 | GA65 | [コンパイル時評価（`src/const_machine.rs`）の `Task::Fill` が `return` 境界を積まず実行時と乖離・不正 LLVM IR を生成する問題と、`Utf8StringValidateDetail` の負値未マスク](GA65-const-machine-fill-return-and-utf8-mask.md) | P1 | S | – | todo |
 | GA66 | [`tsuzuri prove`（`src/prove_smt.rs`）が契約内ヘルパー呼び出しで `in_contract` を消してゼロ除算契約を誤って `proved` にする問題と、`PatternStep::Bind` が `test_path` を無視して偽の反例を出す問題](GA66-prove-smt-contract-div-and-pattern-bind.md) | P1 | S | – | todo |
-| GA67 | [網羅性検査（`src/exhaustiveness.rs`）が 128 バイト超のバイト列リテラル `"..."B` の後に `[..]` を置く網羅的な `match` を誤って `E1021` で拒否する](GA67-exhaustiveness-long-bytestring-signature.md) | P2 | S | – | todo |
+| GA67 | [網羅性検査（`src/exhaustiveness.rs`）が 128 バイト以上のバイト列リテラル `"..."B` の後に `[..]` を置く網羅的な `match` を誤って `E1021` で拒否する](GA67-exhaustiveness-long-bytestring-signature.md) | P2 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1931,4 +1931,4 @@ Wave 6（親 [PW06](../_perfs/_completed/PW06-wave6-ownership-lowering-static-dr
 | [GA64](GA64-pure-rules-pipe-and-comprehension-bypass.md) | 不具合（純粋性・隔離検査） | `src/pure_rules.rs` が `\|>`・`NewArray`・`NewList` を無視し、`pure def`・`pure` 関数値・`Domain.run`・`Parallel.map` の純粋性・隔離保証を迂回できる | 不要 |
 | [GA65](GA65-const-machine-fill-return-and-utf8-mask.md) | 不具合（コンパイル時評価） | `src/const_machine.rs` の `Task::Fill` が `return` 境界を積まず実行時乖離・型混同不正 LLVM IR を起こし、`Utf8StringValidateDetail` が `-1i64` を `u128::MAX` のまま格納する | 不要 |
 | [GA66](GA66-prove-smt-contract-div-and-pattern-bind.md) | 不具合（契約証明器 `prove`） | `src/prove_smt.rs` が契約内ヘルパー展開で `in_contract` を消してゼロ除算契約を誤って `proved` にし、`PatternStep::Bind` が `test_path` を無視して偽の反例を出す | 不要 |
-| [GA67](GA67-exhaustiveness-long-bytestring-signature.md) | 不具合（網羅性検査） | `src/exhaustiveness.rs` が 128 バイト超の `"..."B` リテラルの後に `[..]` を置く網羅的 `match` を誤って `E1021` で拒否する | 不要 |
+| [GA67](GA67-exhaustiveness-long-bytestring-signature.md) | 不具合（網羅性検査） | `src/exhaustiveness.rs` が 128 バイト以上の `"..."B` リテラルの後に `[..]` を置く網羅的 `match` を誤って `E1021` で拒否する | 不要 |

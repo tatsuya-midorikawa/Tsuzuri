@@ -108,7 +108,10 @@ fn read_select flag ch xs =
 3. **`TypedExprKind::Try` の例外 CFG 対応（`src/ranges_flow.rs`）**:
    - `try` 本体の評価前に `mut_locals`・`windows`・`floors` を保存（または本体内で代入される変数をハンドラ入口・`finally`・合流点で保守的に無効化 / `meet`）し、本体途中で例外脱出した経路の事実を保ったうえで各 `with` 腕と `finally`・後続へ合流する。
 4. **`TypedExprKind::SelectWait` の腕別 CFG 対応（`src/ranges_flow.rs`）**:
-   - `select` の各腕の `guard` は順に評価され得るが、`channel`・`send`・`body` は条件付きかつ排他的に 1 腕のみ実行されるため、各腕ごとに `Fork`/`Next`/`Join`（未実行経路との `meet` を含む）で走査し、未選択腕の代入が他腕や `select` 後へ漏れないようにする。
+   - `select` のセマンティクス（`docs/language.md`、`src/llvm_select.rs:128-158`）では、ガードが真となった**すべての腕**で `channel` と `send` がソース順に評価され、その後に選択された 1 腕の `body`（または `default`）だけが排他的に実行される。
+   - したがって 2 段階に分けて走査する:
+     1. **腕セットアップ段階（ソース順）**: 各腕について `guard` を評価したあと、ガード偽（`channel`/`send` をスキップする経路）とガード真（`channel` と `send` を評価する経路）を `Fork`/`Next`/`Join` で合流（`meet`）してから次の腕へ進む。これにより、前腕の条件付き `send`/`channel` による `pos = 0` が未実行経路へ漏れず、逆に `pos = 100` のような破壊的更新も後続腕から見落とさない。
+     2. **選択腕本体段階（排他的分岐）**: セットアップ完了後の状態を起点として、全腕の `body`（および `default` がある場合は `default`、なければセットアップ後の状態）を `Fork`/`Next`/`Join` で合流する。
 5. **他の制御フローノードの網羅監査と `ranges_entry.rs` 連携確認**:
    - `TypedExprKind` の全バリアントを棚卸しし、`_ => stack.extend(expression.children()...)` に残るノードがいずれも全子式を無条件かつ左から右へ 1 回評価する式だけであることを確認する。
    - 4 経路それぞれが `SiteRecorder`（`src/ranges_entry.rs`）経由で内部関数・クロージャへ誤った入口事実を渡さないことも確認する。

@@ -36,7 +36,7 @@ record FnBox { f: i64 -> i64 }
 -- 1. pure def + |>（名前付き関数 / ラムダ / レコードフィールド関数値）
 pure def bypass_pipe_fn :: i64 -> i64 = \x -> x |> impure_fn
 pure def bypass_pipe_lam :: i64 -> i64 = \x -> x |> (\y -> impure_fn y)
-pure def bypass_pipe_box :: FnBox -> i64 -> i64 = \box x -> x |> box.f
+pure def bypass_pipe_box :: i64 -> i64 = \x -> { let box = FnBox { f: impure_fn }; x |> box.f }
 
 -- 2. pure def + NewArray / NewList
 pure def bypass_new_array :: i64 -> [i64] = \n -> new [i64](n, \i -> impure_fn i)
@@ -46,7 +46,7 @@ pure def bypass_new_list :: i64 -> [|i64|] = \n -> new [|i64|](n, impure_fn)
 pure def bypass_pure_val :: unit -> pure (i64 -> i64) = \_ -> \x -> x |> impure_fn
 
 -- 4. Domain.run 障害ドメイン隔離・Parallel.map 並列純粋性
-def bypass_domain :: i64 -> Result<i64, Domain.Fault> = \x -> Domain.run (\() -> x |> impure_fn)
+def bypass_domain :: i64 -> Result<i64, Domain.Failure> = \x -> Domain.run (\() -> x |> impure_fn)
 def bypass_parallel :: [i64] -> [i64] = \xs -> Parallel.map (\x -> x |> impure_fn) xs
 ```
 

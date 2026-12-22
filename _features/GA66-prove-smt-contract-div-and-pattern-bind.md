@@ -29,8 +29,9 @@ Lean 4（`D2_ProveSMT.lean`）および F*（`D2_ProveSMT.fst`）で `src/prove_
 ```text
 pure def div10 :: i64 -> i64 = \x -> 10 / x
 
-@requires div10 x != -1
-def helper_div :: i64 -> i64 = \x -> 10 / x
+def helper_div :: i64 -> i64 = \x ->
+    @requires div10 x != -1
+    10 / x
 ```
 
   直接 `@requires 10 / x != -1` と書いた場合は正しく `unsupported` になりますが、上記 `helper_div` に `tsuzuri prove` を実行すると **`proved Main.helper_div`** と誤報告されます。
@@ -45,8 +46,8 @@ def helper_div :: i64 -> i64 = \x -> 10 / x
 ```text
 pure def (|DivTen|) :: i64 -> i64 = \y -> 10 / y
 
-@requires x == 0 || y != 0
 def pat_bind_bug :: i64 -> i64 -> i64 = \x y ->
+    @requires x == 0 || y != 0
     match (x, y) with
     | (1, DivTen q) -> q
     | _ -> 0

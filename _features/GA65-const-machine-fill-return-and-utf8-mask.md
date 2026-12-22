@@ -57,7 +57,7 @@ const ESCAPED: [i64] = fill_type_escape 3
 ### 欠陥 2: `Utf8StringValidateDetail` の負の `i64` 未マスク（`src/const_machine.rs:3972`）
 
 - `src/const_machine.rs` 全体で `TypedExprKind::Int(raw)` は `raw < 2^bits`（`i64` なら 64-bit にマスク済み）を不変条件としており、他箇所では `(val as u64) as u128` を使っています。
-- しかし `:3972` の `Utf8StringValidateDetail` だけが `TypedExprKind::Int((code as i128) as u128)` と書かれており、有効 UTF-8 を示す `code = -1i64` で `u128::MAX`（`2^128 - 1 >= 2^64`）を格納して不変条件に違反します。
+- しかし `:3956-3960, 3972` の `Utf8StringValidateDetail` だけが `TypedExprKind::Int((code as i128) as u128)` と書かれており、末尾が途切れた不完全な UTF-8 バイト列（`err.error_len() == None`、例: `[0xE3uy, 0x81uy]`）で `code = -1i64` になった際に `u128::MAX`（`2^128 - 1 >= 2^64`）を格納して不変条件に違反します（有効 UTF-8 は `code = 0i64`）。
 
 ## 進め方
 
@@ -68,7 +68,7 @@ const ESCAPED: [i64] = fill_type_escape 3
    - `(code as i128) as u128` を `(code as u64) as u128` へ修正し、`raw < 2^64` 不変条件を回復する。
 3. **回帰テストの追加（`tests/const_eval.rs`）**:
    - `new [T](n, \i -> ... return ...)`・`FixedArray.init (\i -> ... return ...)` の 3 ケース（同型での実行時一致、異型での型混同解消、トップレベル `const` の受理）と、外側 `const def` 側の可変変数の読み書きやネストした `return` を含むケースを追加する。
-   - `Utf8String` 検証の定数評価結果と実行時結果の一致（特に有効文字列の `-1i64` 経路）を確認する。
+   - 末尾が途切れた不完全 UTF-8 バイト列（例: `[0xE3uy, 0x81uy]`）の `Utf8StringValidateDetail` 定数評価で、負値 `code = -1i64` の内部表現 `TypedExprKind::Int(raw)` が `u64::MAX as u128`（`2^64 - 1`）にマスクされ、実行時結果とも一致することを確認する。
 
 ## 受け入れ条件
 
