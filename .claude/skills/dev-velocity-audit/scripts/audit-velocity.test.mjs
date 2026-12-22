@@ -64,6 +64,18 @@ test('healthy repository fixture passes with zero triggers/violations and comput
   }
 });
 
+test('the G ticket series goes on with a second letter when its two digits run out', () => {
+  const root = makeHealthyFixture();
+  try {
+    for (const [last, next] of [['G98', 'G99'], ['G99', 'GA01'], ['GA61', 'GA62'], ['GA99', 'GB01']]) {
+      writeFileSync(path.join(root, '_features', '_completed', `${last}-done.md`), `# ${last}: Done feature ticket\n`);
+      assert.equal(auditRepository(root, { skipScripts: true }).tickets.nextIds.G, next);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('threshold triggers and preventive violations are deterministically detected', () => {
   const root = makeHealthyFixture();
   try {
@@ -372,4 +384,6 @@ test('CLI rejects unknown flags and succeeds in --json mode on the live reposito
   const parsed = JSON.parse(ok.stdout);
   assert.deepEqual(parsed.violations, []);
   assert.equal(parsed.scale.autotestsDisabled, true);
+  // `scripts/repo-kb/tickets.mjs` reads no other shape of ID.
+  for (const id of Object.values(parsed.tickets.nextIds)) assert.match(id, /^[A-Z]{1,2}[0-9]{2}$/);
 });

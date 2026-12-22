@@ -14,7 +14,7 @@ argument-hint: "[report-only | create-tickets] [--measure-t0] [--with-github]"
   - `report-only`: 利用者が「確認」「調査」「監査」「レポート」のみを求めた場合、または明示的に `report-only` を指定した場合は、監査レポートと起票候補の提示のみで完了し、ファイルを変更しない。
   - `create-tickets`: 利用者が改善チケットの作成を求めた場合（または `create-tickets` 指定時）は、**閾値超過（Trigger）または予防ルール違反（Violation）が検出された未起票の課題**についてのみチケット `.md` の作成・一覧表更新・`repo-kb` 再生成を実行する。違反・超過が 0 件の場合は不要なチケットを作成せず、健全である旨を報告する。
 - **本体コードの不変更**: 本スキルは監査とチケット作成専用である。利用者が別途「実装まで実施せよ」と指示しない限り、`src/`・`crates/`・`std/`・`tests/`・`.github/workflows/` の実装コードを変更しない。
-- **重複起票の禁止**: 必ず既存の未着手チケット（`_perfs/*.md`・`_features/*.md`）および完了履歴（`_completed/`）と照合し、既存チケット（例: `PB10`・`PB13`・`PB19`・`PB20`・`PB21` 等）の範囲に含まれる課題は新規作成せず、当該既存チケットの着手または優先度引き上げを提案する。
+- **重複起票の禁止**: 必ず既存の未着手チケット（`_perfs/*.md`・`_features/*.md`）および完了履歴（`_completed/`）と照合し、既存チケットの範囲に含まれる課題は新規作成せず、当該既存チケットの着手または優先度引き上げを提案する。
 - **用語規則**: レポートおよび生成する `.md` ファイルでは、意味が一意に定まる漢語・カタカナ外来語を優先し、曖昧な和語を避ける。
 
 ## 最初に読むもの
@@ -55,7 +55,7 @@ Step 1 の計測値を以下の定量閾値と照合し、超過項目（`trigge
 | `tz_file_lines_exceeded` | `std/` 内の単一ソース行数（結合生成物を除く） | `> 3,000` 行 | **`> 5,000` 行** | `std/<module>/*.part` 分割＋`--check` 結合スクリプト化、または機能別モジュール分割 |
 | `doc_file_bytes_exceeded` | `docs/` 内の非結合・非生成 `.md` サイズ | `> 400 KB` | **`> 600 KB`** | 章ディレクトリ分割＋`scripts/gen-docs.mjs` への決定論的結合登録 |
 | `t0_clippy_seconds_exceeded` | `cargo clippy --workspace --lib --bins` 所要時間 | – | **`> 15 秒`** | ルート `tsuzuri` クレートからの独立サブシステム（例: `kg`・`diagram`・`prove` 等）のクレート分離 |
-| `ci_workflow_minutes_exceeded` | `ci.yml` 成功ラン全体の中央値所要時間 | – | **`> 25 分`** | `ci.yml` の `rust` スライス数（現在 `8`）または `suites` 並列スライス数（現在 `2`）のさらなる拡大 |
+| `ci_workflow_minutes_exceeded` | `ci.yml` 成功ラン全体の中央値所要時間 | – | **`> 25 分`** | `ci.yml` の `rust` または `suites` のスライス数（現在値は各ジョブの `matrix.slices`）のさらなる拡大 |
 | `pr_review_rounds_exceeded`（Watch は `pr_review_rounds_watch`） | 直近マージ済み PR の Copilot レビュー往復回数の中央値（`--with-github`） | `> 3` 回 | **`> 5` 回** | PR 作成前の `node scripts/check-pr-ready.mjs` の徹底、`AGENTS.md`（CI）の「最大 3 往復」収束規則の適用、投機的な指摘が原因なら `.github/copilot-instructions.md` の判定基準の補強 |
 
 ---
@@ -82,13 +82,13 @@ Step 1 の計測値を以下の定量閾値と照合し、超過項目（`trigge
 1. `audit-velocity.mjs` が返す `tickets.openPerfs`・`tickets.openFeatures`、および `node scripts/repo-kb.mjs search <キーワード>` で既存チケットを検索する。
 2. 配置先と ID プレフィックスを決定する（採番は `tickets.nextIds` の未使用番号を使用する）:
    - **コンパイラ・ビルド・キャッシュ・LSP・クレート構成の高速化**: `_perfs/PB<NN>-<kebab-slug>.md`（`_perfs/README.md` の「PB. ビルド速度」表へ追記）
-   - **CI ワークフロー・テスト基盤・リポジトリ運用ガバナンスの改善**: `_features/G<NN>-<kebab-slug>.md`（`_features/README.md` 末尾の追加チケット節へ追記）
+   - **CI ワークフロー・テスト基盤・リポジトリ運用ガバナンスの改善**: `_features/<ID>-<kebab-slug>.md`（`<ID>` は `tickets.nextIds.G`。`G99` の続きなので `GA01` 以降になる。`_features/README.md` 末尾の追加チケット節へ追記）
 
 ### 4.2 `repo-kb` 互換チケットテンプレート（警告ゼロ必須規約）
 
 `scripts/repo-kb/tickets.mjs` のパーサーが警告ゼロ（`warnings=0`）で受理するよう、以下の見出し・メタデータ表形式を厳守する。
 
-- ファイル名は `^(PB|G)[0-9]{2}-[a-z0-9][a-z0-9-]*\.md$` とし、1 行目の `# <ID>: <タイトル>` の `<ID>` と完全一致させる。
+- ファイル名は `^(PB|G[A-Z]?)[0-9]{2}-[a-z0-9][a-z0-9-]*\.md$` とし、1 行目の `# <ID>: <タイトル>` の `<ID>` と完全一致させる。
 - メタデータ表には `ID`・`優先度`（`P0`〜`P3`）・`規模`（`S` / `M` / `L` / `XL`）・`依存`（実在するチケット ID または `–`）・`状態`（`todo`）を必ず含める。
 - `主な影響ファイル` セルでは実在パス（新規ファイルには `（新規）` を付記）をバッククォートで囲む。
 
