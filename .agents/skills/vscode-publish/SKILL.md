@@ -51,7 +51,7 @@ node .claude/skills/vscode-publish/scripts/verify-release.mjs next-version
 node .claude/skills/vscode-publish/scripts/verify-release.mjs check-parity
 ```
 
-`check-parity` は `src/lexer.rs`・`src/syntax.rs`・`src/numeric.rs`・`src/simd.rs`・`src/parser.rs`・`src/parse_control.rs`・`src/check/builtins.rs`・`src/package.rs`・`src/capabilities.rs`・`crates/tsuzuri-stdlib/src/lib.rs`・`std/` と、`vsc/src/core.ts`・`vsc/src/editor.ts`・`vsc/src/extension.ts`・`vsc/src/testing.ts`・`vsc/syntaxes/tsuzuri.tmLanguage.json`・`vsc/scripts/toolchain.mjs` を直接照合する（予約語・文脈キーワード・標準モジュール一覧・全 `@` 属性・全数値サフィックス／スカラー／30 種 SIMD 型・ドットメンバーキーワード・全 `extern` 構文・`pure`/`own`・無修飾組み込み関数・演算子・`Tsuzuri.toml` セクション／capability／依存オプション・`.tzlib` 監視・標準ライブラリ補完抽出・3 スキルミラーの一致）。
+`check-parity` は `src/lexer.rs`・`src/syntax.rs`・`src/numeric.rs`・`src/parser.rs`・`src/parse_control.rs`・`src/check/builtins.rs`・`src/package.rs`・`src/capabilities.rs`・`crates/tsuzuri-stdlib/src/lib.rs`・`std/` と、`vsc/src/core.ts`・`vsc/src/editor.ts`・`vsc/src/extension.ts`・`vsc/src/testing.ts`・`vsc/syntaxes/tsuzuri.tmLanguage.json`・`vsc/scripts/toolchain.mjs` を直接照合する（予約語・文脈キーワード・標準モジュール一覧・全 `@` 属性・全数値サフィックス／スカラー／30 種 SIMD 型（`src/simd.rs` ではなくチェッカー内の `deriveSimdTypes` の一覧と照合）・ドットメンバーキーワード・全 `extern` 構文・`pure`/`own`・無修飾組み込み関数・演算子・`Tsuzuri.toml` セクション／capability／依存オプション・`.tzlib` 監視・標準ライブラリ補完抽出・3 スキルミラーの一致）。
 
 2. 自動検査で拾えない表現や IDE 機能も、前回の公開タグからの差分で目視確認する。
 
@@ -87,7 +87,7 @@ vsc/toolchain/bin/tsuzuri --version
 ```
 
 7. VS Code がログインシェル解決で停止した場合だけ、テストの起動を `VSCODE_CLI=1 SHELL=/bin/sh` で試せる。利用者のシェル設定、テストの条件、タイムアウトを変更して成功扱いにしない。
-8. バージョン・機能追加・`vsc/CHANGELOG.md` の変更を branch にコミットする（PR レビュー往復中のコミットには `[skip ci]` を使い、最終コミット・PR タイトル・PR 本文には `[skip ci]` を残さない。G54）。コミットメッセージ末尾に作業規約の `Co-authored-by` を付ける。
+8. バージョン・機能追加・`vsc/CHANGELOG.md` の変更を branch にコミットする（PR レビュー往復中のコミットには `[skip ci]` を使い、最終コミット・PR タイトル・PR 本文には `[skip ci]` を残さない。G54）。コミットメッセージ末尾に、使用中のエージェントが指定する `Co-authored-by` を付ける。
 
 ## 4. 同じコミットから 5 環境を CI で作る
 

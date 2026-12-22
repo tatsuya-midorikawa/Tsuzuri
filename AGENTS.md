@@ -29,7 +29,7 @@ comparisons and their limitations are in `docs/benchmarks.md`.
 
 ## Working agreement
 
-- Read what the change needs. `docs/architecture.md` (500 KB) and `docs/language.md` (700 KB) are references: list the
+- Read what the change needs. `docs/architecture.md` and `docs/language.md` are references of over 1 MB each: list the
   headings with `grep -n '^#' <file>`, then read that range. A ticket in `_features/` or `_perfs/` starts from
   `node scripts/repo-kb.mjs brief <ID>` (including GUIDE-LITE and the ticket sections), and uses
   `_features/GUIDE.md` only for the sections the ticket cites.
@@ -38,7 +38,8 @@ comparisons and their limitations are in `docs/benchmarks.md`.
 - One ticket or fix per branch and per pull request by default; when landing multiple independent tickets in one
   session, a batch-train pull request carrying one self-contained commit per ticket (`node scripts/repo-kb.mjs train`,
   see CI below) is also supported. Commit on your branch as you go; never commit to or push `main`. Push the branch when
-  CI should see it, and no more often than that: a push cancels the running jobs of the PR. Reuse persistent worktree
+  CI should see it, and no more often than that: a push cancels the running jobs of the PR. The `[skip ci]` pushes of the
+  review rounds (see CI below) are the exception, because they start no run. Reuse persistent worktree
   directories (`git checkout -B <branch> origin/main`) instead of deleting and recreating worktrees so `target/` stays
   warm across tickets.
 - Sessions in several worktrees share one machine. Wrap heavy commands in `node scripts/slot.mjs --` (for example
@@ -85,7 +86,7 @@ file that its `MODULES` table does not classify. Record of the decision: `_featu
   transformation is never exempt.
 - A function that the compiler recognises by its name or position (`String.slice` in `src/llvm_strings.rs`, the
   builtins `Utf8String.decode_at`, `Array.__set`, `Array.update`, `Array.swap`, `Array.write`, `Array.swap_in` and
-  `Array.split_at_mut`, which `Builtin::name` in `src/check.rs` lists) changes together with its hook: search `src/`
+  `Array.split_at_mut`, which `Builtin::name` in `src/check/builtins.rs` lists) changes together with its hook: search `src/`
   for the name before you reorder, and run the compact-strings suites.
 - New module or function: decide the subject first and write it last; add the file to `MODULES` (`subject(&["Type"])`,
   or an exemption with its reason); give the module page in `tsuzuri-docs` an "引数の順序" section and keep `conventions.md` true.
@@ -117,11 +118,11 @@ not replace it. With `TSUZURI_BIN` set it uses that compiler instead of building
 
 ## CI
 
-- A pull request gets `ci.yml` (parallel Linux jobs: `lint`, `build-tests` producing the `tsuzuri` dev binary and a `cargo nextest` archive, 8 parallel `rust` test slices, and 4 parallel `suites` slices reusing that dev binary across all `tests/features.mjs` shards, WebAssembly `simd128`, `wasm64`, and standalone E2E suites) and `docs.yml` when it changes
-  `docs/` or `README.md`. `targets.yml`, `windows.yml` and `vscode.yml` run after every merge to `main` that changes what they build or read and
+- A pull request gets `ci.yml` (parallel Linux jobs: `lint`, `build-tests` producing the `tsuzuri` dev binary and a `cargo nextest` archive, 8 parallel `rust` test slices, and 4 parallel `suites` slices reusing that dev binary across all `tests/features.mjs` shards, WebAssembly `simd128`, `wasm64`, and standalone E2E suites), `repo-kb.yml` on every change, `docs.yml` when it changes
+  `docs/`, `README.md`, `src/`, `crates/`, `std/` or `benchmarks/`, and `spec.yml` when it changes `spec/`, `docs/` or `README.md` (the `paths` of each workflow are the full list). `targets.yml`, `windows.yml` and `vscode.yml` run after every merge to `main` that changes what they build or read and
   on a pull request with the matching scope label (`ci:targets`, `ci:windows`, `ci:vscode`, or the umbrella `ci:full` for cross-platform changes touching `src/runtime/`, `scripts/toolchain/`, caches, paths, child processes, line endings, or multiple hosts).
 - Decouple PR review from CI execution to eliminate redundant CI runs and `cancel-in-progress` restarts:
-  1. Complete implementation, local T2 verification, a passing `node scripts/check-pr-ready.mjs`, and a self-review pass before opening a pull request; keep one ticket or fix per pull request (or one self-contained commit per ticket in a batch-train pull request).
+  1. Complete implementation, local T2 verification, and a passing `node scripts/check-pr-ready.mjs` before opening a pull request; keep one ticket or fix per pull request (or one self-contained commit per ticket in a batch-train pull request).
   2. Push initial PR commits and review-fix commits with `[skip ci]` while resolving `copilot-pull-request-reviewer` feedback so GitHub Actions workflows do not run repeatedly during review rounds.
      Settle the review within three rounds. Fix a finding that shows a specification violation, a real defect or a regression risk (the kinds `.github/copilot-instructions.md` lists), in one batch per round. Decline a speculative or defensive request outside the ticket (a guard for a path a constant, a type or an earlier check already bounds; a rewrite of unchanged code) with a reply that states the reason, and resolve the thread. Do not add code only to quiet a comment: new code draws new comments. A valid finding of the third round is fixed before CI, without requesting a fourth round.
   3. Once all review comments are resolved, push one trigger commit without `[skip ci]` (and apply only the needed `ci:*` label) to execute GitHub Actions workflows.
@@ -140,9 +141,11 @@ not replace it. With `TSUZURI_BIN` set it uses that compiler instead of building
 
 The user-facing Japanese language reference lives in the companion repository
 `tatsuya-midorikawa/tsuzuri-docs` (`docs/`, contents: `docs/index.md`). Inside this repository,
-`docs/language.md` is the authoritative language specification. Every change that adds, changes,
-fixes, or removes user-visible behavior updates `docs/language.md` in the same pull request and
-keeps `tsuzuri-docs` synchronized. This covers syntax, semantics, types,
+`docs/language.md` is the authoritative language specification. `node scripts/gen-docs.mjs` assembles it from
+the chapters in `docs/language/*.md` (and `docs/architecture.md` from `docs/architecture/*.md`) and overwrites
+a direct edit, so edit the chapter and regenerate. Every change that adds, changes, fixes, or removes
+user-visible behavior updates the specification in the same pull request and keeps `tsuzuri-docs` synchronized.
+This covers syntax, semantics, types,
 builtins, `std` APIs, diagnostic codes and messages, CLI options, targets, host
 interop, documented performance characteristics, and known limitations or bugs.
 

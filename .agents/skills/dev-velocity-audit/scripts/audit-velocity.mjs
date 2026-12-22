@@ -58,9 +58,20 @@ function median(values) {
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+/**
+ * The prefixes of each ticket series, in the order they fill up. An ID has two digits (`scripts/repo-kb/tickets.mjs`),
+ * so the `G` series goes on as `GA` after `G99` (`_features/README.md`).
+ */
+const TICKET_SERIES = {
+  PB: ['PB'],
+  PR: ['PR'],
+  PM: ['PM'],
+  PX: ['PX'],
+  G: ['G', ...Array.from('ABCDEFGHIJKLMNOPQRSTUVWXYZ', letter => `G${letter}`)],
+};
+
 function scanTickets(root) {
-  const prefixes = ['PB', 'PR', 'PM', 'PX', 'G'];
-  const maxByPrefix = Object.fromEntries(prefixes.map(prefix => [prefix, 0]));
+  const maxByPrefix = Object.fromEntries(Object.values(TICKET_SERIES).flat().map(prefix => [prefix, 0]));
   const openPerfs = [];
   const openFeatures = [];
 
@@ -95,9 +106,10 @@ function scanTickets(root) {
 
   openPerfs.sort((a, b) => a.id.localeCompare(b.id));
   openFeatures.sort((a, b) => a.id.localeCompare(b.id));
-  const nextIds = Object.fromEntries(
-    prefixes.map(prefix => [prefix, `${prefix}${String(maxByPrefix[prefix] + 1).padStart(2, '0')}`]),
-  );
+  const nextIds = Object.fromEntries(Object.entries(TICKET_SERIES).map(([series, prefixes]) => {
+    const prefix = prefixes.find(candidate => maxByPrefix[candidate] < 99) ?? prefixes.at(-1);
+    return [series, `${prefix}${String(maxByPrefix[prefix] + 1).padStart(2, '0')}`];
+  }));
   return { openPerfs, openFeatures, nextIds };
 }
 

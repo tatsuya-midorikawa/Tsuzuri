@@ -1,9 +1,9 @@
 # 実装チケット共通ガイド
 
 このガイドは `_features/` の全チケット（完了済みは `_features/_completed/`）と `_perfs/` の性能チケットに共通する前提・手順・設計決定をまとめたものです。
-**着手前に読むのは、[GUIDE-LITE.md](GUIDE-LITE.md)（約 16 KB の抜粋）、対象チケット、`AGENTS.md` です。** このファイル（約 280 KB）は参照用で、全文は読みません。
-読むのは、チケットが指す節と台帳の D-n、§0・§1・§13、変更の種類に合う §6 のチェックリストだけです（§9 は約 1,250 行の台帳なので、
-引かれた D-n だけを読みます）。`docs/language.md`（約 700 KB）と `docs/architecture.md`（約 500 KB）も全文は読まず、
+**着手前に読むのは、[GUIDE-LITE.md](GUIDE-LITE.md)（約 19 KB の抜粋）、対象チケット、`AGENTS.md` です。** このファイル（約 500 KB）は参照用で、全文は読みません。
+読むのは、チケットが指す節と台帳の D-n、§0・§1・§13、変更の種類に合う §6 のチェックリストだけです（§9 は約 1,800 行の台帳なので、
+引かれた D-n だけを読みます）。`docs/language.md` と `docs/architecture.md`（どちらも 1 MB を超える）も全文は読まず、
 `grep -n '^#' <ファイル>` で見出しを出して、関連する節だけを読みます。チケットとこのガイドが矛盾する場合は、
 このガイドの「9. 設計決定台帳」を優先し、矛盾をチケットの「決定事項」（旧いチケットでは「未決事項」）に追記して人間に報告します。
 
@@ -1945,7 +1945,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 - 対象が複数ある関数（`append`・`zip`・`union`・`mul`）は F# の順で、最後の対象が最後。一方だけを書き換える関数は、書き換えられる方が最後（`MatrixView.copy_from source target`）。対象のない関数（`empty`・`init`・`of_array`・`parse`）はこの規則の外。借用版の双子（`get_ref`・`foldr`）は元の関数と同じ順。
 - 評価順: 対象は最後に移動・借用されるので、前の引数の式は対象を読める（`Array.write 0 (v[1] * 10) v`）。パイプ（`v |> Array.write 0 (v[1] * 10)`）は対象を先に借りるので `E1014`。
 - **例外は 4 種類だけ**（`std/` のファイルがある例外は、理由を `tests/std_argument_order.rs` の `MODULES` の行に書く。組み込みだけのモジュールにはファイルがないので、この一覧が記録）: (1) 資源のハンドル（`File`・`Net`・`Process`・`Atomic`・`Mutex`・`Channel`・`Rc`・`Arc`・`Owned`・`ObjC.Block`・`Task`）。ハンドルが先で、.NET のメソッドの受け手と同じ。(2) 数値の関数（`Int`・`Math`・`Simd`・`Char`）。数式の被演算子の順。(3) コンパイラが呼ぶプロトコル。計算式ビルダーの大文字の操作（`Bind` など）と、`derive` が呼ぶ `Json.decode_field`・`Json.case_index`。(4) テストとベンチマークの入口（`Gen.for_all`・`Test.*`・`Bench.*`）。理由のない例外と、純粋な変換の例外は認めない。資源のモジュールの順序を変えるときは、`Atomic`・`Mutex`・`Channel`・`Rc`・`Arc`・`Task` の組み込みの生成（`src/llvm_*.rs` が引数の位置で読む）と、ネットワーク・非同期のテストも一緒に直す別のチケットにする。
-- コンパイラが名前や位置で見ている std 関数は、順序を変えるときにフックも同時に直す。`String.slice`（`src/llvm_strings.rs` の `compact_body`）、組み込みの `Utf8String.decode_at`、組み込みの `Array.__set`・`Array.__sort_with`・`Array.update`・`Array.swap`・`Array.write`・`Array.swap_in`・`Array.split_at_mut`（`src/check.rs` の `Builtin::name` で見つかる）。`src/derive.rs` が呼ぶ `Json`・`Result`・`Maybe` の関数は順序を変えない。`src/` で名前を検索して確かめる。
+- コンパイラが名前や位置で見ている std 関数は、順序を変えるときにフックも同時に直す。`String.slice`（`src/llvm_strings.rs` の `compact_body`）、組み込みの `Utf8String.decode_at`、組み込みの `Array.__set`・`Array.__sort_with`・`Array.update`・`Array.swap`・`Array.write`・`Array.swap_in`・`Array.split_at_mut`（`src/check/builtins.rs` の `Builtin::name` で見つかる）。`src/derive.rs` が呼ぶ `Json`・`Result`・`Maybe` の関数は順序を変えない。`src/` で名前を検索して確かめる。
 - 検査は `tests/std_argument_order.rs`。`std/` の全ファイルを `MODULES` に分類しないと赤になるので、新しいモジュールは必ずここに当たる。`def` 行の型で「対象を取る関数は対象が最後」を調べ、同じ型が 2 つ並ぶ `String`・`Utf8String`・`Regex` は `fn` 行の最後の仮引数名（`text`・`parts`）で調べる。コンパイラ組み込みの `Array`・`Bytes`・`List`・`Vec`・`String`・`Utf8String` の型にも同じ規則を当て、旧順の呼び出しが型エラーになること、パイプと合成が通ることも確かめる。
 - 文書は、利用者向けの `_tsuzuri/language-reference/built-in-types-and-modules/argument-order.md` と各モジュールのページの「引数の順序」の節、仕様の `docs/language.md`（標準ライブラリの引数の順序）、AI 向けの `AGENTS.md`（Standard library API conventions）。
 - 経緯: `Array`・`List`・`Vec` を先に揃え（`Vec` は .NET の `List<T>` との互換と同時）、その後に `Map`・`Set`・`HashMap`・`HashSet`・`Arena`・`String`・`Utf8String`・`Matrix`・`MatrixView`・`Tensor`・`Maybe`・`Result`・`IO`・`Regex`・`Json` を同じ規則に揃えた。
