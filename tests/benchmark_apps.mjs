@@ -26,25 +26,149 @@ for (const cpu of ["generic", "native"]) for (const system of ["linux", "darwin"
 }
 const coefficientIR = (operation, conversion = "%den = uitofp i64 %n to double") =>
   `define double @coefficient(i64 %n, double %input) {\n  ${conversion}\n  %value = ${operation}\n  ret double %value\n}\n`;
+const vectorCoefficientIR = (type, operation, conversion = "%den = sitofp <2 x i64> %n to <2 x double>") =>
+  `define ${type} @vector_coefficient(<2 x i64> %n, <4 x i64> %m) {\n  ${conversion}\n  %value = ${operation}\n  ret ${type} %value\n}\n`;
 assertStrictFloatIR(coefficientIR("fdiv double 1.000000e+00, %den"), "strict division");
 assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den"), "LLVM23 inferred nnan");
 assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den, !dbg !7"), "inferred nnan with metadata");
 assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den", "%den = uitofp i64 0 to double"), "infinity is not NaN");
+assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den", "%den = sitofp i64 %n to double"), "scalar sitofp nnan");
+assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den", "%den = sitofp i64 -1 to double"), "scalar negative sitofp nnan");
+assertStrictFloatIR(
+  vectorCoefficientIR("<2 x double>", "fdiv nnan <2 x double> splat (double 1.000000e+00), %den"),
+  "vector sitofp splat nnan",
+);
+assertStrictFloatIR(
+  vectorCoefficientIR("<2 x double>", "fdiv nnan <2 x double> splat (double 1.000000e+00), %den, !dbg !7"),
+  "vector sitofp splat nnan with metadata",
+);
+assertStrictFloatIR(
+  vectorCoefficientIR(
+    "<4 x double>",
+    "fdiv nnan <4 x double> splat (double 1.000000e+00), %den",
+    "%den = uitofp <4 x i64> %m to <4 x double>",
+  ),
+  "vector uitofp 4-lane splat nnan",
+);
+assertStrictFloatIR(
+  vectorCoefficientIR("<2 x double>", "fdiv nnan <2 x double> <double 1.000000e+00, double 1.000000e+00>, %den"),
+  "vector explicit constant numerator",
+);
+assertStrictFloatIR(
+  vectorCoefficientIR(
+    "<2 x double>",
+    "fdiv nnan <2 x double> splat (double 1.000000e+00), %den",
+    "%den = sitofp <2 x i64> zeroinitializer to <2 x double>",
+  ),
+  "vector zeroinitializer infinity is not NaN",
+);
+assertStrictFloatIR(
+  vectorCoefficientIR(
+    "<2 x double>",
+    "fdiv nnan <2 x double> splat (double 1.000000e+00), %den",
+    "%den = sitofp <2 x i64> splat (i64 0) to <2 x double>",
+  ),
+  "vector splat zero infinity is not NaN",
+);
 for (const flag of ["fast", "reassoc", "ninf", "nsz", "arcp", "contract", "afn"]) {
   for (const flags of [flag, `nnan ${flag}`, `${flag} nnan`]) {
     assert.throws(() => assertStrictFloatIR(coefficientIR(`fdiv ${flags} double 1.000000e+00, %den`), "unsafe flags"), /strict f64/);
+    assert.throws(
+      () => assertStrictFloatIR(vectorCoefficientIR("<2 x double>", `fdiv ${flags} <2 x double> splat (double 1.000000e+00), %den`), "unsafe vector flags"),
+      /strict f64/,
+    );
   }
 }
 for (const operation of ["fadd", "fsub", "fmul"]) {
   assert.throws(() => assertStrictFloatIR(coefficientIR(`${operation} nnan double 1.000000e+00, %den`), "reduction flags"), /strict f64/);
+  assert.throws(
+    () => assertStrictFloatIR(vectorCoefficientIR("<2 x double>", `${operation} nnan <2 x double> splat (double 1.000000e+00), %den`), "vector reduction flags"),
+    /strict f64/,
+  );
 }
+assert.throws(() => assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den, !fpmath !7"), "scalar nnan with fpmath"), /strict f64/);
+assert.throws(
+  () => assertStrictFloatIR(
+    vectorCoefficientIR("<2 x double>", "fdiv nnan <2 x double> splat (double 1.000000e+00), %den, !dbg !7, !fpmath !8"),
+    "vector nnan with dbg and fpmath",
+  ),
+  /strict f64/,
+);
+assert.throws(() => assertStrictFloatIR(coefficientIR("fdiv double 1.000000e+00, %den, !fpmath !7"), "unflagged fdiv with fpmath"), /strict f64/);
+assertStrictFloatIR(coefficientIR("fdiv double 1.000000e+00, %den ; example: fdiv double 1.0, %den, !fpmath !7"), "fpmath mentioned in comment");
+assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den, !dbg !7 ; !fpmath !8"), "nnan with dbg and fpmath in comment");
+assert.throws(
+  () => assertStrictFloatIR(
+    coefficientIR('fdiv double 1.000000e+00, %"den;value", !fpmath !7', '%"den;value" = uitofp i64 %n to double'),
+    "fpmath after quoted semicolon",
+  ),
+  /strict f64/,
+);
 assert.throws(() => assertStrictFloatIR(coefficientIR("fdiv nnan double 0.000000e+00, %den"), "zero over zero"), /strict f64/);
 assert.throws(() => assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den", "%den = fadd double %input, 0.000000e+00"), "NaN-capable divisor"), /strict f64/);
-assert.throws(() => assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den", "%den = sitofp i64 %n to double"), "unproved conversion"), /strict f64/);
+assert.throws(() => assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den", "%den = bitcast i64 %n to double"), "unproved bitcast conversion"), /strict f64/);
+assert.throws(() => assertStrictFloatIR(coefficientIR("fdiv nnan double 1.000000e+00, %den", "%f = fptrunc double %input to float\n  %den = fpext float %f to double"), "unproved fpext conversion"), /strict f64/);
+assert.throws(
+  () => assertStrictFloatIR(
+    vectorCoefficientIR(
+      "<2 x double>",
+      "fdiv nnan <2 x double> splat (double 1.000000e+00), %den",
+      "%den = bitcast <2 x i64> %n to <2 x double>",
+    ),
+    "unproved vector bitcast conversion",
+  ),
+  /strict f64/,
+);
+assert.throws(
+  () => assertStrictFloatIR(
+    vectorCoefficientIR("<2 x double>", "fdiv nnan <2 x double> splat (double 0.000000e+00), %den"),
+    "vector zero numerator",
+  ),
+  /strict f64/,
+);
+assert.throws(
+  () => assertStrictFloatIR(
+    vectorCoefficientIR("<2 x double>", "fdiv nnan <2 x double> <double 1.000000e+00, double 0.000000e+00>, %den"),
+    "vector mixed numerator",
+  ),
+  /strict f64/,
+);
+assert.throws(
+  () => assertStrictFloatIR(
+    vectorCoefficientIR("<2 x double>", "fdiv nnan <2 x double> <double 1.000000e+00>, %den"),
+    "vector lane-count mismatch numerator",
+  ),
+  /strict f64/,
+);
+assert.throws(
+  () => assertStrictFloatIR(
+    vectorCoefficientIR("<2 x double>", "fdiv nnan <2 x double> splat (double 1.000000e+00), %den", "%den = sitofp i64 %n to double"),
+    "scalar divisor in vector fdiv",
+  ),
+  /strict f64/,
+);
+assert.throws(
+  () => assertStrictFloatIR(
+    vectorCoefficientIR("double", "fdiv nnan double 1.000000e+00, %den"),
+    "vector divisor in scalar fdiv",
+  ),
+  /strict f64/,
+);
+assert.throws(
+  () => assertStrictFloatIR(
+    vectorCoefficientIR("<2 x double>", "fdiv nnan <2 x double> splat (double 1.000000e+00), %den", "%den = sitofp <4 x i64> %m to <4 x double>"),
+    "vector width mismatch divisor",
+  ),
+  /strict f64/,
+);
 assert.throws(() => assertStrictFloatIR(
   coefficientIR("fdiv nnan double 1.000000e+00, %den")
     + "define double @unproved(double %den) {\n  %value = fdiv nnan double 1.000000e+00, %den\n  ret double %value\n}\n",
   "function-local SSA proof"), /strict f64/);
+assert.throws(() => assertStrictFloatIR(
+  vectorCoefficientIR("<2 x double>", "fdiv nnan <2 x double> splat (double 1.000000e+00), %den")
+    + "define <2 x double> @unproved_vec(<2 x double> %den) {\n  %value = fdiv nnan <2 x double> splat (double 1.000000e+00), %den\n  ret <2 x double> %value\n}\n",
+  "vector function-local SSA proof"), /strict f64/);
 checkReference();
 assert.equal(workloads.length, 11);
 assert.equal(hex(-1n), "ffffffffffffffff");
