@@ -53,7 +53,7 @@ pipelines (`x |> M.f a`) and compositions (`M.f a >> M.g b`) working in every mo
 `tests/std_argument_order.rs` enforces them on the `def` lines of every `std/` file and on the schemes of the `Array`,
 `Bytes`, `List`, `Vec`, `String` and `Utf8String` builtins: it fails for a function that breaks the rule and for a `std/`
 file that its `MODULES` table does not classify. Record of the decision: `_features/GUIDE.md` D-59. User-facing text:
-`Tsuzuri-Reference` (`docs/stdlib/conventions.md`).
+`tsuzuri-docs` (`docs/stdlib/conventions.md`).
 
 - **The subject is the last argument.** The value that a function reads, transforms or updates (a collection, a
   string, a `Maybe` or `Result`, an `IO` action, a matrix or tensor view, an arena, a writer) is its last parameter.
@@ -88,7 +88,7 @@ file that its `MODULES` table does not classify. Record of the decision: `_featu
   `Array.split_at_mut`, which `Builtin::name` in `src/check.rs` lists) changes together with its hook: search `src/`
   for the name before you reorder, and run the compact-strings suites.
 - New module or function: decide the subject first and write it last; add the file to `MODULES` (`subject(&["Type"])`,
-  or an exemption with its reason); give the module page in `Tsuzuri-Reference` an "引数の順序" section and keep `conventions.md` true.
+  or an exemption with its reason); give the module page in `tsuzuri-docs` an "引数の順序" section and keep `conventions.md` true.
 
 ## Verification
 
@@ -139,22 +139,22 @@ not replace it. With `TSUZURI_BIN` set it uses that compiler instead of building
 ## Language reference
 
 The user-facing Japanese language reference lives in the companion repository
-`tatsuya-midorikawa/Tsuzuri-Reference` (`docs/`, contents: `docs/index.md`). Inside this repository,
+`tatsuya-midorikawa/tsuzuri-docs` (`docs/`, contents: `docs/index.md`). Inside this repository,
 `docs/language.md` is the authoritative language specification. Every change that adds, changes,
 fixes, or removes user-visible behavior updates `docs/language.md` in the same pull request and
-keeps `Tsuzuri-Reference` synchronized. This covers syntax, semantics, types,
+keeps `tsuzuri-docs` synchronized. This covers syntax, semantics, types,
 builtins, `std` APIs, diagnostic codes and messages, CLI options, targets, host
 interop, documented performance characteristics, and known limitations or bugs.
 
-- In `Tsuzuri-Reference`, find every affected page by searching for the feature's names, keywords,
+- In `tsuzuri-docs`, find every affected page by searching for the feature's names, keywords,
   diagnostic codes, and CLI flags, for example
   `grep -rnE "Int\.min|E1005|--emit" docs/`, and verify changed pages with
-  `TSUZURI_BIN=<path/to/tsuzuri> TSUZURI_REPO=<path/to/Tsuzuri> node scripts/check-docs.mjs <changed pages>`.
+  `TSUZURI_BIN=<path/to/tsuzuri> TSUZURI_REPO=<path/to/tsuzuri-lang> node scripts/check-docs.mjs <changed pages>`.
 - A block between `<!-- generated:NAME -->` and `<!-- /generated:NAME -->` (the diagnostic kinds, the
   complexity tables of the std collections, the benchmark tables) is made by `node scripts/gen-docs.mjs`:
   do not edit it by hand. After changing its source (`std/` tags, the diagnostic registry,
   `docs/benchmarks-data/*.json`), run `node scripts/gen-docs.mjs`; `node scripts/gen-docs.mjs --check` and
-  `node scripts/check-cli-docs.mjs` (flags, commands, variables, codes, versions, and optionally `--reference-dir ../Tsuzuri-Reference`)
+  `node scripts/check-cli-docs.mjs` (flags, commands, variables, codes, versions, and optionally `--reference-dir ../tsuzuri-docs`)
   run in `docs.yml`.
 - Keep `docs/language.md` consistent in the same pull request. `README.md`
   states the quickstart, the feature list, the CLI synopsis and the validation

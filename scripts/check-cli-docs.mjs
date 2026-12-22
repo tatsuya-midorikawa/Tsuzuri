@@ -232,7 +232,7 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
             const emitted = emittedCodes(context);
             const pages = { 'docs/language.md': read('docs/language.md') };
             if (refDocs && existsSync(join(refDocs, 'compiler/diagnostics.md'))) {
-                pages['Tsuzuri-Reference/docs/compiler/diagnostics.md'] = readFileSync(join(refDocs, 'compiler/diagnostics.md'), 'utf8');
+                pages['tsuzuri-docs/docs/compiler/diagnostics.md'] = readFileSync(join(refDocs, 'compiler/diagnostics.md'), 'utf8');
             }
             return { name, summary: `${emitted.length} codes`,
                 messages: checkCodes(emitted, pages) };
@@ -244,7 +244,7 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
             if (refDocs && existsSync(refDocs)) {
                 for (const file of walk(refDocs, '.md')) {
                     for (const found of versionMentions(readFileSync(file, 'utf8'))) {
-                        mentions.push({ file: `Tsuzuri-Reference/${relative(referenceRoot, file)}`, version: found });
+                        mentions.push({ file: `tsuzuri-docs/${relative(referenceRoot, file)}`, version: found });
                     }
                 }
             }
@@ -254,7 +254,7 @@ export function runChecks(context, compiler, names, referenceRoot = null) {
         const functions = Object.values(modules).reduce((sum, entries) => sum + entries.length, 0);
         const moduleCount = Object.values(modules).filter((entries) => entries.length > 0).length;
         if (!refDocs || !existsSync(refDocs)) {
-            return { name, summary: `${functions} public functions in ${moduleCount} modules (reference pages live in Tsuzuri-Reference)`, messages: [] };
+            return { name, summary: `${functions} public functions in ${moduleCount} modules (reference pages live in tsuzuri-docs)`, messages: [] };
         }
         const readPage = (page) => (existsSync(join(refDocs, page)) ? readFileSync(join(refDocs, page), 'utf8') : null);
         return { name, summary: `${functions} public functions in ${moduleCount} modules`, messages: checkStd(modules, readPage) };

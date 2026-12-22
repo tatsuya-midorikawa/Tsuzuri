@@ -365,7 +365,7 @@ fn every_public_std_function_has_an_example() {
     assert!(
         missing.is_empty(),
         "{} public std functions have no example (add one in the form of \
-         Tsuzuri-Reference docs/modules/doc-comments.md): {}",
+         tsuzuri-docs docs/modules/doc-comments.md): {}",
         missing.len(),
         missing.join(", ")
     );

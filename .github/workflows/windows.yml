@@ -3,7 +3,7 @@ name: Windows MSVC
 # The execution gate of the Windows x64 and Arm64 (MSVC ABI) native targets, on GitHub-hosted
 # windows-2022 and windows-11-arm runners with MSVC 14.44 (Visual Studio 2022/2026) and pinned LLVM 21.1.8.
 # W1-W8 extend the gate of _features/_completed/G10-windows.md; the tiers in
-# Tsuzuri-Reference docs/compiler/platforms.md claims only what a step of this file checks.
+# tsuzuri-docs docs/compiler/platforms.md claims only what a step of this file checks.
 #   W1 cargo fmt, W2 cargo clippy, W4 the release build, W5 tests/windows.mjs, W6 tests/cache.mjs,
 #   W7 tests/examples.mjs, W8 tests/wasm_threads.mjs, tests/host_bindings.mjs (W05 shared libraries and bindings),
 #   and W3 the Rust tests. Each host runs W3 in jobs of its own

@@ -588,11 +588,11 @@ C23 では `ref mut Vec<T>` をムーブせずインプレースに縮小・容�
 `sort`・`sort_range`・`sort_with` などの並べ替えは安定です（.NET の `Sort` は不安定です）。`Ord` の順に並べる `sort` と `sort_range` は、NaN を他のどの数より前に置きます（.NET の `double.CompareTo` と同じです）。比較関数を渡す形のうち、`sort_with`・`sort_range_with` は `Array.sort_with_mut` で並べるので、要素が `f32`・`f64` のときは NaN を通常の数値の後ろに置き、`sort_withr`・`sort_range_withr` は NaN を特別に扱わず、渡された関数のとおりに並べます。`sort`・`sort_range`・`sort_withr`・`sort_range_withr` はその場で行い、追加の領域を使いません。`contains`・`index_of`・`remove` は `Eq`（`==`）で比べるので、浮動小数点数の NaN は見つかりません（.NET の `Equals` は NaN を NaN と等しいとみなします）。
 デストラクタによる破棄や `clone` による複製は実際に初期化済みの要素数（length）のみを対象として実行され、未初期化の余剰容量メモリを読み取ることはありません。`clone` は容量を長さにそろえます（`new List<T>(list)` と同じです）。
 `Vec.of_array` および `Vec.to_array` は所有権を持つ内部バッファをそのまま引き渡すため、要素データの無駄なディープコピーは発生しません（ただし、Copy 配列の引数渡しやスタック配置配列のヒープ昇格処理は、言語の通常の所有権規則に従って安全に行われます）。.NET の `ToArray` は複製しますが、`Vec.to_array` は `Vec` を消費します。空の配列が渡された場合は不要なヒープバッファが即座に解放され、空の Vec インスタンスとして正規化されます。
-なお、クロージャの内部へキャプチャされた Vec は、クロージャが複製される際に独立した内部スナップショットが安全に作成されます（容量もそのまま複製され、複製した関数は元と同じに振る舞います。容量を長さにそろえるのは明示的な `Vec.clone` だけです）。利用者向けの詳細と例は言語リファレンスの [Vec](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/vec.md) にあります。
+なお、クロージャの内部へキャプチャされた Vec は、クロージャが複製される際に独立した内部スナップショットが安全に作成されます（容量もそのまま複製され、複製した関数は元と同じに振る舞います。容量を長さにそろえるのは明示的な `Vec.clone` だけです）。利用者向けの詳細と例は言語リファレンスの [Vec](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/vec.md) にあります。
 
 ### Json
 
-std モジュール `Json` は JSON（RFC 8259）の解析と出力、および組み込み型クラス `Encode`／`Decode` による値との変換を提供します。利用者向けの詳細と例は言語リファレンスの [Json](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/encoding/json.md) にあります。
+std モジュール `Json` は JSON（RFC 8259）の解析と出力、および組み込み型クラス `Encode`／`Decode` による値との変換を提供します。利用者向けの詳細と例は言語リファレンスの [Json](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/encoding/json.md) にあります。
 
 ```text
 record Numeral { text: utf8string }
@@ -750,7 +750,7 @@ GPU 上の浮動小数点は、上記の厳密な `f32` 規則（再結合・暗
 
 1. 厳密な呼び出しが Vulkan で動くのは、lane が `i32`・`i32u`・`i64`・`i64u`・`f32` で、コールバックが厳格な SPIR-V に出せるときです。結果は CPU 参照とビット単位で一致します。整数の `/`・`%`・`**` と、`f32` の `/`（`OpFDiv` が 2.5 ULP の誤差を許すため）は出せず、`f64`・`f16`・`bool` の lane にはカーネルがありません。カーネルがない呼び出しを Vulkan デバイスで動かすと、理由を標準エラーに出してトラップします。CPU 参照や緩い意味へ黙って切り替えることはありません。
 2. `i64` と `i64u` の lane は `shaderInt64` を要し、厳密な `f32` は float controls を要します。要る機能は、プログラムの SPIR-V カーネル全部の和として、`Gpu.request Gpu.Vulkan` の時点でまとめて確かめます。1 つでも欠ければ `Result.Error Gpu.Unavailable` です。
-3. 厳密な `f32` のモジュールは、すべての浮動小数点演算の結果に `NoContraction` を付け、`SignedZeroInfNanPreserve`・`DenormPreserve`・`RoundingModeRTE`（幅 32）の execution mode を持ち、`f32` から整数へのキャストは、範囲の比較と `OpIsNan` の選択で CPU 参照の飽和と NaN の規則を再現します。ランタイムは、デバイスが対応する 3 つの float controls と、幅ごとに別の mode を許す独立性を報告し、さらに組み込みの適合プローブを通るときだけ、厳密な `f32` を許します。デバイスの報告は申告で、厳密さの証明ではありません（MoltenVK と SwiftShader で、報告と違う結果を観測しています）。プローブは 27 lane の標本で、通ったあとに残る不一致は、そのドライバの不具合です。プローブの詳細は [Gpu](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/gpu.md) にあります。
+3. 厳密な `f32` のモジュールは、すべての浮動小数点演算の結果に `NoContraction` を付け、`SignedZeroInfNanPreserve`・`DenormPreserve`・`RoundingModeRTE`（幅 32）の execution mode を持ち、`f32` から整数へのキャストは、範囲の比較と `OpIsNan` の選択で CPU 参照の飽和と NaN の規則を再現します。ランタイムは、デバイスが対応する 3 つの float controls と、幅ごとに別の mode を許す独立性を報告し、さらに組み込みの適合プローブを通るときだけ、厳密な `f32` を許します。デバイスの報告は申告で、厳密さの証明ではありません（MoltenVK と SwiftShader で、報告と違う結果を観測しています）。プローブは 27 lane の標本で、通ったあとに残る不一致は、そのドライバの不具合です。プローブの詳細は [Gpu](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/numeric/gpu.md) にあります。
 4. 呼び出しの流れ（複製、アップロード、実行、完了待ち、読み戻し）と、`request` のあとの失敗がトラップになることは、WebGPU と同じです。デバイスはプロセスに 1 つで、最初に来た要求（明示的な要求か `Gpu.Auto`）が開きます。複数スレッドの実行は、1 回ずつ順に動きます。状態のロックと実行のロックを分けてあり、完了待ちのあいだ取られたままなのは実行のロックだけです（例外は、厳密な `f32` の適合プローブで、最初に必要とした明示的な要求が、状態のロックを持ったまま、プローブの dispatch と、動いている別のスレッドのカーネルの完了を待ちます）。同じ SPIR-V のパイプラインは 256 個まで作り直さず、それを超えるカーネルは、呼び出しごとに作って捨てます。完了待ちに時間切れはなく、デバイスを失ったあとは、そのデバイスを二度と触りません。
 5. native のランタイムは、リンク時の依存なしに、Vulkan のローダーを `dlopen`／`LoadLibrary` で読み込み、必要な Vulkan の C API を自前の宣言で呼びます。`TSUZURI_VULKAN_LIBRARY` は、設定すればそのパスを書いたとおりに試し、空なら Vulkan を無効にします。設定がなければ、決まった候補だけを試し、**作業ディレクトリは探しません**（macOS は、実行ファイルの実のパスが `<名前>.app/Contents/MacOS/<ファイル>` のときに限り、まずその `.app` の `Contents/Frameworks` の `libvulkan.1.dylib`・`libMoltenVK.dylib` をこの順に試し（M12）、次に `/opt/homebrew/lib`・`/usr/local/lib` の絶対パス、Windows はシステムディレクトリだけ、Linux は動的リンカーが作業ディレクトリを探さない soname）。`vkGetInstanceProcAddr` を持たないライブラリは読み飛ばして次へ進みます。MoltenVK のような portability 実装のために、インスタンスの `VK_KHR_portability_enumeration` とデバイスの `VK_KHR_portability_subset` を有効にします。`TSUZURI_GPU_DEBUG` が空でなければ、`Unavailable` の理由、デバイスの能力、適合プローブの結果を標準エラーに出します。`.app` の候補のファイルがあるのに読み込めないときは、その理由（`dlerror()`）も出します。
 6. WebAssembly には Vulkan のホストがなく、`Gpu.request Gpu.Vulkan` は常に `Unavailable` で、import も増えません。
@@ -760,7 +760,7 @@ GPU 上の浮動小数点は、上記の厳密な `f32` 規則（再結合・暗
 `Gpu.Auto` のデバイスは、`Gpu.init`・`Gpu.map`・`Gpu.map2`・`Gpu.reduce`・`Gpu.matmul`（と各 `_relaxed`）の呼び出しごとに、CPU 参照と Vulkan のどちらで動かすかを選びます。WebGPU は候補ではありません。`matmul`／`matmul_relaxed` では演算量 $O(M K N)$ と転送バイト量 $O(M K + K N + M N)$ を分離して見積もるため、小規模行列は CPU 参照に留まり、十分な規模の行列積は統合 GPU（共有メモリ）上の Vulkan カーネルへ自動オフロードされます。
 
 1. Vulkan が候補になるのは、そのカーネルに SPIR-V モジュールがあり、デバイスがそのカーネルの要る機能（適合プローブを含む）を持ち、デバイスが測った種類（メモリを共有する統合 GPU）で、バッファがデバイスの上限に収まり、パイプラインが作れるときだけです。離散 GPU とソフトウェアの実装は選びません。条件を 1 つでも満たさなければ、CPU 参照が動かします。種類・メモリ・機能・上限の判断は、デバイスが報告する内容だけで、論理デバイスを作る前に行い、合うデバイスがなければ `Gpu.Auto` はデバイスを作りません。デバイスはプロセスに 1 つなので、明示的な要求が先に開いたデバイスが測った種類でなければ、`Gpu.Auto` は使いません（離散 GPU と統合 GPU がある機械で、`Gpu.Auto` が先なら統合 GPU を開き、明示的な要求が先なら離散 GPU を開きます）。
-2. 候補の呼び出しを Vulkan に出すのは、転送・同期・呼び出しの固定費を含めたデバイスの見積りが CPU 参照の見積りより小さく、デバイスを開く費用とパイプラインを作る費用（初回の費用）を、CPU 参照で動いた呼び出しが積んだ節約で払えたときです。CPU 参照の見積りに使うカーネルの重みは、1 lane が実行する命令の数の下限です（分岐のないコードは全部、`if` は条件と安いほうのブランチ、`&&`・`||` は左の項だけ数えるので、重いブランチがあっても、安い道で済む lane の多いカーネルをデバイスへ出しすぎません。最大は 2,147,483,647 で、ディスクリプタの欄に収まらないほど重いカーネルも、この値です）。見積りの定数は、1 台のマシンで測った経験則で、他のマシンの保証ではありません（[Gpu](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/numeric/gpu.md) と [性能測定](benchmarks.md#vulkan-と-gpuautof09-phase-3)）。`TSUZURI_GPU_AUTO_MIN_WORK` は、この規則を「lane 数 × カーネルの重みが指定の数以上」に置き換えますが、能力・上限・デバイスの種類の確認は省きません。
+2. 候補の呼び出しを Vulkan に出すのは、転送・同期・呼び出しの固定費を含めたデバイスの見積りが CPU 参照の見積りより小さく、デバイスを開く費用とパイプラインを作る費用（初回の費用）を、CPU 参照で動いた呼び出しが積んだ節約で払えたときです。CPU 参照の見積りに使うカーネルの重みは、1 lane が実行する命令の数の下限です（分岐のないコードは全部、`if` は条件と安いほうのブランチ、`&&`・`||` は左の項だけ数えるので、重いブランチがあっても、安い道で済む lane の多いカーネルをデバイスへ出しすぎません。最大は 2,147,483,647 で、ディスクリプタの欄に収まらないほど重いカーネルも、この値です）。見積りの定数は、1 台のマシンで測った経験則で、他のマシンの保証ではありません（[Gpu](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/numeric/gpu.md) と [性能測定](benchmarks.md#vulkan-と-gpuautof09-phase-3)）。`TSUZURI_GPU_AUTO_MIN_WORK` は、この規則を「lane 数 × カーネルの重みが指定の数以上」に置き換えますが、能力・上限・デバイスの種類の確認は省きません。
 3. 厳密な呼び出しの結果は、どちらが動かしても CPU 参照と同じです。緩い呼び出しは、Vulkan が動かすと緩い結果になりえます。
 4. 準備の失敗（能力の不足、上限、パイプラインの作成）は、その呼び出しを CPU 参照で動かします。呼び出しの途中の失敗（デバイスの喪失、メモリ不足）は、明示的なデバイスと同じようにトラップします。
 5. `Gpu.Auto` の判断は、実行中のカーネルを待ちません。CPU 参照に回す見積りはロックを取らず、それ以外の判断も、状態のロックを待たずに試すだけで、取れなければ CPU 参照で動かします。厳密な `f32` のカーネルの判断が最初に適合プローブを要するときも、プローブが要る実行のロックを待たずに試すだけで、別のスレッドのカーネルが動いていれば、プローブを動かさず（結果も記録せず）、その呼び出しを CPU 参照で動かします。プローブは、カーネルが終わったあとの判断が動かします。
@@ -1559,7 +1559,7 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 - `captures` の要素 0 は全体、要素 k は k 番目の group で、参加しなかった group は `(-1, -1)`、繰り返しの中の group は最後に参加した繰り返しの値です。`find_all` の次の探索は、空でない一致の後はその終わり、空の一致の後は次のスカラーから始めます。`split` は一致の間の部分文字列です。`replace_all` の置換文字列は `${n}` と `$$` だけを展開します。
 - 後方参照、先読み・後読み、名前付き group、atomic group、所有的量指定子、`\G`・`\Z`・`\X`・`\R`・`\K` は `Unsupported` です。資源上限（パターン 65,536 コード単位、繰り返し回数 1,000、group の入れ子 64、命令 10,000、class の区間の合計 65,536（`[...]` は併合・畳み込み・否定の後の区間で数える）、命令数 × 2 ×（group 数 + 1）が 262,144）を超えると `TooLarge` で、どちらもトラップしません。
 - `is_match_text`・`find_text`・`find_at_text`・`find_all_text`・`captures_text`・`replace_all_text`・`split_text` は、テキストの型（`string` か `utf8string`）に応じて `is_match`・… か `is_match_utf8`・… を呼ぶ薄い関数です（型クラス `RegexText`。`std/RegexText.tt` の opt-in のモジュールなので、ユーザーのコードでは `RegexText.RegexText<'s>` と修飾します）。`replace_all_text` の置換文字列は本文と同じ型です。
-- `Regex` はオペークな非 Copy の record で、構築・フィールド・パターン分解・更新は `E1022` です。照合では変化しないので、共有借用で何度でも使え、tzroutine へ move できます。誤りの一覧と message は [言語リファレンスの Regex](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/text/regex.md) にあります。
+- `Regex` はオペークな非 Copy の record で、構築・フィールド・パターン分解・更新は `E1022` です。照合では変化しないので、共有借用で何度でも使え、tzroutine へ move できます。誤りの一覧と message は [言語リファレンスの Regex](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/text/regex.md) にあります。
 
 ### Unicode
 
@@ -1583,7 +1583,7 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 - `Regex.replace_all` は `re replacement text` の順です。置換文字列とテキストはどちらも `ref string` なので、取り違えても型検査を通ります。`String.replace needle replacement text` も、3 つとも `ref string` です。
 - 例外は次の 4 種類だけです。(1) 資源のハンドルを先に取る関数（`File`・`Net`・`Process`・`Atomic`・`Mutex`・`DataChannel`・`Rc`・`Arc`・`Owned`）。.NET のメソッドのレシーバと同じです。(2) 数式の被演算子の順で書く数値の関数（`Int`・`Math`・`Simd`・`Char`）。(3) コンパイラが呼ぶ関数（計算式ビルダーの大文字の操作と、`derive` が生成するコードが呼ぶ `Json.decode_field`・`Json.case_index`）。(4) テストとベンチマークの入口（`Gen.for_all`・`Test.*`・`Bench.*`）。
 
-規則は `tests/std_argument_order.rs` が検査します。`std/` の `def` 行と、`Array`・`Bytes`・`List`・`Vec`・`String`・`Utf8String` の組み込み関数の型を調べ、分類していない新しい `std/` のファイルがあると失敗します。モジュールごとの表と例は [標準ライブラリの引数の順序](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/conventions.md) にあります。
+規則は `tests/std_argument_order.rs` が検査します。`std/` の `def` 行と、`Array`・`Bytes`・`List`・`Vec`・`String`・`Utf8String` の組み込み関数の型を調べ、分類していない新しい `std/` のファイルがあると失敗します。モジュールごとの表と例は [標準ライブラリの引数の順序](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/conventions.md) にあります。
 
 ### 配列・リスト API
 
@@ -1594,9 +1594,9 @@ match Regex.compile (ref "(\\w+)@(\\w+)") with
 コレクションの読み取り操作は `ref [T]` または `ref [|T|]` の共有借用参照を受け取り、コレクション全体の不要なディープコピーを発生させません。
 `Array` モジュールは、[F# の `Array` モジュール](https://fsharp.github.io/fsharp-core-docs/reference/fsharp-collections-arraymodule.html)のうち `Array.Parallel` を除く 131 関数を、配列を最後の引数に取る形で提供します。引数の順は F# と同じですが、F# で配列が最後にない `get`、`set`、`sub`、`fill`、`blit`、`fold_back`、`fold_back2`、`scan_back`、`map_fold_back` だけは、配列を最後へ移しています（`Array.get index values`、`Array.fold_back f state values`）。名前は camelCase を snake_case にしたもの（`tryFind` は `try_find`、`foldBack` は `fold_back`）です。
 関数の添字、個数、比較関数の戻り値は `i64` で（添字式 `xs[i]` はどの整数型でも書けます）、F# が例外を投げる場面（空配列、範囲外、長さの不一致、見つからない `find`）は安全なトラップになります。`try_item`、`try_find`、`try_head` のように `try_` が付く関数は `Maybe` を返します。
-`seq` の引数は配列で受け取り（`to_seq` と `of_seq` は `Seq<'a>`）、`Choice` は `Result` に対応します。全関数の一覧と型は [Array](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/array.md) にあります。
+`seq` の引数は配列で受け取り（`to_seq` と `of_seq` は `Seq<'a>`）、`Choice` は `Result` に対応します。全関数の一覧と型は [Array](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/array.md) にあります。
 F# にはない `at`、`count`、`index_of`、`equal`、`bsearch`、`product`、`sum_pairwise`、`sum_kahan`、`dot`、`dot_fma` と、更新の `update`、`swap`、`write`、`copy_within`、`swap_in`、`split_at_mut`、キャッシュのプリフェッチのヒントの `prefetch_read`、`prefetch_write` も提供します。
-`List` モジュールは、[F# の `List` モジュール](https://fsharp.github.io/fsharp-core-docs/reference/fsharp-collections-listmodule.html)のうち、廃止予定の `nth` を除く 117 関数を、`Array` と同じ規則（snake_case の名前、リストを最後に取る引数順、`i64`、トラップと `try_`、`Choice` は `Result`、`seq` の引数はリスト）で提供します。F# でリストが最後にない `fold_back`、`fold_back2`、`scan_back`、`map_fold_back` は、リストを最後へ移しています。全関数の一覧と型は [List](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/stdlib/collections/list.md) にあります。
+`List` モジュールは、[F# の `List` モジュール](https://fsharp.github.io/fsharp-core-docs/reference/fsharp-collections-listmodule.html)のうち、廃止予定の `nth` を除く 117 関数を、`Array` と同じ規則（snake_case の名前、リストを最後に取る引数順、`i64`、トラップと `try_`、`Choice` は `Result`、`seq` の引数はリスト）で提供します。F# でリストが最後にない `fold_back`、`fold_back2`、`scan_back`、`map_fold_back` は、リストを最後へ移しています。全関数の一覧と型は [List](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/stdlib/collections/list.md) にあります。
 F# にはない `cons`（式の `x :: xs` に当たります）と `copy` も提供します。`cons`、`tail`、`map`、`mapr`、`rev`、`foldr`、`to_array` はコンパイラ組み込みで、残りは `std/List.tz` の関数です。
 2 つのリストを取る関数は、F# と同じく共有する組を先に処理してから長さの違いをトラップします（`exists2` と `forall2` は、答えが決まれば長さを問いません。`fold_back2` と、コールバックのない `zip` などは先に検査します）。
 リストの添字は先行する chunk の数に比例するので、`List` の関数はリストを添字で回さず、`for` で走査するか、いったん配列へコピーして処理します。F# のリストと違ってリストどうしは末尾を共有しないため、`append` や `skip` は要素を複製します。
@@ -1775,7 +1775,7 @@ let last_crlf = Bytes.rfind_sub (ref crlf) (ref line)      // Some 11
 
 ### 標準コレクションの計算量
 
-計算量は 1 回の呼び出しの最悪の時間で、コールバックの呼び出し・`Eq.eq`・`Ord.lt`・`Hash.hash`・要素 1 つの `Copy` の複製をそれぞれ $O(1)$ と数えます（入れ子のコレクションを持つ要素の複製は、その大きさの分かかります）。`n` は主な入力の要素数、`m` はもう 1 つの入力の要素数、`k` は結果の要素数です（結果が入れ子のコレクションなら入れ子の要素もすべて数え、`with_cap` などの容量を指定する関数では確保する容量、`longest_probe` では表の大きさです）。`Seq` を返す関数は `Seq` を返すまでの時間で、取り出しは 1 要素ごとに $O(1)$ です。規則は [構造化タグ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/doc-comments.md) にあります。表は `std/` の `@complexity` から `node scripts/gen-docs.mjs` が作ります。平均・償却の値は、キーのハッシュが一様に分散するときのものです。`Hash.hash` や `Eq.eq` のコスト（例えば長い文字列キーの比較）は含みません。組み込みの操作（`Vec.push`・`Array.write`・`List.cons` など）は、各モジュールのページの手書きの表にあります。`String` の `n` は `text` のコード単位数、`m` は `needle`・`separator`・`prefix`・`suffix` のコード単位数です。
+計算量は 1 回の呼び出しの最悪の時間で、コールバックの呼び出し・`Eq.eq`・`Ord.lt`・`Hash.hash`・要素 1 つの `Copy` の複製をそれぞれ $O(1)$ と数えます（入れ子のコレクションを持つ要素の複製は、その大きさの分かかります）。`n` は主な入力の要素数、`m` はもう 1 つの入力の要素数、`k` は結果の要素数です（結果が入れ子のコレクションなら入れ子の要素もすべて数え、`with_cap` などの容量を指定する関数では確保する容量、`longest_probe` では表の大きさです）。`Seq` を返す関数は `Seq` を返すまでの時間で、取り出しは 1 要素ごとに $O(1)$ です。規則は [構造化タグ](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/modules/doc-comments.md) にあります。表は `std/` の `@complexity` から `node scripts/gen-docs.mjs` が作ります。平均・償却の値は、キーのハッシュが一様に分散するときのものです。`Hash.hash` や `Eq.eq` のコスト（例えば長い文字列キーの比較）は含みません。組み込みの操作（`Vec.push`・`Array.write`・`List.cons` など）は、各モジュールのページの手書きの表にあります。`String` の `n` は `text` のコード単位数、`m` は `needle`・`separator`・`prefix`・`suffix` のコード単位数です。
 
 **Array**
 

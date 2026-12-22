@@ -73,7 +73,7 @@ node .claude/skills/vscode-publish/scripts/verify-release.mjs set-version "${VER
 node .claude/skills/vscode-publish/scripts/verify-release.mjs check-version "$VERSION"
 ```
 
-3. `git diff --stat` と `git diff -- Cargo.toml Cargo.lock crates vsc/package.json vsc/package-lock.json` で版だけが変わっていることを確認する。`Tsuzuri-Reference` の現行版の記載も同じコンパイラ版へ更新し、変更ページを `TSUZURI_BIN=<path/to/tsuzuri> TSUZURI_REPO=<path/to/Tsuzuri> node scripts/check-docs.mjs <changed pages>` で確認する（履歴の版は変えない）。
+3. `git diff --stat` と `git diff -- Cargo.toml Cargo.lock crates vsc/package.json vsc/package-lock.json` で版だけが変わっていることを確認する。`tsuzuri-docs` の現行版の記載も同じコンパイラ版へ更新し、変更ページを `TSUZURI_BIN=<path/to/tsuzuri> TSUZURI_REPO=<path/to/tsuzuri-lang> node scripts/check-docs.mjs <changed pages>` で確認する（履歴の版は変えない）。
 4. `vsc/CHANGELOG.md` に `## <VERSION> - <RELEASE_DATE>`（`<RELEASE_DATE>` は `<VERSION>` のビルド日 `YYYY-MM-DD`）と同梱コンパイラ版を用意し、実際の差分だけを記録する。`set-version` は `## Unreleased` を対象版へ変えるか、新しい見出しと `Bundled compiler` 行を作る。過去の公開記録を改変しない。
 5. 作業規約の T0/T1/T2 を守り、拡張の `test:unit`、`check-types`、`lint`、`node tests/platforms.mjs`、`node scripts/check-pr-ready.mjs` を実行する。この手順は `Cargo.toml`・クレート・文書も更新するため、タグ作成前にワークスペース全体の `cargo nextest run --locked --workspace` と `node tests/e2e.mjs target/debug/tsuzuri`（および変更領域の Node E2E スイート）を実行し、Windows の CRLF 改行（`core.autocrlf=true` で埋め込まれる `.ll` 断片）やコンパイラ側 `+stable.N` ビルドメタデータのパース漏れがないことを確認する。
 6. 開発機での VSIX 作成・検証時は、必ず `TSUZURI_PREBUILT_TOOLCHAIN_BINS=""` を明示して現行コミットの最新コンパイラをソースからビルドして同梱する。`vsc/toolchain/bin/tsuzuri --version` が `tsuzuri <compilerVersion>` を返すことを確認したうえで `test:toolchain`、`vsix`（内部で `Cargo.toml` の版とも照合）、`verify-release.mjs vsix`、`test:installed` を実行し、確認後に開発機で作った `vsc/dist/*.vsix` と `.sha256` を削除して公開対象に混ぜない。

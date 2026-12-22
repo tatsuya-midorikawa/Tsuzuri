@@ -5,7 +5,7 @@
 **C / C++ / Rust / Zig と同等以上の実行性能、省メモリ性、および高速なビルド応答の達成は Tsuzuri の主要な設計目標ですが、単一のベンチマーク結果があらゆるワークロードやハードウェアにおける一般的な優位性を保証するものではありません。**
 LLVM バックエンドの採用自体が自動的に高速性を保証するわけではなく、生成される LLVM IR の構造、不要なディープコピーやアロケーションの有無、境界検査およびプリエンプション検査の配置、SIMD 自動ベクトル化の成立条件、WebAssembly エンジンの特性、ならびにホスト ABI 境界の呼び出し粒度に強く依存します。
 
-対応プラットフォームは `darwin-arm64`、`linux-x64`、`linux-arm64`、`win32-x64`、`win32-arm64` の 5 ホストおよび WebAssembly ターゲット（`wasm32` / `wasm64`）です（[対応プラットフォーム](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/platforms.md)）。
+対応プラットフォームは `darwin-arm64`、`linux-x64`、`linux-arm64`、`win32-x64`、`win32-arm64` の 5 ホストおよび WebAssembly ターゲット（`wasm32` / `wasm64`）です（[対応プラットフォーム](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/platforms.md)）。
 本ドキュメントの数値は `tsuzuri 2026.12.10` 時点において基準構成を一括リセットしたうえで再実測した記録です。手書きの数値はその行を記述した時点の計測値であり、最新の全体スナップショットは [../benchmarks/results.md](../benchmarks/results.md) のほうが新しい場合があります（各項目に出所を注記しています）。共有 CI ランナーには恣意的な速度合否閾値を設定せず、等価性検証・境界条件テスト・決定論的出力検証のみを実行します。
 
 ### 性能設計の原則と不変条件
