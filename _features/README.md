@@ -508,6 +508,12 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA59 | [32 バイトを超える `Copy` の値を引数に持つ相互再帰が、引数が新しい値のとき保証された末尾呼び出しにならず、深さ 1,000,000 でスタックを使い切る](_completed/GA59-mutual-tail-call-loses-guarantee-for-copy-aggregate-over-32-bytes.md) | P3 | M | PW06 | done |
 | GA60 | [`src/runtime/generate_checksum.py` が Python 3.9 で `Path.write_text(..., newline="\n")` により `TypeError` を起こす](_completed/GA60-generate-checksum-python39-write-text-newline.md) | P3 | S | PW07 | done（2026-12-23。`write_lf` ヘルパー（`path.open("w", encoding="utf-8", newline="\n")`）へ置換し、Python 3.9.6 上で `tests/cpu_kernels.mjs` 通過） |
 | GA61 | [`benchmarks/run-apps.mjs` の `assertStrictFloatIR` が Homebrew LLVM 23.1.7 の `<2 x double>` `fdiv` 出力で失敗する](_completed/GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md) | P3 | S | PW07 | done（2026-12-23。`assertStrictFloatIR` がスカラー／ベクトルの `[su]itofp` → `fdiv nnan`（分子 `1.0` のみ）を許容し、Apple clang 21.0.0・Homebrew clang 23.1.7 双方で `benchmarks/run-apps.mjs --quick` 通過） |
+| GA62 | [`ranges_flow.rs` の CFG 走査が短絡評価 `&&`/`\|\|`・`match` ガード・`try`・`select` の未実行代入を伝播し、配列境界検査が誤除去されて領域外メモリアクセスになる](GA62-ranges-flow-cfg-soundness.md) | P0 | M | PW07 | todo |
+| GA63 | [ストリーム融合（`src/fusion_law.rs`）の 3 件の健全性欠陥（可変長の誤置換、非ループ P1＋`continue` の ICE・外側ループ乗っ取り、`if` 内ループ P1＋`continue` の副作用スキップ）](GA63-fusion-law-soundness.md) | P0 | M | PW07 | todo |
+| GA64 | [`pure_rules.rs` がパイプ演算子 `\|>`・`NewArray`・`NewList` の呼び出し先を検査せず、`pure def`・`pure` 関数値・`Domain.run`・`Parallel.*` の純粋性検査を迂回できる](GA64-pure-rules-pipe-and-comprehension-bypass.md) | P1 | S | – | todo |
+| GA65 | [コンパイル時評価（`src/const_machine.rs`）の `Task::Fill` が `return` 境界を積まず実行時と乖離・不正 LLVM IR を生成する問題と、`Utf8StringValidateDetail` の負値未マスク](GA65-const-machine-fill-return-and-utf8-mask.md) | P1 | S | – | todo |
+| GA66 | [`tsuzuri prove`（`src/prove_smt.rs`）が契約内ヘルパー呼び出しで `in_contract` を消してゼロ除算契約を誤って `proved` にする問題と、`PatternStep::Bind` が `test_path` を無視して偽の反例を出す問題](GA66-prove-smt-contract-div-and-pattern-bind.md) | P1 | S | – | todo |
+| GA67 | [網羅性検査（`src/exhaustiveness.rs`）が 128 バイト以上のバイト列リテラル `"..."B` の後に `[..]` を置く網羅的な `match` を誤って `E1021` で拒否する](GA67-exhaustiveness-long-bytestring-signature.md) | P2 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1913,3 +1919,16 @@ Wave 6（親 [PW06](../_perfs/_completed/PW06-wave6-ownership-lowering-static-dr
 | --- | --- | --- | --- |
 | [GA60](_completed/GA60-generate-checksum-python39-write-text-newline.md) | 不具合（Python 互換性） | `src/runtime/generate_checksum.py:696` が Python 3.10+ の `Path.write_text(..., newline="\n")` を呼び、macOS Python 3.9 で失敗する | 不要 |
 | [GA61](_completed/GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md) | 不具合（ベンチ検証スクリプト） | `benchmarks/run-apps.mjs` の `assertStrictFloatIR` が Homebrew LLVM 23.1.7 の `<2 x double>` `fdiv` で失敗する（回避策: `TSUZURI_CLANG=/usr/bin/clang`） | 不要 |
+
+## 追加チケット（2026-12-23。Lean 4・F* による形式モデル検証で見つけた欠陥：GA62〜GA67）
+
+コンパイラ主要 8 領域（数値区間・範囲フロー、契約証明器、コンパイル時評価、所有権・解放計画、網羅性・共用体レイアウト、簡約・ストリーム融合、型システム、純粋性・隔離・並行）を Lean 4（4.37.1）および F*（2026.12.20 + Z3）で形式モデル化し、形式反例を構成したうえで HEAD `eaa1f001` の実コンパイラで 100% 再現を確認した不具合 6 件を起票しました（性能退行 1 件は [_perfs/README.md](../_perfs/README.md) の [PR74](../_perfs/PR74-drop-plan-short-circuit-self-tail.md) に起票）。
+
+| チケット | 種別 | 概要 | 承認 |
+| --- | --- | --- | --- |
+| [GA62](GA62-ranges-flow-cfg-soundness.md) | 不具合（メモリ安全性・境界検査） | `src/ranges_flow.rs` の CFG 走査が短絡評価 `&&`/`\|\|`・`match` の `when` ガード・`try`・`select` の未実行代入を伝播し、配列境界検査が誤除去されてヒープ領域外読み書きになる | 不要 |
+| [GA63](GA63-fusion-law-soundness.md) | 不具合（最適化・誤コンパイル・ICE） | `src/fusion_law.rs`（`PR71`）で可変長 `n` の `t.length` 置換（誤計算）、非ループ P1＋`continue`（コンパイラ ICE・外側ループ乗っ取り）、`if` 内ループ P1＋`continue`（後続文スキップ）が起きる | 不要 |
+| [GA64](GA64-pure-rules-pipe-and-comprehension-bypass.md) | 不具合（純粋性・隔離検査） | `src/pure_rules.rs` が `\|>`・`NewArray`・`NewList` を無視し、`pure def`・`pure` 関数値・`Domain.run`・`pure def` 内 `Parallel.*`（および `PR42` 純粋判定）の検査を迂回できる | 不要 |
+| [GA65](GA65-const-machine-fill-return-and-utf8-mask.md) | 不具合（コンパイル時評価） | `src/const_machine.rs` の `Task::Fill` が `return` 境界を積まず実行時乖離・型混同不正 LLVM IR を起こし、`Utf8StringValidateDetail` が `-1i64` を `u128::MAX` のまま格納する | 不要 |
+| [GA66](GA66-prove-smt-contract-div-and-pattern-bind.md) | 不具合（契約証明器 `prove`） | `src/prove_smt.rs` が契約内ヘルパー展開で `in_contract` を消してゼロ除算契約を誤って `proved` にし、`PatternStep::Bind` が `test_path` を無視して偽の反例を出す | 不要 |
+| [GA67](GA67-exhaustiveness-long-bytestring-signature.md) | 不具合（網羅性検査） | `src/exhaustiveness.rs` が 128 バイト以上の `"..."B` リテラルの後に `[..]` を置く網羅的 `match` を誤って `E1021` で拒否する | 不要 |

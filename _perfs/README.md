@@ -155,6 +155,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PR71 | [コレクションのパイプラインの融合を、関数名の組み合わせの照合から 1 つの法則（構築と走査の打ち消し）へ置き換える（`fold` 以外の終端、配列・リスト・`Vec` の結果、`Iter` の skip つきの step、要素ごとにクロージャを確保しない `Seq`）](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) | P1 | XL | PW06, PR70, GA27, (PX08), (PR67), (PR72) | done（2026-12-21。Phase 1〜4 完了・案 C 採用。`iter-chain`/`iter-slice-chain`/`pipeline-sum`/`let-callbacks`/`compose` `0.86×`、`map2-sum`/`zip-fold`/`map-count`/`mapir-mapi-sum` `1.00×`、`map-mapi` `0.91×`、`scan` `1.09×`、`filter-map` `1.10×`、`seq-map-filter` 解放 `2,000,003 → 3` 回。Step 13 は S8/D9/A31 により組み込み維持、`max/map-max` `2.67×`・`List` 3 変種は完了記録に内訳を記載） |
 | PR72 | [範囲の事実を、ラムダ式の境界と内部関数の境界を越えて運ぶ（捕捉した値の事実、閉じた関数の入口の事実、`when` ガード）](_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md) | P2 | M | PW06, PR70, (PX08), (PR69) | done（2026-12-21。`src/ranges_entry.rs` で捕捉値・内部関数入口・`when` ガードの範囲事実伝播を実装。`bounds_checks` / `integer_ranges` / `codegen_units.mjs` 通過） |
 | PR73 | [コールバック特殊化の予算を関数の本体ごとに数え、打ち切った呼び出しを `check --report specialization` で報告する](_completed/PR73-per-function-specialization-budget-and-refusal-report.md) | P2 | S | PW06, (PX08) | done（2026-12-20。Phase 1+2 完了。本体単位 256 件・全体 16,384 件、`check --report specialization`、`W2001` 通知。予算内 15/15 プロジェクト IR バイト一致、`budget-last`/`budget-deep` `-O0` 完走） |
+| PR74 | [`DropPlan`（`src/llvm_drop_plan.rs::Planner::tail`）の短絡評価 `&&`/`\|\|` 自己末尾再帰対応（動的解放フォールバック・冗長 `llvm.memset` / `@tz.free(NULL)` の除去）](PR74-drop-plan-short-circuit-self-tail.md) | P2 | S | PW07 | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -1146,6 +1147,7 @@ graph LR
 | PR68 | D6（Phase 2）: `Copy` でない要素のリストを `h :: t` で分解する形（今は `E1012`）を受理する。所有権の規則の変更になる。Phase 1（`Copy` の要素のリスト）は承認不要 |
 | PR69 | D1（Phase 4）: 関数値を持つ仮引数をそのまま転送する自己末尾呼び出しを、ループにする。D8（Phase 5）: `ref mut T`、部分スライス、`&&`・`\|\|` の右辺の自己末尾呼び出しを、ループにする。どちらも、言語仕様が「通常の呼び出しになる」と書いている形を変え、`Drop` の走る時点が変わる。Phase 1〜3 は承認不要 |
 | PR71 | D13（Phase 4）: `Vec.iter` など 8 つの `iter` 関数の戻り値の型を、`Seq` から具体的な反復子の型に変え、`Seq` を状態機械にする。公開 API の変更になる。Phase 1〜3 は承認不要 |
+| PR74 | なし（言語の意味論・公開 ABI を変えない内部最適化。`emit_tail` 既存の `&&`/`\|\|` 自己末尾再帰を `Planner::tail` へそろえる） |
 
 第2フェーズの 7 件（PB01・PB02・PR01・PM06・PM07・PR04・PR05）の `要承認` は 2026-10-14 の依頼で、第3フェーズの 8 件
 （PM01・PM05・PR03・PB03・PB04・PR06・PM08・PR02）の `要承認` は 2026-10-16 の全フェーズ実装の依頼で、第4フェーズの 7 件
