@@ -76,7 +76,7 @@ fn rec check_and xs n =
 - [ ] `walk_and` および `check_and`（および `||` 変種）で所有仮引数が `DropPlan::is_static == true` になる。
 - [ ] `walk_and` の Clang `-O3` 出力から冗長 `llvm.memset` が 0 回になり、`%arg0` に `readonly` が付与される。
 - [ ] `check_and` の生成 LLVM IR の自己末尾ジャンプ先ブロックから冗長 `@tz.drop` / `@tz.free` と `store ... zeroinitializer` が消える。
-- [ ] `TSUZURI_DROP_PLAN=audit` および既存の `tests/drop_plan.rs`・`tests/self_tail.rs`・`tests/features.mjs` がすべて通過する。
+- [ ] `TSUZURI_DROP_PLAN=audit` および既存の `tests/drop_plan.rs`・`tests/tail_recursion.rs`・`tests/features.mjs` がすべて通過する。
 
 ## 対象外
 

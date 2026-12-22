@@ -47,7 +47,7 @@ error[E1021]: match is not exhaustive; missing: _
    - `LiteralKey::Bytes` は特定バイト列 1 点にのみ合致するため、`ArrayLen` 側へ加える必要はなく（`split_len` を膨らませず `MAX_NESTING` 制限も回避できる）、`ArrayAtLeast { prefix: 0, suffix: 0, min_len: 0 }` 等の完全シグネチャ判定を妨げないようにする。
 3. **`specialize_row`（`src/exhaustiveness.rs:1559-1580`）との整合確認**:
    - `Signature::Complete` が `ArrayLen(k)` や `ArrayAtLeast { prefix, suffix, min_len }` を展開するとき、`Constructor::Literal(LiteralKey::Bytes(bytes))` の行が正しく特殊化（長さ不一致なら脱落、一致または `ArrayAtLeast` 側では非網羅の個別パターンとして安全に保持・到達不能誤判定を起こさないこと）されることを確認する。
-   - 特に、`"<128 bytes>"B` や `"<130 bytes>"B` の後ろに `[..]` を置いたときに `[..]` が誤って到達不能（`W1002`）にならないこと、逆に `[..]` の後ろに置いたときは正しく到達不能になることも確認する。
+   - 特に、`"<128 bytes>"B` や `"<130 bytes>"B` の後ろに `[..]` を置いたときに `[..]` が誤って到達不能（`W1003`）にならないこと、逆に `[..]` の後ろに置いたときは正しく到達不能（`W1003`）になることも確認する。
 4. **回帰テストの追加（`tests/match_exhaustiveness.rs`）**:
    - 127 バイト・128 バイト・129 バイト・130 バイトの `"..."B`＋`[..]` がすべて網羅的と判定されること。
    - 128 バイト・130 バイトの `"..."B` のみ（`[..]` なし）や、`"<130 bytes>"B`＋`[_, ..]`（空配列 `[]` が欠落）が引き続き正しく `E1021` で拒否されること。

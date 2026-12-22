@@ -10,9 +10,9 @@
 | 関連 | [A19](_completed/A19-pure-functions.md)（`pure def`）, [B10](_completed/B10-trap-backtrace-and-domains.md)（`Domain.run`）, [F15](_completed/F15-sequential-equivalent-data-parallel.md)（`Parallel.map` 等） |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D7_D8_TypesAndPurity.lean`・`D7_D8_TypesAndPurity.fst` で発見し、HEAD `eaa1f001` のコンパイラで全 7 パターンを実証済み） |
-| 承認 | 不要（仕様通りの純粋性・隔離検査の穴を塞ぐ修正。正当な純粋コードは引き続き受理される） |
+| 承認 | 不要（`A19`・`B10`・`F15` の純粋性・隔離契約の検査漏れを塞ぐ不具合修正。正当な純粋コードへの影響はなく、不純な呼び出しを迂回していたプログラムのみが仕様どおり拒否される） |
 | 影響 | `pure def`、`pure (A -> B)` 関数値、`Domain.run`（`src/domain_rules.rs:170`）、`Parallel.map` / `Parallel.for_each_chunk` 内で `|>`・`new [T](n, f)`・`new [|T|](n, f)` を使用するプログラム |
-| 主な影響ファイル | `src/pure_rules.rs`（`Scanner::scan_body`）, `tests/pure_functions.rs`, `tests/failure_domains.rs`, `tests/parallel_collections.rs` |
+| 主な影響ファイル | `src/pure_rules.rs`（`Scanner::scan_body`）, `tests/pure_functions.rs`, `tests/domain.rs`, `tests/parallel.rs` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -23,7 +23,7 @@
 - `TypedExprKind::NewArray { count, initializer }`（`:838` の `K::NewArray(..) => None`）
 - `TypedExprKind::NewList { count, initializer }`（`:839` の `K::NewList(..) => None`）
 
-`K::Function(_) | K::Closure(..)` 自体はコールグラフ辺を記録しないため、パイプ右辺や配列・リスト初期化子に不純な関数（`Debug.print`・`IO`・`extern`・`Atomic` 等を呼ぶ関数・ラムダ・レコードフィールド関数値）を渡しても `E1029`（または `Domain.run` の `E1030` 等）が一切報告されません（なお `FixedArray.init` は `Builtin` 呼び出し経路を通るため現行でも正しく `E1029` で拒否されます）。
+`K::Function(_) | K::Closure(..)` 自体はコールグラフ辺を記録しないため、パイプ右辺や配列・リスト初期化子に不純な関数（`Debug.print`・`IO`・`extern`・`Atomic` 等を呼ぶ関数・ラムダ・レコードフィールド関数値）を渡しても `E1029`（または `Domain.run` の `E1038` `domain_body_not_pure`）が一切報告されません（なお `FixedArray.init` は `Builtin` 呼び出し経路を通るため現行でも正しく `E1029` で拒否されます）。
 
 Lean 4（`D7_D8_TypesAndPurity.lean::ga64_purity_isolation_bypasses`）および F*（`D7_D8_TypesAndPurity.fst::ga64_purity_isolation_bypasses`）で 3 経路すべての反例を構成し、HEAD `eaa1f001` のコンパイラで以下 7 ケースすべてが診断 0 件でコンパイル・実行され副作用（`Debug.print`）が走ることを確認しました:
 
@@ -59,14 +59,14 @@ def bypass_parallel :: [i64] -> [i64] = \xs -> Parallel.map (\x -> x |> impure_f
    - `src/pure_rules.rs` の `:815-860` の `=> None` に、コールバックを実行する他の構文ノード（`ListTail`・演算子ディスパッチ・`RecordUpdate`・`Interpolated` 等）や `src/effects.rs` との差分がないかを照合する。
 3. **回帰テストの追加**:
    - `tests/pure_functions.rs`: `|>`（関数・ラムダ・関数値・レコードフィールド）・`new [T](n, ...)`・`new [|T|](n, ...)` での不純呼び出しが `E1029` で拒否され、純粋な関数・ラムダは受理されることを検証する。
-   - `tests/failure_domains.rs`・`tests/parallel_collections.rs`: `Domain.run` と `Parallel.map` 内での上記 3 形式による不純呼び出しが拒否されることを検証する。
+   - `tests/domain.rs`・`tests/parallel.rs`: `Domain.run`（`E1038`）と `Parallel.map`（`E1029`）内での上記 3 形式による不純呼び出しが拒否されることを検証する。
 
 ## 受け入れ条件
 
-- [ ] 上記再現の 7 ケースすべてがコンパイル時に純粋性／隔離エラー（`E1029` 等）で拒否される。
+- [ ] 上記再現の 7 ケースすべてがコンパイル時に純粋性／隔離エラー（`E1029`・`E1038`）で拒否される。
 - [ ] 純粋な関数・ラムダ・`pure (A -> B)` 値を `|>`・`new [T](n, ...)`・`new [|T|](n, ...)` に渡す正当なコードは引き続き受理される。
 - [ ] `src/pure_rules.rs` と `src/effects.rs` の間で呼び出し表現の網羅漏れがない。
-- [ ] 既存の `tests/pure_functions.rs`・`tests/failure_domains.rs`・`tests/parallel_collections.rs` がすべて通過する。
+- [ ] 既存の `tests/pure_functions.rs`・`tests/domain.rs`・`tests/parallel.rs` がすべて通過する。
 
 ## 対象外
 

@@ -12,7 +12,7 @@
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D2_ProveSMT.lean`・`D2_ProveSMT.fst` で発見し、HEAD `eaa1f001` の `tsuzuri prove` で双方を実証済み） |
 | 承認 | 不要（契約証明器の誤証明と偽反例の修正） |
 | 影響 | `tsuzuri prove` で `@requires`/`@ensures` から純粋ヘルパー関数を呼ぶプログラム、および `match` のパターン内にアクティブパターン等の `PatternStep::Bind`・束縛を持つ関数 |
-| 主な影響ファイル | `src/prove_smt.rs`（`translate_call`、`translate` の `Match` 腕処理）, `tests/contracts.rs` |
+| 主な影響ファイル | `src/prove_smt.rs`（`translate_call`、`translate` の `Match` 腕処理）, `tests/prove.rs` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -62,7 +62,7 @@ def pat_bind_bug :: i64 -> i64 -> i64 = \x y ->
    - `in_contract` に依存する他の検査（シフト・キャスト・`Int.abs`・オーバーフロー義務等）も、契約内ヘルパー展開時に `in_contract == true` で整合することを確認する。
 2. **欠陥 2 の修正（`src/prove_smt.rs:424-455`）**:
    - `PatternStep::Test` と同じヘルパー（現在の `reached` と蓄積済み `tests` の論理積 `current_path`）を `PatternStep::Bind`（`:444`）および `alternative.bindings`（`:450`）でも使用して `self.translate(value, &current_path)` を呼ぶ。
-3. **回帰テストの追加（`tests/contracts.rs`）**:
+3. **回帰テストの追加（`tests/prove.rs`）**:
    - 欠陥 1: 契約から 1 段および 2 段のヘルパー関数経由で `/`・`%` を呼ぶ `@requires`/`@ensures` が `proved` にならず `unsupported` になることを検証する（あわせて除算を含まない通常の契約内ヘルパーは引き続き `proved` になることを確認する）。
    - 欠陥 2: 上記 `pat_bind_bug` が偽反例を出さず `proved` になること、および実際に到達する `(1, 0)` を許す前提（例: `@requires x == 1 || y != 0`）では引き続き正しく `counterexample` を報告することを検証する。
 
@@ -71,7 +71,7 @@ def pat_bind_bug :: i64 -> i64 -> i64 = \x y ->
 - [ ] `helper_div`（契約内ヘルパー経由の除算・剰余）に対して `tsuzuri prove` が `proved` ではなく `unsupported` を返す。
 - [ ] 除算を含まない純粋ヘルパーを契約内で呼ぶ既存の証明ケースは引き続き `proved` になる。
 - [ ] `pat_bind_bug` に対して `tsuzuri prove` が `proved` を返し、実際にゼロ除算へ到達するケースでは引き続き `counterexample` を返す。
-- [ ] 既存の契約証明テスト（`tests/contracts.rs` および `tests/features.mjs` の契約関連ケース）がすべて通過する。
+- [ ] 既存の契約証明テスト（`tests/prove.rs`・`tests/contracts.rs` および `tests/features.mjs` の契約関連ケース）がすべて通過する。
 
 ## 対象外
 
