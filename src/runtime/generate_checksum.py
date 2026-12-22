@@ -679,6 +679,11 @@ entry:
 """
 
 
+def write_lf(path: Path, text: str) -> None:
+    with path.open("w", encoding="utf-8", newline="\n") as file:
+        file.write(text)
+
+
 def main() -> None:
     out_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -693,9 +698,9 @@ def main() -> None:
         + format_crc_fn("tz.checksum.crc32", "tz.checksum.crc32_table")
         + format_crc_fn("tz.checksum.crc32c", "tz.checksum.crc32c_table")
     )
-    (out_dir / "checksum_scalar.ll").write_text(common + ADLER32_SCALAR, encoding="utf-8", newline="\n")
-    (out_dir / "checksum_v128.ll").write_text(common + ADLER32_V128, encoding="utf-8", newline="\n")
-    (out_dir / "checksum_cpu.ll").write_text(CHECKSUM_CPU, encoding="utf-8", newline="\n")
+    write_lf(out_dir / "checksum_scalar.ll", common + ADLER32_SCALAR)
+    write_lf(out_dir / "checksum_v128.ll", common + ADLER32_V128)
+    write_lf(out_dir / "checksum_cpu.ll", CHECKSUM_CPU)
 
     cpu_text = (ROOT / "cpu.c").read_text(encoding="utf-8")
     begin_marker = "/* BEGIN GENERATED CHECKSUM (D21) */"
@@ -716,7 +721,7 @@ def main() -> None:
         cpu_text = pre + c_section + post
     else:
         cpu_text = cpu_text.rstrip() + "\n\n" + c_section
-    (out_dir / "cpu.c").write_text(cpu_text, encoding="utf-8", newline="\n")
+    write_lf(out_dir / "cpu.c", cpu_text)
 
 
 if __name__ == "__main__":
