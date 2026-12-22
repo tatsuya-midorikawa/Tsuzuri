@@ -771,9 +771,9 @@ Go・Zig は計測用のローカルなツールとして扱い、既定の名�
   補助 manifest の fingerprint 列に残します。IR／WASM と、それ以外の組の厳密な比較は維持します。
 - C09・C10・C11・D08 は実装済みですが、PX02 の比較条件は変えません。Map／Set は整列配列、
   spectral norm は規定の逐次加算を用い、追加の HashMap・Arena・JSON 種目は今回の対象外です。
-- 旧 `_docs/tools/command-line.md` の更新先は、現在の Tsuzuri-Reference の
-  [docs/compiler/options.md](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/options.md) と
-  [docs/compiler/cli.md](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md) です。
+- 旧 `_docs/tools/command-line.md` の更新先は、現在の tsuzuri-docs の
+  [docs/compiler/options.md](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/options.md) と
+  [docs/compiler/cli.md](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/cli.md) です。
 - データの外部保管先や専用 Linux 実機を新たに契約・調達しません。実装の移植性検査と、実際に利用できる
   macOS 実機の測定を分け、未実測のホストの性能を主張しません。生データは引き続き `target/perf/` に保存します。
 

@@ -1,6 +1,6 @@
 # Tsuzuri for Visual Studio Code
 
-[Tsuzuri](https://github.com/tatsuya-midorikawa/Tsuzuri) は、関数型の式と所有権モデルを備え、LLVM でネイティブコードと WebAssembly を生成するプログラミング言語です。
+[Tsuzuri](https://github.com/tatsuya-midorikawa/tsuzuri-lang) は、関数型の式と所有権モデルを備え、LLVM でネイティブコードと WebAssembly を生成するプログラミング言語です。
 この拡張機能をインストールするだけで、VS Code で Tsuzuri のコーディング / 実行 / テスト / デバッグ ができます。
 
 ![ブレークポイントで停止し、ローカル変数と呼び出し履歴を表示している画面](images/debugging.png)
@@ -186,7 +186,7 @@ test "empty order costs nothing" =
 ### ドキュメントを読む
 
 **Tsuzuri: Open Documentation** で、同梱の日本語言語仕様ハンドブックを VS Code の中に開きます。
-言語リファレンス全文は [Tsuzuri-Reference](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/index.md) でも読めます。
+言語リファレンス全文は [tsuzuri-docs](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/index.md) でも読めます。
 
 ## コマンド
 
@@ -236,7 +236,7 @@ VS Code 1.103 以降が必要です。
 - 対象外の OS／CPU では、拡張機能は起動時に対応ホストを示すエラーで停止し、LSP・ビルド・実行・テストを開始しません。開発用コンパイラを設定しても同じです。
 - Remote - SSH、WSL、Dev Containers では、リモート側に拡張機能をインストールしてください。
 - Linux で作る実行ファイルは、同梱の musl を使います。
-- VS Code を使わない環境（CI、サーバー、ほかのエディター）では、同じツールチェーンを CLI の配布物（`tsuzuri-<version>-<host>.tar.gz`）として使えます。導入手順は[CLI コマンドリファレンス](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md)を参照してください。
+- VS Code を使わない環境（CI、サーバー、ほかのエディター）では、同じツールチェーンを CLI の配布物（`tsuzuri-<version>-<host>.tar.gz`）として使えます。導入手順は[CLI コマンドリファレンス](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/cli.md)を参照してください。
 
 ## 現在の制限
 
@@ -250,10 +250,10 @@ VS Code 1.103 以降が必要です。
 
 ## リンク
 
-- [Tsuzuri のリポジトリ](https://github.com/tatsuya-midorikawa/Tsuzuri)
-- [日本語ドキュメント（Tsuzuri-Reference）](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/index.md)
-- [問題の報告](https://github.com/tatsuya-midorikawa/Tsuzuri/issues)
-- [拡張機能の開発者向け情報](https://github.com/tatsuya-midorikawa/Tsuzuri/blob/main/vsc/Development.md)
+- [Tsuzuri のリポジトリ](https://github.com/tatsuya-midorikawa/tsuzuri-lang)
+- [日本語ドキュメント（tsuzuri-docs）](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/index.md)
+- [問題の報告](https://github.com/tatsuya-midorikawa/tsuzuri-lang/issues)
+- [拡張機能の開発者向け情報](https://github.com/tatsuya-midorikawa/tsuzuri-lang/blob/main/vsc/Development.md)
 
 ## ライセンス
 

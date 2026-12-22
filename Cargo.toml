@@ -21,7 +21,7 @@ rust-version = "1.85"
 autotests = false
 description = "A small, statically typed language with ownership and LLVM native and WebAssembly backends"
 license = "Apache-2.0"
-repository = "https://github.com/tatsuya-midorikawa/Tsuzuri"
+repository = "https://github.com/tatsuya-midorikawa/tsuzuri-lang"
 
 [dependencies]
 tsuzuri-stdlib = { path = "crates/tsuzuri-stdlib" }

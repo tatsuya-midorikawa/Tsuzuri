@@ -39,7 +39,7 @@ async function fixture(directory, host, toolsArch, identityHost = host, targetVe
     name: 'tsuzuri', publisher: 'tmidorikawa', version: targetVersion, main: './dist/extension.js',
     activationEvents: ['onLanguage:tsuzuri'],
     engines: { vscode: '^1.103.0' }, license: 'Apache-2.0',
-    repository: { type: 'git', url: 'https://github.com/tatsuya-midorikawa/Tsuzuri.git' },
+    repository: { type: 'git', url: 'https://github.com/tatsuya-midorikawa/tsuzuri-lang.git' },
   }));
   add('extension.vsixmanifest', `<PackageManifest><Metadata><Identity Publisher="tmidorikawa" Id="tsuzuri" Version="${targetVersion}" TargetPlatform="${identityHost}" /></Metadata></PackageManifest>`);
   add('extension/toolchain/manifest.json', JSON.stringify({ platform, arch: toolsArch ?? arch, id: 'a'.repeat(64),

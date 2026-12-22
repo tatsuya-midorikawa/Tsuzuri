@@ -131,7 +131,7 @@ node .claude/skills/vscode-publish/scripts/verify-release.mjs set-version "$VERS
 node .claude/skills/vscode-publish/scripts/verify-release.mjs check-version "$VERSION"
 ```
 
-このコマンドはバージョンと文書を更新しますが、コミットやタグは作りません。`next-version` は拡張版と対応する `compilerVersion` を返します。新しい日付・連番を採番したときにコンパイラを古い版へ戻すことはできません。`vsc/CHANGELOG.md` の `## Unreleased` があれば対象版と日付に変更し、なければ新しい見出しと同梱コンパイラの版を追記します。過去の公開記録は変更しません。実際の変更内容は別途記録してください。別リポジトリ [Tsuzuri-Reference](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference) の現行版の記載も同じコンパイラ版へ更新します。
+このコマンドはバージョンと文書を更新しますが、コミットやタグは作りません。`next-version` は拡張版と対応する `compilerVersion` を返します。新しい日付・連番を採番したときにコンパイラを古い版へ戻すことはできません。`vsc/CHANGELOG.md` の `## Unreleased` があれば対象版と日付に変更し、なければ新しい見出しと同梱コンパイラの版を追記します。過去の公開記録は変更しません。実際の変更内容は別途記録してください。別リポジトリ [tsuzuri-docs](https://github.com/tatsuya-midorikawa/tsuzuri-docs) の現行版の記載も同じコンパイラ版へ更新します。
 以降の VSIX ファイル名の例は `2026.1214.1` なので、公開するバージョンに読み替えてください。
 `vsce publish patch` のように公開時に自動でバージョンを上げる方法は使いません。事前検証した VSIX と公開されるバージョンがずれるのを防ぎます。
 また、一度 remote に push した `vsc-v<VERSION>` タグは付け替えたり削除したりしません。公開前のタグ CI が失敗して修正コミットを入れる場合は、`verify-release.mjs next-version` で次の `YYYY.MMDD.(N+1)` を採番し、未公開だった [CHANGELOG.md](CHANGELOG.md) の見出しを新バージョンへ変更したうえで `set-version` を再実行して拡張・コンパイラ双方を更新し、新しいタグを作成します。

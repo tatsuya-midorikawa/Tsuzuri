@@ -1,6 +1,6 @@
 # 安定性と互換性の方針
 
-コンパイラを更新しても利用者のソースが破壊されないように、維持するものと維持しないものを事前に定義します。本ページは、安定契約として維持する対象、維持しない対象、バージョンと互換性、非推奨宣言の扱い、既知の例外、公開 API 差分の検証手順を整理します。各機能の仕様は [言語仕様](language.md) と [Tsuzuri-Reference](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference) にあり、実装構造は [アーキテクチャ](architecture.md) にあります。
+コンパイラを更新しても利用者のソースが破壊されないように、維持するものと維持しないものを事前に定義します。本ページは、安定契約として維持する対象、維持しない対象、バージョンと互換性、非推奨宣言の扱い、既知の例外、公開 API 差分の検証手順を整理します。各機能の仕様は [言語仕様](language.md) と [tsuzuri-docs](https://github.com/tatsuya-midorikawa/tsuzuri-docs) にあり、実装構造は [アーキテクチャ](architecture.md) にあります。
 
 ## 保証の単位
 
@@ -13,17 +13,17 @@ Tsuzuri は単一の言語仕様をビルド日に基づく日付バージョン
 | 構文と意味論 | 型、値、評価順序、所有権と借用、数値のオーバーフロー・丸め・NaN・トラップ。不具合の修正は除きます |
 | std の公開 API | 公開した宣言を削除せず、シグネチャも変えません。例外は [既知の例外](#既知の例外) です |
 | 公開 ABI | `export def` の `tz_<name>` シンボル、`--emit header` が出す C ヘッダー、`tsuzuri_` で始まるシンボル（`--overflow-report` の WebAssembly が export する `tsuzuri_overflow_count`・`tsuzuri_overflow_hit` を含む）、`extern` のリンク名と WebAssembly の import 名。`--trap-info` の `.trap.json` と `--overflow-report` の `.overflow.json` のキーも同じ扱いです（キーが増えることはあります） |
-| 診断のコード・重要度・JSON のキー | コードの意味を変えず、別の条件へ再利用しません。`--json` の既存のキーを消したり改名したりしません（キーが増えることはあります）。追加の情報のキー（`kind`・`related`・`help`・`expected`・`found`・`candidates`・`scope`・`fixes`、`run` のトラップの `E2005` の `trap`）は値があるときだけ出し、名前と順序、`related` の `role` と修正案の `applicability` の値を変えません（[診断](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/diagnostics.md)） |
-| 仕様の規則の ID（G33） | `spec/rules/` の規則の ID（`OWN-012` など）を再利用しません。廃止した規則は行を消さずに `retired` にし、意味が変わる規則には新しい ID を付けます（[仕様の規則と適合性テスト](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/conformance.md)） |
-| 診断の kind | すべての診断が持つ `kind` の値（`use_after_move` など）。kind は追加することはあっても、削除・改名・別コードへの移動は行いません。1 つの kind を 2 つに分割するのは互換変更であり、既存の kind は残余の条件に使用し続けます（[kind と explain](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/diagnostics.md)） |
+| 診断のコード・重要度・JSON のキー | コードの意味を変えず、別の条件へ再利用しません。`--json` の既存のキーを消したり改名したりしません（キーが増えることはあります）。追加の情報のキー（`kind`・`related`・`help`・`expected`・`found`・`candidates`・`scope`・`fixes`、`run` のトラップの `E2005` の `trap`）は値があるときだけ出し、名前と順序、`related` の `role` と修正案の `applicability` の値を変えません（[診断](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/diagnostics.md)） |
+| 仕様の規則の ID（G33） | `spec/rules/` の規則の ID（`OWN-012` など）を再利用しません。廃止した規則は行を消さずに `retired` にし、意味が変わる規則には新しい ID を付けます（[仕様の規則と適合性テスト](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/conformance.md)） |
+| 診断の kind | すべての診断が持つ `kind` の値（`use_after_move` など）。kind は追加することはあっても、削除・改名・別コードへの移動は行いません。1 つの kind を 2 つに分割するのは互換変更であり、既存の kind は残余の条件に使用し続けます（[kind と explain](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/diagnostics.md)） |
 | `tsuzuri guide` | サブコマンドとオプションの名前、`--json` の schema `tz-guide/1` とキーの名前と順序（キーが増えることはあります）、終了コード（出力 0、`--agents`・`--llms-txt` のマニフェスト欠如 1、引数不備 2） |
 | `tsuzuri fix --json` | `event` ごとのキー（`fix`・`file`・`summary`）の名前と順序、`status`・`reason`・`applicability`・`stop` の値を変えません（キーが増えることはあります）。終了コードは完了 0、中止 1、引数の誤り 2 です。`--applicability` の既定（`certain`）を変えません |
 | `tsuzuri explain` の JSON | `--json` と `--catalog --json` のキーの名前と順序を変えません（キーが増えることはあります）。終了コードは成功 0、引数の誤りと不明な対象 2 です |
 | `tsuzuri api-diff` の出力形式 | テキストの行の形と `--json` のキー（キーが増えることはあります） |
 | `tsuzuri audit`（E15・W27 Phase 3） | テキストの行の形、`--json` の schema `tz-audit/1` と行の `type`（`audit`・`package`・`extern`・`summary`）、キーの名前と順序（キーが増えることはあります。リーダは未知のキーを無視します。ルートの直接依存に `trusted = true` を指定したパッケージの `@trusted` なし `extern` はテキスト `trusted (dependency)`・JSON `"trusted":"dependency"`）、終了コード（違反なし 0、`E1036` か `--deny-warnings` の `W1010` 1、引数の誤り 2）。互換のない変更は `tz-audit/2` にします |
 | マニフェストの権限（E15・W27 Phase 3） | `[capabilities]` の `allow` と依存の `capabilities`・`trusted`（ルート直接依存のみ `trusted = true`）の書き方、権限の 9 個の名前（`env`・`ffi`・`fs`・`gpu`・`net`・`process`・`random`・`stdio`・`time`）。権限の宣言がないプロジェクトは検査しません。権限の名前は足すことはあっても、消したり意味を変えたりしません |
-| 知識グラフの schema（facts の行は `tz-facts/1`。G26・D-60） | `nodes.jsonl`・`edges.jsonl`・`tests.jsonl`・`facts/`・`layout/` の行のキーを消さず・改名せず、行の意味を変えません。キーと、`kind`・`rel`・`event`・`conv`・`layout` の語彙を足すのは互換の変更です（リーダは未知のキーと語彙を無視します）。互換のない変更は schema の番号を上げます（[知識グラフの形式](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/knowledge-graph-format.md)） |
-| 知識グラフの格納先と `tsuzuri kg`（G27） | `target/tz/kg/` のファイル名、`manifest.json` の schema `tz-kg/1` とキー（`counts` の項目は増えることがあります）、`tsuzuri kg` のサブコマンド・オプション・`--json` のキー・終了コード、`E2009` の kind（[知識グラフ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/knowledge-graph.md)） |
+| 知識グラフの schema（facts の行は `tz-facts/1`。G26・D-60） | `nodes.jsonl`・`edges.jsonl`・`tests.jsonl`・`facts/`・`layout/` の行のキーを消さず・改名せず、行の意味を変えません。キーと、`kind`・`rel`・`event`・`conv`・`layout` の語彙を足すのは互換の変更です（リーダは未知のキーと語彙を無視します）。互換のない変更は schema の番号を上げます（[知識グラフの形式](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/knowledge-graph-format.md)） |
+| 知識グラフの格納先と `tsuzuri kg`（G27） | `target/tz/kg/` のファイル名、`manifest.json` の schema `tz-kg/1` とキー（`counts` の項目は増えることがあります）、`tsuzuri kg` のサブコマンド・オプション・`--json` のキー・終了コード、`E2009` の kind（[知識グラフ](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/knowledge-graph.md)） |
 | `tsuzuri find`（G25） | オプションの名前、テキストの行の形（`{段} {名前} :: {署名}`、`  (+n)`、`no matches`、`... N more; raise --limit (at most 100)`）、`--json` の `event`（`result`・`summary`）とキーの名前と順序（キーが増えることはあります）、段の名前（`exact`・`borrow`・`partial`）、終了コード（結果が 0 件でも 0、プロジェクトの誤り 1、引数の誤り 2）、`find_bad_arguments`・`find_unknown_module` の kind。どの宣言がどの段に当たるか、候補の並びの細部は照合の改良で変わることがあります |
 | doc の例（G34） | `///` の中の ```` ```tsuzuri ```` のフェンスの記法: 属性なし・`run=`（パーセント符号化と比べ方）・`test`・`fails=`・`ignore` の意味と、`# ` の隠し行。属性は追加することがあっても、意味を変えません。`tsuzuri test --doc` の `--json` の `type`（`doctest`・`summary`）とキーの名前と順序（`--allow-overflow` で通った `test` の例の `overflow` を含む）、`--list --json` のキー（キーが増えることはあります）、終了コード（成功か 0 件 0、失敗・記法の誤り 1、引数の誤り 2）、`doc_example_invalid`（`E2011`）と `doc_test_failed`（`E2006`）の kind |
 | 型付きホール（G25） | `?`・`?名前` は `E1030`（kind `typed_hole`）のエラーであり、プログラムを生成しません。`candidates` の内容と順序、`scope` の整列順序は改良で変化することがあります |
@@ -55,7 +55,7 @@ Tsuzuri は単一の言語仕様をビルド日に基づく日付バージョン
 Tsuzuri コンパイラおよび言語仕様は、ビルド当日の日付に基づく `YYYY.MM.DD+stable.N`（先頭ゼロなし 10 進数、`N` は 1 始まりの整数、現行バージョンは Tsuzuri 2026.12.22+stable.1）で管理します。同一日に初回リリース（`+stable.1`）のあとに追加リリースを行う場合は、末尾をインクリメントして `+stable.2`、`+stable.3` … と採番します。なお、Visual Studio Marketplace で配布する VS Code 拡張機能は Marketplace および `vsce` の 3 セグメント数値バージョン制約に合わせてビルド日ベースの `YYYY.MMDD.N`（第 2 セグメントは `M * 100 + DD`、例: `2026.1214.1` → `2026.1214.2`、1 月 5 日は `2027.105.1`）で採番します。拡張機能の公開では、同梱コンパイラも同じ日付と連番へ更新し、各 VSIX の `--version` が対応するコンパイラ版と一致することを検証します（例: 拡張 `2026.1214.2` はコンパイラ `2026.12.14+stable.2`）。
 
 - すべてのパッケージ、マニフェストを持たないプロジェクト、単独ファイル、`tsuzuri script`、`tsuzuri repl`、`tsuzuri fmt`、および標準ライブラリは、同一の現行言語仕様で解析されます。
-- `Tsuzuri.toml` は先頭に `[package]` セクションを必須とし、`[package]` を欠くマニフェストは `E0002` で拒否されます。`[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみであり、それ以外の未知のキーはすべて `E0002`（`unknown_manifest_key`）で拒否されます（[パッケージ](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/modules/packages.md)）。
+- `Tsuzuri.toml` は先頭に `[package]` セクションを必須とし、`[package]` を欠くマニフェストは `E0002` で拒否されます。`[package]` セクションが受理するキーは `name`、`version`、`namespace` の 3 つのみであり、それ以外の未知のキーはすべて `E0002`（`unknown_manifest_key`）で拒否されます（[パッケージ](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/modules/packages.md)）。
 - 通常の `def` の無修飾仮引数（ヒープ所有型・無修飾型変数・関数型）は既定で共有借用（`ref T` 相当）となり、所有権移動は `own T`、排他更新は `mut T` で明示します。`let mut` 所有者・`mut T` 仮引数・`ref mut` 参照からのレコードフィールドおよび配列・コレクション要素への代入が有効です。
 - 非正準表記（記号借用・参照外し `&x`・`&mut x`・`*r`・型の `&T`、バックスラッシュなしの旧ラムダ `x -> e`）は `E0004` で拒否されます。一方、数値リテラルのサフィックスは全小文字の正準短縮サフィックス（`86uy`・`5il`・`1200m` 等）と完全型名サフィックス（`86i8u`・`5i64`・`1200d64` 等、フォーマッタ `tsuzuri fmt` が正準短縮サフィックスへ正規化）の双方が受理され、`for` ループのベア `..` およびスライスの終端付きベア `..`（`ref xs[a..b]`・`ref xs[..b]`）も終端を含む閉区間として正準形であり、`<..`・`<..<`・末尾基準位置 `^k` も単一仕様の一部として利用可能です。
 - コンパイラ内部の Rust 単体テスト互換エントリ `tsuzuri::analyze*` は既存テスト資産維持のために旧規約を残しますが、現行仕様での単体テスト検証には `tsuzuri::analyze_current` / `tsuzuri::analyze_modules_current` を使用します。
@@ -105,7 +105,7 @@ Tsuzuri コンパイラおよび言語仕様は、ビルド当日の日付に基
 
 ## 公開 API の差分
 
-`tsuzuri api-diff OLD NEW [--json] [--effective]` は、パッケージやプロジェクトの 2 つの版の公開 API を比べ、1 変更 1 行で出します。互換性のない変更があると、終了コードは 1 です。使い方と出力は [コンパイラの使い方](https://github.com/tatsuya-midorikawa/Tsuzuri-Reference/blob/main/docs/compiler/cli.md) にあります。
+`tsuzuri api-diff OLD NEW [--json] [--effective]` は、パッケージやプロジェクトの 2 つの版の公開 API を比べ、1 変更 1 行で出します。互換性のない変更があると、終了コードは 1 です。使い方と出力は [コンパイラの使い方](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/cli.md) にあります。
 
 - 互換性のない変更: 公開宣言の削除、シグネチャの変更（型、制約、region、`export` と `const`（`const def`）の取り消し。別のモジュールの `const` の初期化式が `const def` を呼べるので、`const` を外すとそれが壊れます）、record への field の追加（構築式が壊れます）、union への case の追加（網羅的な `match` が壊れます）、既定のない class メソッドの追加、`deriving` の削除。
 - 互換性を保つ変更: 宣言の追加、説明の変更、`@deprecated` の追加、`export` の追加。説明の構造化タグ（`@complexity`・`@since`・`@see`）の追加と変更も説明の変更です（G35）。

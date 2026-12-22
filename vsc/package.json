@@ -6,7 +6,7 @@
   "version": "2026.1222.1",
   "publisher": "tmidorikawa",
   "license": "Apache-2.0",
-  "repository": {"type": "git", "url": "https://github.com/tatsuya-midorikawa/Tsuzuri.git", "directory": "vsc"},
+  "repository": {"type": "git", "url": "https://github.com/tatsuya-midorikawa/tsuzuri-lang.git", "directory": "vsc"},
   "engines": {
     "vscode": "^1.103.0"
   },
