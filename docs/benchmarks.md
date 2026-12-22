@@ -721,7 +721,7 @@ node benchmarks/metrics.mjs report target/perf/after --baseline target/perf/befo
 - **計測日**: `2026-12-20`〜`2026-12-21`（9 サンプル中央値、Apple M3 / 8 cores / macOS 27.2.1、`cpu_mode: generic`）
 - **コンパイラ（before）**: `tsuzuri 2026.12.14+stable.1`（SHA-256 `35bae32513ec95684527481c104f2a116e6e1850c58fd0a9f709ef74671eeab7`、`cdc08e95`、`dirty: false`、`target/perf/PW07-before`）
 - **コンパイラ（after）**: `tsuzuri 2026.12.14+stable.1`（Train 3 プレビュー木 `eb8a330b`、`styles`/`algorithm`/`apps` は SHA-256 `1e19d4c1583c2422df08809908f7a736bf114ed2a165897ba29c9c17ad0ad30d`、`build` 再計測 `build-lazy-fusion` は遅延初期化追加後の `4020adf75f1ed9a2550d85698d3300bd5e11141090f2207119d7b5f0febef5e8`、`dirty: true`）
-- **ツールチェーン**: `styles`/`algorithm`/`build` は Homebrew clang 23.1.7、`apps` は `TSUZURI_CLANG=/usr/bin/clang`（Apple clang 21.0.0。[GA61](../_features/GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md)）
+- **ツールチェーン**: `styles`/`algorithm`/`build` は Homebrew clang 23.1.7、`apps` は `TSUZURI_CLANG=/usr/bin/clang`（Apple clang 21.0.0。[GA61](../_features/_completed/GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md)）
 - **生データ保存先**: `target/perf/PW07-before`・`target/perf/PW07-after`（および `target/perf/PW07-after/build-lazy-fusion`）
 
 #### `benchmarks/run-styles.mjs`（`-O3` 命令/要素・比・解放/反復）

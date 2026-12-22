@@ -230,9 +230,9 @@
 - [x] 所有リストを `v :: rest` で分解する再帰の命令数が要素数に比例する（`PR68`）。
 - [x] `PR69` Phase 4 完了（`reduce/user-fold-rec` が `-O0` で完走、比 `2.50`）。`list-scaling (N=1M)/ref-pattern` は `ListTail` ビューが PR69 規則 6 対象外のため `stack overflow` のまま残ることを記録。
 - [x] `PX08` の一覧テストで、`PR70`・`PR71` が置き換えた名前の判定の行が消え、`String.split` 等の残置理由が記録されている（`Seq` 内部 builtin を台帳追加）。
-- [ ] 手続型の `Tsuzuri`（`benchmarks/algorithm` と `benchmarks/run-apps.mjs`）に有意な退行はなく（`filter_pipeline` 確保 `1 → 0`、`apps` 計測は `TSUZURI_CLANG=/usr/bin/clang`。[GA61](../../_features/GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md)）、`synthetic/200` `-O3` wall time は `+4.1%`（S6 上限 `+5%` 内、`executable_bytes` `-12.7%`）。一方、`-O0` wall time は `+7.9%`（`459.788 → 496.041 ms`、`cpu_time` `+2.8%`、実サンプル 8 種目は `0.37×〜1.006×`）のため未達（`PR71` と同じく明示の例外承認待ち／記録済）。
+- [ ] 手続型の `Tsuzuri`（`benchmarks/algorithm` と `benchmarks/run-apps.mjs`）に有意な退行はなく（`filter_pipeline` 確保 `1 → 0`、`apps` 計測は `TSUZURI_CLANG=/usr/bin/clang`。[GA61](../../_features/_completed/GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md)）、`synthetic/200` `-O3` wall time は `+4.1%`（S6 上限 `+5%` 内、`executable_bytes` `-12.7%`）。一方、`-O0` wall time は `+7.9%`（`459.788 → 496.041 ms`、`cpu_time` `+2.8%`、実サンプル 8 種目は `0.37×〜1.006×`）のため未達（`PR71` と同じく明示の例外承認待ち／記録済）。
 - [x] 標準ライブラリの公開 API の署名と引数の順序は、承認済の `PR71` Phase 4 案 C（8 コレクションの `iter` 戻り値変更＋`Seq.of_iter` 追加）を除き不変（`tests/std_argument_order.rs` 通過、`check-cli-docs.mjs --reference-dir` `1930 public functions in 74 modules` 通過）。
-- [ ] T2 の検証、`node scripts/check-pr-ready.mjs`、CI 実行（`ci.yml` + `ci:targets` + `ci:windows`）。ローカル T2 と `check-pr-ready.mjs` を実施、CI は Train 3 PR で確認。macOS Python 3.9 環境の `cpu_kernels.mjs` は [GA60](../../_features/GA60-generate-checksum-python39-write-text-newline.md) 起票済、macOS 非対話シェルの `debugger.mjs` `lldb` タイムアウトは Linux CI で確認。
+- [ ] T2 の検証、`node scripts/check-pr-ready.mjs`、CI 実行（`ci.yml` + `ci:targets` + `ci:windows`）。ローカル T2 と `check-pr-ready.mjs` を実施、CI は Train 3 PR で確認。macOS Python 3.9 環境の `cpu_kernels.mjs` は [GA60](../../_features/_completed/GA60-generate-checksum-python39-write-text-newline.md) 起票済、macOS 非対話シェルの `debugger.mjs` `lldb` タイムアウトは Linux CI で確認。
 - [x] 公開文書（`docs/language.md`・`docs/architecture.md`・`docs/benchmarks.md`・`_perfs/README.md`・`Tsuzuri-Reference`）が同期済（`check-docs.mjs` 13 ページ通過、`check-cli-docs.mjs --reference-dir` 4 checks 0 failed）。
 
 ## 落とし穴
