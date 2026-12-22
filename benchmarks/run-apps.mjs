@@ -73,19 +73,42 @@ export function optionalTool(language, env = process.env) {
 
 export function assertStrictFloatIR(ir, name) {
   const flagged = /\b(?:fadd|fsub|fmul|fdiv)\s+(?:fast|reassoc|nnan|ninf|nsz|arcp|contract|afn)\b/;
-  const unsignedDoubles = new Set(), instructions = [];
+  const fpmath = /,\s*!fpmath\b/;
+  const integerDoubles = new Map(), instructions = [];
   let scope = 0;
   for (const line of ir.split(/\r?\n/)) {
-    if (/^define\b/.test(line)) ++scope;
-    const conversion = line.match(/^\s*(%[^\s=]+)\s*=\s*uitofp\s+i64\s+(?:%[^\s,]+|\d+)\s+to\s+double(?=\s*(?:,|;|$))/);
-    if (conversion) unsignedDoubles.add(`${scope}/${conversion[1]}`);
-    if (flagged.test(line)) instructions.push([scope, line]);
+    const code = line.replace(/^((?:[^";]|"[^"]*")*);.*$/, "$1");
+    const unquoted = code.replace(/"[^"]*"/g, '""');
+    if (/^define\b/.test(code)) ++scope;
+    const conversion = code.match(
+      /^\s*(%[^\s=]+)\s*=\s*(?:ui|si)tofp\s+(?:i64\s+(?:%[^\s,]+|-?\d+)\s+to\s+(double)|<([1-9]\d*)\s+x\s+i64>\s+(?:%[^\s,]+|zeroinitializer|splat\s*\(\s*i64\s+-?\d+\s*\))\s+to\s+<\3\s+x\s+double>)(?=\s*(?:,|$))/,
+    );
+    if (conversion) integerDoubles.set(`${scope}/${conversion[1]}`, conversion[2] ?? `<${conversion[3]} x double>`);
+    if (flagged.test(unquoted) || (/^\s*%[^\s=]+\s*=\s*(?:fadd|fsub|fmul|fdiv)\b/.test(unquoted) && fpmath.test(unquoted))) {
+      instructions.push([scope, code, unquoted, line]);
+    }
   }
-  for (const [scope, line] of instructions) {
-    // LLVM 23 infers nnan here: u64 -> f64 is finite/nonnegative, and 1/+0 is infinity, not NaN.
+  for (const [scope, code, unquoted, line] of instructions) {
+    assert.doesNotMatch(unquoted, fpmath, `${name}/strict f64: ${line.trim()}`);
+    // LLVM 23 infers nnan here: i64/u64 -> f64 (scalar or vector) is finite, and 1/+0 is infinity, not NaN.
     // This does not permit reassociation, contraction, or ignoring infinities/signed zero.
-    const reciprocal = line.match(/^\s*%[^\s=]+\s*=\s*fdiv\s+nnan\s+double\s+1\.000000e\+00,\s+(%[^\s,]+)(?:\s*,\s*!.*)?\s*(?:;.*)?$/);
-    assert.ok(reciprocal && unsignedDoubles.has(`${scope}/${reciprocal[1]}`), `${name}/strict f64: ${line.trim()}`);
+    const scalar = code.match(/^\s*%[^\s=]+\s*=\s*fdiv\s+nnan\s+double\s+1\.000000e\+00,\s+(%[^\s,]+)(?:\s*,\s*!.*)?\s*$/);
+    if (scalar) {
+      assert.ok(integerDoubles.get(`${scope}/${scalar[1]}`) === "double", `${name}/strict f64: ${line.trim()}`);
+      continue;
+    }
+    const vector = code.match(
+      /^\s*%[^\s=]+\s*=\s*fdiv\s+nnan\s+<([1-9]\d*)\s+x\s+double>\s+(?:splat\s*\(\s*double\s+1\.000000e\+00\s*\)|<([^>]+)>),\s+(%[^\s,]+)(?:\s*,\s*!.*)?\s*$/,
+    );
+    let ok = false;
+    if (vector) {
+      const lanes = Number(vector[1]);
+      const elements = vector[2]?.split(",");
+      const numeratorOk = !elements
+        || (elements.length === lanes && elements.every((lane) => /^\s*double\s+1\.000000e\+00\s*$/.test(lane)));
+      ok = numeratorOk && integerDoubles.get(`${scope}/${vector[3]}`) === `<${lanes} x double>`;
+    }
+    assert.ok(ok, `${name}/strict f64: ${line.trim()}`);
   }
 }
 
@@ -346,8 +369,11 @@ export async function runApps(options) {
       wall_clock: "CLOCK_MONOTONIC", c_cpp_flags: flags, rust_flags: rustFlags,
       rust_native_static_libs: nativeLibs, zig_flags: zig.program ? zigBuild.flags : null,
       go_flags: go.program ? goFlags : null, tsuzuri_flags: tsuzuriFlags, tsuzuri_allocator: allocator,
-      correctness: { native_O0: { checks: 250, language: "tsuzuri" }, native_O3: { checks_per_language: 250, languages },
-        wasm: wasmChecks, independent_reference: "BigInt wrapping u64 and strictly ordered Number f64" },
+      correctness: {
+        native_O0: { checks: nativeO0.workloads.reduce((total, work) => total + work.checks.length, 0), language: "tsuzuri" },
+        native_O3: { checks_per_language: result.workloads.reduce((total, work) => total + work.checks.length, 0), languages },
+        wasm: wasmChecks, independent_reference: "BigInt wrapping u64 and strictly ordered Number f64",
+      },
       allocations: tracking.workloads, metrics: metrics ? { directory: metrics, records: metricCount } : null,
       inspection: {
         optimized_allocator_call_sites: (optimized.match(/\bcall\b[^\n]*@(malloc|calloc|realloc)\(/g) ?? []).length,
