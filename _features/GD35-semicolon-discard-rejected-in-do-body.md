@@ -6,7 +6,7 @@
 | 分類 | 不具合（仕様が受理を約束するプログラムの拒否） |
 | 優先度 | P3（コンパイル時の拒否だけで、診断は文の位置を指し、`let _ = x + 10` か `x + 10 \|> ignore` と書けば通る） |
 | 規模 | S |
-| 依存 | – |
+| 依存 | GD81（先に直す。「進め方」1 が `式;` の `unit` の注釈を外すので、直す前は、今は実行される `{ do! IO.puts "s"; (if c then { do! … } else { do! … }); 5 }` の `if` のブランチが実行されなくなる。`implicit_prefix` でも GD81 の判定を使う） |
 | 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 関連 | W46・W43 |
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |

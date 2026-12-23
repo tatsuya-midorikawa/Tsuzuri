@@ -738,7 +738,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GC94 | [`tsuzuri kg path`・`callees`・`callers` は、標準ライブラリの関数の中の呼び出しをたどらず、それを知らせずに「no path within depth 8」や少ない件数を答える](GC94-kg-queries-stop-at-std-without-note.md) | P3 | S | – | todo |
 | GC95 | [REPL で `do!` のアクションがトラップするか時間切れになると、それまでに表示した出力が捨てられる](GC95-repl-output-lost-on-trap.md) | P3 | S | – | todo |
 | GC96 | [REPL で `let Display = 3` と入力すると、`:reset` するまで、どの式も `E1007` で拒否される](GC96-repl-display-name-captured.md) | P3 | S | – | todo |
-| GC97 | [早期 `return` のある関数の契約を `tsuzuri test --contracts test` が誤って判定するか `E1003` で拒否し、関数値を返す関数では `tsuzuri run` が `@ensures` の検査を飛ばす](GC97-contract-tests-early-return.md) | P1 | S | – | todo |
+| GC97 | [早期 `return` のある関数の契約を `tsuzuri test --contracts test` が誤って判定するか `E1003` で拒否し、関数値を返す関数では `tsuzuri run` が `@ensures` の検査を飛ばす](GC97-contract-tests-early-return.md) | P1 | S | GD80 | todo |
 | GC98 | [`Process.run` の呼び出しが 2 つ重なると、プロセス全体が SIGPIPE で終わるか、後で起動する子プロセスが SIGPIPE を無視したままになる](GC98-process-run-overlap-sigpipe-and-inherited-pipe.md) | P1 | S | – | todo |
 | GC99 | [読み手が閉じたパイプへ `File` で書くと、`Result.Error` が返らずにプロセスが SIGPIPE で終わる（macOS では tzroutine を使うプログラム、`File.write_all` ではすべての POSIX）](GC99-file-write-to-broken-pipe-ends-process-by-sigpipe.md) | P1 | S | – | todo |
 | GD01 | [2 つ以上の tzroutine が `IO.gets` を呼ぶと、1,025 バイトを超える行が途中で切れ、別の行の一部とつながって返る](GD01-concurrent-io-gets-mixes-lines-over-1025-bytes.md) | P1 | S | – | todo |
@@ -775,7 +775,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GD32 | [`tsuzuri bindgen --objc` が、macOS の SDK のヘッダーの 4 つの普通の書き方で、何も生成しないか、`check` を通らないモジュールを生成する](GD32-bindgen-objc-system-headers.md) | P2 | M | – | todo |
 | GD33 | [`@link` で名前を指定したライブラリのファイルを新しい内容に置き換えても、`tsuzuri build`・`run`・`test` が、古いライブラリをリンクした実行ファイルをキャッシュから使う](GD33-build-cache-keeps-stale-link-library.md) | P3 | M | – | todo |
 | GD34 | [ビルダーと同じ名前でフィールドが 1 つのレコードは、省略記法のリテラル `Result { value }` がコンピュテーション式と解釈されて `E1003` になる](GD34-punned-literal-of-record-named-like-builder.md) | P3 | S | – | todo |
-| GD35 | [本体に `do!` か `do` の文が 1 つでもあると、値を捨てる文 `x + 10;` が `E1003` で拒否される](GD35-semicolon-discard-rejected-in-do-body.md) | P3 | S | – | todo |
+| GD35 | [本体に `do!` か `do` の文が 1 つでもあると、値を捨てる文 `x + 10;` が `E1003` で拒否される](GD35-semicolon-discard-rejected-in-do-body.md) | P3 | S | GD81 | todo |
 | GD36 | [`Com.object` が、IID の重なり、失敗したときの出力ポインター、長さのないバッファの 3 つで、COM の約束と違う動きを診断なしにする](GD36-com-object-iid-out-pointer-and-uncounted-buffer.md) | P3 | S | – | todo |
 | GD37 | [C の構造体の名前が `Maybe`（`--winmd` では `Result`・`ZString`・`ExternAddr` も）だと、`tsuzuri bindgen` の生成したモジュールの中で標準の型が隠れ、`check` が失敗するか、文字列の引数が別の型になる](GD37-bindgen-std-type-name-shadow.md) | P3 | S | – | todo |
 | GD38 | [ビルダー名を省略した本体は、束縛の位置や `do` の有無で読み方が変わり、`IO` の値を作るだけで入出力が実行されるか、名前を書いた本体と違う値になるか、正しい本体が `E1003`・`E1018` になる](GD38-implicit-computation-body-builder-selection.md) | P1 | M | – | todo |
@@ -844,13 +844,13 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GE02 | [LF が続かない CR を構文解析器は改行として読むが、`src/lexer.rs` の `//` コメントと `src/lsp.rs` の位置計算は改行として読まないため、コメントの後のコードが実行されずに終了コード 0 になり、末尾が CR のドキュメントの整形は同じ編集を返し続ける](GE02-lone-cr-handling-differs-between-tools.md) | P3 | S | – | todo |
 | GE03 | [`opaque_record`（`crates/tsuzuri-stdlib/src/lib.rs`）にコレクションの反復子レコード（`HashSet.Iter`・`Map.Iter` など 8 種）がないため、利用者のコードがフィールドを読み書きでき、`HashSet` の内部の `HashMap` を取り出せ、偽の位置を入れると標準ライブラリの中でトラップする](GE03-collection-iterator-records-not-opaque.md) | P3 | S | – | todo |
 | GE04 | [`Time.unix` が 1970 年より前の時計で `Other` エラーを返し、`File.stat` が 1677 年の約 0.85 秒間の更新時刻を `i64` の最小値として返す](GE04-time-unix-and-file-stat-range-checks.md) | P3 | S | – | todo |
-| GE05 | [macOS の `Process.run` が、実行権限があって `#!` の行も実行形式のヘッダーもないファイルを `/bin/sh` で実行し、エラーを返すはずの呼び出しが `Result.Ok` になる](GE05-process-run-macos-headerless-file-shell.md) | P3 | S | – | todo |
+| GE05 | [macOS の `Process.run` が、実行権限があって `#!` の行も実行形式のヘッダーもないファイルを `/bin/sh` で実行し、エラーを返すはずの呼び出しが `Result.Ok` になる](GE05-process-run-macos-headerless-file-shell.md) | P3 | S | (GC98) | todo |
 | GE06 | [テキスト形式の診断で、10 行目以降の行を引用するとキャレット（`^`）が該当する文字より左にずれ、行番号の桁数が増えるほど離れた文字を指す](GE06-diagnostic-caret-column-shift.md) | P3 | S | – | todo |
 | GE07 | [最後のアームが入れ子の `match` で終わる `E1021` に対し、`tsuzuri fix --applicability maybe --dry-run` と MCP の `tz_fix_plan` が、エラーを消さない同じ修正案を 5 ラウンド続けて適用した差分を返す](GE07-fix-dry-run-repeats-ineffective-fix.md) | P3 | S | – | todo |
 | GE08 | [`-g` を付けたビルドで、行の 65,536 列目以降から始まる式があると、LLVM バックエンドが `!DILocation` に 16 ビットを超える列を書き、正しいプログラムが `E2002` でビルドできない](GE08-debug-info-column-above-65535.md) | P3 | S | – | todo |
 | GE09 | [`E1042` の `certain` の修正案 `(ref ...)` が、一時値を基底にした添字にも付き、適用しても `E1013` などで拒否されるため、`tsuzuri fix` がプロジェクトのほかの修正も適用せずに `E2008` で止まる](GE09-e1042-fix-offered-for-temporary-base.md) | P3 | S | – | todo |
 | GE10 | [`Fft.fwd2_parallel`・`Fft.inv2_parallel` が、最後の 2 軸の長さがどちらも 0 のとき、`Fft.fwd2`・`Fft.inv2` と違う軸番号の `EmptyAxis` を返す](GE10-fft-parallel-2d-empty-axis-error.md) | P3 | S | – | todo |
-| GE11 | [`Tensor.arange_f64`・`arange_f32` の説明は `stop` を含まないと書くが、丸めで `stop` 以上の要素が入ることがあり、言語仕様が `Regex.compile` の誤りの一覧とメッセージの参照先とするページには、その一覧がない](GE11-docs-tensor-arange-and-regex-errors.md) | P3 | S | – | todo |
+| GE11 | [`Tensor.arange_f64`・`arange_f32` の説明は `stop` を含まないと書くが、丸めで `stop` 以上の要素が入ることがあり、言語仕様が `Regex.compile` の誤りの一覧とメッセージの参照先とするページには、その一覧がない](GE11-docs-tensor-arange-and-regex-errors.md) | P3 | S | (GB69) | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 

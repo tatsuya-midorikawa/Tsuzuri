@@ -175,16 +175,19 @@ let cex_select_literal () : Lemma (select fits TLiteral 9 (count :: std_builders
    ```
 
 3. **検査の時間**: 1 の方法は、先頭の `let` の値を 2 回検査します。分解 `let` の値の中に同じ形の本体を入れ子にすると、検査の回数が段数の指数になります。`Some 1i64` から始めて、`{ let (m, b) = (内側の本体, 2i64); let! x = m; return x + b }` を 20 段重ねたプログラムで `tsuzuri check` の時間を測り、指数で増えるときは、[GD38](GD38-implicit-computation-body-builder-selection.md) の「進め方」5 と同じく、決めたビルダーを本体の位置ごとに記録します。
-4. **欠陥 2 の修正（`implicit_candidates`）**: `result` が `false` で、`self.inference.is_numeric_literal(ty)`（`src/polymorph.rs:1000`）が真のときは、試しの `unify` が成功した後に、ビルダーの引数の型も調べます。
-   - 引数の型が型変数のままなら候補に残します。
-   - 数値型（整数、2 進・10 進の浮動小数点、固定小数点、`Rational`、`bigint`）なら候補に残します。ただし、小数点のあるリテラル（`Float` の制約がある推論変数）では、整数型と `bigint` を除きます。
-   - それ以外の型は候補から外します。
+4. **欠陥 2 の修正（`implicit_candidates`）**: `result` が `false` で、`self.inference.is_numeric_literal(ty)`（`src/polymorph.rs:1000`）が真のときは、試しの `unify` が成功した後に、リテラルの制約も調べます。右辺は期待する型なしで検査済みなので、整数リテラルの推論変数には `Integer`（負のリテラルは `SignedInteger`）の制約が、小数点のあるリテラルには `Float` の制約が付いています（整数は `src/check/checker_expr.rs:15074-15087`）。
+   - `Bind` の最初の引数の型が型変数のままなら、今と同じく `fallback` に残します。
+   - 型が決まるときは、`self.constraints` のうちリテラルと同じ推論変数に付いた制約を、その型に置き換えて `classes.validate`（`src/polymorph/classes.rs:6033`）で調べます。成功すれば候補に残し、失敗すれば外します。`IO`・`Maybe`・`Result` は、ここで外れます。整数リテラルでは、`f64` と `BigInt` を受け取るビルダーも外れます（右辺を期待する型なしで検査するので、`20` は `BigInt` になりません）。
+   - 外したビルダーのうち、引数が数値型（`Type::is_numeric`）のものは別に覚えておき、候補も `fallback` も空のときだけ返します。`f64` のビルダーしかない本体の `let! first = 20` が、今の結果の型から `f64` のビルダーに決まった本体と同じ `E1003`（`expected an integer, found f64`）になります。
+   - 制約を調べず、数値型ならすべて残す直し方は採りません。型の決まった候補は `fallback` より優先される（`:2145-2149`）ので、`Count`（型変数）と `f64` のビルダーが両方見えると、`Count` が候補から落ちたままになり、結果の型が `Count` を示す本体も `f64` のビルダーを選びます。
    - `result` が `true` の照合は変えません。
    - GD38 の D（`BindReturn`・`Bind2`・`MergeSources` の引数との照合）が先に入っているときは、その照合にも同じ条件を付けます。
+
+   この手順だけを、ソースの複製に当てて試しました（macOS arm64、`-O0`）。欠陥 2 の 2 つの再現プログラムは `44` と `21`、`f64` のビルダーを加えても `44` と `21` になり、`cargo nextest run --locked --test suite_frontend computations control`（84 件）と `tests/computations.mjs` が成功しました。
 5. **回帰テスト**
    - `tests/computations.rs`（`tests/suite_frontend.rs` の `mod computations`）に、「受け入れ条件」の受理と拒否を足します。`implicit_computations_reject_ambiguity_and_preserve_safety_limits`（`:213`）の `let! value = 42` は、コードが `E1018` のままで、メッセージだけが変わります。
    - `tests/fixtures/computations/Main.tz` と `tests/computations.mjs` に、分解 `let` の本体と `Delay` の評価順を足し、native と WebAssembly の `-O0`・`-O3` で同じ値になることを確かめます。
-6. **文書**: `docs/language/04-computation-and-concurrency.md` の CTL-033 の段落（`:113-118`）に、先頭の `let` には分解 `let` を含むことと、サフィックスのない数値リテラルの右辺は、`Bind` の最初の引数が数値型か型変数のビルダーとだけ適合することを足し、`node scripts/gen-docs.mjs` を実行します。`tsuzuri-docs` の `docs/expressions/computation-expressions.md` の「ビルダー名の省略形」にも同じ 2 点を足します。
+6. **文書**: `docs/language/04-computation-and-concurrency.md` の CTL-033 の段落（`:113-118`）に、先頭の `let` には分解 `let` を含むことと、サフィックスのない整数リテラルの右辺は `Bind` の最初の引数が整数型か型変数のビルダーと、小数点のあるリテラルの右辺は浮動小数点型か型変数のビルダーとだけ適合することを足し、`node scripts/gen-docs.mjs` を実行します。`tsuzuri-docs` の `docs/expressions/computation-expressions.md` の「ビルダー名の省略形」にも同じ 2 点を足します。
 
 ## 受け入れ条件
 
@@ -198,7 +201,9 @@ let cex_select_literal () : Lemma (select fits TLiteral 9 (count :: std_builders
 - [ ] 欠陥 2 の 2 つの再現プログラムが、それぞれ標準エラーの `44` と `21` を表示し、終了コード 0 で終わる（native と wasm32 の `-O0`・`-O3`）。
 - [ ] `let! first: i64 = 20`、`20 + 1`、`-20`、`let n = 20` の後の `n`、`2.5` を使う本体が、欠陥 2 の表のビルダーで受理される。
 - [ ] 利用者のビルダーがない本体の `let! first = 20` が、`no computation builder has a Bind operation for this value` の `E1018` になる。
-- [ ] `Bind` が `i64` を受け取るビルダーと `f64` を受け取るビルダーが両方あるとき、`let! first = 20` は候補をその 2 つだけ挙げる `E1018` になり、`let! first = 2.5` は `f64` のビルダーを選ぶ。
+- [ ] `Bind` が `i64` を受け取るビルダーと `f64` を受け取るビルダーが両方あるとき、`let! first = 20`・`20 + 1`・`-20` は `i64` のビルダーを選び、`let! first = 2.5` は `f64` のビルダーを選ぶ。
+- [ ] `Count`（型変数）と、`Bind` が `f64` を受け取るビルダーが両方あるとき、欠陥 2 の 1 つ目の再現プログラムが `44`、2 つ目の本体（`let! first = 20`）が `21` を表示する。
+- [ ] `f64` のビルダーだけがある本体の `let! first = 20` は、結果の型の有無によらず `E1003`（`expected an integer, found f64`）になる。
 - [ ] 次の受理済みの本体の値が変わらない。`Count`（型変数）があるときの `let! line = IO.pure (Some 3)`、`let! value = line`、`do! IO.puts value`（`3`）と、`Maybe<i64>` の値を束縛する型なしのラムダ（`Some 1`）。
 - [ ] 最初の束縛の前に分解 `let` がなく、束縛の右辺が数値リテラルでない本体の LLVM IR が、修正の前後で同じ（`tsuzuri build tests/fixtures/computations --emit llvm -o OUT.ll` の出力を比べる）。
 - [ ] `cargo nextest run --locked --test suite_frontend computations` と `node tests/computations.mjs target/debug/tsuzuri` が成功する。

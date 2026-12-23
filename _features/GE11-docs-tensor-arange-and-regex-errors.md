@@ -6,7 +6,7 @@
 | 分類 | 文書（標準ライブラリの説明と `tsuzuri-docs` が、実装の結果と合わない・参照先の内容がない） |
 | 優先度 | P3（欠陥 1 の結果は設計チケットの式のとおりで、欠陥 2 の実装は正しい。誤るのは文書だけである） |
 | 規模 | S |
-| 依存 | – |
+| 依存 | (GB69)（案 B を選んだときだけ、先にマージする。GB69 の C が `arange` の個数の同じ行を変える） |
 | 関連 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md)（`arange_*` の式を決めた）, [D09](_completed/D09-regex-unicode.md)（`Regex` の誤りの表を文書に載せると決めた）, [GB69](GB69-tensor-stack-cov-arange-edge-arguments.md)（同じ `arange_f64` で、商が 0 に丸められて空になる不具合を直す）, [GC07](GC07-language-reference-contradictions.md)（`tensor.md` の `Tensor.diagonal` の説明を直す）, [PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)・[PR89](../_perfs/PR89-regex-captures-cost-behind-match.md)・[GD17](GD17-regex-nullable-loop-priority.md)（`regex.md` の計算量と優先順位の文を直す）, [GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md)（別の文書の食い違いを直す） |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -168,7 +168,7 @@ let exact_fourth_element_is_inside () : Lemma (start_u + 3 * step_u < stop_u)
    | スレッド捕捉スロット数（`命令数 * 2 * (group_count + 1)`） | 262,144 | `too many capture groups for the pattern size; use (?:...) for groups that are not read` | 0 |
    ```
 
-   表の後に、「パターン長・回数指定・ネスト・区間数の上限は、構文の誤りと同じく前から読んだ順に、命令数とスロット数の上限は、解析が終わってから検査します。」と書きます。移す前の文書にあった説明で、`(?:a{1000}){1000})` は命令数の上限ではなく `Syntax` の 17（`)` の位置）になります。
+   表の後に、「パターン長の上限は、構文を調べる前に検査します。回数指定・ネスト・区間数の上限は、構文の誤りと同じく前から読んだ順に、命令数とスロット数の上限は、解析が終わってから検査します。」と書きます（`std/Regex.tz:2408`・`:2409-2414`）。`)` だけのパターンは `Syntax 0: unmatched ')'; escape it as '\)'` ですが、`)` の後に `a` を 65,536 個続けると `TooLarge 0: pattern is longer than 65536 code units` になります。移す前の文書にあった説明で、`(?:a{1000}){1000})` は命令数の上限ではなく `Syntax` の 17（`)` の位置）になります。
 
    その後に、メッセージを出力する実行例を 1 つ足します。`"(a"` を渡して `$"{err.kind} {err.offset}: {err.message}"` を出力すると、`Syntax 0: unclosed group; add ')'` になります。
 4. `docs/language/05-control-and-expressions.md:1562` と `std/Regex.tz:2398` は、一覧が戻れば正しくなるので変えません。
