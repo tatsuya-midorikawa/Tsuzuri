@@ -11,10 +11,10 @@
 | 関連 | TZ01・W12・M09 |
 | 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（共有の `Anchor` が生きている間と、メインスレッドへ投入した関数が残っている間は、デッドロックを判定しない。その間は、本当のデッドロックも報告されなくなる） |
+| 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。共有の `Anchor` か、メインスレッドへ投入した関数が残っている間は、デッドロックを報告しない（その間は、本当のデッドロックも報告されない）。残っているかどうかは報告の直前にだけ調べ、数は数えない |
 | 影響 | native の実行ファイルとライブラリ出力。`-O0`・`-O3`・`--backend fast` で同じ。共有の `Anchor` はどの native のターゲットでも使え、`MainThread` は macOS だけで使える。Linux と Windows では確かめていない |
-| 主な影響ファイル | `src/runtime/tzroutine.c`（`tzr_checkdead`、`tzr_anchor_new`、`tzr_anchor_free_detached`、`tsuzuri_tz_anchor_begin_shared`）, `src/runtime/mainthread-darwin.c`（`tsuzuri_mainthread_post`、`tz_mainthread_drain`、`tz_mainthread_timer`、`tsuzuri_mainthread_boundary_done`）, `tests/tzroutine.mjs`, `tests/fixtures/host_wake/Main.tz`（新規）, `tests/fixtures/host_wake/host.c`（新規）, `tests/main_thread.mjs`, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `docs/language/04-computation-and-concurrency.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md` |
+| 主な影響ファイル | `src/runtime/tzroutine.c`（`tzr_checkdead`、`tzr_timers_gone`、`tzr_pseudo`、`tzr_pseudo_destroy`、`struct tzr_g`、`tzr_anchor_slot`、`tzr_anchor_finish_dying`、`tzr_anchor_new`、`tsuzuri_tz_anchor_begin_shared`、`tzr_anchor_retire`、`tsuzuri_tz_anchor_end_shared`（新規）、`tsuzuri_tz_anchor_joins`（新規））, `src/runtime/tzroutine-jspi.h`（`tzr_checkdead`）, `src/runtime/mainthread-darwin.c`（`tz_mainthread_drain`、`tz_mainthread_timer`、`tsuzuri_mainthread_boundary_done`）, `src/llvm_anchor.rs`（`emit_anchor_read`）, `src/llvm_bulk.rs`, `tests/shared_anchor.rs`, `tests/tzroutine.mjs`, `tests/fixtures/host_wake/Main.tz`（新規）, `tests/fixtures/host_wake/host.c`（新規）, `tests/main_thread.mjs`, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `docs/language/04-computation-and-concurrency.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -162,31 +162,53 @@ fn fetch =
 
 ## 決定事項
 
-- **D1**（既定案）: 共有の `Anchor` が生きている間と、`MainThread.post`・`MainThread.after` で投入した関数が残っている間は、デッドロックを判定しない。残っているタイマーとソケットの待ちに対する、今の扱いと同じです。その間は、本当のデッドロックも報告されません。次の例 1 と例 2 は、今はトラップし、直した後は止まったままになります。
-  - 例 1: 共有の `Anchor` を持ったまま（`Anchor.detach_shared` したトークンを解放し忘れた場合も）、誰も送らない `Channel` を待つプログラム。
-  - 例 2: メインスレッドが run loop を実行しないホスト（たとえば、`pthread_join` でワーカースレッドを待つホスト）で、ワーカースレッドが `tz_ask_main` を呼ぶプログラム。投入した関数を呼ぶスレッドがないことは、ランタイムからは分かりません。
-  - 採らない案 1: 報告を書くだけでトラップしない。正しいプログラムの標準エラーに、誤った報告が書かれます。
-  - 採らない案 2: 判定を変えず、待つ間は使わないタイマーを残すよう文書に書く。書き忘れたプログラムが、今と同じように終わります。
-  - 採らない案 3: 値の型が `Channel` や `Mutex` など、待ちを起こせるものを含む `Anchor` だけを数える。報告されなくなる場合は減りますが、型を調べるコード生成が要ります。必要になったときに、後から足せます。
+- **D1**（既定案）: 共有の `Anchor` が残っている間と、`MainThread.post`・`MainThread.after` で投入した関数が残っている間は、デッドロックを報告しない。残っているかどうかは、`tzr_checkdead` が報告する直前にだけ調べる。残っているタイマーとソケットの待ちに対する、今の扱いと同じです。デッドロックに見える状態にならないプログラムは、調べる処理を実行しません。
+  - 性能（macOS arm64、`-O3`、1 回の命令数）: 共有の `Anchor` の読み取りは、数を足す代わりに終わりのロックをなくすので、今より少なくなります。「数える案」は採らない案 1 です。
+
+    | 操作 | 今 | 数える案 | D1 |
+    | --- | ---: | ---: | ---: |
+    | `Anchor.read_shared`（値を読むか、送るだけ） | 143 | 186 | 95 |
+    | `Anchor.read_shared`（`Channel` を取り出す） | 143 | 186 | 141 |
+    | 共有の `Anchor` の作成と解放（別の `Anchor` が生きているとき） | 481 | 507 | 477 |
+    | 共有の `Anchor` の作成と解放（ほかにないとき） | 481 | 611 | 477 |
+    | `Anchor.read`（1 スレッドの `Anchor`） | 173 | 173 | 171 |
+    | `MainThread.post` | 302 | 308 | 302 |
+    | 投入した関数 1 つの呼び出し | 311 | 318 | 305 |
+
+    実行ファイルの `__text` は、GCD のプログラムで 40,956 B から 40,932 B に、`Channel` だけのプログラムで 40,480 B から 40,408 B に減ります。1 つの待ちと起こす側の往復は、35,203 命令から 34,927 命令です。
+  - 報告されなくなる場合: 残っている間は、本当のデッドロックも報告されません。次の例 1 と例 2 は、今はトラップし、直した後は止まったままになります。
+    - 例 1: 共有の `Anchor` を持ったまま（`Anchor.detach_shared` したトークンを解放し忘れた場合も）、誰も送らない `Channel` を待つプログラム。
+    - 例 2: メインスレッドが run loop を実行しないホスト（たとえば、`pthread_join` でワーカースレッドを待つホスト）で、ワーカースレッドが `tz_ask_main` を呼ぶプログラム。投入した関数を呼ぶスレッドがないことは、ランタイムからは分かりません。
+  - 採らない案 1: 生きている共有の `Anchor` と投入した関数を、作るたびと終わるたびに数え、読んだスレッドをすべて走っているスレッドに数える。直る範囲は同じですが、上の表のとおり、正しく動いているプログラムの操作が遅くなります。
+  - 採らない案 2: 報告を書くだけでトラップしない。正しいプログラムの標準エラーに、誤った報告が書かれます。
+  - 採らない案 3: 判定を変えず、待つ間は使わないタイマーを残すよう文書に書く。書き忘れたプログラムが、今と同じように終わります。
 
 ## 進め方
 
-1. `tzr_checkdead` が、ホストのスレッドが後から待ちを起こせる場合を調べるようにします。次の 3 つを一緒に変えます。
-   - **共有の `Anchor` を数える**: `tzr_sched` に数を足します。`tzr_anchor_new`（7683 行）が共有の `Anchor` を作るときに 1 を足し、値の `Drop` が終わった後（`tzr_anchor_free_detached`、7673 行）に 1 を引きます。`Drop` より前に引くと、`Drop` が起こすはずの待ちが、デッドロックと判定されます。0 になったら、`tzr_timers_gone`（4947〜4953 行）と同じく、`tzr_sched.lock` を取って `tzr_checkdead` を呼びます。
-   - **投入した関数を数える**: `tsuzuri_mainthread_post`（`mainthread-darwin.c` の 203 行）で 1 を足し、関数を呼び終えた後（`tz_mainthread_drain`・`tz_mainthread_timer`）か、呼ばずに drop した後（`tsuzuri_mainthread_boundary_done`）に 1 を引きます。0 になったら、同じく `tzr_checkdead` を呼びます。2 つの C ファイルは別の object になるので、数と、0 になったときに呼ぶ関数ポインタは、`tsuzuri_blocking_enter_hook` と同じ、弱い hidden のシンボルで共有します。メインスレッド自身が待っているときは、投入した関数を呼ぶスレッドがないので、数が残っていても判定します。`MainThread.after` の、遅延が大きすぎて来ない期限（`deadline` が `UINT64_MAX`）の関数は、呼ばれることがないので数えません。
-   - **読んだスレッドを数える**: `tsuzuri_tz_anchor_begin_shared`（7797 行）は、読み取りに成功したら `tzr_current` を呼び、そのスレッドを走っているスレッドに数えます。これがないと、`Anchor` を解放した後で送る形が直りません。一方、値を読んだだけのスレッドも、終わるまで数えられたままになります。そのスレッドが残っている間は、今は報告される待ちが報告されなくなります（GB51 の「現状」の、`Anchor.read_shared` を使うプログラム）。GB51 を直すと、また報告されます。
+1. 次の 5 つを一緒に変えます。
 
-   この修正を当てたランタイムでは、「現状」の形がすべて、20 回中 20 回期待どおりの値を出力し、報告されるべき待ち（「受け入れ条件」の 5 つ目）は、今までどおりトラップしました。`node tests/tzroutine_runtime.mjs`（`-O0` と `-O3`、P が 1・2・4）と、修正を当てたコンパイラでの `node tests/main_thread.mjs` も成功しました。
-   GB36 と GB51 も `src/runtime/tzroutine.c` の同じ関数を変えるので、3 つは 1 つずつマージします。
+   - **報告の直前に調べる**: `tzr_checkdead`（1452 行）の、報告する条件がすべてそろった場所に、`if (tzr_outside_may_wake()) return;` を足します。`tzr_outside_may_wake` は 2 つの関数ポインタを読み、`NULL` でないものだけを呼びます。どちらも `tzr_sched.lock` を持ったまま呼ばれます。
+     - `tsuzuri_tz_anchor_waits_hook`: `tzr_anchor_new`（7683 行）が、スロットの表を確保するときにだけ、`tzr_anchor_watch` を入れます。`Anchor` を使わないプログラムには、`tzr_anchor_watch` がリンクされません。
+     - `tsuzuri_mainthread_waits_hook`（macOS だけ）: `tzroutine.c` は弱い hidden の変数として宣言し、`mainthread-darwin.c` が初期値の付いた同じ名前の変数を定義します。関数ではなく変数を弱くするのは、ライブラリ出力が 2 つの C ファイルを 1 つの翻訳単位でコンパイルし、弱い関数と強い関数の定義が衝突するためです。
+     - `tzr_checkdead` には `TZR_NOINLINE` を付けます。付けないと、呼び出し元へインライン展開され、`__text` が 2.4〜2.9 KB 増えます。
+   - **共有の `Anchor` を調べる**: `tzr_anchor_watch` は `tzr_anchors.lock` を取り、`state` が `FREE` でなく `owner` が 0 のスロットを探して、見つけた番号を `tzr_anchors.watched` に覚えます。覚えたスロットの終わり（`tzr_anchor_finish_dying`、7648 行）だけが、`tzr_sched.lock` を取って `tzr_checkdead` をもう一度呼びます。スロットが `FREE` になるのは値の `Drop` の後なので、`Drop` が起こすはずの待ちは、デッドロックと判定されません。もう一度呼ぶ処理は、`tzr_timers_gone`（4947 行）と同じなので、1 つの関数 `tzr_look_again` にします。`tzroutine-jspi.h` の `tzr_checkdead` も、この名前に変えます。
+   - **投入した関数を調べる**: `tz_mainthread_waits(gone)` は `tz_mainthread_lock` を取り、列に関数が残っているか、取り出した関数を呼んでいる途中（`tz_mainthread_busy`）なら、`gone` を覚えて 1 を返します。`tz_mainthread_drain`・`tz_mainthread_timer`・`tsuzuri_mainthread_boundary_done` は、終わるときに何も残っていなければ、覚えた `gone` を呼びます。来ない期限（`deadline` が `UINT64_MAX`）の関数は、残っているものに含めません。メインスレッド自身が待っているときは、投入した関数を呼ぶスレッドがないので、調べずに報告します。メインスレッドかどうかは、`tzr_pseudo`（1962 行）が `pthread_main_np` で調べ、`struct tzr_g` の空いている 1 バイトに書きます。
+   - **取り出したスレッドを数える**: `Anchor` を解放した後で送る形を直します。`emit_anchor_read` は、コールバックの結果の型か、コールバックの捕捉が、待ちを起こせるもの（`Channel`、ロック、関数の値、ポインタ、`Drop` を持つ型など）を含みうるときだけ、読み取りの終わりの前に `tsuzuri_tz_anchor_joins()` の呼び出しを出します。この関数は `tzr_current` を呼び、そのスレッドを走っているスレッドに数えます。数値と文字列、それらだけでできたデータを返す読み取りと、値を送るだけの読み取りは、数えません。
+   - **読み取りの終わりからロックをなくす**: スロットの `readers` をアトミックにし、共有の `Anchor` では、解放されるまで 1 を足しておきます。`tsuzuri_tz_anchor_begin_shared`（7797 行）は、箱と一緒にスロットのポインタも返します。新しい `tsuzuri_tz_anchor_end_shared(token, slot)` は 1 を引くだけで、0 になったときだけ、ロックを取って値を drop します。`tzr_anchor_retire`（7926 行）も、共有の `Anchor` では 1 を引きます。この変更だけで、今より 48 命令少なくなります。
+
+   `tzr_pseudo_list` は、`tzr_pseudo_lock` の代わりに `tzr_sched.lock` で守ります。登録と取り消しは、今も両方のロックを取っています。
+
+   この設計の試作では、「現状」の形がすべて、`-O0`・`-O3`・`--backend fast` で、10 回中 10 回期待どおりの値を出力し、報告されるべき待ち（「受け入れ条件」の 5 つ目）は、今までどおりトラップしました。`node tests/tzroutine_runtime.mjs` のうち `Anchor`・判定・ホストのスレッドを扱う場合（`-O0`・`-O3`、ThreadSanitizer、AddressSanitizer）、`node tests/main_thread.mjs`、`node tests/tzroutine.mjs`、`node tests/features.mjs … anchor`、`node tests/tzroutine_wasm.mjs`、`tests/shared_anchor.rs` も成功しました。
+   GB36 と GB51 も `src/runtime/tzroutine.c` の同じ関数を変えるので、3 つは 1 つずつマージします。GB51 が例に使う、`Anchor.read_shared` で値を読むだけのスレッドは、この設計では数えられないので、今までどおり報告されます。
 
 2. 回帰テストを足します。
    - `tests/fixtures/host_wake/`（新規）に、`fetch` の 2 つの形（`Anchor` が生きている間に送る形と、解放した後で送る形）と、報告されるべき待ちを入れます。`tests/tzroutine.mjs` の、`tests/fixtures/callback_lifetime` を使う部分の隣で、`-O0`・`-O3`、`TSUZURI_MAXPROCS` が 1・4 で実行します。
    - `tests/main_thread.mjs` に、上の GCD のプログラムと `ask_main` を足します。今ある `shared_from_thread` は、ホストの関数がスレッドの終わりを待ってから戻る（`tests/main_thread_host.c` の `pthread_join`）ので、この欠陥を見つけません。
-   - `tests/tzroutine_runtime.c` に、共有の `Anchor` が生きている間は判定せず、最後の 1 つが解放された時点で判定する場合を足します。
+   - `tests/tzroutine_runtime.c` に、共有の `Anchor` が生きている間は報告せず、最後の 1 つが解放された時点で報告する場合を足します。今ある `anchor_shared` は、`tsuzuri_tz_anchor_end_shared` を使うように変えます。`tests/shared_anchor.rs` が調べる IR の宣言も変えます。
 
 3. 文書の、判定の条件を書いた文に D1 の 2 つを足し、`node scripts/gen-docs.mjs` を実行します。`docs/language/05-control-and-expressions.md` の「Atomic / Mutex」・「Channel」・「DataChannel」、`docs/language/04-computation-and-concurrency.md` の「tzroutine」の `MainThread` と共有の `Anchor` の項目、`docs/architecture/03-frontend-and-types.md` の「tzroutine のランタイム（TZ01）」です。`tsuzuri-docs/docs/concurrency/tzroutine.md` の「外部からの起床要因（OS I/O やタイマー）」、`tsuzuri-docs/docs/stdlib/memory/anchor.md`、`tsuzuri-docs/docs/stdlib/sync/mainthread.md` も直します。
 
-4. 増える処理は、共有の `Anchor` と `MainThread` の操作だけにあります。手順 1 の修正を当てた複製では、1 回の命令数が、`Anchor.read_shared` で約 150 から約 194 に、共有の `Anchor` の作成と解放で約 876 から約 1,037 に増えました（別の共有の `Anchor` が生きているときは、約 490 から約 516）。
+4. 残る費用は 2 つです。`Anchor` から `Channel` などを取り出したホストのスレッドは、スレッドごとに 1 度だけ、ランタイムに登録されます。デッドロックに見える状態になったときは、`Anchor` のスロットを先頭から調べます。1 つ見つけると、それが終わるまで調べ直しません。
 
 ## 受け入れ条件
 
@@ -195,6 +217,7 @@ fn fetch =
 - [ ] メインスレッドが run loop を実行している間に、別のスレッドが呼んだ `tz_ask_main(41)` が、`-O0` と `-O3` で 20 回続けて 42 を返す。
 - [ ] `WaitGroup.wait`、`select`、`DataChannel.recv`、`Semaphore.acquire`、`Cond.wait_with` で待つ形と、`main` の終わりが tzroutine を待つ形が、`-O0` と `-O3` で値を出力して終わる。
 - [ ] 次の待ちは、今までどおり `all tzroutines are asleep - deadlock!` を書いてトラップする: 共有の `Anchor` を 1 度も作らない `Channel.recv`、共有の `Anchor` を解放した後の `Channel.recv`、投入した関数が送らずに終わった後の `Channel.recv`、メインスレッド自身が呼んだ `tz_ask_main(41)`。
+- [ ] D1 の表の 7 つの操作の命令数が、修正前を超えない。`src/runtime/tzroutine.c`（投入の 2 行は `mainthread-darwin.c` も）を取り込んで `-O3` でコンパイルした C のプログラムで、`proc_pid_rusage` の `ri_instructions` を、修正前と交互に測った最小値で比べる。手元で 1 度確かめ、CI には入れない。
 - [ ] `node tests/tzroutine_runtime.mjs` と `node tests/main_thread.mjs target/debug/tsuzuri` が成功する。
 
 ## 対象外

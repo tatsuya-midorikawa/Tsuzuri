@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルを仕様の規則どおりに書き、実行結果と比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（引数の順序の規則に `Vec.append` の例外を書くか、関数の順序を変えるか） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`Vec.append` の動作を変えず、引数の順序の規則に例外を書く |
 | 影響 | `Vec.append` を直接 2 引数で呼ぶプログラムの読み手と書き手。パイプ `a \|> Vec.append b` は、期待どおり `a`、`b` の順になる |
 | 主な影響ファイル | `docs/language/05-control-and-expressions.md`, `_features/GUIDE.md`（D-59）, `AGENTS.md` |
 | 再現 | 「現状」を参照 |

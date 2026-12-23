@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（文書の文とコンパイラの動作を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（匿名共用体の正準順序を、今の実装のまま文書に書くか）、D2（`tsuzuri test` で簡約が動かないことを、文書の側で直すか） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1 の案 A（匿名共用体の正準順序は、今の実装のまま文書に書く）と D2 の案 A（`tsuzuri test` で簡約と融合が動かないことを文書に書く） |
 | 影響 | 言語仕様、アーキテクチャ文書、`tsuzuri guide` の出力、`tsuzuri-docs` を読む利用者と、`E1015` のメッセージに従う利用者 |
 | 主な影響ファイル | `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `docs/language/04-computation-and-concurrency.md`, `docs/language/05-control-and-expressions.md`, `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/01-overview-and-principles.md`, `docs/architecture/03-frontend-and-types.md`, `docs/architecture/04-ownership-and-lowering.md`, `docs/architecture/05-llvm-wasm-and-abi.md`, `docs/architecture/06-verification-and-roadmap.md`, `docs/benchmarks.md`, `guide/language.md`, `src/polymorph.rs`, `src/ownership/checker_body.rs`, `src/anonymous_union.rs`（コメント）, `tests/winres.rs`, `tests/compact_strings.mjs`, `tests/diagnostic_baseline/baseline.jsonl`, `scripts/check-cli-docs.mjs` と、`tsuzuri-docs` リポジトリの表 C のページ |
 | 再現 | 「現状」を参照 |
@@ -129,7 +129,7 @@ def g :: ref string -> i64 = \t -> (\x -> { let y = ref x; let z: ref string = x
 - 原因: 関連に挙げたチケットが動作を変えたとき、その機能を主に説明する節だけが直され、同じ内容を書いたほかの節とページが残りました。どの検査も、文書の文の意味を実行結果と比べていません。
 - 見つけ方: 文書の文ごとに小さいプログラムを実行して比べました。モデルの反例ではないので、付録はありません。
 
-## 決定事項（要承認）
+## 決定事項
 
 - **D1 匿名共用体の正準順序**: `src/anonymous_union.rs` の `rank`（129〜163 行）は、C の関数ポインタを 25、固定小数点数を 26、有理数を 27 とし、`Rc`／`Arc` の 24 の後ろに置きます。127 行のコメントと設計 04 の 67 行は「`Type` の宣言順」と書きますが、`Type` の宣言では、固定小数点数と有理数は 10 進浮動小数点数の直後です。このため、再現プログラムの `d64` は `char` の前、`fix64<2>` と `r64` は `char` の後に並びます。
   - 案 A（既定）: 今の順序を文書とコメントに書く。プログラムの動作は変わらない。

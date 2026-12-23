@@ -5,16 +5,16 @@
 | ID | GB91 |
 | 分類 | 不具合（`Drop` の実行順。A〜C は実装の誤り、D・E と B の一部は仕様の記述の誤り） |
 | 優先度 | P2（A と B は、同じプログラムの `Drop` の順が最適化レベルで変わる。C〜E は P3。どれも値は 1 回だけ解放され、解放した値を読まない） |
-| 規模 | M |
+| 規模 | L |
 | 依存 | – |
 | 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 関連 | GA30・PR27・PR70・PM04・PM18・B07・A25・GA83・GA70 |
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（Lean 4 のモデルと実行結果の比較、乱数で作ったプログラム、仕様の文の実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1〜D5（それぞれ、実装を仕様に合わせるか、仕様を実装に合わせるか） |
+| 起票 | 2026-12-23（Lean 4 のモデルと実行結果の比較、乱数で作ったプログラム、仕様の文の実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1（コールバックの特殊化を 1 つも減らさずに、利用者のコードを実行する解放の順だけを仕様に合わせる）・D2（再帰共用体の仕様に、実際の順を書く）・D3（途中で抜けたリテラルの要素を、1 つのループで後ろから解放する）・D4 と D5（仕様を実装に合わせる） |
 | 影響 | 利用者の `Drop` を持つ値（ロック、ファイル、ログ）の解放の順。A は `own` のコールバックを渡す直接呼び出し、B は再帰共用体の `match`（`-O1`〜`-O3`）、C は途中で抜けた配列・リストのリテラル、D は `let _ =` と `式;`、E は `:? (A \| B) as x` |
-| 主な影響ファイル | `src/llvm/emitter_expr.rs`（`collect_specialized_callbacks`、`capture_values_borrowing`、`heap_collection`）, `src/llvm_simplify.rs`（`try_rule_g_construct`）, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md`, `tests/call_specialization.rs`, `tests/simplify.rs`, `tests/user_drop.rs` |
+| 主な影響ファイル | `src/call_specialization.rs`（`Specialization`）, `src/llvm/emitter_expr.rs`（`prepare_direct_call`、`eval_specialized_arg`、`finish_direct_call`、`heap_collection`）, `src/llvm_frame.rs`（`Frame`、`drop_framed`）, `src/llvm_drop_plan.rs`, `src/llvm_forward.rs`, `src/llvm_list.rs`（`list_prefix`）, `src/llvm_simplify.rs`（`try_rule_g_construct`）, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md`, `tests/call_specialization.rs`, `tests/simplify.rs`, `tests/user_drop.rs` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -221,39 +221,65 @@ def main :: unit -> i32 = \() ->
 
 ## 決定事項
 
-- **D1（A）**（既定案）: 実装を仕様に合わせます。仕様に例外を書く案では、`pass, local name` の順が最適化レベルで変わることが残ります。
+- **D1（A）**（既定案）: 実装を仕様に合わせます。コールバックは、今と同じ呼び出しで特殊化します。変えるのは、解放が利用者のコードを実行する捕捉値（`Type::drop_runs_code`）だけです。
+  1. 呼び出し先がコールバックを最後に解放するときは、今と同じく呼び出し側が解放し、順だけを「捕捉値、貸した一時値」に替えます。
+  2. それ以外のときは、捕捉値の所有権を特殊化した関数に渡します。環境は、今と同じく呼び出し側のスタックに置きます。特殊化した関数は、仕様が関数値を解放すると定める場所で、環境の中の捕捉値を解放します。
+
+  ヒープの確保と間接呼び出しは増えません。`@inline(never)` を付けた関数の、1 回の呼び出しの命令数は次のとおりです（macOS arm64、2,000 万回の平均）。
+
+  | 呼び出し | `-O3`: 今 | 特殊化をやめる案 | D1 | `-O0`: 今 | 特殊化をやめる案 | D1 |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | `visit` の形（1 の規則） | 24.6 | 76.6 | 24.6 | 152.6 | 316.7 | 152.6 |
+  | `pass` の形（2 の規則） | 42.6 | 88.6 | 44.6 | 218.6 | 378.8 | 223.8 |
+  | `outer`・`inner` の形（2 の規則） | 30.6 | 82.7 | 35.7 | 172.8 | 337.0 | 181.8 |
+
+  2 の規則を使うのは、今は順が仕様と違いうる呼び出しだけです。仕様の場所で解放するには、関数が環境のアドレスを持ち続ける必要があり、`-O3` で 2〜5 命令、`-O0` で 5〜9 命令増えます。`pass` がインライン展開されると、差はなくなりました（22.6 のまま）。ほかに増えるのは、再帰する関数が同じコールバックを最後の使用とその前の使用の両方で渡すときの特殊化した関数 1 つと、1 つの呼び出しに同じ関数値を 2 回渡すときの参照カウントの加算 1 回です。
 - **D2（B2）**（既定案）: 仕様に実際の順を書きます。実装を変えると、`tests/recursive_types.rs` のテストが固定する順が変わります。子でない部分を子の後に解放するには、ノードをもう一度読む必要もあります。B1 は、どちらを選んでも直します。
-- **D3（C）**（既定案）: 実装を仕様に合わせます。リテラルの大きさで順が変わることを、仕様に書かずに済みます。
+- **D3（C）**（既定案）: 実装を仕様に合わせます。リテラルの大きさで順が変わることを、仕様に書かずに済みます。抜ける場所ごとに出す解放のループは今も 1 つで、進む向きを後ろからに変えます。`return` が 3 つある文字列のリテラルで、コードは `-O0` で 23,696 バイトのまま、`-O3` で 13,844 バイトから 13,832 バイトになり、命令数も増えませんでした。
 - **D4（D）**（既定案）: 仕様を実装に合わせます。`let _ = lock ()` でブロックの終わりまでロックを保つプログラムの動作を変えないためです。
 - **D5（E）**（既定案）: 仕様に「絞り込みで作った値は、同じパターンのほかの束縛より先に解放される」と書きます。2 つの値は 1 つの値の別々の部分で、互いの借用を持たないため、違いは `Drop` の出力の順だけです。
 
+採らない案:
+
+- D1: 解放が利用者のコードを実行する値を捕捉したコールバックを、特殊化しない案。変更は小さくて済みますが、環境がヒープに置かれ、コールバックが間接呼び出しになります。上の表のとおり命令数が 2〜3 倍になり、コールバックを自分に渡す再帰では約 330 倍になりました。
+- D1: 仕様に例外を書く案。`pass, local name` の順が最適化レベルで変わることが残ります。
+- D3: 要素を 1 つずつ一時値として覚える案。抜ける場所ごとに、要素の数だけ解放のコードが出ます。
+
 ## 進め方
 
-1. A（`src/llvm/emitter_expr.rs`）:
-   - `collect_specialized_callbacks`（6257 行）で、呼び出し側が解放する捕捉値（`capture_values_borrowing` が `cleanup` に積むもの）の解放が利用者の `Drop` を実行しうるときは、そのコールバックを特殊化しません。レコードのフィールドのコールバックにも、同じ条件を使います。
-   - 判定には `Type::drop_runs_code`（`src/check.rs` の 980 行）を使います。この関数は、`Rc`・`Arc` の先の `Drop`、関数値、`dyn` の値も数えます。ローカル変数から借りるだけの捕捉値（配列、文字列、関数値）は `cleanup` に入らないので、特殊化が残ります。ローカル変数に束縛した関数値を渡す形も、呼び出し側は解放しないので、今のままにします。
-   - `finish_direct_call` の解放の順を入れ替えるだけでは足りません。`visit, lambda` は直りますが、`own` の引数が左にある形、レコードのフィールドの形、次の関数へ渡す形が残ります。
-   - 【推定】特殊化しなくなるのは、`Arc<Lock>` のように、解放が利用者のコードを実行する値を捕捉したラムダを、`own` の引数に直接書いた呼び出しだけです。`Array.map` などの標準ライブラリの関数に渡す場合も含みます。そこでは捕捉環境がヒープに置かれ、コールバックは間接呼び出しになります。遅くなることが問題になる場合は、次の 3 つをすべて満たす呼び出しだけ特殊化を残し、`callback_cleanup` を `release_operands` より先に解放します: コールバックより左の `own` の引数の解放が利用者のコードを実行しない。コールバックがレコードのフィールドではない。呼び出し先がコールバックを呼ぶだけで、ほかの関数へ渡さない。
+1. A（行番号のある場所は、今の実装の位置です）:
+   - **1 の規則の判定**: `src/call_specialization.rs` に、コールバックを受ける仮引数ごとの性質「本体が最後まで持つか、ほかに解放の見える値が残っていない末尾呼び出しで、同じ性質の仮引数へ渡すだけ」を、不動点計算で求める関数を足します。呼び出しごとに、コールバックより左の仮引数と、同じレコードのほかのフィールドに、解放が利用者のコードを実行する値がないことも確かめます。両方を満たすときだけ、`src/llvm/emitter_expr.rs` の `finish_direct_call`（6538 行）が、捕捉値を `release_operands` より先に、最後のコールバックから順に解放します。
+   - **2 の規則の受け渡し**: `Specialization`（`src/call_specialization.rs` 63 行）のキーに、所有権を渡す捕捉値の番号を足します。`prepare_direct_call`（6399 行）と `eval_specialized_arg`（6548 行）は、その捕捉値を `callback_cleanup` に積みません。ローカル変数から借りるだけの捕捉値（`capture_values_borrowing`、7045 行）は渡しません。`src/llvm_bulk.rs` と `src/llvm_parallel.rs` が作る `Specialization` では、番号の一覧を空にします。
+   - **2 の規則の解放**: `Frame`（`src/llvm_frame.rs` 22 行）に「呼び出し側のフレームにある環境と、所有する捕捉値の番号」を表す種類を足し、`drop_framed`（1689 行）が、その捕捉値だけを環境の順に解放します。スコープの終わり、早期の `return`、レコードのフィールド、解放の計画（`src/llvm_drop_plan.rs` の `plan_drops`、1470 行）は、今ある解放の場所をそのまま使います。
+   - 受け取った関数値をさらに渡すときは、最後の使用なら捕捉値の所有権も渡し、それより前の使用なら貸します。特殊化しない相手に渡すときは、今と同じくヒープの関数値を作り、捕捉値を移します。1 つの呼び出しに同じ関数値を 2 回渡すときは、先の引数の捕捉値の参照カウントを 1 つ増やします（増やさないと 2 回解放します）。
    - `@no_alloc` は今も、値を捕捉したラムダを `own` の引数に渡す呼び出しを `E1031` で拒否するので、受理する範囲は変わりません。
-   - `docs/architecture/04-ownership-and-lowering.md` の「継続の特殊化」（251 行）の「関数呼び出しの終了直後に捕捉していた所有値が安全に解放されます」に、この条件を足します。
+   - `docs/architecture/04-ownership-and-lowering.md` の「継続の特殊化」（251 行）の「関数呼び出しの終了直後に捕捉していた所有値が安全に解放されます」に、2 つの規則を書きます。
 2. B1（`src/llvm_simplify.rs`）: `try_rule_g_construct` の束縛のない経路で、照合する型が再帰し（`TypeContext::recursive`）、ペイロードの解放が利用者のコードを実行しうる（`Type::drop_runs_code`）ときは `None` を返します。ほかの共用体と、文字列や配列だけを持つ再帰共用体では、解放の順が利用者から見えないので、簡約を今のまま残します。
-3. C（`src/llvm/emitter_expr.rs`）: `heap_collection` は、`tracking` のとき、長さ 0 のコレクション（メモリの解放だけを受け持つ）を先に 1 つ覚え、その後は、格納した要素をそれぞれ 1 つの一時値として残します。最後の要素の後で `temporary_base` まで切り詰めます。
-   【推定】抜ける場所ごとに、要素の数だけ解放のコードが出ます。要素が多く、その多くに `return` があるリテラルではコードが大きくなります。それが問題になるときは、作り終えた部分を後ろから解放するループを 1 つ出す形にします。
+3. C: `heap_collection`（`src/llvm/emitter_expr.rs` 4095 行）は、`tracking` のとき、長さ k のコレクションの代わりに「格納先と、作り終えた要素の数」を持つ `Frame` を 1 つ覚えます。抜ける場所の `drop_framed` は、作り終えた最後の要素から先頭へ解放するループを 1 つ出し、格納先を解放します。数える変数は要素の数から 0 へ減らします（0 から増やすと、`-O0` で 1 要素につき引き算が 1 つ増えます）。
+   リストのリテラルは 1 つのチャンクなので、同じループで解放できます。要素ごとにチャンクの容量を書き直す `list_prefix`（`src/llvm_list.rs` 222 行）と、`ListBuilder` の `prefixed` は消します。
 4. 文書:
    - 03 章の「利用者定義の解放（Drop）」: B2 の順。
    - 05 章の「式と評価順序」: `let _ = 式` と `式;` の値はブロックの終わりに解放されること、すぐに解放するには `式 |> ignore` か `Owned.drop` を使うこと。
    - 01 章の「匿名共用体」の絞り込みの説明: D5 の文。
    - `node scripts/gen-docs.mjs` を実行します。`tsuzuri-docs/docs/syntax/lexical-structure.md` の 3 つの書き方に時点を足し、`tsuzuri-docs/docs/ownership/drop.md` に B2・E の規則を足します。
-5. テスト: A を `tests/call_specialization.rs`、B1 を `tests/simplify.rs`、C を `tests/user_drop.rs` に足します。上のプログラムを、既定・`-O0`・`--backend fast` で実行して出力を比べます。
+5. テスト: A を `tests/call_specialization.rs`、B1 を `tests/simplify.rs`、C を `tests/user_drop.rs` に足します。上のプログラムを、既定・`-O0`・`--backend fast` で実行して出力を比べます。A には、早期の `return`、分岐の片方だけで渡す形、同じ関数値を 2 回渡す形、`Array.foldr` に渡す形も足し、同じラムダを `if` で選ぶ形と順を比べます。
+
+1 と 3 は、HEAD `f9bf9498` の複製に当てて次のことを確かめました（macOS arm64。リポジトリのテスト全体、Linux、Windows では確かめていません）。
+
+- A と C のプログラムと「ほかの形」が、既定・`-O0`・`-O0 --backend llvm`・`--backend fast`・`-O3` と、wasm32（WASI）の `-O0`・`-O3` で期待どおりの順になった。`-O0 --backend llvm` の AddressSanitizer でエラーはなく、確保と解放の数は修正の前と同じだった。
+- 乱数で作った 186 個のプログラムの `-O0` と `-O3` で、ラムダを直接渡す形と `if` で選ぶ形の順が一致した。
+- `examples`・`tests/fixtures`・`benchmarks` の 291 個のプログラムのうち、277 個の `-O3` の IR が修正の前と同じだった。残りの 14 個は途中で抜けるリテラルを含むもので、どれも行数が減った。
+- `suite_codegen` の関係する 85 件、`suite_ownership` の `drop` の 62 件、`suite_stdlib` の `list` の 31 件が通った。
 
 ## 受け入れ条件
 
 - [ ] A のプログラムの順が、既定・`-O0`・`-O0 --backend llvm`・`-O3` で、上から 1・2、1・2、2・1、2・1 になる。
 - [ ] A の「ほかの形」の順が、4 つの設定で、レコードのフィールドは 1・2、左の引数も関数値の形は 2・1、次の関数へ渡す形は `drop 1`・`after inner` になる。
 - [ ] `visit (\x -> x + k) (lock 2)`（`k` は `i64`）と `Array.map (\x -> x + k) (ref xs)` の `-O0` の IR が、修正の前と同じである。`visit` の呼び出しは `@tz.specialized.` の関数を直接呼ぶ。
+- [ ] A のプログラムと「ほかの形」の `-O0` と `-O3` の IR で、`@tz.alloc` の呼び出しと間接呼び出しの数が、修正の前を超えない。`visit` を 2,000 万回呼ぶプログラムの命令数（macOS の `/usr/bin/time -l`、Linux の `perf stat -e instructions`）が、`-O0` と `-O3` で修正の前を超えない（測定の揺れの、1 回あたり 0.1 命令を除く）。`pass` と `outer` の増加は、1 回の呼び出しにつき `-O3` で 5 命令、`-O0` で 10 命令までにする。
 - [ ] B のプログラムの `held` と `only tested`、`| _ -> 7` だけの `match`、`let Node _ = … else` が、4 つの設定で 2・3・1 になる。`tests/recursive_types.rs` のテストが、期待値を変えずに通る。
 - [ ] 再帰しない共用体と、ペイロードに文字列だけを持つ再帰共用体を作ってすぐ `match` する関数の、既定の IR が、修正の前と同じである。
-- [ ] C のプログラムの `bound` と `argument` が、4 つの設定で 2・1 になる。「ほかの形」に挙げた書き方と、64 KiB を超えるリテラルも 2・1 になり、`--allocator counting` で確保と解放の数が等しい。
+- [ ] C のプログラムの `bound` と `argument` が、4 つの設定で 2・1 になる。「ほかの形」に挙げた書き方と、64 KiB を超えるリテラルも 2・1 になり、`--allocator counting` で確保と解放の数が等しい。途中で抜けるリテラルを持つ関数の IR の行数が、修正の前を超えない。
 - [ ] D・E のプログラムの出力が、今と変わらない。手順 4 の文が、その出力と合っている。
 - [ ] `node scripts/gen-docs.mjs --check` が通る。
 - [ ] `cargo nextest run --locked --workspace` が通る。

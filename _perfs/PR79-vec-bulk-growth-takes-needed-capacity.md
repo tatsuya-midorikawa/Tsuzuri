@@ -12,7 +12,7 @@
 | 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 で書いた容量の規則と実際の容量を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、`main` の `5ff7a166` の複製に当て、容量とトラップの種類を確かめた。`suite_stdlib` の 380 個のテストが通った。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（仕様の「Vec」の節に、`reserve` の例外を書き足す） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`push_n`・`resize`・`extend_within`・`HashMap.reserve_mut` の容量を仕様の規則に合わせ、`reserve` の規則は例外として仕様に書く。使うメモリが減る |
 | 影響 | 1 回で 2 倍を超えて伸ばす `Vec.push_n`・`Vec.resize`・`Vec.extend_within`（周期の複製になる形）・`HashMap.reserve_mut`・`HashSet.reserve_mut`。native と wasm32 の全最適化レベルと `--backend fast` |
 | 主な影響ファイル | `std/Vec.tz`（`resize`、`extend_within`、`push_n`）, `std/HashMap.tz`（`reserve_mut`）, `tests/fixtures/vec_dotnet/Main.tz`, `docs/language/05-control-and-expressions.md` |
 | 再現 | 「現状」を参照 |

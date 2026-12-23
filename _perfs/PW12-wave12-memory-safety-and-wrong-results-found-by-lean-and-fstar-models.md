@@ -12,7 +12,7 @@
 | 子チケット | GB84・GB31・GA90・GA92・GB18・GB86・GC26・GC34・GC46・GD62・GD63・GC55・GC56・GC57・GC58・GD64・GD65・GA89・GA98・GA99・GC59・GD66・GD67・GB32・GC60・GC77・GB01・GD48 |
 | 状態 | todo |
 | 起票 | 2026-12-23（利用者の指示で、コンパイラ・実行時・std の 71 領域を Lean 4 と F* でモデル化し、反例を網羅的に探した。見つけた欠陥は、別の担当が最初から再現して確かめ、チケットにしてから、さらに別の担当が独立にレビューした。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。調べた範囲と、調べていない範囲は [PW12-appendix-coverage.md](PW12-appendix-coverage.md) に書いた） |
-| 承認 | 次の子チケットだけ承認が要る: GC34（D1（算術演算子の結果は、インスタンスの本体がオペランドの中身だけを結果に入れると示せるときを除き、オペランドを借用する。今は正しく動くプログラムの一部が `E1013`・`E1014` になる））。ほかは不要 |
+| 承認 | 不要（承認が要った子チケットは、2026-12-24 にすべて承認済み。D-75: GC34） |
 | 改善する劣位 | 借用検査と型検査を通ったプログラムでもメモリの安全性と計算結果を保証できず、利用者は誤りに診断からも実行時のエラーからも気づけない |
 | 手本にする既存実装 | [PW08](_completed/PW08-wave8-defects-found-by-the-functional-style-audit.md)・[PW11](_completed/PW11-wave11-follow-ups-from-the-wave6-implementation-and-reviews.md)（調査で見つけた不具合のチケットを束ねた Wave） |
 | 主な影響ファイル | `src/ownership/checker_body.rs`（7 件）、`src/fusion_law.rs`（5 件）、`src/ownership.rs`（4 件）、`src/check.rs`（3 件）、`src/ownership/call_facts.rs`（3 件）、`src/llvm/emitter_expr.rs`（3 件）、`src/llvm_simplify.rs`（2 件）、`src/polymorph/specializer.rs`（2 件）、`src/ownership/tests.rs`（2 件）、`src/ownership_control.rs`（2 件）、`src/call_specialization.rs`（2 件）、`src/llvm.rs`（2 件）。すべての一覧は子チケットの欄にある |

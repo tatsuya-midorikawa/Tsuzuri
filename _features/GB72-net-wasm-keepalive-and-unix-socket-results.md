@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（native と wasm32 の結果を比べる実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（`close_unix_listener` がソケットファイルを消すことを、wasm32 の違いとして文書に書くか、消さないようにするか）。A と B は、文書のとおりにするだけなので不要 |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`close_unix_listener` がソケットファイルを消すことを、wasm32 の違いとして文書に書く |
 | 影響 | `--wasm-feature net` の wasm32 の `Net.set_keepalive`・`Net.bind_unix`（`bind_unix_with`・`with_unix_listener` を含む）・`Net.close_unix_listener`。native は文書のとおりに動く |
 | 主な影響ファイル | `src/runtime/bindings-net.mjs`（`option`、`openUnixImpl`）, `src/runtime/bindings-net-host.mjs`, `tests/net_wasm.mjs`, `std/Net.tz`（doc コメント）, `docs/language/02-io-trap-debug-test.md`。ほかに `tsuzuri-docs` の `net.md` |
 | 再現 | 「現状」を参照 |

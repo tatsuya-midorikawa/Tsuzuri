@@ -12,7 +12,7 @@
 | 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（公開 ABI の名前と `src/runtime/` の定義を突き合わせて見つけ、別の担当が最初から再現して確かめた。229 個の名前は、起票のときに 1 つずつビルドして数えた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64 と wasm32。「進め方」1・2・4・5 の D1 の既定案の修正は、ソースの複製に当てて試した。`.ll` は、生成スクリプトを使わずに文字列の置き換えで直した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（ランタイムの名前を変えるか、公開名を断るか。前者は、仕様に書かれた `tz_soft_*`・`tz_small_*` の名前が変わる） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。ランタイムの関数の名前を `tsuzuri_` に変え、利用者の公開名を制限しない |
 | 影響 | `export def` を持つプログラムとライブラリの `run`・`build`。すべてのターゲット。間違った値とメモリの破壊は、`-O0` が使う高速バックエンドだけ。それ以外は `E2002` |
 | 主な影響ファイル | `src/runtime/numeric.c`, `src/runtime/numeric.ll`, `src/runtime/math.c`, `src/runtime/math_ext.c`, `src/runtime/math.ll`, `src/runtime/heap-small.c`, `src/runtime/heap-small.ll`, `src/runtime/heap-small-native.ll`, `src/runtime/generate_math.py`, `src/runtime/generate_heap.py`, `src/llvm.rs` と `src/llvm_*.rs`・`src/llvm/`, `src/runtime_cache.rs`, `src/driver.rs`, `src/driver/prune.rs`, `src/abi.rs`, `scripts/toolchain/runtime.mjs`, `crates/tsuzuri-fast-backend/src/module.rs`, `tests/host_abi.rs`, `tests/fast_backend.mjs`, `tests/fixtures/export_runtime_names/Main.tz`（新規）, `docs/language/06-numerics-recursion-abi.md` |
 | 再現 | 「現状」を参照 |

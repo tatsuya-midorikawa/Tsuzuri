@@ -11,9 +11,9 @@
 | 関連 | NC11 |
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（仕様の約束と実装の比較、zlib との比較、Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（`Json` に公開関数を 1 つ足し、`Json.TooLarge` の表示の文を変える） |
-| 影響 | `TensorCodec` の `decode_archive`・`inspect_entry`・`inflate`・`inspect`・`encode_raw`・`encode_archive` と、それを呼ぶ `TensorIO` の関数。native の `-O0`・`-O3` と `--backend fast` で同じ結果になる（wasm32 は確かめていない） |
+| 起票 | 2026-12-23（仕様の約束と実装の比較、zlib との比較、Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜5 の修正は、ソースの複製に当てて試した。リポジトリのテストは、関係するものだけを実行した。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`Json` に公開関数 `parse_within` を足し、`Json.TooLarge` の表示の文を変える。`Json.parse` と復号は今より遅くしない |
+| 影響 | `TensorCodec` の `decode_archive`・`inspect_entry`・`inflate`・`inspect`・`encode_raw`・`encode_archive` と、それを呼ぶ `TensorIO` の関数。native の `-O0`・`-O3` と `--backend fast` で同じ結果になる |
 | 主な影響ファイル | `std/TensorCodec.tz`（`zip_entry`・`zip_index`・`inflate_tables`・`checked_count`・`checked_bytes`・`safetensors_index`・`encode_safetensors_impl`）, `std/Json.tz`（`parse`）, `tests/tensor_codec.rs`, `tests/fixtures/effects_sweep/Main.tz`, `docs/language/05-control-and-expressions.md` |
 | 再現 | 「現状」を参照 |
 
@@ -180,20 +180,37 @@ one key twice: decode_archive: invalid header: the header is not valid JSON
 
 ## 決定事項
 
-- **D1**（既定案）: `Json` に、上限を引数に取る `parse_within :: own i64 -> ref utf8string -> Result<Value, Error>` を足し、`safetensors_index` が 100,000,000 を渡す。`Json.parse` の上限 64 MiB は変えない。`TooLarge` の表示 `input larger than 64 MiB` は、上限が 1 つでなくなるので `input too large` に変える。仕様の 100 MB を守れる。
+- **D1**（既定案）: `Json` に、上限を引数に取る `parse_within :: own i64 -> ref utf8string -> Result<Value, Error>` を足し、`safetensors_index` が 100,000,000 を渡す。`Json.parse` の上限 64 MiB は変えない。`TooLarge` の表示 `input larger than 64 MiB` は、上限が 1 つでなくなるので `input too large` に変える。仕様の 100 MB を守れる。`Json.parse` の命令数は変わらない（「進め方」の表）。
 - D1 の代わりに、Safetensors の上限を 64 MiB に下げて仕様と診断を直す案もある。公開関数は増えないが、文書が約束するファイルを読めないままになる。
+- 採らない案（A の実装）: 全エントリの範囲を必ず集めて整列する（このチケットの元の手順）。2,000 エントリの `.npz` の一覧を読む命令数が 1.04〜1.06 倍になる。「進め方」1 の形では 1.00〜1.01 倍である。
 
 ## 進め方
 
-【推定】次の 1〜5 の規則で A〜E が直ります。ソースを読んで判断したもので、実行して確かめていません。
-
-1. **A**: `zip_entry` の結果にローカルヘッダーの位置 `local` を足します。`zip_index` は、エントリごとの範囲 `(local, offset + packed)` を集めて `Array.sort` で並べ、前の範囲の終わりより前から始まるものがあれば `InvalidArchive "two entries overlap"` を返します。隙間は許します（データ記述子や、アーカイブの前に置かれたデータがあるため）。
+1. **A**: `zip_entry` の結果にローカルヘッダーの位置 `local` を足します。`zip_index` は、エントリを読みながら、前のエントリの終わり（`offset + packed`）と `local` を比べ、`local` を `Vec<i64>` に記録します。どのエントリも前の終わり以降から始まれば、重なりはないので、整列しません。
+   - 前の終わりより前から始まるエントリがあったときだけ、エントリごとの範囲 `(local, offset + packed)` を `Array.sort` で並べます。前の範囲の終わりより前から始まるものがあれば `InvalidArchive "two entries overlap"` を返します。中央ディレクトリーの順がファイルの中の順と違うだけの正しいアーカイブは、ここで受理されます。
+   - 名前の重複は、今と同じく先に調べます。隙間は許します（データ記述子や、アーカイブの前に置かれたデータがあるため）。
 2. **B**: 875 行の条件を、「不完全な符号は、記号が 1 つで、その長さが 1（`counts[1] == 1`）のときだけ受理する」に変えます。距離の記号が 0 個の符号は、今と同じく受理します。872 行のコメントも直します。
 3. **C**: `checked_count` は、ループを変えず、最後に 0 の軸がなくて `count >= limit` なら -1 を返します。ループの条件を `(limit - 1) / extent` に変えると、今は正しく受理される `[0, 2^62]` までエラーになります（付録の `smaller_limit_rejects_empty`）。`checked_bytes` は `count > (size_limit () - 1) / size` にします。
 4. **D**: `Json.parse` の本体を `parse_within` に移し、`parse` は 67108864 を渡して呼びます。`parse_within` には、`parse` と同じく doc コメントと実行できる例を付けます。`TooLarge` の表示（`std/Json.tz` の 558 行）は D1 のとおりに変えます。公開関数はどれもテストのプログラムから呼ばれている必要があるので（`tests/effects_alloc_conservative.rs` が確かめます）、`tests/fixtures/effects_sweep/Main.tz` の `Json.parse`（255 行）の隣に `Json.parse_within` の呼び出しを足します。`encode_safetensors_impl` は、空白を足したヘッダーの長さが 100,000,000 を超えたら `InvalidHeader "the header is larger than 100 MB"` を返します。
-5. **E**: `encode_safetensors_impl` で、メタデータのキーも `Set<utf8string>` に入れ、数が合わなければ `InvalidHeader "two metadata entries have the same key"` を返します。
+5. **E**: `encode_safetensors_impl` で、メタデータに同じキーがあれば `InvalidHeader "two metadata entries have the same key"` を返します。16 件までは、キーどうしを直接比べます。17 件以上は `Set<utf8string>` に入れ、数が合うかを調べます。いつも `Set` を使うと、小さいテンソル 1 つとメタデータ 3 件の書き出しが 1.10 倍になります。
 6. `tests/tensor_codec.rs` に、A・B・C・E の再現プログラムを `run_tz_test` のテストとして足します。D は 100 MB の入力を作るので、境界の 67,108,865 バイトと、書き出しの 100,000,001 バイトの 2 つだけにします。
 7. `docs/language/05-control-and-expressions.md` に、`Json.parse_within` と、`encode_archive` がメタデータの重複したキーと 100 MB を超えるヘッダーを `InvalidHeader` にすることを書き、`node scripts/gen-docs.mjs` を実行します。`tsuzuri-docs/docs/stdlib/encoding/json.md` と `tsuzuri-docs/docs/stdlib/encoding/tensor-codec.md` も同じに直します。
+
+1〜5 を当てたコンパイラでは、A〜E の再現プログラムが、`-O0` と `-O3` で「受け入れ条件」の結果になりました。A〜C は wasm32 の `-O0`・`-O3` でも確かめました。並べ替え・重なり・入れ子・隙間を含むアーカイブ 600 個の判定は、総当たりで比べるモデルと一致しました（今は 243 個で違います）。動的ブロック 30,000 個の判定は、zlib と一致しました（今は 10,657 個で違います）。`suite_numeric` の `tensor` を含むテスト 40 件と、`suite_stdlib` の全 380 件は成功しました。
+
+正しい入力の命令数は、今を 1 とすると次のとおりです（`-O3`、macOS arm64、`/usr/bin/time -l`）。最大メモリ量は変わりません。
+
+| 処理 | 命令数の比 |
+| --- | --- |
+| 2,000 エントリの `.npz` の `decode_archive`（一覧だけ） | 1.00〜1.01 |
+| 同じ `.npz` で、中央ディレクトリーの順だけを変えたもの | 1.04〜1.05 |
+| 圧縮したエントリの取り出し（大きい 1 個、小さい 200 個） | 1.00 |
+| Safetensors の書き出し（100 テンソル、メタデータ 0 件と 5 件） | 1.00 |
+| Safetensors の書き出し（要素 4 個のテンソル 1 つ、メタデータ 3 件） | 1.01 |
+| Safetensors の読み込み、`encode_raw` | 1.00 |
+| `Json.parse`（小さい入力、大きい入力） | 1.00 |
+
+増える分は、エントリの位置とメタデータのキーを比べる処理そのもので、要素のデータの量に依存しません。中央ディレクトリーの順がファイルの中の順と違うアーカイブでは、重なりがないことを確かめるのに整列が要ります。NumPy と `TensorCodec` は、ファイルの中の順に書きます。
 
 ## 受け入れ条件
 
@@ -202,6 +219,8 @@ one key twice: decode_archive: invalid header: the header is not valid JSON
 - [ ] C の最初の 3 つは `the shape is too large` になり、`[0, 4611686018427387904]` は `Ok` のままである。`U8` の `[4611686018427387903]` と `F64` の `[576460752303423487]` は、今と同じ `InvalidHeader` になる。
 - [ ] D の `67108864`・`67108865`・`100000000` は `Ok`、`100000001` は `encode_archive` の `InvalidHeader` になる。67,108,865 バイトの入力に対する `Json.parse` は、今と同じ `TooLarge` を返す。
 - [ ] E の `two keys` は `Ok`、`one key twice` は `encode_archive` の `InvalidHeader` になる。
+- [ ] 中央ディレクトリーの順がファイルの中の順と違い、重なりのない `.npz` は、今と同じく読める。
+- [ ] 今より遅くならない: 圧縮したエントリの取り出し、100 テンソルの Safetensors の書き出しと読み込み、`Json.parse` の命令数（`-O3`、`/usr/bin/time -l` の `instructions retired`）が、修正前の 1.005 倍を超えない。2,000 エントリの `.npz` の `decode_archive` は 1.02 倍、中央ディレクトリーの順だけを変えたものは 1.06 倍を超えない。
 - [ ] NumPy・`zipfile`・zlib が書いた既存の入力がすべて読める（`cargo nextest run --locked --test suite_numeric tensor_codec::`）。
 - [ ] `cargo nextest run --locked --test suite_stdlib std_argument_order::` と `cargo nextest run --locked --test suite_types effects_alloc_conservative::` と、`node scripts/gen-docs.mjs --check` が通る。
 

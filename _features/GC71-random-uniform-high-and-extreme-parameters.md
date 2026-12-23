@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A は Lean 4 のモデル、B は実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（A を文書で直すか、`high` を返さないようにするか） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`Random.pcg64_uniform` の計算を変えず、`high` が出る条件を文書に書く。B は、今の式の結果が有限でないときだけ別の式で計算する |
 | 影響 | A: `Random.pcg64_uniform`・`RandomTensor.uniform`。B: `Random.pcg64_f_dist`・`Random.pcg64_beta`・`RandomTensor.dirichlet`・`RandomTensor.choice_weighted`（復元なし）。すべての最適化レベルとターゲット |
 | 主な影響ファイル | `std/Random.tz`, `std/RandomTensor.tz`, `docs/language/02-io-trap-debug-test.md`, `tests/random-cases.mjs`, `tests/fixtures/random/Main.tz`, `tests/fixtures/random_tensor/Main.tz` |
 | 再現 | 「現状」を参照 |

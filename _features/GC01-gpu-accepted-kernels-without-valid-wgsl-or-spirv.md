@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルと実行の照合で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（B で、今は CPU 参照と Vulkan で動く大きな緩いカーネルが `E1017` になる。A と C は、承認を待たずに進められる） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`var` の合計が 8,192 バイトを超える緩いカーネルを `E1017` にする。ほかのカーネルの WGSL と SPIR-V は変わらない |
 | 影響 | A: WebGPU と Vulkan。B: WebGPU。C: Vulkan と `--emit spirv`・`--emit spirv-relaxed`。どれも最適化レベルによらない。CPU 参照は正しい |
 | 主な影響ファイル | `src/gpu.rs`（`Wgsl::expression`、`Wgsl::bind_local`、`emit_wgsl`、`emit_wgsl_functions`）, `src/gpu/spirv.rs`（`Emitter::expression`、`Emitter::binary`）, `tests/gpu.rs`, `tests/gpu_spirv.rs`, `docs/language/05-control-and-expressions.md` |
 | 再現 | 「現状」を参照 |

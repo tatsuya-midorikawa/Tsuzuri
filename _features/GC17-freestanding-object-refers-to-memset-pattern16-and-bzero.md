@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（シンボルの一覧を列挙して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（Apple のターゲットで `bzero` を仕様の一覧に足す） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。Apple のターゲットの `--freestanding` で `memset_pattern16` を生成しないようにし、`bzero` を仕様の一覧に足す。定数で埋めるループは遅くならない |
 | 影響 | macOS（arm64）の `--freestanding` の `--emit object` と、`--emit llvm` の出力を Clang でコンパイルした object |
 | 主な影響ファイル | `src/driver.rs`（`--freestanding` の IR）, `src/llvm_traps.rs`（`with_function_attribute`）, `tests/allocator.mjs`, `docs/language/06-numerics-recursion-abi.md` |
 | 再現 | 「現状」を参照 |
@@ -57,7 +57,7 @@ Undefined symbols for architecture arm64:
 
 ## 決定事項
 
-- **D1**（既定案）: `memset_pattern16` は生成しないようにし、`bzero` は Apple のターゲットで参照することがあると仕様に書く。`bzero` は、試した関数の属性では消えない。0 埋めを別の形で出すと、速い 0 埋めを失う。Linux の `bcmp` も、同じ理由で一覧にある。
+- **D1**（既定案）: `memset_pattern16` は生成しないようにし、`bzero` は Apple のターゲットで参照することがあると仕様に書く。`bzero` は、試した関数の属性では消えない。0 埋めを別の形で出すと、速い 0 埋めを失う。Linux の `bcmp` も、同じ理由で一覧にある。定数で埋めるループは、`memset_pattern16` を呼ばなくても遅くならない。4〜4,194,304 個の `i64` と、その 2 倍の個数の `i32` を埋める C のループを `-O3` で測ると、`memset_pattern16` を呼ばない形の命令数は、呼ぶ形の 0.65〜0.86 倍で、CPU 時間は 0.75〜1.0 倍だった（macOS arm64）。
 - **D2**: 両方を仕様に書き、コードを変えない。`memset_pattern16` は Apple だけの拡張で、libSystem を使わないホストが実装する負担が増える。
 
 ## 進め方

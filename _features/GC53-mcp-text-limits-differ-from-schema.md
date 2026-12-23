@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（スキーマと答えを比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（`tz_brief` のスキーマの既定値を、実装に合わせて直す） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`tz_brief` のスキーマの既定値を、実装に合わせて直す |
 | 影響 | `tsuzuri mcp` の `tz_callers`・`tz_search`・`tz_path`・`tz_symbol`・`tz_brief`。プロトコル `2024-11-05` と `2025-03-26` のクライアントは、本文だけを受け取る |
 | 主な影響ファイル | `src/mcp/knowledge.rs`（`callers`・`limited_text`・`search`・`path`・`symbol`・`brief`）, `src/mcp/tools.json`, `tests/mcp_knowledge.rs`, `tests/mcp.rs`, `docs/architecture/02-build-cache-and-platform.md` |
 | 再現 | 「現状」を参照 |

@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（大きい生成物を使うプログラムを調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（文書に書かれている上限の数え方と値を変える） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。効果の要約の上限を「1 回の解析」の大きさとして文書に書き、65,536 関数・16,777,216 式に上げる |
 | 影響 | スレッドに固定されるハンドル（`extern type local`・`extern type main`・既定の `extern class`・`extern interface`）を宣言したプログラムと、効果の属性を多くの関数に付けたプログラム。すべてのターゲットの `check`・`build`・`run` |
 | 主な影響ファイル | `src/effects.rs`（`Limits::DEFAULT`・`summarize_roots`・`limit_error`）, `tests/thread_bound_handles.rs`, `tests/effects_summary.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md` |
 | 再現 | 「現状」を参照 |

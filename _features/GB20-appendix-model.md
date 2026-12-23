@@ -2,7 +2,7 @@
 
 親 `P` の子 `C` が 1 つのプログラムで、ハンドルの drop・親の取り消し・期限を 1 つの列として実行します。
 今の規則 `now` では、`Context` のハンドルがなくなった後の親の取り消しと期限が、残っている `done` に届きません。`AfterFunc` には期限だけが届きません（`now_loses`・`now_reaches_after`）。
-期限を早めに止める処理を消すだけの規則 `noStop` では、期限のない子への取り消しが届かないままです（`no_stop_is_not_enough`）。D1 の別の案 1 に当たる規則 `close` では、`with_timeout` の `done` が期限より前に閉じます（`close_is_early`）。
+期限を早めに止める処理を消すだけの規則 `noStop` では、期限のない子への取り消しが届かないままです（`no_stop_is_not_enough`）。D1 の採らない案 2 に当たる規則 `close` では、`with_timeout` の `done` が期限より前に閉じます（`close_is_early`）。
 既定案の規則 `fixed` では、どの順で drop しても、残っている `done` は `C` が終わったときだけ閉じます（`repaired`）。3 種類のハンドルがすべてなくなれば、今と同じように、期限のタイマーは止まり、記録は解放されます（`released`）。
 Lean 4.37.1 で検査を通ります。`sorry` と `native_decide` は使っていません。
 

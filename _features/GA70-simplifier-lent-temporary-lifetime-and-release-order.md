@@ -698,6 +698,17 @@ def main :: Array<string> -> i32 = \args ->
 - [ ] 上の `staged` のプログラムが、`-O0`・`-O1`・`-O2`・`-O3` とオプションなしで `work 10`、`drop 1`、`work 20`、`drop 2`、`13 31` の順に表示する。
 - [ ] 「同じ原因のほかの形」の 8 つの式が、native と `wasm32` の `-O0`・`-O3` で同じ値と同じ解放の順になる。
 - [ ] `mix sum (ref (i + 1))` をループで呼ぶ関数（`let mix = \(k: i64) (a: ref i64) -> deref a * 3 + k`）の `-O3 --emit llvm` に、ラムダ式の呼び出しが残らない。`pick i (ref TABLE)` をループで呼ぶ関数（`let pick = \(k: i64) (xs: ref [i64]) -> xs[k] * 3 + n`）の IR は、修正の前と同じである。
+- [ ] 標準ライブラリの関数だけを使う次の関数が、`-O0`〜`-O3` で同じ値を返します。HEAD `f9bf9498` の `-O1`・`-O3` は、`"1234567"` に対して `parse_or` が `0`、`parse_match` が `-1` を返します（`-O0`・`--backend fast`・`TSUZURI_SIMPLIFY=off` は `1234567`）。上の試作の修正を当てると、`-O1`・`-O3` でも `1234567` になりました。
+
+  ```text
+  def parse_or :: ref string -> i64 = \s ->
+      Maybe.or 0 (Bytes.parse_i64 (Utf8String.as_bytes (ref (Utf8String.of_str s))))
+
+  def parse_match :: ref string -> i64 = \s ->
+      match Bytes.parse_i64 (Utf8String.as_bytes (ref (Utf8String.of_str s))) with
+      | Some v -> v
+      | None -> -1
+  ```
 
 ### このチケットの修正では直らない、近い誤り
 

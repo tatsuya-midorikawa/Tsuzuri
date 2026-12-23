@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（固定小数点と有理数の仕様の文を 1 つずつ実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（固定小数点の最小値の `%` を、0 にするか、トラップのまま仕様に書くか）。A と B は、仕様に合わせるだけなので不要 |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。固定小数点の `%` は、右辺の内部の整数が -1 なら 0 を返す。オーバーフローの検査と分岐がなくなる |
 | 影響 | A: `fix64<S>`・`fix128<S>`・`r64`・`r128` の `Parse.parse`。B: `r64`・`r128` の書式 `.Ne`。C: `fix64<S>`・`fix128<S>` の `%`（`const` と `@no_trap` の関数を含む）。どれも native と wasm32 の `-O0`〜`-O3`、`--backend fast` |
 | 主な影響ファイル | `src/runtime/numeric.c`（`tz_fix_parse`、`tz_rat_parse_uint`、`tz_rat_parse`、`tz_rat_format_spec`）, `src/runtime/numeric.ll`・`src/runtime/math.ll`（生成物）, `src/llvm/emitter_expr.rs`（`binary`）, `src/constants.rs`（`fixed_binary`）, `src/effects.rs`, `src/kg/sites.rs`, `tests/fixtures/rational/Main.tz`, `tests/fixtures/fixed_point/Main.tz`, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md` |
 | 再現 | 「現状」を参照 |

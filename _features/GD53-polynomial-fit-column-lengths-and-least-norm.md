@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（係数が分かっている多項式の当てはめと、分数で計算した最小ノルム解との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当て、作り直したコンパイラで試した。`tests/polynomial.rs` と `node tests/features.mjs <コンパイラ> polynomial` が通った。リポジトリのテスト全体は実行していない。Linux と Windows は確かめていない） |
-| 承認 | 要承認: D1（B で、「ノルムが最小の解」という文書の約束を、実装が返している解の説明に直す） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。点が係数より少ない `Polynomial.fit` の動作を変えず、文書を実装が返す解の説明に直す。普通の大きさの列の計算は変わらない |
 | 影響 | `Polynomial.fit`・`fit_weighted`・`cheb_fit`・`leg_fit`（`f32`・`f64`）。native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で同じ値になる |
 | 主な影響ファイル | `std/Polynomial.tz`（`solve_weighted`、`fit` の文書コメント）, `tests/polynomial.rs`, `docs/language/05-control-and-expressions.md` |
 | 再現 | 「現状」を参照 |

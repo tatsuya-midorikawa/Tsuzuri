@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（途中のディレクトリの置き換えを防がないことを、文書に書く） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。最後の要素の置き換えを防ぎ、途中のディレクトリの置き換えからは守らないことを文書に書く |
 | 影響 | `tsuzuri mcp` の、プロジェクトのソース・マニフェスト・`Tsuzuri.lock` を読むツール。Linux と Windows では確かめていない |
 | 主な影響ファイル | `src/driver.rs`（`read_source_text`・`read_source_uncached`・`read_open_source`）, `src/driver/project.rs`（`SourceFile::read_uncached`・`read_manifest`・`read_lockfile`・`load_with_options`・`SourceError::located_text`）, `src/tzlib.rs`（`Archive::read`）, `src/resident.rs`（単体テスト）, `docs/architecture/02-build-cache-and-platform.md` |
 | 再現 | 「現状」を参照 |

@@ -11,10 +11,10 @@
 | 関連 | E27・E08・GA23・W32・PM22 |
 | 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（POSIX の入出力のランタイムを調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて macOS で試した。下のすべての形が直り、`tests/os.mjs` と `os_api::` のテスト（`tests/os_runtime.c` を含む）が通った。Linux とリポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（`IO.try_puts` などで壊れたパイプから回復できるという利用者向けの文書を、実装と仕様に合わせて直すか、実装を文書に合わせるか）。A と B は、文書のとおりに動かすだけなので不要 |
+| 起票 | 2026-12-23（POSIX の入出力のランタイムを調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて macOS で試した。下のすべての形が直り、`tests/os.mjs` と `os_api::` のテスト（`tests/os_runtime.c` を含む）が通った。Linux とリポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`IO.*` の書き込みは `try_` の付く関数も含めて壊れたパイプでプロセスを終える今の動作を文書に書き、回復には `File.write_slice (File.stdout ())` を案内する。A と B の修正は、1 回の `File.write` のシステムコールを今より増やさない |
 | 影響 | A: macOS のネイティブで、スレッドが 2 つ以上あるプログラムの `File.write`・`File.write_slice`・`BufIo` の書き込み。B: POSIX のネイティブの `File.write_all`・`File.writes`・`File.append`。C: 文書。どれも最適化レベルとバックエンドによらない |
-| 主な影響ファイル | `src/runtime/os.c`（`tz_os_open`、`tz_os_write_file`、`tz_os_write_fd_all`）, `tests/os.mjs`, `docs/architecture/02-build-cache-and-platform.md`, `docs/language/02-io-trap-debug-test.md`。ほかに `tsuzuri-docs` の `file.md` と `io.md` |
+| 主な影響ファイル | `src/runtime/os.c`（`struct tz_os_file`、`tz_os_open_now`、`tz_os_resolve_file`、`tz_os_write_file`、`tz_os_write_fd_all`）, `tests/os.mjs`, `docs/architecture/02-build-cache-and-platform.md`, `docs/language/02-io-trap-debug-test.md`。ほかに `tsuzuri-docs` の `file.md` と `io.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -135,28 +135,32 @@ status 141
 
 ## 進め方
 
-1. A: macOS では、マスクの代わりに `fcntl` の `F_SETNOSIGPIPE` を使います。この設定がある記述子への `write` は、SIGPIPE を起こさずに `EPIPE` を返します。Linux の処理は変えません。
-   - `tz_os_open`（229 行）: 書き込み用に開いたら（`flags & O_ACCMODE` が `O_RDONLY` でなければ）、`fcntl(descriptor, F_SETNOSIGPIPE, 1)` を呼びます。
-   - 標準出力と標準エラー出力（記述子 1 と 2）: 設定は open file description に付くので、同じパイプへ書くほかのプロセスと、このプロセスの `IO.puts` にも効きます。`tz_os_write_fd_all` の間だけ設定し、終わったら元に戻します。複数のスレッドが同時に書くので、実行中の書き込みをファイルの表のロック（`tz_os_files_enter`、635 行）の下で数え、最初の書き込みが 1 と 2 の両方を設定し、最後の書き込みが戻します。1 と 2 を別々に数えると、`2>&1` で同じ open file description を指すときに、片方が戻した後でもう片方の書き込みが SIGPIPE を起こします。
-   - **相手が閉じた後のソケットは、設定を受け付けません**（`EINVAL`）。そのまま `write` を呼ぶと SIGPIPE が起き、マスクも外しているので、今は正しく動くスレッドが 1 つのプログラムまで終わります（`tests/os.mjs` の 2542 行のテストが失敗します）。このときの `write` は必ず `EPIPE` になるので、`write` を呼ばずに `EPIPE` のエラーを返します。
+1. A: 書き込みの前後のシグナルの処理を、記述子の種類で分けます。1 回の `File.write` が呼ぶシステムコールの数は、どの種類でも今を超えません。
+   - **`File.open` で開いた記述子**: 一度だけ調べ、書き込みごとの処理をなくします。`struct tz_os_file` に `silent`（書き込みが SIGPIPE を起こさない）を足し、`tz_os_open_now` が、もう呼んでいる `fstat` の結果から、FIFO でもソケットでもなければ 1 にします。macOS では、書き込み用の FIFO とソケットに `fcntl(descriptor, F_SETNOSIGPIPE, 1)` を呼び、成功したら 1 にします。この設定がある記述子への `write` は、SIGPIPE を起こさずに `EPIPE` を返します。`silent` の記述子には、マスクも設定もせずに `write` だけを呼びます。
+   - **標準出力と標準エラー出力（記述子 1 と 2）。Linux と、スレッドが 1 つの macOS**: 今と同じく、書くスレッドのマスクで止めます。書く前の `sigpending` は、SIGPIPE が前から止まっていたときだけ呼びます。止まっていなかったシグナルは、保留になっていないからです。
+   - **標準出力と標準エラー出力。スレッドが 2 つ以上の macOS**（`pthread_is_threaded_np()` が 0 でない）: 書く記述子だけに `F_SETNOSIGPIPE` を設定し、終わったら元に戻します。設定は open file description に付くので、同じパイプへ書くほかのプロセスと、このプロセスの `IO.puts` にも効くからです。
+     - 実行中の書き込みを、ファイルの表のロック（`tz_os_files_enter`、635 行）の下で、1 と 2 を合わせて 1 つの数で数え、最後の書き込みが、設定したものを戻します。1 と 2 を別々に数えると、`2>&1` で同じ open file description を指すときに、片方が戻した後でもう片方の書き込みが SIGPIPE を起こします。
+     - 設定がもともと 0 だったことは、最初に `F_GETNOSIGPIPE` で調べて覚えます（`tz_os_quiet_plain`）。書き込みごとに増えるシステムコールは 2 回で、今のマスクの 3 回より少なくなります。
+     - **相手が閉じた後のソケットは、設定を受け付けません**（`EINVAL`）。そのまま `write` を呼ぶと SIGPIPE が起きます。このときの `write` は必ず `EPIPE` になるので、`write` を呼ばずに `EPIPE` のエラーを返します。
 
 ```c
 #if defined(__APPLE__)
 static int64_t tz_os_quiet_writes;
-static int tz_os_quiet_set[2];  // 記述子 1 と 2 のうち、このプロセスが設定したもの
-static int tz_os_quiet_gone[2]; // 設定できなかったもの（相手が閉じたソケット）
+static unsigned char tz_os_quiet_plain[2]; // 最初に調べたとき、設定がなかった（このプロセスが設定してよい）
+static unsigned char tz_os_quiet_set[2];   // 記述子 1 と 2 のうち、今このプロセスが設定しているもの
 
-// 1 を返したら、`write` を呼ばずに `tz_os_quiet_end` を呼び、`EPIPE` のエラーを返す
-static int tz_os_quiet_begin(int descriptor) {
+// 1 を返したら、`write` も `tz_os_quiet_end` も呼ばずに、`EPIPE` のエラーを返す
+static int tz_os_quiet_begin(int index) {
+    int gone = 0;
     tz_os_files_enter();
-    if (tz_os_quiet_writes++ == 0) {
-        for (int index = 0; index < 2; index++) {
-            int unset = fcntl(index + 1, F_GETNOSIGPIPE) == 0;
-            tz_os_quiet_set[index] = unset && fcntl(index + 1, F_SETNOSIGPIPE, 1) == 0;
-            tz_os_quiet_gone[index] = unset && !tz_os_quiet_set[index];
+    if (!tz_os_quiet_set[index]) {
+        if (!tz_os_quiet_plain[index]) tz_os_quiet_plain[index] = fcntl(index + 1, F_GETNOSIGPIPE) == 0;
+        if (tz_os_quiet_plain[index]) {
+            if (fcntl(index + 1, F_SETNOSIGPIPE, 1) == 0) tz_os_quiet_set[index] = 1;
+            else gone = errno == EINVAL;
         }
     }
-    int gone = tz_os_quiet_gone[descriptor - 1];
+    if (!gone) tz_os_quiet_writes++;
     pthread_mutex_unlock(&tz_os_files_lock);
     return gone;
 }
@@ -166,6 +170,7 @@ static void tz_os_quiet_end(void) {
     if (--tz_os_quiet_writes == 0) {
         for (int index = 0; index < 2; index++) {
             if (tz_os_quiet_set[index]) fcntl(index + 1, F_SETNOSIGPIPE, 0);
+            tz_os_quiet_set[index] = 0;
         }
     }
     pthread_mutex_unlock(&tz_os_files_lock);
@@ -174,15 +179,33 @@ static void tz_os_quiet_end(void) {
 ```
 
    - 新しい mutex を `PTHREAD_MUTEX_INITIALIZER` で作ってはいけません。macOS では初期値が 0 でないので `__DATA,__data` ができ、PM22 の決まり（600 行のコメント）に反して、小さい実行ファイルが 16 KiB 大きくなります。
-   - 採らない方法: すべてのスレッドで SIGPIPE を止める方法は、シグナルが別のスレッドで保留になって残るので、`EPIPE` の後で取り除けません。プロセス全体の SIGPIPE の設定を変える方法は、`IO.puts` の動作と子プロセスに影響し、E27 が避けたものです。
-   - 直した後も残る違い: 次の 2 つでは設定が元に戻らないので、その後の壊れた相手への `IO.puts` は、SIGPIPE の代わりに `IO.WriteFailed` のトラップで終わります（どちらも確かめました）。`File.open "/dev/stdout"` で開いて書いたとき（標準出力と同じ open file description を開く）と、標準出力がソケットで、`File.write_slice` の途中で相手が閉じたとき（元に戻す `fcntl` も `EINVAL` になる）です。書き込みの途中で別の tzroutine が呼んだ `IO.puts` も同じです【推定】。
-2. B: `tz_os_write_file` の `write` のループを消し、`tz_os_write_fd_all` を呼びます（後ろにある関数なので、宣言を前に足します）。1 回の `write` の上限（GA23 の `TZ_OS_IO_CHUNK`）と `EINTR` の扱いは同じです。macOS では、1 の `tz_os_open` の変更がこの記述子にも効きます。
+   - 採らない方法:
+     - macOS で、書き込みのたびに記述子 1 と 2 の両方を調べて設定し、両方を戻す（以前の案）。11 バイトの書き込み 1,000,000 回の CPU 時間が、標準出力が `/dev/null` のとき 1.30 秒から 1.88 秒に、パイプのとき 0.97 秒から 1.70 秒に増えます。
+     - 標準出力の種類を書き込みのたびに `fstat` で調べる。1 回に 0.5〜0.8 µs かかり、マスクの処理全体と同じくらい遅くなります。
+     - すべてのスレッドで SIGPIPE を止める。シグナルが別のスレッドで保留になって残るので、`EPIPE` の後で取り除けません。
+     - プロセス全体の SIGPIPE の設定を変える。`IO.puts` の動作と子プロセスに影響し、E27 が避けたものです。
+   - 直した後も残る違い: 次の 2 つでは設定が元に戻らないので、その後の壊れた相手への `IO.puts` は、SIGPIPE の代わりに `IO.WriteFailed` のトラップで終わります（どちらも、以前の案の複製で確かめました）。`File.open "/dev/stdout"` で開いて書いたとき（標準出力と同じ open file description を開く。`/dev/stdout` がパイプかソケットの場合）と、標準出力がソケットで、`File.write_slice` の途中で相手が閉じたとき（元に戻す `fcntl` も `EINVAL` になる）です。書き込みの途中で別の tzroutine が呼んだ `IO.puts` も同じです【推定】。
+2. B: `tz_os_write_file` の `write` のループを消し、1 のループを使います（後ろにある関数なので、宣言を前に足します）。1 回の `write` の上限（GA23 の `TZ_OS_IO_CHUNK`）と `EINTR` の扱いは同じです。macOS では、開いた後に `F_SETNOSIGPIPE` を 1 回呼んでから書きます。Linux では、`fstat` を 1 回呼び、FIFO とソケットのときだけマスクを使います。この 1 回は省けません。シグナルは `write` の中で起きるので、新しい記述子ごとに、書く前に止めるか、止めなくてよいと調べる必要があります。
 3. `tests/os.mjs` の壊れたパイプのテスト（2542 行から）に、次のプログラムを足します。A の再現プログラム（標準出力がソケットのときと、`sh -c` で作ったパイプのとき）、`Parallel.sum` の後に書くもの、B の再現プログラム（`mkfifo` で作った FIFO）、`File.write_slice` が失敗した後の `IO.puts`（標準出力がパイプのとき、SIGPIPE で終わる）。
 4. 文書を直します。
-   - `docs/architecture/02-build-cache-and-platform.md` の「ファイルハンドルと子プロセス」に、SIGPIPE の止め方（Linux は書くスレッドのマスク、macOS は `F_SETNOSIGPIPE`）を書く。
-   - `tsuzuri-docs/docs/stdlib/sys/file.md` の `SIGPIPE` の項目から、macOS も `pthread_sigmask` を使うという説明を直す。
+   - `docs/architecture/02-build-cache-and-platform.md` の「ファイルハンドルと子プロセス」に、SIGPIPE の止め方（`File.open` で開いた、FIFO でもソケットでもないファイルでは、何もしない。標準出力と標準エラー出力では、書くスレッドのマスクを使い、スレッドが 2 つ以上の macOS だけ `F_SETNOSIGPIPE` を使う。開いた FIFO とソケットでは、Linux はマスク、macOS は `F_SETNOSIGPIPE` を使う）を書く。
+   - `tsuzuri-docs/docs/stdlib/sys/file.md` の `SIGPIPE` の項目から、macOS も `pthread_sigmask` を使うという説明を、同じ内容に直す。
    - C（D1 の既定案）: `tsuzuri-docs/docs/stdlib/sys/io.md` の文と、`docs/language/02-io-trap-debug-test.md` の「IO と標準入出力」に、`IO.*` の書き込みと壊れたパイプの関係と、`File.write_slice (File.stdout ())` を使う回復の方法を書き、`node scripts/gen-docs.mjs` を実行する。
-5. 性能: 11 バイトの `File.write_slice` を 1,000,000 回呼んだときの CPU 時間は、macOS で、標準出力（`/dev/null`）では 1.3 秒から 2.0 秒に増え、`File.open` で開いた通常のファイルでは 2.7 秒から 2.1 秒に減りました（1 と 2 を当てた複製の `-O3` で、3 回ずつ測った）。
+5. 性能（macOS arm64、`-O3`。1 と 2 を当てた複製で、順番を入れ替えて測った最小。左の数は CPU 時間（秒）、右の数は命令数（G））。11 バイトの `File.write_slice` を 1,000,000 回:
+
+| 書く先 | 今 | 以前の案 | この案 |
+| --- | --- | --- | --- |
+| 標準出力（`/dev/null`）、スレッド 1 つ | 1.30、12.35 | 1.88、19.14 | 1.10、11.08 |
+| 標準出力（`/dev/null`）、スレッド 2 つ以上 | 1.20、12.41 | 1.84、19.20 | 1.14、11.92 |
+| 標準出力（ファイル）、スレッド 1 つ | 2.49、27.27 | 3.16、34.02 | 2.33、25.90 |
+| 標準出力（ファイル）、スレッド 2 つ以上 | 2.34、27.22 | 3.01、34.11 | 2.28、26.82 |
+| 標準出力（パイプ）、スレッド 1 つ | 0.97、7.45 | 1.70、14.33 | 0.87、6.23 |
+| 標準出力（パイプ）、スレッド 2 つ以上 | 0.90、7.56 | 1.65、14.60 | 0.89、7.24 |
+| `File.open` で開いたファイル | 2.51、27.35 | 1.96、22.72 | 1.95、22.72 |
+
+   - `File.write_all` で小さいファイルを 20,000 個書くと、命令数は 7.997 G から 8.098 G に（1.3 %）、CPU 時間は 0.90 秒から 0.91 秒に増えます。1 回の約 45 µs に、2 の `fcntl` の約 0.2 µs が加わるためです。
+   - 実行ファイルは、`File.write_all` だけを使うプログラムでは 51,592 バイトのままです。`File.stdout ()` と `File.open` を使うプログラムでは 108,024 バイトから 108,104 バイトになりました（同じ 16 KiB のページに収まる）。
+   - Linux では、標準出力への書き込みのシステムコールが 4 回から 3 回に、`File.open` で開いた通常のファイルでは 4 回から 1 回に減ります【推定】（Linux では実行していない）。
 
 ## 受け入れ条件
 
@@ -192,6 +215,7 @@ static void tz_os_quiet_end(void) {
 - [ ] A の再現プログラムの最後の行 `0` の前に `do! IO.puts "x"` を足し、`| head -n 1` につなぐと、`the program goes on` を表示した後に SIGPIPE で終わる（`IO.puts` の動作は変えない）。
 - [ ] 標準出力と標準エラー出力を、読み手のいない同じパイプにつなぎ、8 個の tzroutine が両方へ同時に `File.write_slice` を呼ぶプログラムが、20 回の実行で 1 回もシグナルで終わらない。
 - [ ] `( ./app 2>/dev/null; yes; echo "yes $?" >&2 ) | head -n 1` が、`./app` が終わった後の `yes` を SIGPIPE で終わらせる（`yes 141`。標準出力の設定が元に戻っている）。
+- [ ] 11 バイトの `File.write_slice` を 1,000,000 回呼ぶプログラムの命令数（macOS は `/usr/bin/time -l`、Linux は `perf stat`）が、標準出力が `/dev/null`・ファイル・パイプのときと、`File.open` で開いた通常のファイルのときのどれでも、修正前を超えない。macOS の標準出力は、`Time.msleep` で待つ tzroutine があるときも測る。
 - [ ] D1 の決定が、`io.md` と `docs/language/02-io-trap-debug-test.md` に書かれている。
 - [ ] `cargo nextest run --locked --test suite_stdlib os_api::`、`node tests/os.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る。
 

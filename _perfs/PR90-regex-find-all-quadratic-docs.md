@@ -63,7 +63,7 @@ def main :: unit -> i32 = \() ->
 
 ## 進め方
 
-1. `docs/language/05-control-and-expressions.md` の 1543 行の後に、次の文を戻し、`node scripts/gen-docs.mjs`（コンパイラを使うので、`TSUZURI_BIN` に実行ファイルを指定する）で `docs/language.md` を作り直します: 「`find_all`・`replace_all`・`split` と反復子（`find_iter` など）は一致ごとに探索を繰り返すので、入力のスカラー数を $n$ として、最悪 $O(\text{命令数} \times n^2)$ です。」同じ段落を変える PR89 と、1 つずつマージします。
+1. `docs/language/05-control-and-expressions.md` の 1543 行の後に、次の文を戻し、`node scripts/gen-docs.mjs`（コンパイラを使うので、`TSUZURI_BIN` に実行ファイルを指定する）で `docs/language.md` を作り直します: 「`find_all`・`replace_all`・`split` と反復子（`find_iter` など）は一致ごとに探索を繰り返すので、入力のスカラー数を $n$ として、最悪 $O(\text{命令数} \times n^2)$ です。」PR89 は `std/Regex.tz` だけを変え、この段落を変えないので、どちらを先にマージしても構いません。
 2. `tsuzuri-docs/docs/stdlib/text/regex.md` の 3 行目の約束を 1 回の探索に限り（「1 回の探索が線形時間で終わる正規表現検索・捕捉・置換・分割」、「1 回の探索で計算量爆発（ReDoS）は発生しません」）、10 行目の計算量の後に手順 1 の文を足します。長さの分からない外部の文字列に使うときは、文字列の長さか一致の数を制限すると書きます。
 3. 計算量を直す実装の変更はしません。
 
@@ -76,5 +76,5 @@ def main :: unit -> i32 = \() ->
 
 ## 対象外
 
-- `captures` の計算量の文と、一致の後ろを読む実装（PR89）。
+- `captures` が一致の後ろを読み、グループの数だけ遅くなる実装（PR89）。
 - `Regex.compile` の時間（PR84）。

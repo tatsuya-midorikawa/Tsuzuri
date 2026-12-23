@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルを作るための調査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（WASI で 1970 年より前の時刻を正しく返す代わりに、2262 年より後の時刻を区別できないことを仕様に書く） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。WASI の更新時刻を符号付きで読み、2262 年より後の時刻を区別できないことを仕様に書く |
 | 影響 | `--target wasm32 --wasm-host wasi` の `Env.var`・`File.stat`・`File.lstat`。すべての最適化レベル |
 | 主な影響ファイル | `src/runtime/os-wasi.c`（`tz_environment`、`tz_stat`）, `tests/os.mjs`, `docs/language/02-io-trap-debug-test.md` |
 | 再現 | 「現状」を参照 |
@@ -82,7 +82,7 @@ D1 を選ぶ理由は、1970 年より前の更新時刻のほうが、2262 年�
 ## 進め方
 
 1. `tz_environment` のループの条件を、`name[index] == '=' || name[index] == 0` にします。
-2. D1 の承認の後、347 行を `tz_put_i64(record + 16, (int64_t)modified);` にします。
+2. 347 行を `tz_put_i64(record + 16, (int64_t)modified);` にします。
 3. `tests/os.mjs` の `environment`（1101 行から）に `Env.var "A\0B"` を足し、`metadata`（`prepareMetadata`、1874 行から）に 1969 年の時刻のファイルを足します。どちらのプログラムも、18 節（2075 行から）が WASI でも実行します。`metadata` の native との比較は正の時刻を取り除いてから行うので、`stamped.txt` の時刻を調べる 2158 行と同じく、WASI の 1969 年の行を期待値と直接比べます。
 4. 仕様の「ファイルとディレクトリ」の `modified_ns` の説明に D1 の制限を書き、`node scripts/gen-docs.mjs` を実行します。`tsuzuri-docs` の `file.md` も同じ内容に直します。
 

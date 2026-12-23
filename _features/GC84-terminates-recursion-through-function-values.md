@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。プログラム 2 と、表の下の 2 行は、起草のときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 から 4 の修正は、ソースの複製に当てて試した。`suite_types` の `effects_` と `suite_stdlib` の `fusion_law` のテストは通った。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（関数値の型から、自分を呼び戻せるかどうかを判定する。今は受理され、実際には終わるプログラムの一部が `E1031` になる） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。自分を受け取る型の関数値の呼び出しを、終わらないかもしれない呼び出しとみなす。`i64 -> i64` のような関数値の呼び出しと、その融合は変わらない |
 | 影響 | `@terminates` の検査（最適化の水準とターゲットによらない）と、配列の融合が働く `-O1`〜`-O3`（既定を含む）の `run` と `build` |
 | 主な影響ファイル | `src/effects.rs`（`State`、`Scan::value_call`、`Scan::node`、`phrase`）, `src/llvm_concurrency.rs`（`canonical_callable_type`）, `tests/effects_terminates.rs`, `tests/fusion_law.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |

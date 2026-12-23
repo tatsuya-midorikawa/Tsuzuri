@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（GB63 を実行して確かめる途中で見つけ、起票の担当が再現し、仕様の 2 通りの読み方を調べた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（借用を持ちうる要素のリストを受理するか、拒否すると仕様に書くか） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`Owned.Function` のリストの分解だけを受理し、借用を持ちうるほかの要素を拒否することを仕様に書く |
 | 影響 | 要素の型が非 Copy で、その中に関数型か借用がある所有リストを、`p :: rest` や `[\|a, b\|]` で名前に束縛するプログラム。最適化レベルとターゲットによらない |
 | 主な影響ファイル | `src/ownership_control.rs`（`eligible_phase2_list_arm`）, `src/llvm_control.rs`（`match_expression`）, `tests/ownership.rs`, `docs/language/05-control-and-expressions.md` |
 | 再現 | 「現状」を参照 |

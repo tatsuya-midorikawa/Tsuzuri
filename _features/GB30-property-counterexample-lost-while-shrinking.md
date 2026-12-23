@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（縮小のモデルと実際の報告を比べる調査の中で、縮小の候補がトラップするプログラムを試して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（仕様が決めている出力に 1 行を足す） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。縮小の前に `property failed ...` と `failing value: ...` の 2 行を書く |
 | 影響 | `Gen.check`・`Gen.check_where` と、それを使う `for_all`・`for_all_cases`・`for_all_where`。native の `-O0`・`-O3` と wasm32 |
 | 主な影響ファイル | `std/Gen.tz`（`check`、`check_where`）, `tests/property.rs`, `docs/language/02-io-trap-debug-test.md` |
 | 再現 | 「現状」を参照 |

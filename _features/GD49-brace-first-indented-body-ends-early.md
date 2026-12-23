@@ -12,7 +12,7 @@
 | 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A は Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。B はその確認の中で見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（B の書き方を拒否するか、本体に含めるか）。A は、仕様どおりに読む修正なので不要 |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。本体がキーワードと同じ行で始まり、次の行がその行の先頭より深い列にあるときは `E0002` にする |
 | 影響 | `for`・`while`・`if`・`match`・`select`・`try`・`let … else`・ラムダ式・`def`・`test` の、次の行から始まる本体。構文解析で起きるので、native と wasm32 の `-O0`・`-O3`、`--backend fast` で同じ結果になる |
 | 主な影響ファイル | `src/parse_control.rs`（`body_expression_inner`、`layout_block`）, `src/parser.rs`（`computation_body`、`computation_sequence`、`let_else_body`）, `tests/control.rs`, `tests/formatter.rs`, `tests/test_runner.rs`, `tests/conformance/SYN/SYN-003-brace-first-body.tz`（新規）, `spec/rules/SYN.md`, `docs/language/01-overview-and-declarations.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |

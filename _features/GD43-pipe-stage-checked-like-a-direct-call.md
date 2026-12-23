@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（呼び出しの形を列挙して作ったプログラムを、関数呼び出し・パイプ・合成の間で比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（パイプの段を、完全な関数呼び出しと同じに検査する） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。パイプの段 `x \|> f a` を、実引数の検査と一時値の貸し出しでは `f a x` と同じに扱う |
 | 影響 | 型検査（A）と、一時値の貸し出しの判定（B）。ターゲットと最適化レベルによらず同じ |
 | 主な影響ファイル | `src/check/checker_expr.rs`（`argument_with_pending`・`pipe_left_first`・`pipe_right_first`・`finish_binary_with_soft`）, `src/constants.rs`（`temporary_borrows`）, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/02-build-cache-and-platform.md`, `tests/parameter_conventions.rs`, `tests/currying.rs`, `tests/anonymous_unions.rs` |
 | 再現 | 「現状」を参照 |

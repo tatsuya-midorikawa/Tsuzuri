@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（型・水準・ターゲットを変えたビルドの比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、LLVM 23.1.8。「進め方」1 と 2 の修正の試作を、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（256-bit ベクトルを渡す関数値の呼び出しを、`@cpu` 関数が呼ぶ関数の中で受理するか） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`@cpu` 関数が呼ぶ関数の中の、256-bit ベクトルを渡す関数値の呼び出しを受理し、中継関数で動かす。今ビルドできるプログラムの IR は変わらない |
 | 影響 | native の exe と object。A は Linux x64 と Windows x64 の `-O0` だけで、`"avx512"` を書いた `@cpu` 関数と、AVX-512 のあるビルド機での `--cpu native`。B は、Linux x64 と Windows x64 では `"avx2"` を書いた `@cpu` 関数、Linux Arm64 では `"sve"` を書いた `@cpu` 関数で確かめた（ほかの命令セット名は確かめていない）。macOS・WASM・`--emit llvm` では起きない |
 | 主な影響ファイル | `src/driver.rs`（`build_complete_keyed`、`CpuFeatures`）, `src/llvm_cpu.rs`（`multiversion`、`version_at`、`version`）, `tests/multiversion.rs`, `tests/fixtures/cpu_versions/Main.tz`, `tests/cpu_kernels.mjs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/01-overview-and-principles.md` |
 | 再現 | 「現状」を参照 |
