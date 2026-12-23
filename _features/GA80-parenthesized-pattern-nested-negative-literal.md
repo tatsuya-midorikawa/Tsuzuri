@@ -1,0 +1,630 @@
+# GA80: 丸括弧のパターンをアクティブパターンの引数の式かどうか判定する走査（`src/parse_control.rs` の `pattern_argument_expression`）が、括弧の先頭以外にある負の数値リテラルの `-` を演算子と読み、`((_, -1), _)` や `(Full -1)` などの有効なパターンが `E0002`・`E1020` で拒否される
+
+| 項目 | 内容 |
+| --- | --- |
+| ID | GA80 |
+| 分類 | 不具合（構文解析が有効なパターンを式として読み、コンパイルエラー `E0002`・`E1020` で拒否する） |
+| 優先度 | P2（誤ったコードは生成されず、コンパイルエラーになる。負のリテラルを束縛名に替えて `when` ガードで比べれば回避できる） |
+| 規模 | M |
+| 依存 | – |
+| 関連 | [A24](_completed/A24-anonymous-unions.md)（同じ走査が括弧の中の型注釈の `<` を比較と読む件を、残した制限として記録した）, [B04](_completed/B04-active-pattern-extensions.md)（アクティブパターンと、その追加引数の扱い） |
+| 状態 | todo |
+| 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
+| 承認 | 不要（`docs/language.md` 3869〜3879 行目の表が認めるパターンを受理するようにする修正。言語仕様と診断コードは変えず、今受理されるプログラムの意味も変えない） |
+| 影響 | 丸括弧で囲んだパターンの中に負の数値リテラル（`-1`・`-1.5`・`-1i8` など）を書くプログラムのうち、その `-` が括弧の最初のトークンでなく、`-` より前に括弧の深さ 0 の `,`・`:`・`::` がないもの（`((_, -1), _)`、`(Maybe.Some (1, -1), true)`、`(1 \| -1)`、`(Full -1)`、`Maybe.Some (Full -1)` など）。`match` の節、関数ガードの節、`\match`、`if let`、`while let`、`let ... else` で確認した。コンパイルエラーになり、実行ファイルは作られない。`E1020` になる形では、`tsuzuri fmt` が `(Full -1)` を `(Full - 1)` に書き換える |
+| 主な影響ファイル | `src/parse_control.rs`（`grouped_pattern`、`pattern_argument_expression`、`pattern_expression_argument`）, `src/syntax.rs`（`PatternKind`）, `src/control.rs`（`PatternKind::Argument` の検査、`active_argument`、`payload_binders`）, `src/syntax_codec.rs`, `src/frontend_cache.rs`（`FRONTEND_FORMAT`）, `src/formatter.rs`, `tests/control.rs`, `tests/pattern_matching.rs`, `tests/formatter.rs`, `docs/architecture/03-frontend-and-types.md` |
+| 再現 | 「現状」を参照 |
+
+## 現状
+
+`Parser::grouped_pattern`（`src/parse_control.rs:1890-1921`）は、パターンの `(` を読んだ直後に `pattern_argument_expression`（`:1940-2004`）を呼びます。この関数は、括弧の中がアクティブパターン（認識関数）の追加の引数の式（`Divisible (divisor + 1)` の `(divisor + 1)`）か、パターンかを、トークンの走査だけで決めます。走査が「式」と答えると、`pattern_expression_argument`（`:1923-1938`）が括弧の中を式として読み、`PatternKind::Argument` を作ります。
+
+関数は走査の前に、括弧を閉じる `)` より前に型テスト（`:? T`）があれば「パターン」と答え（`:1942-1944` の `type_test_ahead`）、括弧の最初のトークンが `&`・`if`・`\`・`new` なら「式」と答えます（`:1945-1950`）。走査（`:1951-2003`）の規則は次のとおりです。
+
+- 丸括弧の深さを数え、深さ 0 の `)` で走査を終えて「パターン」と答えます（`:1954-1956`）。`[` と `{` は深さに数えません。
+- `,`・`:`・`::`・`->`・入力の終わりでは、深さが 0 のときだけ走査を終えて「パターン」と答えます（`:1981-1989`）。入れ子の丸括弧の中の `,` では走査を続けます。
+- `-` は、括弧の最初のトークンで、かつ括弧の 2 番目のトークンが整数か浮動小数点数のリテラルのときだけ読み飛ばします。それ以外の `-` では「式」と答えます（`:1972-1980`）。
+- `+`・`*`・`/`・`%`・比較の演算子・`&&`・`||`・`!`・`ref`・`deref` では、深さによらず「式」と答えます（`:1957-1971`）。
+- 小文字で始まる名前の直後に名前か `(` が続くと、深さによらず「式」と答えます（`:1992-2001`）。
+
+パターンの文法（`pattern_atom`、`:1779-1795`）は、`-` の直後に数値リテラルがあれば、位置によらず負のリテラルのパターンとして読みます。走査の `-` の規則はこの文法より狭いので、走査が届く `-`（括弧の最初のトークンでなく、それより前に深さ 0 の `,`・`:`・`::` がない `-`）を持つ括弧は、有効なパターンでも式として読まれます。その後の診断は、式として `)` まで読めない場合（経路 1）と読める場合（経路 2）で分かれます。
+
+再現の共通事項は次のとおりです。
+
+- コマンドの `tsuzuri` は HEAD `e01404da` の `target/debug/tsuzuri`（`tsuzuri 2026.12.22+stable.1`、macOS arm64）です。各プログラムを `Main.tz` だけを置いたディレクトリに保存し、そのディレクトリで実行しました。
+- 2 人の検証者の少なくとも 1 人が、再現 1a・再現 2a と、再現 1b の `payload_tuple`・`nested_first`・`nested_float`・`case_in_tuple`、再現 2b の `group_case`・`group_payload`、対照の `flat_second`・`flat_first`・`or_without_group`・`case_without_group`・`payload_flat`・`guard_instead` のパターンを、1 つずつ別のプログラムにして `tsuzuri run Main.tz -O0` で実行しました。起票時にそのプログラムを再実行し、同じ結果を得ました。
+- そのほかの関数、`-O0` 以外のコマンド、`tsuzuri fmt`、「修正で変えてはいけない現在の動作」と型注釈の節のプログラムは、起票時に追加して実行したもので、検証者は実行していません。
+- コンパイラは、1 回の実行で複数の関数のエラーを報告します。再現 1b と再現 2b は、複数の形を 1 本にまとめたものです。
+- 表の中の `\|` は `|` です。
+
+期待する動作の根拠は次の記述です。
+
+- `docs/language.md` 3869 行目（パターン構文の表）: 「定数リテラル | `42`、`-1i8`、`0.5f128`、`"text"`、`"OK"B`、`true`、`()`。対象の型で比較され、NaN や符号付きゼロも通常の等価比較規則に従う。」負のリテラルはパターンです。
+- 3871 行目: 「タプルパターン | `(x, 0)`。値は `(a, b)`、型は `T * U`。ネスト構造、多相型、所有値パターンを自由に使用可能」
+- 3873 行目: 「共用体（union）case | `None`、`Some x`、`Rect (w, h)`、`Shapes.Circle r`。内部タグを比較し、ペイロードを内部パターンへ渡す」
+- 3877 行目: 「OR／AND パターン | `p1 | p2` は左辺のマッチを優先、`p1 & p2` は左から右へと両方のパターンを連続検査」
+- 3879 行目: 「型注釈付きパターン | `(pattern: Type)`。匿名共用体の型は `(x: (i64 \| string))` と括弧で囲む」
+- 3984 行目: 「アクティブパターンには追加の引数を渡すことも可能であり、対象値よりも前に評価されて引き渡されます。例えば `(|Divisible|_|) :: i64 -> i64 -> bool` は、マッチ節の中で `Divisible (divisor + 1)` のように使用できます。」パターンの中に式を書けるのは、この追加の引数だけです。
+- `docs/language/*.md`、`spec/rules/*.md`、`tsuzuri-docs` の `docs/` に、パターンの中で負のリテラルを書ける位置を制限する記述はありません（「負のリテラル」「負数リテラル」「アクティブパターンの引数」「active pattern argument」で検索しました）。
+
+### 経路 1: 式として読んだ後に `)` が来ず、`E0002` になる
+
+- `pattern_expression_argument` は、`self.expression(0, true)`（`:1925`）で式を 1 つ読み、次のトークンに `)` を要求します（`:1928-1931`）。この読み方は、括弧の深さ 0 の `,` を受け付けません。
+- `((_, -1), _)` では、走査が `(`（深さ 1）、`_`、深さ 1 の `,`、`-` の順に進みます。この `-` は括弧の最初のトークンでないので、走査は「式」と答えます。パーサーは `(_, -1)` を式として読み、その次の `,` で `E0002` を報告します。
+
+再現 1a（最小の形）:
+
+```text
+def g :: ((i64 * i64) * bool) -> i64 = \value ->
+    match value with
+    | ((_, -1), _) -> 1
+    | _ -> 0
+
+Debug.print (g ((7, -1), true))
+```
+
+`tsuzuri run Main.tz -O0` の結果（終了コード 1）:
+
+```text
+./Main.tz:3:15: error[E0002]: expected ')' after the active pattern argument
+  3 |     | ((_, -1), _) -> 1
+    |               ^
+```
+
+期待する結果は、`1` を出力して終了コード 0 で終わることです。
+
+再現 1b（そのほかの形と、`match` 以外の構文）:
+
+```text
+union Wrap = Empty | Full of i64
+
+def payload_tuple :: (Maybe<(i64 * i64)> * bool) -> i64 = \value ->
+    match value with
+    | (Maybe.Some (1, -1), true) -> 1
+    | _ -> 0
+
+def nested_first :: ((i64 * i64) * bool) -> i64 = \value ->
+    match value with
+    | ((-1, _), _) -> 1
+    | _ -> 0
+
+def nested_float :: ((i64 * f64) * bool) -> i64 = \value ->
+    match value with
+    | ((_, -1.5), _) -> 1
+    | _ -> 0
+
+def nested_suffix :: ((i64 * i8) * bool) -> i64 = \value ->
+    match value with
+    | ((_, -1i8), _) -> 1
+    | _ -> 0
+
+def case_in_tuple :: (Wrap * bool) -> i64 = \value ->
+    match value with
+    | (Full -1, _) -> 1
+    | _ -> 0
+
+def case_paren_in_tuple :: (Wrap * bool) -> i64 = \value ->
+    match value with
+    | (Full (-1), _) -> 1
+    | _ -> 0
+
+def nested_or :: (i64 * bool) -> i64 = \value ->
+    match value with
+    | ((1 | -1), _) -> 1
+    | _ -> 0
+
+def nested_as :: ((i64 * i64) * bool) -> i64 = \value ->
+    match value with
+    | ((_, -1) as _pair, _) -> 1
+    | _ -> 0
+
+def nested_second :: (bool * ((i64 * i64) * bool)) -> i64 = \value ->
+    match value with
+    | (_, ((_, -1), _)) -> 1
+    | _ -> 0
+
+def in_array :: [((i64 * i64) * bool)] -> i64 = \values ->
+    match values with
+    | [((_, -1), _)] -> 1
+    | _ -> 0
+
+def in_payload :: Maybe<((i64 * i64) * bool)> -> i64 = \value ->
+    match value with
+    | Maybe.Some ((_, -1), true) -> 1
+    | _ -> 0
+
+def function_guard :: ((i64 * i64) * bool) -> i64 = \value ->
+    | ((_, -1), _) -> 1
+    | _ -> 0
+
+def match_lambda :: ((i64 * i64) * bool) -> i64 = \match
+    | ((_, -1), _) -> 1
+    | _ -> 0
+
+def if_let :: ((i64 * i64) * bool) -> i64 = \value ->
+    if let ((_, -1), _) = value then 1 else 0
+
+def let_else :: ((i64 * i64) * bool) -> i64 = \value ->
+    let ((n, -1), _) = value else return 0
+    n - 6
+
+def while_let :: ((i64 * i64) * bool) -> i64 = \value ->
+    let mut count = 0
+    while let ((_, -1), _) = value when count < 1 do
+        count = count + 1
+    count
+
+Debug.print (payload_tuple (Maybe.Some (1, -1), true))
+Debug.print (nested_first ((-1, 7), true))
+Debug.print (nested_float ((7, -1.5), true))
+Debug.print (nested_suffix ((7, -1i8), true))
+Debug.print (case_in_tuple (Full (-1), true))
+Debug.print (case_paren_in_tuple (Full (-1), true))
+Debug.print (nested_or (-1, true))
+Debug.print (nested_as ((7, -1), true))
+Debug.print (nested_second (true, ((7, -1), true)))
+Debug.print (in_array [((7, -1), true)])
+Debug.print (in_payload (Maybe.Some ((7, -1), true)))
+Debug.print (function_guard ((7, -1), true))
+Debug.print (match_lambda ((7, -1), true))
+Debug.print (if_let ((7, -1), true))
+Debug.print (let_else ((7, -1), true))
+Debug.print (while_let ((7, -1), true))
+```
+
+`tsuzuri run Main.tz -O0` は、次の 16 か所に `error[E0002]: expected ')' after the active pattern argument` を報告し、終了コード 1 で終わります。ほかの診断はありません。
+
+| 関数 | 位置（行:列） | 関数 | 位置（行:列） |
+| --- | --- | --- | --- |
+| `payload_tuple` | 5:26 | `nested_second` | 45:19 |
+| `nested_first` | 10:15 | `in_array` | 50:16 |
+| `nested_float` | 15:17 | `in_payload` | 55:26 |
+| `nested_suffix` | 20:17 | `function_guard` | 59:15 |
+| `case_in_tuple` | 25:15 | `match_lambda` | 63:15 |
+| `case_paren_in_tuple` | 30:17 | `if_let` | 67:20 |
+| `nested_or` | 35:16 | `let_else` | 70:17 |
+| `nested_as` | 40:24 | `while_let` | 75:23 |
+
+期待する結果は、16 行の `1` を出力して終了コード 0 で終わることです。パターンと呼び出しの値の `-1`・`-1.5`・`-1i8` を `1`・`1.5`・`1i8` に替えたプログラムは、`-O0` で 16 行の `1` を出力しました。負のリテラルのほかに、このプログラムが拒否される理由はありません。
+
+### 経路 2: 式として `)` まで読め、型検査が `E1020` で拒否する
+
+- 式として `)` まで読めると、`pattern_expression_argument` は `PatternKind::Argument` を返します。型検査（`src/control.rs:1759-1765`）は、パターンとして検査する位置の `PatternKind::Argument` を `E1020` で拒否します。
+- `(Full -1)` では、走査が `Full`、`-` の順に進んで「式」と答え、パーサーは減算の式 `Full - 1` を読みます。`(1 | -1)` はビット OR の式として読まれます。
+- 括弧が case 名や認識関数名の直後にあっても同じです。`Maybe.Some (Full -1)` のペイロードと、認識関数の結果のパターン `Wrapped (Full -1)` も拒否されます。
+- 構文解析は成功するので、`tsuzuri fmt` は診断を出さず、パターンの `Full -1` を減算の空白で `Full - 1` に書き換えます。
+
+再現 2a（最小の形）:
+
+```text
+def g :: i64 -> i64 = \value ->
+    match value with
+    | (1 | -1) -> 1
+    | _ -> 0
+
+Debug.print (g (-1))
+```
+
+`tsuzuri run Main.tz -O0` の結果（終了コード 1）:
+
+```text
+./Main.tz:3:7: error[E1020]: expressions are only allowed as recognizer arguments; use 'when' for a guard
+  3 |     | (1 | -1) -> 1
+    |       ^
+```
+
+期待する結果は、`1` を出力して終了コード 0 で終わることです。
+
+再現 2b（そのほかの形）:
+
+```text
+union Wrap = Empty | Full of i64
+
+def (|Wrapped|_|) :: i64 -> Maybe<Wrap> = \n ->
+    if n == 0 then Maybe.None else Maybe.Some (Full n)
+
+def (|Halved|_|) :: i64 -> Maybe<(i64 * i64)> = \n ->
+    if n % 2 == 0 then Maybe.Some (n / 2, -1) else Maybe.None
+
+def group_case :: Wrap -> i64 = \value ->
+    match value with
+    | (Full -1) -> 1
+    | _ -> 0
+
+def group_case_paren :: Wrap -> i64 = \value ->
+    match value with
+    | (Full (-1)) -> 1
+    | _ -> 0
+
+def group_payload :: Maybe<(i64 * i64)> -> i64 = \value ->
+    match value with
+    | (Maybe.Some (1, -1)) -> 1
+    | _ -> 0
+
+def group_or_both :: i64 -> i64 = \value ->
+    match value with
+    | (-2 | -1) -> 1
+    | _ -> 0
+
+def group_and :: i64 -> i64 = \value ->
+    match value with
+    | (n & -1) -> n + 2
+    | _ -> 0
+
+def payload_case :: Maybe<Wrap> -> i64 = \value ->
+    match value with
+    | Maybe.Some (Full -1) -> 1
+    | _ -> 0
+
+def payload_case_paren :: Maybe<Wrap> -> i64 = \value ->
+    match value with
+    | Maybe.Some (Full (-1)) -> 1
+    | _ -> 0
+
+def payload_or :: Maybe<i64> -> i64 = \value ->
+    match value with
+    | Maybe.Some (1 | -1) -> 1
+    | _ -> 0
+
+def recognizer_result_case :: i64 -> i64 = \value ->
+    match value with
+    | Wrapped (Full -1) -> 1
+    | _ -> 0
+
+def recognizer_result_tuple :: i64 -> i64 = \value ->
+    match value with
+    | Halved ((_, -1)) -> 1
+    | _ -> 0
+
+def function_guard :: i64 -> i64 = \value ->
+    | (1 | -1) -> 1
+    | _ -> 0
+
+Debug.print (group_case (Full (-1)))
+Debug.print (group_case_paren (Full (-1)))
+Debug.print (group_payload (Maybe.Some (1, -1)))
+Debug.print (group_or_both (-1))
+Debug.print (group_and (-1))
+Debug.print (payload_case (Maybe.Some (Full (-1))))
+Debug.print (payload_case_paren (Maybe.Some (Full (-1))))
+Debug.print (payload_or (Maybe.Some (-1)))
+Debug.print (recognizer_result_case (-1))
+Debug.print (recognizer_result_tuple 8)
+Debug.print (function_guard (-1))
+```
+
+`tsuzuri run Main.tz -O0` は、次の 11 か所に `error[E1020]: expressions are only allowed as recognizer arguments; use 'when' for a guard` を報告し、終了コード 1 で終わります。ほかの診断はありません。
+
+| 関数 | 位置（行:列） | 関数 | 位置（行:列） |
+| --- | --- | --- | --- |
+| `group_case` | 11:7 | `payload_case_paren` | 41:18 |
+| `group_case_paren` | 16:7 | `payload_or` | 46:18 |
+| `group_payload` | 21:7 | `recognizer_result_case` | 51:15 |
+| `group_or_both` | 26:7 | `recognizer_result_tuple` | 56:14 |
+| `group_and` | 31:7 | `function_guard` | 60:7 |
+| `payload_case` | 36:18 | | |
+
+期待する結果は、11 行の `1` を出力して終了コード 0 で終わることです。パターンと呼び出しの値の `-1`・`-2` を `1`・`2` に替え、`Halved` が返す `-1` を `1` に、`group_and` の節の結果を `n` に替えたプログラムは、`-O0` で 11 行の `1` を出力しました。
+
+このファイルを `tsuzuri fmt Main.tz` で整形すると、診断なしに終了コード 0 で終わり、11・36・51 行目の `Full -1` が `Full - 1` に、16・41 行目の `(-1)` が `(- 1)` に書き換わります。期待する結果は、この 5 行が変わらないことです。対照のプログラムを整形しても、パターンの行は変わりません。
+
+### 発生する条件と発生しない条件（両方の経路に共通）
+
+次の対照のプログラムは、`tsuzuri run Main.tz -O0` で診断なしに 15 行の `1` を出力します。
+
+```text
+union Wrap = Empty | Full of i64
+
+record P { x: i64, y: i64 }
+
+def flat_second :: (i64 * i64) -> i64 = \value ->
+    match value with
+    | (_, -1) -> 1
+    | _ -> 0
+
+def flat_first :: (i64 * i64) -> i64 = \value ->
+    match value with
+    | (-1, _) -> 1
+    | _ -> 0
+
+def flat_all :: (i64 * (i64 * i64) * i64) -> i64 = \value ->
+    match value with
+    | (-1, (-2, -3), -4) -> 1
+    | _ -> 0
+
+def second_group :: (bool * (i64 * i64)) -> i64 = \value ->
+    match value with
+    | (_, (_, -1)) -> 1
+    | _ -> 0
+
+def or_without_group :: i64 -> i64 = \value ->
+    match value with
+    | 1 | -1 -> 1
+    | _ -> 0
+
+def or_negative_first :: i64 -> i64 = \value ->
+    match value with
+    | (-1 | 1) -> 1
+    | _ -> 0
+
+def and_without_group :: i64 -> i64 = \value ->
+    match value with
+    | n & -1 -> n + 2
+    | _ -> 0
+
+def case_without_group :: Wrap -> i64 = \value ->
+    match value with
+    | Full -1 -> 1
+    | _ -> 0
+
+def case_paren_literal :: Wrap -> i64 = \value ->
+    match value with
+    | Full (-1) -> 1
+    | _ -> 0
+
+def payload_flat :: Maybe<(i64 * i64)> -> i64 = \value ->
+    match value with
+    | Maybe.Some (1, -1) -> 1
+    | _ -> 0
+
+def array_in_group :: ([i64] * bool) -> i64 = \value ->
+    match value with
+    | ([_, -1], _) -> 1
+    | _ -> 0
+
+def group_in_array :: [(i64 * i64)] -> i64 = \values ->
+    match values with
+    | [(_, -1)] -> 1
+    | _ -> 0
+
+def record_in_group :: (P * bool) -> i64 = \value ->
+    match value with
+    | (P { x: -1 }, _) -> 1
+    | _ -> 0
+
+def guard_instead :: ((i64 * i64) * bool) -> i64 = \value ->
+    match value with
+    | ((_, n), _) when n == -1 -> 1
+    | _ -> 0
+
+def payload_guard_instead :: Maybe<Wrap> -> i64 = \value ->
+    match value with
+    | Maybe.Some (Full n) when n == -1 -> 1
+    | _ -> 0
+
+Debug.print (flat_second (7, -1))
+Debug.print (flat_first (-1, 7))
+Debug.print (flat_all (-1, (-2, -3), -4))
+Debug.print (second_group (true, (7, -1)))
+Debug.print (or_without_group (-1))
+Debug.print (or_negative_first (-1))
+Debug.print (and_without_group (-1))
+Debug.print (case_without_group (Full (-1)))
+Debug.print (case_paren_literal (Full (-1)))
+Debug.print (payload_flat (Maybe.Some (1, -1)))
+Debug.print (array_in_group ([7, -1], true))
+Debug.print (group_in_array [(7, -1)])
+Debug.print (record_in_group (P { x: -1, y: 2 }, true))
+Debug.print (guard_instead ((7, -1), true))
+Debug.print (payload_guard_instead (Maybe.Some (Full (-1))))
+```
+
+- 発生するのは、走査が負のリテラルの `-` に届き、その `-` が走査を始めた括弧の最初のトークンでないときです。
+- `-` より前に深さ 0 の `,` か `:` があると発生しません（`flat_second`、`second_group`、`payload_flat`、`array_in_group`、`group_in_array`、`record_in_group`）。`[` と `{` は深さに数えないので、その中の `,`・`:` も深さ 0 です。
+- 括弧の最初のトークンが `-` で、走査がほかの `-` に届かなければ発生しません（`flat_first`、`flat_all`、`or_negative_first`、`case_paren_literal`）。
+- 括弧で囲まなければ発生しません（`or_without_group`、`and_without_group`、`case_without_group`）。
+- 回避策は、負のリテラルを束縛名に替えて `when` ガードで比べる書き方です（`guard_instead`、`payload_guard_instead`）。
+- 検証者は、再現 1a・再現 2a・`payload_tuple`・`group_case` の負のリテラルを正のリテラルに替えた 4 本が `1` を出力することも確かめています。
+- 起票時に、再現 1a と再現 2a を `tsuzuri run Main.tz` の `-O1`・`-O2`・`-O3`・`-O0 --backend fast` と、`tsuzuri check Main.tz` の `--target native`・`--target wasm32`・`--target wasm64` で実行しました。再現 1b と再現 2b は、`tsuzuri run Main.tz` の `-O3`・`-O` なし・`-O0 --backend fast` と、`tsuzuri check Main.tz` の `--target wasm32`・`--target wasm64` で実行しました。どれも `-O0` と同じ診断で、終了コード 1 でした。診断は構文解析と型検査が出すので、実行した範囲では、最適化レベル・バックエンド・ターゲットによる違いはありません。
+
+### 修正で変えてはいけない現在の動作
+
+次のプログラムは、`tsuzuri run Main.tz -O0` で診断なしに 11 行の `1` を出力します。`plus` から `nested_tuple` までの 11 個の関数の節にある括弧は、どれもアクティブパターンの追加の引数の式か、その引数のタプルの要素の式です。
+
+```text
+const MAX: i64 = 4
+
+def (|Divisible|_|) :: i64 -> i64 -> bool = \divisor n -> n % divisor == 0
+
+def (|Between|_|) :: i64 -> i64 -> i64 -> bool = \lo hi n -> lo <= n && n <= hi
+
+def (|Within|_|) :: (i64 * i64) -> i64 -> bool = \bounds n ->
+    match bounds with
+    | (lo, hi) -> lo <= n && n <= hi
+
+def (|Sums|_|) :: Maybe<(i64 * i64)> -> i64 -> bool = \key n ->
+    match key with
+    | Maybe.Some (a, b) -> a + b == n
+    | Maybe.None -> false
+
+def plus :: i64 -> i64 -> i64 = \divisor value ->
+    match value with
+    | Divisible (divisor + 1) -> 1
+    | _ -> 0
+
+def minus :: i64 -> i64 -> i64 = \divisor value ->
+    match value with
+    | Divisible (divisor - 1) -> 1
+    | _ -> 0
+
+def negative :: i64 -> i64 = \value ->
+    match value with
+    | Divisible (-1) -> 1
+    | _ -> 0
+
+def negative_plus :: i64 -> i64 -> i64 = \n value ->
+    match value with
+    | Divisible (-1 + n) -> 1
+    | _ -> 0
+
+def two_arguments :: i64 -> i64 -> i64 -> i64 = \lo hi value ->
+    match value with
+    | Between (lo - 1) (hi + 1) -> 1
+    | _ -> 0
+
+def constant :: i64 -> i64 = \value ->
+    match value with
+    | Divisible (MAX - 1) -> 1
+    | _ -> 0
+
+def constant_tight :: i64 -> i64 = \value ->
+    match value with
+    | Divisible (MAX -1) -> 1
+    | _ -> 0
+
+def bit_or :: i64 -> i64 = \value ->
+    match value with
+    | Divisible (1 | -1) -> 1
+    | _ -> 0
+
+def constructor :: i64 -> i64 = \value ->
+    match value with
+    | Sums (Maybe.Some (1, -1)) -> 1
+    | _ -> 0
+
+def tuple_element :: i64 -> i64 -> i64 = \lo value ->
+    match value with
+    | Within (lo, (MAX - 1)) -> 1
+    | _ -> 0
+
+def nested_tuple :: i64 -> i64 -> i64 = \lo value ->
+    match value with
+    | Within ((lo, -1)) -> 1
+    | _ -> 0
+
+Debug.print (plus 2 9)
+Debug.print (minus 4 9)
+Debug.print (negative 9)
+Debug.print (negative_plus 4 9)
+Debug.print (two_arguments 1 5 6)
+Debug.print (constant 9)
+Debug.print (constant_tight 9)
+Debug.print (bit_or 9)
+Debug.print (constructor 0)
+Debug.print (tuple_element 1 2)
+Debug.print (nested_tuple (-9) (-5))
+```
+
+- `constant` の `(MAX - 1)` と再現 2b の `(Full -1)` は、同じトークン列（大文字で始まる名前、`-`、整数）です。`bit_or` の `(1 | -1)` と再現 2a の括弧、`constructor` の `(Maybe.Some (1, -1))` と `group_payload` の括弧も、同じトークン列です。
+- `tuple_element` の `(MAX - 1)` は、認識関数名の直後でなく、引数のタプルの要素の位置にあります。
+- 括弧の前の名前が union の case か認識関数かは、型検査の名前解決で決まります（`src/control.rs:1753-1758`）。パーサーは、トークン列からも括弧の位置からも、この 2 つの読みを区別できません。
+
+式を書けない位置の式を拒否する診断も保ちます。次のプログラムは `./Main.tz:3:7: error[E1020]: expressions are only allowed as recognizer arguments; use 'when' for a guard` で、終了コード 1 です。
+
+```text
+def g :: i64 -> i64 = \value ->
+    match value with
+    | (value + 1) -> 1
+    | _ -> 0
+
+Debug.print (g 1)
+```
+
+### 同じ走査による型注釈付きパターンの拒否（A24 が記録した制限）
+
+走査は `<`・`>`・`*` にも深さによらず「式」と答えるので、入れ子の括弧の中の型注釈がこれらのトークンを持つパターンも式として読まれます。[A24](_completed/A24-anonymous-unions.md) は、この件のうち `<` を「残した制限」として記録しています（同チケットの 636・1093・1112・1188 行目）。`docs/language.md` にこの制限の記述はありません。負のリテラルの件は、どのチケットにも文書にも記録がありません。
+
+```text
+def generic :: (Maybe<i64> * bool) -> i64 = \value ->
+    match value with
+    | ((_x: Maybe<i64>), _) -> 1
+
+def product :: ((i64 * i64) * bool) -> i64 = \value ->
+    match value with
+    | ((_x: (i64 * i64)), _) -> 1
+
+Debug.print (generic (Maybe.Some 1, true))
+Debug.print (product ((1, 2), true))
+```
+
+`tsuzuri run Main.tz -O0` は、3 行目 11 桁と 7 行目 11 桁に `error[E0002]: expected the closing delimiter`（`help: annotate the binding instead, as in 'let x: i64 = 5'`）を報告します。内側の括弧を外した `(_x: Maybe<i64>, _)` と `(_x: (i64 * i64), _)`、型が `<`・`*` を持たない `((_x: i64), _)` は受理され、`1` を出力します。「進め方」1 の方法では、この 2 つの形も `match` の節で受理されるようになります。
+
+### 形式モデルでの反例
+
+モデル（`MatchCompile.lean` の 4 節と `MatchCompileSpec.fst` の 3 節）は、走査（`:1951-2003`）をトークン列の関数 `scan` に写したものです。Lean の `readsAsExpression p` は、パターン `p` を並べたトークン列に走査が「式」と答えるかどうかを表します。次の定理は、順に `((_, -1), _)`、case のペイロードのタプルに負のリテラルを持つタプル、`(1 | -1)`、`(Si -1)` の形が式と判定されることを述べます。
+
+```text
+theorem cex_nested_negative_tuple :
+    readsAsExpression (.tuple (.tuple .wild .neg) .wild) = true
+theorem cex_case_payload_negative :
+    readsAsExpression (.tuple (.caseP (.tuple .int .neg)) .int) = true
+theorem cex_group_or_negative : readsAsExpression (.group (.or .int .neg)) = true
+theorem cex_group_case_negative : readsAsExpression (.group (.caseP .neg)) = true
+```
+
+F* の次の補題は、括弧の最初のトークンでない `-` に走査が届くと、深さによらず「式」と答えることと、入れ子の括弧の中の `-` に走査が届くことを述べます。
+
+```text
+let minus_not_first (b: bool) (d: nat) (rest: list tok)
+  : Lemma (scan b false d (Minus :: rest) = true)
+let nested_group_is_scanned (b: bool) (pre rest: list tok)
+  : Lemma (requires for_all calm pre /\ not (mem RParen pre) /\ not (mem Comma pre) /\ not (mem Colon pre))
+          (ensures scan b true 0 (LParen :: (pre @ (Minus :: rest))) = true)
+```
+
+Lean の `flat_negative_ok` と `no_negative_no_generic_ok` は、`(-1, _)`・`(_, -1)`・`((_, 1), _)`・`(x: Maybe<i64>)` と、負のリテラルも総称型の注釈も持たない深さ 2 のタプルが、どれもパターンと判定されることを証明しています。F* の `calm_group_is_pattern` は、`-`・`*`・`<`・`>`・`&`・小文字で始まる名前を持たない括弧が、長さと深さによらずパターンと判定されることを証明しています。モデルは `_` を専用のトークンにしている（コンパイラでは識別子のトークン）ので、小文字で始まる名前の直後に `_` が続く並びでは走査の答えがコンパイラと異なりますが、上の定理と補題はその並びを含みません。
+
+## 進め方
+
+1. **走査が「式」と答えた括弧で、式としての読みとパターンとしての読みの両方を試します（`src/parse_control.rs`）**
+   - `grouped_pattern` の `:1895-1920`（`()`、括弧で囲んだ 1 個のパターン、タプル）を「パターンとしての読み」として 1 つの関数に分けます。「式としての読み」は、今の `pattern_expression_argument`（`:1923-1938`）です。
+   - `pattern_argument_expression` が偽を返した括弧は、今と同じくパターンとしてだけ読みます。演算子のトークンを持たない括弧の解析は変わりません。
+   - 真を返した括弧では、2 つの読みを 1 回ずつ試し、次の表で結果を決めます。
+
+     | 式として `)` まで読める | パターンとして `)` まで読める | 結果 |
+     | --- | --- | --- |
+     | はい | いいえ | 今と同じ `PatternKind::Argument`（`(divisor + 1)`、`(value + 1)`） |
+     | いいえ | はい | パターン（`((_, -1), _)`、`(Maybe.Some (1, -1), true)`、`((_x: Maybe<i64>), _)`） |
+     | はい | はい | 両方の読みを持つ形（`(Full -1)`、`(MAX - 1)`、`(1 \| -1)`、`(Maybe.Some (1, -1))`） |
+     | いいえ | いいえ | 今と同じ、式としての読みの診断 |
+
+   - パーサーが読みを 1 つに決める方法は採りません。先にパターンとして読み、読めないときだけ式として読む方法では、「修正で変えてはいけない現在の動作」の `constant`・`constant_tight`・`bit_or`・`constructor`・`tuple_element` が、`active_argument` の `E1020`（`a recognizer argument must be a value expression, not a binding pattern`）になります。走査の `-` の規則を広げる方法（直前のトークンが `(`・`,`・`|`・大文字で始まる名前などのときに、負のリテラルの符号とみなす）も、同じ 5 つの関数の括弧をパターンと判定するので、同じデグレになります。
+   - 失敗した読みの後は、パーサーの状態を読む前に戻します。戻す対象は、`position`・`previous_end`・`nesting`（`pattern` は `enter` で増やし、成功したときだけ減らします。`:1719`・`:1735`）・`pattern_type_arrow`（`:1900` で替え、成功の経路でだけ戻します）と、読みながら増える記録（`noncanonical`・`dyn_types`・`uses_anonymous_unions` など）です。`Parser::probe`（`src/parser.rs:583`）がパーサーの全フィールドを列挙しているので、戻すフィールドの一覧に使います。
+   - 採用する読みが足した記録は残します。先に試した読みを採用するときは、状態を戻す前にその記録を退避し、後の読みが終わってから足します。記録を落とすと、たとえばパターンの型注釈の `dyn` 型が `Program::dyn_types` から抜けます。
+   - `Parser::probe` のコピーで試してから本体で読み直す方法は採りません。入れ子の括弧ごとに読む回数が 2 倍になり、解析時間が括弧の深さの指数になります（深さの上限 `MAX_NESTING` は 128 です）。読んだ結果をそのまま採用し、1 つの括弧につき各読みを 1 回までにします。
+2. **構文木に、両方の読みを持つ形を足します（`src/syntax.rs` の `PatternKind`、`:3241`）**
+   - `PatternKind::Argument(Box<Expr>)` にパターンとしての読み（`Option<Box<Pattern>>`）を足すか、両方の読みを持つ variant を足します。`depth` は 2 つの読みの大きいほうにします。
+   - `src/syntax_codec.rs` の符号化（`:3236-3239`、`:3316`）に足し、`pins_encoding_format`（`:4388`）の期待値を更新して、`frontend_cache::FRONTEND_FORMAT`（`src/frontend_cache.rs:35`、今は 62）を上げます。
+   - `PatternKind::Argument` を読むほかの場所を、両方の読みに対応させます。式を訪ねる処理（`src/syntax.rs:753`・`:3279`・`:3307`、`src/computation.rs:434`、`src/warnings.rs:1053`）は 2 つの読みの両方を訪ねます。束縛名とパターンの形を読む処理（`src/syntax.rs:3335` の `bound_names`、`src/semantic.rs:2345`）は、パターンとしての読みを読みます。variant を足す場合は、`PatternKind` を `match` する場所のうち `_` の腕を持つもの（`rg -n 'PatternKind::' src/` で探します）で、新しい形が `_` の腕に入ってよいかを 1 つずつ確かめます。
+3. **型検査が、括弧の位置で読みを選びます（`src/control.rs`）**
+   - パターンとして検査する位置（`:1759-1765`）では、パターンとしての読みがあればそれを検査します。なければ、今と同じ `E1020` を報告します。union の case のペイロード（`case_pattern`）と、認識関数の結果のパターンは、この経路を通ります。
+   - `active_argument`（`:2702-2751`）は、今と同じく式としての読みを返します（`:2729-2731`）。認識関数の追加の引数と、その引数のタプルの要素は、この経路を通ります。
+   - `payload_binders`（`:2628`）は、パターンとしての読みがあれば、その束縛名を集めます。
+   - `| (MAX - 1) -> ...` のように、パターンとして検査する位置に、定数の減算と同じトークン列の括弧を書いた無効なプログラムの診断は、パターンとしての読みの診断（未知の case か認識関数）に変わってかまいません。コードは `E1020` のままです。
+4. **整形が、両方の読みを訪ねます（`src/formatter.rs:1593`）**
+   - パターンとしての読みを訪ねると、負のリテラルの `-` が前置演算子として記録されます（`:1238-1253`）。前置演算子として記録された `-` と次のトークンのあいだの空白は、元のソースのままになります（`:1019-1031`）。再現 2b の `(Full -1)`・`(Full (-1))` と、「修正で変えてはいけない現在の動作」の `(MAX - 1)` がどれも書き換わらないことを、テストで確かめます。
+   - `constant_tight` の `(MAX -1)` は、今は `(MAX - 1)` に書き換わります。修正後に元のまま残ることは許容します。
+5. **回帰テストを足します**（3 本とも `suite_frontend` に入っています）
+   - `tests/control.rs`: 再現 1a・1b・2a・2b と型注釈の節のプログラムを `accepts` で、`(value + 1)` のプログラムを `rejects(source, "E1020")` で確かめます。「修正で変えてはいけない現在の動作」の 11 個の関数も `accepts` で確かめ、警告が出ないことも確かめます。
+   - `tests/control.rs`: `((((_, -1), _), _), _)` の入れ子を 60 段にしたパターンの `match` が受理されることを確かめます。読む回数が深さの指数になる実装では、このテストは終わりません。
+   - `tests/pattern_matching.rs`: `run_native_and_wasm`（Native と wasm32 の `-O0`・`-O3`）で、`(Maybe.Some (1, -1), true)`・`((_, -1), _)`・`(1 | -1)`・`(Full -1)`・`Maybe.Some (Full -1)`・`Wrapped (Full -1)` の節が、一致する値で選ばれ、リテラルだけが違う値（`-1` の位置が `1`）では選ばれないことを `test` ブロックで確かめます。「修正で変えてはいけない現在の動作」の 11 個の関数の結果も確かめます。
+   - `tests/formatter.rs`: 4 の 3 つの形が整形で変わらないことを確かめます。
+   - `src/syntax_codec.rs` のテスト: 両方の読みを持つ形が、符号化と復号で同じ構文木に戻ることを確かめます。
+6. **文書を更新します**。`docs/architecture/03-frontend-and-types.md` の「制御構文」の、パターンの展開を説明する段落（152 行目の前後）に、演算子のトークンを持つ括弧は式とパターンの両方の読みを構文木に持ち、型検査が位置で選ぶことを足して、`node scripts/gen-docs.mjs` で `docs/architecture.md` を作り直します。`docs/language/*.md` と `tsuzuri-docs`（`docs/expressions/pattern-matching.md`、`docs/expressions/active-patterns.md`）は、記述どおりの動作になるだけなので変えません。PR の説明に、利用者向けの更新するページがないと書きます。
+7. **T2 の検証を実行します**（`AGENTS.md` の Verification）。パーサーと構文木を変えるので、`cargo nextest run --locked --workspace` に加えて、`node tests/control.mjs target/debug/tsuzuri` と `node scripts/check-pr-ready.mjs` を実行します。
+
+## 受け入れ条件
+
+- [ ] 再現 1a と再現 2a を `tsuzuri run Main.tz -O0` と `-O3` で実行すると、どちらも `1` を出力して終了コード 0 で終わります。
+- [ ] 再現 1b が `tsuzuri run Main.tz -O0` と `-O3` で 16 行の `1` を、再現 2b が 11 行の `1` を出力して、終了コード 0 で終わります。`tsuzuri check Main.tz --target wasm32` も診断を出しません。
+- [ ] 「同じ走査による型注釈付きパターンの拒否」のプログラムが、`tsuzuri run Main.tz -O0` で 2 行の `1` を出力します。
+- [ ] 対照のプログラムが、修正前と同じく診断なしに 15 行の `1` を出力します。
+- [ ] 「修正で変えてはいけない現在の動作」の 1 つ目のプログラムが、`tsuzuri run Main.tz -O0` と `-O3` で、診断なしに 11 行の `1` を出力します。
+- [ ] `(value + 1)` のプログラムが、3 行目 7 桁の `E1020`（`expressions are only allowed as recognizer arguments; use 'when' for a guard`）のままです。
+- [ ] 再現 2b を `tsuzuri fmt Main.tz` で整形しても、11・16・36・41・51 行目が変わりません。「修正で変えてはいけない現在の動作」の 1 つ目のプログラムを整形しても、43 行目（`| Divisible (MAX - 1) -> 1`）と 63 行目（`| Within (lo, (MAX - 1)) -> 1`）が変わりません。整形後の 2 本を `tsuzuri run Main.tz -O0` で実行すると、整形前と同じ出力です。
+- [ ] `tests/control.rs`・`tests/pattern_matching.rs`・`tests/formatter.rs` に「進め方」5 のテストがあり、`cargo nextest run --locked --test suite_frontend` が通ります。入れ子 60 段のテストも通ります。
+- [ ] `cargo nextest run --locked --lib`（`pins_encoding_format` を含む）が通り、`FRONTEND_FORMAT` が上がっています。
+- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。
+- [ ] `cargo nextest run --locked --workspace` と `node tests/control.mjs target/debug/tsuzuri` が通ります。
+
+## 対象外
+
+- 関数ガードの節で、型注釈に `<` を持つ括弧のパターン（`| ((_x: Maybe<i64>), _) -> 1`）が `E0002` になる件は扱いません。関数ガードでは、`grouped_pattern` より前に `guard_predicate`（`src/parse_control.rs:1535-1583`）が `<` を比較と読んで、節を述語と判定します。[A24](_completed/A24-anonymous-unions.md) が記録した制限のうち、この分は残ります。
+- アクティブパターンの追加の引数の式が、今拒否される形は扱いません。起票時に次の 4 つを確認しましたが、検証者は調べていません。この修正では結果が変わりません。
+  - `Divisible (twice 2)`（関数呼び出し）: `E0002 expected ')' after the pattern`
+  - `Within (lo - 1, 9)`（演算子を持つ要素から始まるタプル）: `E0002 expected ')' after the active pattern argument`
+  - `Sums (Maybe.Some (1, 1))`（演算子のトークンを持たないコンストラクタの呼び出し）: `E1020 a recognizer argument must be a value expression, not a binding pattern`
+  - `Divisible (1 | 2)`（演算子が `|` だけの式）: 同じ `E1020`
+- `-` と数値のあいだの空白で負のリテラルと減算を区別する規則（`Full -1` と `Full - 1`）は入れません。今受理される `Divisible (MAX -1)` の意味が変わる、言語の規則の変更になります。
+- `tsuzuri fmt` が、パターンと関係のない場所で `Debug.print (g (-1))` を `Debug.print (g (- 1))` に、`def (|Name|_|)` を `def (| Name | _ |)` に書き換える動作は扱いません。起票時に見つけたもので、原因は調べていません。
+- アクティブパターンの認識関数の呼び出しを直列コールバックの解析が見落とす件は [GA74](GA74-serial-callback-analysis-skips-active-pattern-steps.md)、`i128` のリテラルの `match` が `-O0` で別の節を選ぶ件は [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)、`match` の節を書き換えずに残す単純化によるコンパイラのパニックは [GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)、残りパターンを持つ OR の節に出る誤った `W1003` は [GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) で扱います。
