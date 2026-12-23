@@ -181,7 +181,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PR93 | [`Linalg.einsum "ni,nj,j->i"` が、行列どうしを先に掛ける順を選び、行列とベクトルを先に掛ける順の 30 倍の掛け算をする](PR93-einsum-path-cheapest-tree.md) | P3 | M | – | todo |
 | PR94 | [丸括弧で始まる型引数 `Maybe<(i64 * …)>` を入れ子にすると、構文解析の時間が 1 段ごとに 2 倍になり、30 段の 500 バイトほどのソースが終わらない](PR94-exponential-parenthesized-type-arguments.md) | P3 | S | – | todo |
 | PR95 | [`while let head :: tail = todo do` の本体で `todo = tail` と書いてリストを先頭から処理すると、1 要素ごとに残りのリストがすべて複製され、時間とメモリ確保が要素数の 2 乗で増える](PR95-list-tail-consumed-in-loops-copies-the-rest.md) | P2 | S | – | todo |
-| PR96 | [再帰型の `deriving (Ord)` の `<` と `deriving (Display)` の表示が、値の深さの 2 乗に比例する時間とメモリを使う](PR96-derived-order-and-display-quadratic-in-depth.md) | P2 | L | – | todo |
+| PR96 | [再帰型の `deriving (Ord)` の `<` と `deriving (Display)` の表示が、値の深さの 2 乗に比例する時間とメモリを使う](PR96-derived-order-and-display-quadratic-in-depth.md) | P2 | L | GC78 | todo |
 | PR97 | [変数を束縛する OR パターンが重なるたびに `tsuzuri check` の時間が候補の数だけ掛け合わされ、`let A n \| B n \| C n \| D n = … else return` を 7 行続けた正しい関数が `E1017` で拒否される](PR97-nested-or-patterns-exponential-ownership-check.md) | P2 | M | GD65 | todo |
 
 ### PM. メモリと成果物サイズ
