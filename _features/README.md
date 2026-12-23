@@ -2596,7 +2596,7 @@ GA68〜GA88 の検証の続きです。型と名前の解決、構文解析と�
 
 検証の途中で GA89〜GD79 が `main` に入ったので、残った 135 件の反例を未完了のチケットの本文・進め方・受け入れ条件と照合しました。87 件はすでに起票されていたため、起票していません。残りの 48 件は、別の担当がもう 1 回照合しました。同じ原因のチケットがあり、その計画のままでは直らない 7 件は、[GA80](GA80-parenthesized-pattern-nested-negative-literal.md)・[GC07](GC07-language-reference-contradictions.md)・[GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)・[GC65](GC65-random-binomial-small-p-and-btpe-acceptance.md)・[GD38](GD38-implicit-computation-body-builder-selection.md)・[GD56](GD56-header-callback-types-panic.md) に「追加の調査結果（2026-12-24）」として書き足しました。`Linalg.lu_solve` に範囲外のピボットを渡す 1 件は、動作を定める文書がないため、起票していません。どのチケットも扱っていない残りの 40 件を、次の 31 件にまとめています。
 
-承認が要るとした 10 件は、2026-12-24 に利用者が承認しました（[GUIDE.md](GUIDE.md) の D-76）。GD84・GD96・GE03 は、性能を下げない案に替えてから承認しています。
+承認が要るとした 10 件は、2026-12-24 に利用者が承認しました（[GUIDE.md](GUIDE.md) の D-76・D-77）。GD84・GD96・GE03 は、性能を下げない案に替えてから承認しています。
 
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |
@@ -2604,7 +2604,7 @@ GA68〜GA88 の検証の続きです。型と名前の解決、構文解析と�
 | [GD81](GD81-brace-block-branch-with-do-bang-not-executed.md) | 不具合（コンピュテーション式・文の未実行） | 波括弧ブロックの途中の `if`・`match` のブランチに `do!` を書くと、ブランチが `IO` の値として捨てられ、入出力や `return` が診断なしに実行されない | 承認済み（2026-12-24、D-76）: D1。`;` で終わる文でも、ブランチの `do!` をその場で実行する。改行で終わる文の修正は承認不要 |
 | [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md) | 不具合（型検査・型別名の解決） | 型別名の右辺に書いた長さ・スケールの定数名と `dyn` のクラス名が、宣言元ではなく使う側のモジュールで解決され、別の型になるか、正しいプログラムが拒否される | 不要 |
 | [GD83](GD83-dotted-type-lookup-reaches-private-nested-module.md) | 不具合（名前解決・可視性） | `Shop.tz` に書いた `Vault.T` が `Shop/Vault.tz` の宣言に解決され、`private` の検査が働かず、ルートの `Vault.tz` の型・型クラス・アクティブパターンの代わりに使われる | 不要 |
-| [GD84](GD84-wasm-simd128-lane-logical-right-shift.md) | 不具合（誤コンパイル・WebAssembly simd128） | `--wasm-feature simd128` の WebAssembly で、8・16 bit レーンの可変量の論理右シフトと、自動ベクトル化されたループの 8・16 bit の右シフト・回転が、レーンの幅より上のビットの混入で誤った値になる | 承認済み（2026-12-24、D-76）: D1。自動ベクトル化は止めず、誤る命令だけを正しい値になる形へ書き換える。simd128 では ThinLTO を使わない |
+| [GD84](GD84-wasm-simd128-lane-logical-right-shift.md) | 不具合（誤コンパイル・WebAssembly simd128） | `--wasm-feature simd128` の WebAssembly で、8・16 bit レーンの可変量の論理右シフトと、自動ベクトル化されたループの 8・16 bit の右シフト・回転が、レーンの幅より上のビットの混入で誤った値になる | 承認済み（2026-12-24、D-77）: D1。自動ベクトル化も ThinLTO も止めず、最適化済みの IR に残った誤る命令だけを正しい値になる形へ書き換える |
 | [GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md) | 不具合（型検査・型別名の長さ） | 括弧付きの長さを持つ型別名に関数の `const` パラメーターや名前の積を渡すと、別名の長さパラメーターが置き換わらず、正しい型が `E1003` などで拒否されるか、別の長さの型として受理される | 不要 |
 | [GD86](GD86-computed-const-in-instance-method-or-contract-type.md) | 不具合（型検査・正しいプログラムの拒否） | 計算式で初期化した `i64`・`bool` 定数を、インスタンスのメソッド本体や契約の条件だけで長さや定数実引数に使うと、事前評価の走査から漏れて `E1005` で拒否される | 不要 |
 | [GD87](GD87-module-key-collision-between-path-and-namespace.md) | 不具合（名前解決・モジュールのキー） | `A.tz` と `A/B.tz` が並ぶと、`A.B.f` が診断なしに `A::B.f` に解決される。完全名の違う 2 つのファイルのキーが重なると、`E1011` で拒否される | 承認済み（2026-12-24、D-76）: D1。キーが重なる 2 つのファイルは、制限を仕様に書いて専用の診断を出す。名前の解決の修正は承認不要 |
@@ -2616,7 +2616,7 @@ GA68〜GA88 の検証の続きです。型と名前の解決、構文解析と�
 | [GD93](GD93-formatter-keyword-member-names-and-and-bang.md) | 不具合（整形・正しいファイルの拒否） | `tsuzuri fmt` が `Set.union(a, b)` や `>>` の後の `(` の前に空白を入れ、行頭の `and!` を列 0 に出力して、`E2000` になるか字下げを崩す | 不要 |
 | [GD94](GD94-space-before-bang-read-as-computation-keyword.md) | 不具合（構文解析・有効なプログラムの拒否と誤った値） | 空白を挟んだ `return !e`・`match !e` などの `!` をコンピュテーション式のキーワードの一部と読み、誤った `E1003`・`E1018` を出すか、独自のビルダーで否定が消える | 承認済み（2026-12-24、D-76）: D1。キーワードの直後の `!` と `match ! e` だけを束縛の形と読む。今受理されるプログラムの一部が拒否される |
 | [GD95](GD95-wasm32-o0-byte-match-table-invalid-module.md) | 不具合（誤コンパイル・WebAssembly） | wasm32 の `-O0` で、結果が 1 バイトの `match` の定数表と固定長配列の定数を `i64` の添字で読み、モジュールが WebAssembly の検証で拒否される | 不要 |
-| [GD96](GD96-cbor-large-integral-float-changes-value.md) | 不具合（標準ライブラリの誤った結果） | `Cbor` の読み書きで、最短の 10 進表記が正確でない大きな整数値の浮動小数点数が、別の値の整数の項目になる（`2^60` が `2^60 + 24`） | 承認済み（2026-12-24、D-76）: D1・D2。最短表記が別の整数になる値だけ、`Encode` が全桁を書く。浮動小数点の項目は、今と同じ範囲で整数型へ正確に読む。読み書きの値の修正は承認不要 |
+| [GD96](GD96-cbor-large-integral-float-changes-value.md) | 不具合（標準ライブラリの誤った結果） | `Cbor` の読み書きで、最短の 10 進表記が正確でない大きな整数値の浮動小数点数が、別の値の整数の項目になる（`2^60` が `2^60 + 24`） | 承認済み（2026-12-24、D-76・D-77）: D1・D2。最短表記が別の整数になる値だけ、`Encode` が全桁を書く。書く桁が変わる `f16`〜`f64` の値も今より速い。浮動小数点の項目は、今と同じ範囲で整数型へ正確に読む。読み書きの値の修正は承認不要 |
 | [GD97](GD97-simd-alignr-offset-folder-evaluates-both-operands.md) | 不具合（型検査。正しいプログラムの拒否） | `Simd.alignr` のオフセットに書いた `K == 0 \|\| 16 / K > 2` のようなガードで、評価されない右辺のゼロ除算まで計算し、正しいプログラムを `E1026` で拒否する | 不要 |
 | [GD98](GD98-type-argument-product-factors-checked-as-lengths.md) | 不具合（型検査。正しいプログラムの拒否） | 型引数の積 `Row<(A * B)>` や `fix64<(A * B)>` で、積の値ではなく因子を 1 つずつ範囲検査するため、負の定数どうしの積など値が範囲内の正しい型が拒否される | 不要 |
 | [GD99](GD99-local-shadows-constant-in-type-position.md) | 不具合（型検査。誤ったプログラムの受理）と仕様の矛盾 | 定数や `const` パラメーターと同じ名前のローカル変数があると、`f::<K>` が `E1005` にならず隠れた定数の値で特殊化され、同じ式の中の `K` が 2 つの値を持つ | 承認済み（2026-12-24、D-76）: D1。ローカル変数が定数と `const` パラメーターを隠すことを認め、`::<...>` の中の隠れた名前だけを拒否する |
