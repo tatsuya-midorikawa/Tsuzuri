@@ -9,8 +9,8 @@
 | 依存 | – |
 | 関連 | [D08](_completed/D08-json-serialization.md)（`Json`・`Cbor` と `Encode`／`Decode` を追加した）, [D29](_completed/D29-direct-streaming-utf8-json-derive.md)（`encode_into` を追加し、`Json.serialize` と `Json.encode_utf8` の出力を同じにすると決めた）, [GC08](GC08-decoders-report-later-error-before-duplicate-key.md)（同じ `std/Cbor.tz` の `members_at` で、返すエラーの順序を直すチケット。変える関数が違うので、どちらを先に直してもよい） |
 | 状態 | todo |
-| 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を今より遅くならない形へ書き直し、HEAD `46034af5` の複製に当てて試した（D-76） |
-| 承認 | 承認済み（2026-12-24、D-76）: D1・D2。D1: `f16`〜`f128` の `Encode` は、最短表記が別の整数になる値だけ、整数の全桁を書く。`Json` の出力も同じ値で変わる。値の範囲を 1 回比べ、範囲内の値では今の字句の検査を省くので、普通の値は今より速い。D2: `Cbor.deserialize` は、浮動小数点の項目を今と同じ範囲で整数型へ受理し、正確な値を返す |
+| 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を今より遅くならない形へ書き直し、HEAD `46034af5` の複製に当てて試した（D-76）。同じ日に、書く桁が変わる値も今より速くなる形へさらに替え、`f128` を含めて試した（D-77） |
+| 承認 | 承認済み（2026-12-24、D1 は D-77、D2 は D-76）: D1・D2。D1: `f16`〜`f128` の `Encode` は、最短表記が別の整数になる値だけ、整数の全桁を書く。`Json` の出力も同じ値で変わる。最短表記に指数が付かないと値から分かる整数は、最短の桁を探さずに全桁を書くので、書く桁が変わる `f16`・`f32`・`f64` の値も今より速い。D2: `Cbor.deserialize` は、浮動小数点の項目を今と同じ範囲で整数型へ受理し、正確な値を返す |
 | 影響 | 次の範囲の整数値を持つ `f16`（4112 以上）・`f32`（33554448 以上）・`f64`（`2^54` 以上）・`f128`（`2^114` 以上）を `Cbor.serialize` で書くプログラムと、その範囲の浮動小数点の項目を `Cbor.decode`・`Cbor.deserialize` で読むプログラム。負の値も同じ。レコードや配列の要素でも起きる。最短表記が正確な値と一致する値、指数表記になる値、小数部のある値は、整数の項目にならないか、正しい整数の項目になる。`f16`・`f32` の小数と指数表記になる `f32` の値は、別の規則で値が変わる（「文書が一つに決めていない動作」を参照） |
 | 主な影響ファイル | `std/Cbor.tz`（`simple`）, `std/Json.tz`（`encode_number`・`encode_number_into` と浮動小数点の `Encode`）, `tests/fixtures/cbor/Main.tz`, `tests/fixtures/json/Main.tz`, `tests/features.mjs`, `docs/language/05-control-and-expressions.md` |
 | 再現 | 「現状」を参照 |
@@ -133,16 +133,18 @@ def main :: unit -> i32 = \() ->
 
 `Cbor.serialize 0.1f32` は `fb3fb999999999999a`（倍精度の 0.1）を書き、`f32` の値を正確に表す `fa3dcccccd` にはなりません。字句 `0.1` を `f64` に一度だけ丸めるという `docs/language.md:4345`・`:4353` の規則どおりですが、`cbor.md:11` の「値を正確に保持できる最短精度」とは合いません。`f16` の正の有限値 31743 個のうち、小数部のある 23214 個が `f64` で読むと別の値になります。指数表記になる `f32` の整数値も同じ規則を通り、`18446744073709551616.0f32`（`2^64`）は字句 `1.8446744e+19` から倍精度の 18446744000000000000（`fb43effffffddad230`）になります。これは不具合と確定していません。今のまま残します（「決定事項」D1）。
 
-### 決定事項（2026-12-24 承認、D-76）
+### 決定事項（2026-12-24 承認、D1 は D-77、D2 は D-76）
 
 **D1: 経路 2 は、`f16`・`f32`・`f64`・`f128` の `Encode` で直します。** 最短表記が別の整数になる値だけ、整数の全桁を書きます。
 
 - `Json.serialize` などの JSON の出力も同じ値で変わります。例えば、`1152921504606846976.0` の出力は `1152921504606847000` から `1152921504606846976` に、`134217728.0f32` は `134217730` から `134217728` に、`65504.0f16` は `65500` から `65504` に変わります。桁数は同じです。変更後の JSON も同じ型へ読み戻せば元の値になり、`f64` や整数型で読む側にも正確に渡ります。
 - `docs/language.md:4345` の「数値は `str` の最短表現」に例外を足し、`tests/features.mjs:4137` の期待値 `{"Blue":1.5,"Red":65500}` を `65504` に変えます。`f16`・`f32` の小数と指数表記になる `f32` の値は今のままとし、その規則を `cbor.md` に書きます。
-- 今の実装は、`inf` と `nan` を見つけるために、書いた字句を全文字調べます。値の大きさを 1 回比べれば、有限であることと、最短表記が正確であることが同時に分かるので、普通の値ではこの検査を省きます。そのため、直した後のほうが速くなります（「試作の結果」を参照）。
+- 今の実装は、`inf` と `nan` を見つけるために、書いた字句を全文字調べます。`f16`・`f32`・`f64` では、値の大きさを比べるだけで有限だと分かるので、この検査を省きます。
+- `str` が整数値を指数表記にするのは、最短表記を整数として書くと末尾に 0 が 7 個以上並ぶときだけです（`docs/language/06-numerics-recursion-abi.md:312`）。隣り合う値の間隔の半分以内に 10,000,000 の倍数がなければ、最短表記の末尾に 0 は 7 個並びません。その整数は、最短の桁を探さずに全桁をそのまま書きます。命令数の多い、最短の桁を探す計算が要らなくなるので、書く桁が変わる値も今より速くなります（「試作の結果」を参照）。
 
-採らない案は次の 3 つです。
+採らない案は次の 4 つです。
 
+- D-76 で承認した案（どの値でも最短表記を先に求め、桁が変わる値だけを書き直す）: 値は正しくなりますが、桁が変わる値の命令数が今より増えます（`2^63` 程度の `Json.encode_utf8` で 1 個あたり 1,133 → 1,529 命令、`Json.serialize` で 1,527 → 2,049 命令）。
 - `Encode` に CBOR 用の 3 番目のメソッドを足す案: JSON の出力は変わらず、`f16`・`f32` の小数も正確に書けます。ただし、`dyn Encode` のスロットが 1 つ増え、`src/polymorph/classes.rs:425-465` のシグネチャ、`src/derive.rs`、`src/anonymous_union.rs`、std の全コレクションのインスタンスを変えます。`encode` だけを手書きしたインスタンスの内側では、誤った値が残ります。
 - 実装を変えず、`Cbor.serialize` の整数が最短表記の値になることを文書に書く案: CBOR を読む他の実装へ誤った整数が渡り続けます。
 - `Json.serialize` だけを `encode_into` 経由に変えて JSON の出力を保つ案: `Json.serialize` と `Json.encode_pretty` の数値の字句が食い違います。
@@ -176,81 +178,163 @@ let cex_float_2p64 ()
 
 ## 進め方
 
-1. **`std/Json.tz` の `f16`・`f32`・`f64` の `Encode`（`:1630-1641`）を変えます**。`encode_number`（`:574-576`）と `encode_number_into`（`:783-788`）は、整数・10 進・固定小数点の型も使うので変えません。浮動小数点用に、次の関数を足します。
+1. **`std/Json.tz` の `f16`・`f32`・`f64` の `Encode`（`:1630-1641`）を変えます**。`encode_number`（`:574-576`）と `encode_number_into`（`:783-788`）は、整数・10 進・固定小数点の型も使うので変えません。浮動小数点用に、次の関数を `encode_number_into` の後に足します。
 
    ```text
-   /// Writes every digit of `value`, an integer whose magnitude is below 1e23, with 64-bit arithmetic: the halves
-   /// around 2^32 are exact, and the last nine digits are written apart.
-   @cold
-   @inline(never)
-   private def push_whole :: own f64 -> ref mut Vec<ubyte> -> unit = \value output ->
-       let magnitude = if value < 0.0 then - value else value
-       if value < 0.0 then Vec.push_mut 45uy output
-       let high = (magnitude / 4294967296.0) as i64u
-       let low = (magnitude - (high as f64) * 4294967296.0) as i64u
-       let rest = (high % 1000000000i64u) * 4294967296i64u + low
-       // Fifteen places of the first part, then nine of the last one.
-       let mut part = (high / 1000000000i64u) * 4294967296i64u + rest / 1000000000i64u
-       let mut place = 100000000000000i64u
-       let mut started = false
-       for step in 0 ..< 24 do
-           if step == 15 then
-               part = rest % 1000000000i64u
-               place = 100000000i64u
-           let digit = part / place
-           part = part % place
-           place = place / 10i64u
-           if started || digit != 0i64u then
-               Vec.push_mut (digit as ubyte + 48uy) output
-               started = true
-
-   private def is_whole :: ref string -> bool = \text ->
+   /// Whether `text`, the shortest text of a finite float, has a point or an exponent.
+   private def has_point :: ref string -> bool = \text ->
        let mut index = 0
        while index < text.length && text[index] != 46i16u && text[index] != 101i16u do index = index + 1
-       index == text.length
+       index < text.length
 
-   private def rec encode_float :: Display<'a> => ref 'a -> own f64 -> own f64 -> Result<Value, Error> = \value number limit ->
+   /// Writes every digit of `value`, an integer whose magnitude is below 1e23, with 64-bit arithmetic.
+   private def write_whole :: own f64 -> ref mut Vec<ubyte> -> unit = \value output ->
+       let magnitude = if value < 0.0 then - value else value
+       if value < 0.0 then Vec.push_mut 45uy output
+       if magnitude < 18446744073709551616.0 then write_u64_ascii (magnitude as i64u) output
+       else
+           let high = (magnitude / 18446744073709551616.0) as i64u
+           let low = (magnitude - (high as f64) * 18446744073709551616.0) as i64u
+           // 2^64 = 18446744073 * 10^9 + 709551616
+           let rest = high * 709551616i64u + low % 1000000000i64u
+           write_u64_ascii (high * 18446744073i64u + low / 1000000000i64u + rest / 1000000000i64u) output
+           let mut part = rest % 1000000000i64u
+           let mut place = 100000000i64u
+           while place > 0i64u do
+               Vec.push_mut ((part / place) as ubyte + 48uy) output
+               part = part % place
+               place = place / 10i64u
+
+   /// The value of `magnitude` when it is an integer whose shortest text has no exponent, and 0 when that is not certain.
+   /// A float is shown with an exponent when its shortest text would end in seven zeros. `precision` is the number of
+   /// significand bits, so `whole >>> precision` is at least half the distance to the next value: without a multiple of
+   /// 10^7 that near, the shortest text cannot end in seven zeros.
+   private def plain_whole :: own i64u -> own f64 -> i64u = \precision magnitude ->
+       if !(magnitude < 18446744073709551616.0) then 0i64u
+       else
+           let whole = magnitude as i64u
+           let rest = whole % 10000000i64u
+           let near = whole >>> precision
+           if whole as f64 == magnitude && rest > near && 10000000i64u - rest > near then whole else 0i64u
+
+   /// Whether every digit of a value that `plain_whole` left open has to be written: it is an integer above the exact
+   /// range, and its shortest text has no exponent.
+   private def needs_digits :: own i64u -> own f64 -> ref string -> bool = \precision magnitude text ->
+       if magnitude < 18446744073709551616.0 then
+           let whole = magnitude as i64u
+           whole >>> precision != 0i64u && whole as f64 == magnitude && !(has_point text)
+       else magnitude < 1e23 && !(has_point text)
+
+   /// Whether `number` has a fraction. Every float of at least 2^53 is an integer, so 2^64 bounds the conversion.
+   private def fractional :: own f64 -> bool = \number ->
        let magnitude = if number < 0.0 then - number else number
-       if !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (- 1))
+       magnitude < 18446744073709551616.0 && (magnitude as i64u) as f64 != magnitude
+
+   private def rec encode_whole :: Display<'a> => ref 'a -> own f64 -> own i64u -> Result<Value, Error> = \value number precision ->
+       let magnitude = if number < 0.0 then - number else number
+       let whole = plain_whole precision magnitude
+       if whole != 0i64u then
+           let mut digits: Vec<ubyte> = Vec.with_cap 24
+           if number < 0.0 then Vec.push_mut 45uy (ref mut digits)
+           write_u64_ascii whole (ref mut digits)
+           Result.Ok (Number (Numeral { text: text_of digits }))
+       elif !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (- 1))
        else
            let text = Display.display value
-           if magnitude < limit || magnitude >= 1e23 || !(is_whole (ref text)) then
-               Result.Ok (Number (Numeral { text: Utf8String.of_str (ref text) }))
-           else
+           if needs_digits precision magnitude (ref text) then
                let mut digits: Vec<ubyte> = Vec.with_cap 24
-               push_whole number (ref mut digits)
-               Result.Ok (Number (Numeral { text: Maybe.get (Utf8String.from_bytes (Vec.to_array digits)) }))
+               write_whole number (ref mut digits)
+               Result.Ok (Number (Numeral { text: text_of digits }))
+           else Result.Ok (Number (Numeral { text: Utf8String.of_str (ref text) }))
 
-   private def rec encode_float_into :: Display<'a> => ref 'a -> own f64 -> own f64 -> ref mut Vec<ubyte> -> Result<unit, Error> = \value number limit output ->
+   private def rec encode_float :: Display<'a> => ref 'a -> own f64 -> own i64u -> Result<Value, Error> = \value number precision ->
+       if fractional number then Result.Ok (Number (Numeral { text: Utf8String.of_str (ref (Display.display value)) }))
+       else encode_whole value number precision
+
+   private def rec encode_whole_into :: Display<'a> => ref 'a -> own f64 -> own i64u -> ref mut Vec<ubyte> -> Result<unit, Error> = \value number precision output ->
        let magnitude = if number < 0.0 then - number else number
-       if !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (- 1))
+       let whole = plain_whole precision magnitude
+       if whole != 0i64u then
+           if number < 0.0 then Vec.push_mut 45uy output
+           write_u64_ascii whole output
+           Result.Ok ()
+       elif !(magnitude < 1.0 / 0.0) then Result.Error (failure NonFinite (- 1))
        else
            let text = Display.display value
-           if magnitude < limit || magnitude >= 1e23 || !(is_whole (ref text)) then push_ascii_string_into (ref text) output
-           else push_whole number output
+           if needs_digits precision magnitude (ref text) then write_whole number output
+           else push_ascii_string_into (ref text) output
            Result.Ok ()
+
+   private def rec encode_float_into :: Display<'a> => ref 'a -> own f64 -> own i64u -> ref mut Vec<ubyte> -> Result<unit, Error> = \value number precision output ->
+       if fractional number then
+           push_ascii_string_into (ref (Display.display value)) output
+           Result.Ok ()
+       else encode_whole_into value number precision output
    ```
 
-   - インスタンスは `encode_float value ((deref value) as f64) limit` と `encode_float_into value ((deref value) as f64) limit output` を呼びます。`limit` は、整数の間隔が 1 以下の範囲の上限です（`f16` は 2048.0、`f32` は 16777216.0、`f64` は 9007199254740992.0）。
-   - 有限の浮動小数点数の表示は必ず JSON の数値なので、`is_numeral` の検査は要りません。無限大と NaN は最初の比較で `NonFinite` になります。
+   - インスタンスは `encode_float value ((deref value) as f64) precision` と `encode_float_into value ((deref value) as f64) precision output` を呼びます。`precision` は仮数部のビット数です（`f16` は `11i64u`、`f32` は `24i64u`、`f64` は `53i64u`）。
+   - 小数部のある値は、`fractional` の比較と変換だけで見分け、最短表記をそのまま書きます。`2^53` 以上の値に小数部はないので、`i64u` に変換できない `2^64` 以上の値を調べる必要はありません。
+   - `plain_whole` の `whole >>> precision` は、隣り合う値の間隔の半分以上、間隔未満の値です。`rest` は 10,000,000 で割った余りなので、2 つの比較で、間隔の半分以内に 10,000,000 の倍数がないことが分かります。倍数が近くにある値と `2^64` 以上の値は 0 を返し、最短表記を求める側に進みます。`0.0` と `-0.0` もこちらに進み、今と同じ `0` と `-0` になります。
+   - 有限の浮動小数点数の表示は必ず JSON の数値なので、`is_numeral` の検査は要りません。無限大と NaN は `!(magnitude < 1.0 / 0.0)` で `NonFinite` になります。
    - 有効桁数が 17 以下なので、指数のない字句は 1e23 未満です。`magnitude >= 1e23` の値は、指数のある字句をそのまま使います。
    - 全桁は 64 bit の演算だけで作ります。`str (value as i128)` を使う形も試しましたが、128 bit の除算が桁ごとに実行され、`2^53` 以上の整数値の `Json.encode_utf8` が 1 個あたり 1,163 命令から 11,477 命令になりました。
    - `encode` と `encode_into` の両方を変えます。片方だけを変えると、`Json.serialize` と `Json.encode_utf8` の出力が同じだと定める `docs/language.md:4351` に反します。
-2. **`f128` の `Encode`（`:1642-1645`）を変えます**。手順 1 と同じ順序で調べます。範囲は `f128` のまま比べます（`f64` に変えると、有限の値が無限大になるためです）。下限は `10384593717069655257060992658440192.0f128`、上限は `1e42f128` です。全桁は次の式で作ります。指数のない字句は 42 桁まであり、`i128u` に入らないためです。`BigInt` は使いません（`src/stdlib.rs:109-114` で `Json` は `BigInt` を読み込みません）。
+2. **`f128` の `Encode`（`:1642-1645`）を変えます**。`f128` の比較と変換は 1 回で 1 万命令を超えることがあり、値の大きさを比べると普通の値が遅くなります。そのため、`f128` の演算を使わず、最短表記の字句から全桁を作ります。
 
    ```text
-   let high = (magnitude / 18446744073709551616.0f128) as i128u
-   let low = (magnitude - (high as f128) * 18446744073709551616.0f128) as i128u
-   let unit = 10000000000000000000i128u
-   let rest = (high % unit) * 18446744073709551616i128u + low
-   let upper = (high / unit) * 18446744073709551616i128u + rest / unit
-   let mut lower = str (rest % unit)
-   while lower.length < 19 do lower = "0" + lower
-   (if value < 0.0f128 then "-" else "") + str upper + lower
+   private def digits_value :: own i64 -> own i64 -> ref Vec<ubyte> -> i64u = \start finish digits ->
+       let mut value = 0i64u
+       for index in start ..< finish do value = value * 10i64u + ((digits[index] - 48uy) as i64u)
+       value
+
+   /// Turns `digits[start ..]`, the shortest text of an integer `f128` with 35 to 42 digits, into every digit of the
+   /// value. The value is that integer rounded to 113 bits, and the rounding only touches the low 64 bits, so no `f128`
+   /// arithmetic is needed.
+   private def exact_f128 :: own i64 -> ref mut Vec<ubyte> -> unit = \start digits ->
+       let split = digits.length - 19
+       let first = Int.max start (split - 19)
+       let tail = (digits_value first split digits as i128u) * 10000000000000000000i128u + (digits_value split digits.length digits as i128u)
+       let upper = digits_value start first digits
+       // 10^38 modulo 2^64, and 10^38 / 2^38 = 5^38.
+       let low = tail as i64u + upper * 687399551400673280i64u
+       let mut head = (((upper as i128u) * 363797880709171295166015625i128u + (tail >>> 38)) >>> 75) as i64u
+       let mut shift = 0
+       while head != 0i64u do
+           shift = shift + 1
+           head = head >>> 1
+       if shift > 0 then
+           let size = 1i64u <<< shift
+           let below = low &&& (size - 1i64u)
+           let half = size >>> 1
+           let up = below > half || (below == half && ((low >>> shift) &&& 1i64u) == 1i64u)
+           let mut rest = if up then (size - below) as i64 else 0 - (below as i64)
+           let mut index = digits.length - 1
+           while rest != 0 && index >= start do
+               let sum = rest + (digits[index] as i64) - 48
+               let last = sum % 10
+               let digit = if last < 0 then last + 10 else last
+               digits[index] = (digit + 48) as ubyte
+               rest = (sum - digit) / 10
+               index = index - 1
+
+   private def write_f128 :: own f128 -> ref mut Vec<ubyte> -> Result<unit, Error> = \number output ->
+       let text = str number
+       // `nan`, `inf` and `-inf` are the texts that do not end in a digit.
+       if text[text.length - 1] > 57i16u then Result.Error (failure NonFinite (- 1))
+       else
+           let sign = if text[0] == 45i16u then 1 else 0
+           let start = output.length + sign
+           push_ascii_string_into (ref text) output
+           // Integers of at most 34 digits are below 2^113 and exact.
+           if text.length - sign > 34 && !(has_point (ref text)) then exact_f128 start output
+           Result.Ok ()
    ```
 
-   この式は、起票時に `f128` の疑似乱数の整数 6 万個で、字句が正確な値になり、同じ型へ読み戻せることを確かめました（native の `-O3`）。`Encode` に組み込んだ形は試していません。
-3. **`std/Cbor.tz` の `simple`（`:291`）が `f64` の `Encode` を使うようにします**（経路 1）。`Result.Ok (numeral_of (str number), next)` を次の形に替えます。手順 1 の規則がそのまま使われ、字句の再検査と複製もなくなります。
+   - `encode` は `Vec.with_cap 48` のバッファに `write_f128` で書き、`text_of` で字句にします。`encode_into` は `write_f128 (deref value) output` を呼びます。
+   - 34 桁以下の整数は `2^113` 未満なので、最短表記が正確な値です。指数のない字句は 42 桁までです。
+   - 最短表記の整数を 113 bit に丸めると（ちょうど中間なら偶数側）、元の値に戻ります。`exact_f128` は、丸めで変わる差を下位 64 bit だけで計算し、字句の末尾の桁に足します。128 bit の乗算は 2 回で、除算はしません。
+   - `BigInt` は使いません（`src/stdlib.rs:109-114` で `Json` は `BigInt` を読み込みません）。
+3. **`std/Cbor.tz` の `simple`（`:291`）が `f64` の `Encode` を使うようにします**（経路 1）。`Result.Ok (numeral_of (str number), next)` を次の形に替えます。手順 1 の規則がそのまま使われます。
 
    ```text
    match Encode.encode (ref number) with
@@ -259,7 +343,7 @@ let cex_float_2p64 ()
    ```
 
    - `Cbor.number` の規則は変えません。`18446744073709552000i128` は、今と同じ `c249010000000000000180` になる必要があります。
-4. **既存の期待値を変えます**。`tests/features.mjs:4137` の `65500` を `65504` にします（`tests/fixtures/json/Main.tz:283` の `65504.0f16`）。この行のほかに期待値の変更が必要になったら、変わった値が「決定事項」D1 の範囲にあるか確認します。試作では、この行だけでした。
+4. **既存の期待値を変えます**。`tests/features.mjs:4137` の `65500` を `65504` にします（`tests/fixtures/json/Main.tz:283` の `65504.0f16`）。この行のほかに期待値の変更が必要になったら、変わった値が「決定事項」D1 の範囲にあるか確認します。試作では、`json` と `cbor` の suite で変わったのはこの行だけでした。
 5. **`tests/fixtures/cbor/Main.tz` と `tests/features.mjs` の `cbor`（`:4183`）にテストを足します**。
    - `cbor_input` の `| _ -> "f93c00"` を `| 34 -> "f93c00"` にし、`fa5f800000`・`fa5d800000`・`fa5b000000`・`fa62800000`・`fadd800000`・`fa5a000000`・`fb4415af1d78b58c40` を足します。`decode_hash` の期待値は、順に `18446744073709551616`・`1152921504606846976`・`36028797018963968`・`1180591620717411303424`・`-1152921504606846976`・`9007199254740992`・`1e+20` です。
    - `fa5d800000` を `i64`、`fa5f800000` を `i128` で読み、`1152921504606846976` と `18446744073709551616i128` に等しいかを `bool` で返す `export def` も足します。`f93c00` は `i64` で 1、`fb4415af1d78b58c40` は `i128` で `ExpectedType "integer"` のままであることも確認します。
@@ -298,6 +382,8 @@ let cex_float_2p64 ()
 
    - `float_bytes` の期待値は、順に `19ffe0`・`1a08000000`・`1b0040000000000008`・`3b0fffffffffffffff`・`c249010000000000000000`・`c24f08` と 14 個の `00`・`1b0020000000000000`・`fb4480f0cf064dd592`・`c249010000000000000180` の `fnv64(hexBytes(...))`、`half_integers` は `0n` です。今のコンパイラでは、`float_bytes` の 0〜5 が一致せず、6〜8 は一致し、`half_integers` は 2456 です（wasm32 の `-O0`・`-O3` と wasm64 の `-O3` で確認）。
 6. **`tests/fixtures/json/Main.tz` と `tests/features.mjs` の `json` にテストを足します**。`1152921504606846976.0`・`134217728.0f32`・`65504.0f16`・`41538374868278621028243970633760768.0f128` について、`Json.serialize` と `Json.encode_utf8` が全桁の同じ字句を返すことを確認します。`f128` の NaN と無限大が `NonFinite` のままであることも足します（`f64` の NaN と `f32` の無限大は `text_rules` の 2・3 にあります）。
+   - `plain_whole` の境界も足します。全桁を書く整数と、指数表記のままの整数の両方が要ります: 10,000,000 の倍数（`10000000.0` は `1e+7`、`90000000.0` は `9e+7`、`100000001.0` は `100000001`）、`2^53`・`2^64` とその前後の値、`1e22`、`1e23`、それぞれの負の値。`f128` は、`2^113`・`2^114` の前後の値、繰り上がりで桁が続けて変わる値、`1e41f128`、`1e42f128` を足します。
+   - 疑似乱数の整数値と、10,000,000 の倍数の前後の値について、`Json.serialize` の字句が、`str` の字句に小数点か指数があればその字句と、なければ `str (value as i128)` と同じことを、`-O0` と `-O3` で確認します。
    - `tests/json.mjs` の `cbor_hash`（`:468-484`）には、これらの値の入力を足せません。この関数は再符号化したバイト列が最初と同じことを求めますが、小数の字句で書いた整数値は、整数の項目に変わるためです。
 7. **文書を直します**。
    - `docs/language/05-control-and-expressions.md:623`: 「数値は `str` の最短表現」に、`f16`・`f32`・`f64`・`f128` の整数値で最短表現が指数のない別の整数になるときは全桁を書く、という例外を足します。
@@ -307,21 +393,34 @@ let cex_float_2p64 ()
 
 ### 試作の結果
 
-手順 1 と 3 を HEAD `46034af5` の複製に当てて確かめました。ホストは macOS arm64、Clang は Apple clang 21.0.0 です。
+手順 1〜4 を HEAD `8b55cf5e` の複製に当てて確かめました。ホストは macOS arm64、Clang は Apple clang 21.0.0 です。Linux・Windows・x86-64 では試していません。
 
-**値**: 経路 2 の値は、`-O0` と `-O3` で「正しい整数の項目」の列と一致しました（`f128` を除く）。`f16` の 0 から 65504 までの整数値で、別の数として書かれるものは 2456 個から 0 個になりました。`f64` の疑似乱数の整数で指数表記にならないもの 35,752 個は、`Json.serialize` の字句がすべて正確な値になり、`Json.encode_utf8` と一致しました（今は 35,328 個が別の整数）。`node tests/json.mjs` と、`tests/features.mjs` の `cbor` が通り、`json` は期待値を `65504` に変えると通りました。
+**値**: `Json.serialize` と `Json.encode_utf8` の字句を、別のプログラムで計算した正しい字句と比べました。`f64`・`f32`・`f16` の 200,785 個（うち、書く桁が変わる値は 68,489 個）と、`f128` の 24,008 個（同じく 9,092 個）は、`-O0` と `-O3` のどちらでも、すべて一致しました。`plain_whole` の判定の境界も別に調べました。`2^64` までの 10,000,000 の倍数と 2 のべき乗について、`f64` は前後 3 つ、`f32` は前後 2 つまでの値、合わせて 288,280 個（書く桁が変わる値は 50,782 個）が、`-O0` と `-O3` ですべて一致しました。
 
-**速さ**: 10,000 要素の配列を 20 回処理したときの、1 要素あたりの命令数です（native の `-O3`）。
+`node tests/json.mjs`、`tests/features.mjs` の `json`・`cbor`（native と wasm32 の `-O0`・`-O3`、および wasm64）、`cargo nextest run --locked --test suite_stdlib json:: std_examples:: std_argument_order::` の 51 個も通りました。`tests/features.mjs` の期待値は、`65500` を `65504` に変えただけです。
+
+**速さ**: 1 要素あたりの命令数です（今 → 試作。native の `-O3`、10,000 要素の配列を 20 回処理）。
 
 | 値 | `Json.encode_utf8` | `Json.serialize` | `Cbor.serialize` | `Cbor.deserialize` |
 | --- | --- | --- | --- | --- |
-| 小数（`i * 0.37 + 0.001`） | 946 → 793 | 1,324 → 1,192 | 2,155 → 2,036 | 2,181 → 1,989 |
-| 小さい整数値 | 467 → 409 | 813 → 740 | 1,463 → 1,403 | – |
-| 指数表記（`1e40` 程度） | 980 → 791 | 1,375 → 1,223 | 2,248 → 2,111 | 2,234 → 2,021 |
-| `f32` の小数 | 662 → 557 | 1,032 → 930 | 1,797 → 1,710 | – |
-| 全桁を書くように変わる整数値（`2^63` 程度） | 1,163 → 1,517 | 1,596 → 2,120 | 2,914 → 3,451 | 2,348 → 2,793 |
+| 小数（`i * 0.37 + 0.001`） | 897 → 760 | 1,259 → 1,153 | 2,078 → 1,994 | 1,999 → 1,779 |
+| 小さい整数値 | 411 → 209 | 712 → 523 | 1,325 → 1,138 | 996 → 992 |
+| 指数表記（`1e40` 程度） | 938 → 834 | 1,350 → 1,249 | 2,213 → 2,135 | 2,066 → 1,866 |
+| `f32` の小数 | 657 → 542 | 1,004 → 908 | 1,780 → 1,705 | 1,832 → 1,653 |
+| `2^63` 程度の整数値（書く桁が変わる） | 1,133 → 416 | 1,527 → 964 | 2,843 → 2,283 | 1,722 → 1,719 |
+| `2^53` 以上の整数値 | 1,039 → 368 | 1,389 → 852 | 2,539 → 1,991 | 1,570 → 1,565 |
+| `f32` の `2^27` 以上の整数値 | 681 → 275 | 1,032 → 664 | 1,878 → 1,511 | 1,240 → 1,240 |
 
-**残る費用**: 最後の行の、書く桁が変わる値だけが、18〜33 % 増えます。最短表記を作ってからでないと、指数表記になるかどうかが分からないためです。実行ファイルの大きさの変化は -64〜+432 バイトでした。
+`f128` は、次のとおりです（1,000 要素の配列）。
+
+| 値 | `Json.encode_utf8` | `Json.serialize` | `Cbor.serialize` | `Cbor.deserialize` |
+| --- | --- | --- | --- | --- |
+| 小数 | 20,691 → 20,669 | 21,043 → 20,993 | 23,187 → 23,144 | 19,667 → 19,524 |
+| 小さい整数値 | 13,069 → 12,994 | 13,359 → 13,332 | 13,930 → 13,878 | 15,015 → 15,018 |
+| `2^115` 程度の整数値（書く桁が変わる） | 65,787 → 66,198 | 66,396 → 66,922 | 438,779 → 439,454 | 31,755 → 31,661 |
+| 指数表記（`1e60` 程度） | 25,412 → 25,288 | 25,878 → 25,792 | 28,103 → 28,022 | 24,147 → 23,878 |
+
+**残る費用**: `f128` の `2^114` 以上の整数値で、書く桁が変わる値だけ、書き込みの命令数が 0.2〜0.8 % 増えます。今は求めていない正確な桁を計算するためです。実行ファイルの大きさは、`f64`・`f32` の計測用のプログラムで 496 バイト（175,416 → 175,912）、`f128` の計測用のプログラムで 304 バイト増えました。
 
 ## 受け入れ条件
 
@@ -329,7 +428,7 @@ let cex_float_2p64 ()
 - [ ] 経路 2 の再現プログラムの 5 行が、表の「正しい整数の項目」の列と一致します（native の `-O0`・`-O3`）。
 - [ ] `node tests/features.mjs target/debug/tsuzuri json cbor` が、追加したケースを含めて通ります（native と wasm32 の `-O0`・`-O3`）。`TSUZURI_TEST_WASM_TARGET=wasm64` を付けた実行も通ります。
 - [ ] `half_integers` が 0 を返します。
-- [ ] 「試作の結果」の表のうち、上の 4 行の命令数が今より増えません。同じ Clang で測った前後の値を PR に書きます。
+- [ ] 「試作の結果」の 1 つ目の表のすべての行で、`Json.encode_utf8`・`Json.serialize`・`Cbor.serialize` の命令数が今より減り、`Cbor.deserialize` の命令数が測定の誤差（0.5 %）を超えて増えません。`f128` の表では、どの値でも増加が 1 % 未満です。同じ Clang で測った前後の値を PR に書きます。
 - [ ] 今の正しい結果が変わりません。「起きる条件と起きない条件」の表の「正」の行、`Json.parse u8"1.8446744073709551616e19"` の `Cbor.encode`（`fa5f800000`）、`18446744073709552000i128` の `Cbor.serialize`（`c249010000000000000180`）、`Json.serialize` の `0.1f32`（`0.1`）・`10000000.0`（`1e+7`）・`-0.0`（`-0`）・`1e22`（`1e+22`）を、テストか実行で確認します。
 - [ ] NaN と無限大の `Json.encode`・`Json.encode_utf8`・`Cbor.serialize` が、4 つの型とも `NonFinite` を返します。
 - [ ] `node tests/json.mjs target/debug/tsuzuri` が通ります。
