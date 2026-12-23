@@ -22,7 +22,7 @@
 
 - このチケットは **Wave 13 の親チケット**です。子チケットは 77 件で、優先度は P1 です。
 - 同じ調査で見つけた欠陥を、優先度で 4 つの Wave に分けました。P0 が [PW12](PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md)、P1 が [PW13](PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md)、P2 が [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md)、P3 が [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) です（D1）。
-- 子チケットは、互いに独立して着手できます。同じファイルを変えるものだけ、レーンの中で順にマージします（D2）。
+- 「依存」のない子チケットは、互いに独立して着手できます。同じファイルを変えるものだけ、レーンの中で順にマージします（D2）。
 - 行番号は、すべて HEAD `53d32133` のものです。着手時に位置が変わっているときは、関数名で探します。
 - 調べた範囲と方法は [PW12-appendix-coverage.md](PW12-appendix-coverage.md) にあります。子チケットの付録（`<ID>-appendix-model.md`）は、反例の核だけを取り出したモデルで、`lean <ファイル>` で確かめられます。
 
@@ -39,7 +39,7 @@
 
 - `main` の最新の `ci.yml` が成功していること。
 - 着手するチケットの再現プログラムが、その時点のコンパイラでも同じ結果になること。直っていたときは、直したコミットを子チケットに書いて閉じること。
-- [PW12](PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) と同じファイルを変えるチケットは、PW12 のチケットがマージされた後の `main` から始めること。
+- [PW12](PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) と同じファイルを変えるチケットは、PW12 のチケットがマージされた後の `main` から始めること。ただし GC61 と GC79 は、PW12 の GC56 と GC77 が依存するので、PW12 を待たずに始める（D1）。
 
 ### 停止条件
 
@@ -168,7 +168,7 @@
 | 構文: 改行と字下げの規則 | GD49 | `docs/stability.md`、`src/parse_control.rs`、`docs/language/01-overview-and-declarations.md`、`src/parser.rs` |
 | LLVM の関数属性と、CPU の版を選ぶ関数 | GB39 | `src/llvm_simd.rs`、`src/llvm_cpu.rs` |
 | ヒープのセルの再利用 | GC64 | `src/llvm_recursive.rs`、`docs/architecture/04-ownership-and-lowering.md` |
-| 借用検査: 値で受け取った関数値・見えない関数値・貸し手の引数 | GD20・GD21・GD22・GD23・GD24 | `docs/architecture/04-ownership-and-lowering.md`、`src/ownership/checker_body.rs`、`src/ownership.rs`、`src/ownership/call_facts.rs`、`docs/language/03-types-and-memory.md` |
+| 借用検査: 値で受け取った関数値・見えない関数値・貸し手の引数 | GD20・GD21・GD23・GD24・GD22 | `docs/architecture/04-ownership-and-lowering.md`、`src/ownership/checker_body.rs`、`src/ownership.rs`、`src/ownership/call_facts.rs`、`docs/language/03-types-and-memory.md` |
 | 標準入出力・ファイル・子プロセス（その 1）: プロセスの異常終了とデータの混入 | GC98・GC99・GD01・GD02 | `docs/architecture/02-build-cache-and-platform.md`、`src/runtime/os.c`、`src/runtime/io.c`、`docs/language/02-io-trap-debug-test.md`、`src/runtime/std-reserve.c` |
 | 反復子と std のハンドル | GC79 | `docs/architecture/03-frontend-and-types.md`、`std/Seq.tz`、`docs/language/05-control-and-expressions.md`、`src/polymorph/specializer.rs`、`src/polymorph.rs` |
 | 境界の捕捉（--trap-mode return） | GC80・GC81 | `src/llvm.rs`、`src/llvm/tests.rs`、`src/runtime/trap.c`、`docs/language/02-io-trap-debug-test.md`、`src/llvm_imports.rs` |
@@ -193,6 +193,6 @@
 
 ## 決定事項
 
-- **D1**（既定案）: 欠陥を、原因の場所ではなく優先度で 4 つの Wave に分ける。メモリの安全性を壊す欠陥の修正を、軽い欠陥の修正より先に着地させるためである。同じファイルを変えるチケットが別の Wave に入ることがあるので、後の Wave は、先の Wave がマージされた後の `main` から始める。
-- **D2**（既定案）: 子チケットに、前の Wave への依存を付けない。欠陥は互いに独立していて、1 件ずつでも直せるためである。
+- **D1**（既定案）: 欠陥を、原因の場所ではなく優先度で 4 つの Wave に分ける。メモリの安全性を壊す欠陥の修正を、軽い欠陥の修正より先に着地させるためである。同じファイルを変えるチケットが別の Wave に入るときは、先の Wave のチケットを先にマージする。子チケットの「依存」と「進め方」に書いた順番は、Wave の順とレーンの順より優先する。PW12 の 2 件は、PW13 のチケットを先に直す（GC56 は GC61 の後、GC77 は GC79 の後）。
+- **D2**（既定案）: 子チケットを、前の Wave の親に依存させない。「依存」に書いた子チケットどうしの順番のほかは、欠陥が互いに独立していて、1 件ずつでも直せるためである。
 - **D3**（既定案）: 修正と同じコミットに、再現プログラムの回帰テストを入れる。

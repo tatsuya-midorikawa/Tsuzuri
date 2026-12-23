@@ -1,7 +1,7 @@
 # GC98 付録: 重なった `Process.run` が SIGPIPE の設定を変える順番のモデル
 
 1 回の `Process.run` を 4 つの段階に分け、2 つの呼び出しが進む順番 70 通りを全部調べます。
-今の規則 `now` では、14 通りでプロセスが終わり、34 通りで両方の呼び出しの後も SIGPIPE が無視されたままになり、28 通りで SIGPIPE を無視する子プロセスができます（`now_two`）。
+今の規則 `now` では、14 通りでプロセスが終わり、別の 20 通りで両方の呼び出しの後も SIGPIPE が無視されたままになり、28 通りで SIGPIPE を無視する子プロセスができます（`now_two`）。プロセスが終わった後の段階は実行しません（`next` の 1 行目）。
 重なった呼び出しを数える規則 `counted` は、前の 2 つを防ぎますが、3 つ目を防ぎません（`counted_two`）。プロセス全体の設定を変えない規則 `fixed` は、呼び出しがいくつあっても、どの順番でも、3 つとも起こしません（`fixed_any`）。
 Lean 4.37.1 で検査を通ります。`sorry` と `native_decide` は使っていません。
 
@@ -25,6 +25,7 @@ structure World where
 
 /-- 呼び出し `i` を 1 段階進める。 -/
 def World.next (r : Rule) (w : World) (i : Nat) : World :=
+  if w.killed then w else          -- 終わったプロセスでは、どの呼び出しも進まない
   let w' := { w with step := fun j => if j = i then w.step i + 1 else w.step j }
   match w.step i, r with
   | 0, _        => { w' with inherited := w.inherited || w.ignored }
@@ -44,19 +45,21 @@ def orders : (n a b : Nat) → List (List Nat)
   | n + 1, a, b =>
     (if a = 0 then [] else (orders n (a - 1) b).map (0 :: ·)) ++ (if b = 0 then [] else (orders n a (b - 1)).map (1 :: ·))
 
-/-- 順番の数、プロセスが終わる数、両方が戻った後も無視のままの数、無視を引き継ぐ子ができる数。 -/
+/-- 順番の数、プロセスが終わる数、終わらずに両方が戻った後も無視のままの数、無視を引き継ぐ子ができる数。 -/
 def tally (r : Rule) : Nat × Nat × Nat × Nat :=
   let ends := (orders 8 4 4).map (World.run r)
-  (ends.length, ends.countP (·.killed), ends.countP (·.ignored), ends.countP (·.inherited))
+  (ends.length, ends.countP (·.killed), ends.countP (fun w => !w.killed && w.ignored), ends.countP (·.inherited))
 
 /-- 1 つだけの呼び出しは正しい。 -/
 theorem alone : let w := World.run .now [0, 0, 0, 0]; w.killed = false ∧ w.ignored = false ∧ w.inherited = false := by decide
 
-/-- `a1`: 0 が無視にし、1 が無視を保存し、0 が既定に戻し、1 が書く。1 は最後に、無視へ「戻す」。 -/
-theorem killed_and_left_ignored :
-    let w := World.run .now [0, 0, 1, 1, 0, 0, 1, 1]; w.killed = true ∧ w.ignored = true := by decide
+/-- `a1`: 0 が無視にし、1 が無視を保存し、0 が既定に戻し、1 が書く。プロセスはここで終わる。 -/
+theorem killed : (World.run .now [0, 0, 1, 1, 0, 0, 1, 1]).killed = true := by decide
+/-- 1 が、0 の復元より先に書く。プロセスは終わらず、1 が最後に、無視へ「戻す」。 -/
+theorem left_ignored :
+    let w := World.run .now [0, 0, 1, 1, 0, 1, 0, 1]; w.killed = false ∧ w.ignored = true := by decide
 
-theorem now_two     : tally .now = (70, 14, 34, 28) := by decide +kernel
+theorem now_two     : tally .now = (70, 14, 20, 28) := by decide +kernel
 /-- 呼び出しの数を数えて、最初と最後だけが設定を変えても、無視を引き継ぐ子は残る。 -/
 theorem counted_two : tally .counted = (70, 0, 0, 28) := by decide +kernel
 
@@ -71,5 +74,7 @@ theorem fixed_any (order : List Nat) :
     intro w h
     refine ih _ ?_
     unfold World.next
-    split <;> simp_all
+    split
+    · exact h
+    · split <;> simp_all
 ```

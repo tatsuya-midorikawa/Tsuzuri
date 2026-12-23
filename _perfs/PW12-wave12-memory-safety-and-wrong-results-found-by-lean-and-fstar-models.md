@@ -22,7 +22,7 @@
 
 - このチケットは **Wave 12 の親チケット**です。子チケットは 28 件で、優先度は P0 です。
 - 同じ調査で見つけた欠陥を、優先度で 4 つの Wave に分けました。P0 が [PW12](PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md)、P1 が [PW13](PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md)、P2 が [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md)、P3 が [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) です（D1）。
-- 子チケットは、互いに独立して着手できます。同じファイルを変えるものだけ、レーンの中で順にマージします（D2）。
+- 「依存」のない子チケットは、互いに独立して着手できます。同じファイルを変えるものだけ、レーンの中で順にマージします（D2）。
 - 行番号は、すべて HEAD `53d32133` のものです。着手時に位置が変わっているときは、関数名で探します。
 - 調べた範囲と方法は [PW12-appendix-coverage.md](PW12-appendix-coverage.md) にあります。子チケットの付録（`<ID>-appendix-model.md`）は、反例の核だけを取り出したモデルで、`lean <ファイル>` で確かめられます。
 
@@ -95,7 +95,7 @@
 | 借用検査: 「結果は何も借りない」の事実・メモ・演算子とパイプラインの結果 | GC34・GC46 | `src/ownership.rs`、`src/ownership/checker_body.rs`、`src/check.rs`、`src/polymorph/specializer.rs`、`docs/language/01-overview-and-declarations.md` |
 | 借用検査: 関数の要約に載らない保存と、早く終わる借用の事実 | GD62・GD63 | `src/ownership/tests.rs`、`src/ownership.rs`、`docs/architecture/04-ownership-and-lowering.md`、`src/ownership/call_facts.rs`、`src/ownership/checker_body.rs` |
 | 借用検査と降下: パターン・dyn・リストリテラル | GC55・GC56・GC57・GC58 | `docs/architecture/04-ownership-and-lowering.md`、`src/call_specialization.rs`、`src/check.rs`、`docs/architecture/03-frontend-and-types.md`、`src/polymorph/specializer.rs` |
-| 借用検査と降下: 演算子のオペランド・パターンの借用・リストリテラル | GD64・GD65・GA89 | `src/ownership/checker_body.rs`、`docs/architecture/04-ownership-and-lowering.md`、`src/ownership_control.rs`、`src/last_use.rs`、`src/llvm_frame.rs` |
+| 借用検査と降下: 演算子のオペランド・パターンの借用・リストリテラル | GA89・GD64・GD65 | `src/ownership/checker_body.rs`、`docs/architecture/04-ownership-and-lowering.md`、`src/ownership_control.rs`、`src/last_use.rs`、`src/llvm_frame.rs` |
 | 引数の渡し方: arm64 の `-O0` のスタック・末尾ジャンプ・bindgen | GA98・GA99 | `src/llvm/emitter_expr.rs`、`src/test_runner.rs`、`src/driver.rs`、`src/driver/tests.rs`、`src/llvm_inplace.rs` |
 | `let rec`・契約・`for` の降下 | GC59 | `docs/architecture/03-frontend-and-types.md`、`docs/language/05-control-and-expressions.md`、`src/llvm_control.rs` |
 | 数値の std: 有理数と固定小数点 | GD66 | `src/runtime/numeric.ll`、`docs/architecture/04-ownership-and-lowering.md`、`src/llvm/emitter_builtins.rs`、`src/runtime/math.ll`、`src/runtime/numeric.c` |
@@ -115,6 +115,6 @@
 
 ## 決定事項
 
-- **D1**（既定案）: 欠陥を、原因の場所ではなく優先度で 4 つの Wave に分ける。メモリの安全性を壊す欠陥の修正を、軽い欠陥の修正より先に着地させるためである。同じファイルを変えるチケットが別の Wave に入ることがあるので、後の Wave は、先の Wave がマージされた後の `main` から始める。
-- **D2**（既定案）: 子チケットに、前の Wave への依存を付けない。欠陥は互いに独立していて、1 件ずつでも直せるためである。
+- **D1**（既定案）: 欠陥を、原因の場所ではなく優先度で 4 つの Wave に分ける。メモリの安全性を壊す欠陥の修正を、軽い欠陥の修正より先に着地させるためである。同じファイルを変えるチケットが別の Wave に入るときは、先の Wave のチケットを先にマージする。子チケットの「依存」と「進め方」に書いた順番は、Wave の順とレーンの順より優先する。PW12 の 2 件は、PW13 のチケットを先に直す（GC56 は GC61 の後、GC77 は GC79 の後）。
+- **D2**（既定案）: 子チケットを、前の Wave の親に依存させない。「依存」に書いた子チケットどうしの順番のほかは、欠陥が互いに独立していて、1 件ずつでも直せるためである。
 - **D3**（既定案）: 修正と同じコミットに、再現プログラムの回帰テストを入れる。

@@ -22,7 +22,7 @@
 
 - このチケットは **Wave 14 の親チケット**です。子チケットは 117 件で、優先度は P2 です。
 - 同じ調査で見つけた欠陥を、優先度で 4 つの Wave に分けました。P0 が [PW12](PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md)、P1 が [PW13](PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md)、P2 が [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md)、P3 が [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) です（D1）。
-- 子チケットは、互いに独立して着手できます。同じファイルを変えるものだけ、レーンの中で順にマージします（D2）。
+- 「依存」のない子チケットは、互いに独立して着手できます。同じファイルを変えるものだけ、レーンの中で順にマージします（D2）。
 - 行番号は、すべて HEAD `53d32133` のものです。着手時に位置が変わっているときは、関数名で探します。
 - 調べた範囲と方法は [PW12-appendix-coverage.md](PW12-appendix-coverage.md) にあります。子チケットの付録（`<ID>-appendix-model.md`）は、反例の核だけを取り出したモデルで、`lean <ファイル>` で確かめられます。
 
@@ -198,7 +198,7 @@
 | 保証された末尾呼び出し | GD04 | `src/llvm/emitter_expr.rs`、`docs/language/06-numerics-recursion-abi.md`、`src/llvm_inplace.rs`、`src/llvm.rs`、`docs/architecture/04-ownership-and-lowering.md` |
 | コンパイル時評価 | GC33 | `src/polymorph.rs`、`src/check.rs`、`src/const_type_expr.rs` |
 | 純粋性・停止性・`@no_trap` の検査 | GC84・GC85・GC86 | `src/effects.rs`、`docs/stability.md`、`docs/language/05-control-and-expressions.md`、`src/llvm_concurrency.rs`、`src/ranges.rs` |
-| 効果の検査: 値の破棄の数え方と、`rec` の要求 | GC35・GC36・GC37 | `src/effects.rs`、`docs/stability.md`、`docs/language/05-control-and-expressions.md`、`docs/language/06-numerics-recursion-abi.md`、`src/recursion.rs` |
+| 効果の検査: 値の破棄の数え方と、`rec` の要求 | GC36・GC35・GC37 | `src/effects.rs`、`docs/stability.md`、`docs/language/05-control-and-expressions.md`、`docs/language/06-numerics-recursion-abi.md`、`src/recursion.rs` |
 | 直列化と TensorCodec | GB92 | `docs/language/01-overview-and-declarations.md`、`std/Json.tz`、`src/derive.rs`、`src/package_summary.rs` |
 | TSV と TensorCodec の入力の検査 | GB93・GB94 | `std/TensorCodec.tz`、`docs/language/05-control-and-expressions.md`、`std/Json.tz` |
 | 正規表現 | PR84 | `std/Regex.tz` |
@@ -221,7 +221,7 @@
 | Objective-C のブロックと COM | GD30・GD31・GD32 | `src/check.rs`、`src/check/ffi_objc_com.rs`、`docs/language/05-control-and-expressions.md`、`docs/architecture/04-ownership-and-lowering.md`、`src/effects.rs` |
 | ソケット | GB58 | `src/runtime/bindings-net.mjs` |
 | テストの選別と知識グラフ・権限の監査 | GC88 | `src/kg_capture.rs`、`src/kg/impact.rs`、`src/kg/facts.rs`、`src/kg/model.rs`、`src/recursion.rs` |
-| コンパイル時間とコードの大きさ（値の解放・型の走査・借用の検査） | PR85・PR86・PR87・PR88 | `src/ownership/checker_body.rs`、`docs/architecture/03-frontend-and-types.md`、`src/llvm/emitter_expr.rs`、`src/llvm_recursive.rs`、`src/llvm_shared.rs` |
+| コンパイル時間とコードの大きさ（値の解放・型の走査・借用の検査） | PR86・PR85・PR87・PR88 | `src/ownership/checker_body.rs`、`docs/architecture/03-frontend-and-types.md`、`src/llvm/emitter_expr.rs`、`src/llvm_recursive.rs`、`src/llvm_shared.rs` |
 | 文書の例と診断の説明・パイプの最後の読み出し | PR77 | `docs/language/01-overview-and-declarations.md`、`docs/architecture/01-overview-and-principles.md`、`src/last_use.rs` |
 | `tsuzuri diagram` | GB59・GB60 | `src/diagram/escape.rs`、`src/diagram/validate.rs`、`src/ownership_control.rs`、`src/kg/dependency.rs`、`src/diagram/ownership.rs` |
 | WinMD からの生成 | GC68・GC69 | `docs/language/01-overview-and-declarations.md`、`src/bindgen_driver.rs`、`src/bindgen_winmd.rs` |
@@ -248,6 +248,6 @@
 
 ## 決定事項
 
-- **D1**（既定案）: 欠陥を、原因の場所ではなく優先度で 4 つの Wave に分ける。メモリの安全性を壊す欠陥の修正を、軽い欠陥の修正より先に着地させるためである。同じファイルを変えるチケットが別の Wave に入ることがあるので、後の Wave は、先の Wave がマージされた後の `main` から始める。
-- **D2**（既定案）: 子チケットに、前の Wave への依存を付けない。欠陥は互いに独立していて、1 件ずつでも直せるためである。
+- **D1**（既定案）: 欠陥を、原因の場所ではなく優先度で 4 つの Wave に分ける。メモリの安全性を壊す欠陥の修正を、軽い欠陥の修正より先に着地させるためである。同じファイルを変えるチケットが別の Wave に入るときは、先の Wave のチケットを先にマージする。子チケットの「依存」と「進め方」に書いた順番は、Wave の順とレーンの順より優先する。PW12 の 2 件は、PW13 のチケットを先に直す（GC56 は GC61 の後、GC77 は GC79 の後）。
+- **D2**（既定案）: 子チケットを、前の Wave の親に依存させない。「依存」に書いた子チケットどうしの順番のほかは、欠陥が互いに独立していて、1 件ずつでも直せるためである。
 - **D3**（既定案）: 修正と同じコミットに、再現プログラムの回帰テストを入れる。
