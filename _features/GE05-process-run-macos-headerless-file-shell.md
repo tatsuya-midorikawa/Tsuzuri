@@ -164,7 +164,8 @@ let cex_shell_in_between ()
    - `plain.txt` を作る行（`:2048-2049`）の後で、`headerless` と `headed` を 0755 で作り、`run_say "./plain.txt" [] nothing`（`:2023`）の次に 2 つの `run_say` を足します。期待値は、`message("other", errno.ENOEXEC)` と `code=0 signal=0 out=[[a b][$HOME]] err=[]` です。
    - `tests/os.mjs` を POSIX で実行する CI のジョブは Linux だけなので、macOS では手元で実行します。いまのコンパイラでは、macOS 27.2.1（Arm64）で全体が通ります。
 5. **文書を直し、`node scripts/gen-docs.mjs` で `docs/language.md` と `docs/architecture.md` を作り直します。**
-   - `docs/language/02-io-trap-debug-test.md` 198〜199 行目と `std/Process.tz` の文書コメントに、「実行権限があっても、OS が実行できる形式でなく `#!` の行もないファイルは、シェルに渡さずに `Other`（`ENOEXEC`、code 8）を返す。シェルで実行するときは `Process.run "/bin/sh" ["./script"] []` と書く」を足します。
+   - `docs/language/02-io-trap-debug-test.md` 198〜199 行目と `std/Process.tz` の文書コメントに、「macOS と Linux では、実行権限があっても、OS が実行できる形式でなく `#!` の行もないファイルは、シェルに渡さずに `Other`（`ENOEXEC`、code 8）を返す。シェルで実行するときは `Process.run "/bin/sh" ["./script"] []` と書く」を足します。
+   - OS を限定するのは、Windows の `code` が `ENOEXEC` ではなく Win32 のエラーコードだからです。`src/runtime/os-windows.h:1626` の `CreateProcessW` が失敗すると、`GetLastError()` の値が `tz_os_win_error`（`:39`）で `code` に入ります。Windows の動作はこのチケットで変えません。
    - `docs/architecture/02-build-cache-and-platform.md` 478 行目の「`posix_spawnp` を直接用いて」を、macOS は `PATH` の探索と `posix_spawn`、Linux は `posix_spawnp` を使う説明に直し、macOS で `posix_spawnp` を使わない理由を書きます。
    - `tsuzuri-docs` の `docs/stdlib/sys/process.md` 57 行目（POSIX のプログラム探索）にも、同じ動作を足します。
 
