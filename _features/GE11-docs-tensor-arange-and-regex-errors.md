@@ -6,11 +6,11 @@
 | 分類 | 文書（標準ライブラリの説明と `tsuzuri-docs` が、実装の結果と合わない・参照先の内容がない） |
 | 優先度 | P3（欠陥 1 の結果は設計チケットの式のとおりで、欠陥 2 の実装は正しい。誤るのは文書だけである） |
 | 規模 | S |
-| 依存 | (GB69)（案 B を選んだときだけ、先にマージする。GB69 の C が `arange` の個数の同じ行を変える） |
+| 依存 | – |
 | 関連 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md)（`arange_*` の式を決めた）, [D09](_completed/D09-regex-unicode.md)（`Regex` の誤りの表を文書に載せると決めた）, [GB69](GB69-tensor-stack-cov-arange-edge-arguments.md)（同じ `arange_f64` で、商が 0 に丸められて空になる不具合を直す）, [GC07](GC07-language-reference-contradictions.md)（`tensor.md` の `Tensor.diagonal` の説明を直す）, [PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)・[PR89](../_perfs/PR89-regex-captures-cost-behind-match.md)・[GD17](GD17-regex-nullable-loop-priority.md)（`regex.md` の計算量と優先順位の文を直す）, [GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md)（別の文書の食い違いを直す） |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: 欠陥 1 の直し方。公開の説明（`[start, stop)`）と設計チケット NC02 の式が、丸めが起きる引数で食い違う。案 A（推奨）: 式を変えず、説明に、丸めで `stop` 以上の要素が入りうることを書く。案 B: 末尾から `stop` 以上の要素を取り除く（既存のプログラムの結果の長さが変わる）。欠陥 2 は承認不要（仕様が参照する一覧を、削除前の文書から戻すだけである） |
+| 承認 | 承認済み（2026-12-24、D-76）: D1。欠陥 1 は、`arange` の式を変えず、丸めで `stop` 以上の要素が入りうることを説明に書く（案 A）。末尾から `stop` 以上の要素を取り除く案 B は、既存のプログラムの結果の長さを変え、要素の比較を足すので採らない |
 | 影響 | 欠陥 1: 刻みが 2 進数で正確に表せない `Tensor.arange_f64`・`arange_f32` の、結果の長さか最後の要素に頼るプログラム。欠陥 2: `Regex.compile` の `offset` と `message` の意味を文書で調べる利用者とエージェント |
 | 主な影響ファイル | `std/tensor/01-types-and-views.part`（`:1161`・`:1177` の説明）, `std/Tensor.tz`（自動生成）, `tests/tensor_stats.rs`, `tsuzuri-docs` の `docs/stdlib/numeric/tensor.md` と `docs/stdlib/text/regex.md` |
 | 再現 | 「現状」を参照 |
@@ -112,7 +112,7 @@ let exact_fourth_element_is_inside () : Lemma (start_u + 3 * step_u < stop_u)
 
 ## 進め方
 
-1. **欠陥 1 の案 A を実装します（承認後）**。
+1. **欠陥 1 の説明を直します（D1。2026-12-24 承認、D-76）**。実装は変えません。
    - `std/tensor/01-types-and-views.part:1161-1162` の `arange_f64` の説明を、次のように変えます。`arange_f32`（`:1177-1178`）も、例の数値を `0.0f32 0.3f32 0.1f32` と `[0, 0.1, 0.2, 0.3]` に変えて同じ内容にします。
 
      ```text
@@ -127,10 +127,6 @@ let exact_fourth_element_is_inside () : Lemma (start_u + 3 * step_u < stop_u)
    - `Tensor.linspace_open 1.0 1.3 3` は、今 `[1, 1.1, 1.2]` を返します。
 2. **欠陥 1 の結果を固定するテストを足します（`tests/tensor_stats.rs`、`suite_numeric`）**。上の表のすべての呼び出しの長さと最後の要素を、`run_tz_test` で確かめます。
 
-   案 B を選ぶ場合は、代わりに次のとおりにします。
-   - 個数を求めた後、`count > 1` で、最後の要素が `stop` 以上（`step` が負なら `stop` 以下）のあいだ、`count` を 1 ずつ減らします。`1.0e16` の行のように 2 個以上取り除く場合があるので、1 回の比較では足りません。`arange_f32` は、`f32` に丸めた後の値を比べます。
-   - 101 通りでは、丸める前は区間の中にある点を取り除くことになります。
-   - [GB69](GB69-tensor-stack-cov-arange-edge-arguments.md) の C が同じ行の個数の下限を 1 にするので、GB69 を先にマージします。案 A は説明だけを変えるので、順序は問いません。
 3. **欠陥 2 の一覧を `tsuzuri-docs` の `docs/stdlib/text/regex.md` に戻します**。「エラー型と資源上限」の節の 1 つ目の段落の後に、次の表を足します。
 
    ```markdown
@@ -177,8 +173,7 @@ let exact_fourth_element_is_inside () : Lemma (start_u + 3 * step_u < stop_u)
 
 ## 受け入れ条件
 
-- [ ] 案 A: `arange_f64`・`arange_f32` の説明と `tensor.md:206-207` に、末尾の要素が `stop` に等しいか超える場合があることと、`linspace_open` の案内がある。欠陥 1 の表の結果は変わらない。
-- [ ] 案 B を選んだ場合: 欠陥 1 の表のすべての呼び出しと 600 通りの呼び出しで、`stop` 以上（`step` が負なら `stop` 以下）の要素がなく、`arange_f64 0.0 1.0 0.25` は `[0, 0.25, 0.5, 0.75]` のまま。
+- [ ] `arange_f64`・`arange_f32` の説明と `tensor.md:206-207` に、末尾の要素が `stop` に等しいか超える場合があることと、`linspace_open` の案内がある。欠陥 1 の表の結果は変わらない。
 - [ ] `node scripts/gen-tensor-operators.mjs --check` が通る。
 - [ ] `cargo nextest run --locked --test suite_numeric tensor_stats` と `target/debug/tsuzuri test --doc std --filter Tensor.arange`（1 件以上が実行されること）が通る。
 - [ ] 次の `check-regex-page.mjs` をリポジトリの `target/scratch/GE11/` に置き、`node target/scratch/GE11/check-regex-page.mjs ../tsuzuri-docs/docs/stdlib/text/regex.md` を実行すると、`23 messages; 0 missing` を出力して終了コード 0 で終わる。今のページでは `23 missing` になる。

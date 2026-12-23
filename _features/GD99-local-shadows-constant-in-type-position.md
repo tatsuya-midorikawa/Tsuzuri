@@ -10,7 +10,7 @@
 | 関連 | [A49](_completed/A49-const-generic-function-specialization.md)（`::<...>` の `const` 実引数と、実行時変数の `E1005` を追加したチケット）, [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（局所型注釈の長さの定数式）, [D06](_completed/D06-compile-time-constants.md)（定数の導入。値の名前をローカル変数、関数、定数の順に探すと決めた）, [GC07](GC07-language-reference-contradictions.md)（文書と実装の食い違いをまとめて直す。`docs/language.md:1151` は表に入っていない）, [GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（B で、ローカル変数と `const` パラメーターを調べて改名の修正案を出すかを決める。変える関数は別で、どちらを先に直してもよい） |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: ローカル変数が定数と `const` パラメーターを隠せるかの決定。`docs/language.md:1151` は同名のローカル変数を `E1001` とするが、`docs/language.md:4058`・`TYP-019` と `tsuzuri-docs` の `docs/expressions/pattern-matching.md:72` は同名の新しい束縛を認めている。案 A（推奨）: 隠すのを認め、`::<...>` の中の隠れた名前だけを `E1005` にし、1151 行目を直す。案 B: 案 A に加えて、局所型注釈の中の隠れた名前も `E1005` にする。案 C: 同名のローカル変数を `E1001` にする。`::<K>` を受理しないことは、どの案でも同じ |
+| 承認 | 承認済み（2026-12-24、D-76）: D1。ローカル変数、仮引数、パターンの束縛が、同じ名前の定数と `const` パラメーターを隠すことを認める。`::<...>` の中の隠れた名前だけを `E1005` にし、`docs/language.md:1151` を直す（案 A）。局所型注釈の中の隠れた名前も `E1005` にする案 B と、同名のローカル変数を `E1001` にする案 C は採らない |
 | 影響 | 定数か `const` パラメーターと同じ名前のローカル変数（`let`、仮引数、ラムダの引数、`for` の変数、パターンの束縛）が見える場所で、その名前を `関数名::<...>` の `const` 実引数に書くプログラム |
 | 主な影響ファイル | `src/polymorph.rs`（`reject_runtime_local_in_const_arg`）, `tests/fixed_arrays.rs`, `tests/constants.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/05-control-and-expressions.md`, `docs/stability.md`, `tsuzuri-docs` の `docs/types/generics.md`・`docs/expressions/functions.md`・`docs/expressions/bindings-and-values.md` |
 | 再現 | 「現状」を参照 |
@@ -66,7 +66,7 @@ Debug.print (g::<7> 5)
 | S9 | `const B: bool = true`<br>`def pick<const F: bool> :: i64 -> i64`<br>`fn pick x = if F then x else 0 - x`<br>`def g :: i64 -> i64`<br>`fn g r =`<br>`    let B = r > 100`<br>`    if B then 0 else pick::<B> r`<br>`Debug.print (g 5)` | `5`（ローカル変数の `B` は `false`、定数の `B` は `true`） |
 | S10 | S3 の最後の式を `add::<K> 1` にする | `8` と、`W1001`（`unused local 'K'; …`） |
 
-### 決める必要がある点: 定数と同じ名前のローカル変数を認めるか
+### 決定事項: 定数と同じ名前のローカル変数を認める（D1。2026-12-24 承認、D-76）
 
 文書の記述は一致していません。
 
@@ -94,7 +94,7 @@ Debug.print (g::<7> 5)
 | V2 | `const W: i64 = 3`<br>`let r = match Maybe.Some 5 with`<br>`    \| Some W -> W`<br>`    \| None -> 0`<br>`for W in 0 ..< 2 do`<br>`    Debug.print W`<br>`Debug.print r` | `0`、`1`、`5` | 同じ | 同じ | `E1001` |
 | V3 | `def g<const K: i64> :: [i64; K] -> i64`<br>`fn g K = K.length`<br>`let v: [i64; 3] = [1, 2, 3]`<br>`Debug.print (g::<3> v)` | `3` | 同じ | 同じ | `E1001` |
 
-推奨は案 A です。`docs/language.md:1489` が `E1005` と定める形だけを拒否し、L1〜L3 と V1〜V3 の結果を変えません。案 B は、1 つのスコープで名前の意味が 1 つになりますが、ローカル変数の値と長さが同じ L3 のようなプログラムも拒否します。案 C は、`tsuzuri-docs` の `pattern-matching.md:72` と矛盾し、定数の名前を束縛に使うプログラムをすべて拒否します。
+承認したのは案 A です。`docs/language.md:1489` が `E1005` と定める形だけを拒否し、L1〜L3 と V1〜V3 の結果を変えません。案 B は、1 つのスコープで名前の意味が 1 つになりますが、ローカル変数の値と長さが同じ L3 のようなプログラムも拒否します。案 C は、`tsuzuri-docs` の `pattern-matching.md:72` と矛盾し、定数の名前を束縛に使うプログラムをすべて拒否します。
 
 `std/`・`examples/`・`benchmarks/`・`tests/fixtures/`・`tests/conformance/` の 808 個のソースを正規表現で調べた範囲では、同じファイルの定数・`const` パラメーター・長さパラメーターと同じ名前のローカル変数はありませんでした。`tests/*.rs` の中のソースは調べていません。
 
@@ -118,11 +118,11 @@ let cex_shadowed_top_level_const ()
   : Lemma (impl_type_pos shadowed_top == Constant 7 /\ spec_type_pos shadowed_top == E1005)
 ```
 
-同じ名前のローカル変数がなければ、3 つの結果が一致することを証明しました（Lean 4 の `type_position_agrees_without_local`、F* の `impl_type_pos` の型）。モデルは `::<...>` と局所型注釈を区別しないので、案 A と案 B のどちらを選ぶかの根拠にはなりません。
+同じ名前のローカル変数がなければ、3 つの結果が一致することを証明しました（Lean 4 の `type_position_agrees_without_local`、F* の `impl_type_pos` の型）。モデルは `::<...>` と局所型注釈を区別しないので、案 A を選んだ根拠には使っていません。
 
 ## 進め方
 
-手順 1 は、案 A と案 B で同じです。手順 2 以降は、案 A の場合の手順です。
+案 A の手順です。型検査だけを変えるので、受理されるプログラムの生成コードと実行時の費用は変わりません。
 
 1. **`reject_runtime_local_in_const_arg` で、ローカル変数を先に調べます**（`src/polymorph.rs:3933-3948`）。`check_name` の条件を、`!name.contains(['.', ':']) && self.local(name).is_some()` にします。定数か `const` パラメーターを隠している場合は、同じ `E1005` に、`local 'K' hides the constant of the same name; rename the local` のような help を付けます。`is_scoped_const` と `const_scalar` の検査は、この help を付けるかの判定に使います。
    - この関数は `const` パラメーターの実引数だけに呼ばれる（`:3850-3852`）ので、型の実引数は変わりません（U5）。
@@ -154,11 +154,7 @@ U1〜U7 は、今も修正後も同じ結果になるプログラムです。`ad
 
 U4 の本体を `let N = a.length` と `add::<N> a[0]` にすると、今は `4` と `W1001`（`unused local 'N'`）になり、修正後は `E1005` になります。`let N` の行を消すと U4 になり、結果は同じ `4` です。
 
-案 B を選んだときは、`annotation` でも、長さとスケールの名前にローカル変数があれば同じ `E1005` を返します。`let W: [i64; W] = …` の注釈は、`W` を束縛する前に解決されるので、今と同じように受理します（今の結果は、`FixedArray.init (\i -> i + 2)` の `W[2]` が `4`）。案 C を選んだときは、`E1001` を出す場所を、`let`、仮引数、ラムダの引数、`for`、パターンのすべてに足し、`pattern-matching.md:72` を直します。
-
 ## 受け入れ条件
-
-案 A の場合の条件です。
 
 - [ ] 再現プログラムが、`tsuzuri run Main.tz -O0` で 6:11 の `E1005` になり、終了コード 1 で終わる。
 - [ ] S1〜S10 が `E1005` で拒否される。

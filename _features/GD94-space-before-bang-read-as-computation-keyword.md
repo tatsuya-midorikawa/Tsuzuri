@@ -10,7 +10,7 @@
 | 関連 | [B11](_completed/B11-function-early-return.md)（`return !e` と `return! e` を隣接で区別すると決めた。末尾の `return` に適用されていない）, [B05](_completed/B05-computation-expression-extensions.md)（`match!` を足した）, [G05](_completed/G05-formatter.md)（`tsuzuri fmt` の空白の規則）, [GD39](GD39-bare-return-operand-and-interpolation-b-hole.md)（同じ `computation_statement` の `return` で、オペランドのない `return` を読めるようにする。組み合わせは「進め方」3 に書く）, [GC40](GC40-counted-loop-rejected-in-computation-body.md)（同じ関数の `for` の分岐）, [GD38](GD38-implicit-computation-body-builder-selection.md)（ビルダー名を省略した本体のビルダーの選択）, [GC51](GC51-fmt-prefix-operator-in-parentheses.md)（`tsuzuri fmt` が `(!ok)` を `(! ok)` と書く件） |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: キーワードと `!` の間の空白の扱いは文書に書かれておらず、直すと、いま受理されているプログラムの一部が拒否される（「修正で拒否されるプログラム」を参照）。選択肢は、(a) キーワードの直後の `!` と、前後両方に空白がある `match ! e` を束縛の形と読み、ほかの離れた `!` を論理否定と読む、(b) キーワードの直後の `!` だけを束縛の形と読む、(c) 実装を変えず、離れた `!` もキーワードの一部だと文書に書く。推奨は (a)（今の `tsuzuri fmt` が `match! e` を `match ! e` に書き換えるので、(b) では整形済みのファイルが拒否される） |
+| 承認 | 承認済み（2026-12-24、D-76）: D1。キーワードの直後の `!` と、前後両方に空白がある `match ! e` を束縛の形と読み、ほかの離れた `!` を論理否定と読む（案 (a)）。いま受理されているプログラムの一部が拒否される（「修正で拒否されるプログラム」を参照）。キーワードの直後の `!` だけを束縛の形と読む案 (b) は、今の `tsuzuri fmt` が `match! e` を `match ! e` に書き換えるので、整形済みのファイルが拒否される。離れた `!` もキーワードの一部だと文書に書く案 (c) とともに採らない |
 | 影響 | `match !e with` を文として書くプログラム、2 文以上の本体の最後に `return !e` を書くプログラム、`Builder { ... }` の中に `return !e`・`yield !e`・`do !e` を書くプログラム |
 | 主な影響ファイル | `src/parser.rs`（`implicit_computation_ahead`、`computation_statement`）, `src/formatter.rs`（`spacing`）, `tests/formatter.rs`, `tests/computations.rs`, `tests/computations.mjs`, `docs/language/04-computation-and-concurrency.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |
@@ -212,7 +212,7 @@ let cex_computation_statement_ignores_adjacency (k:kw)
 
 ## 進め方
 
-案 (a) の手順を書きます。案 (b) が承認された場合は、手順 1 の `match` の例外を外し、手順 4 を同じコミットに必ず入れます。`tests/fixtures/` に `match!` を使うファイルがあり、手順 4 がないと `tests/formatter.rs` の `corpus_is_idempotent_and_semantically_unchanged` で整形の前後の構文木が変わるためです。案 (c) が承認された場合は、手順 6 の規則の文だけを逆の内容で書き、`src/` は変えません。
+案 (a) の手順です。構文解析と整形だけを変えるので、受理されるプログラムの生成コードと実行時の費用は変わりません。
 
 1. **判定を 1 つの関数にする（`src/parser.rs`）**
    - キーワードの位置を受け取り、次の `!` がキーワードの一部かどうかを答える関数を足す。
@@ -247,7 +247,7 @@ let cex_computation_statement_ignores_adjacency (k:kw)
 4. **`tsuzuri fmt` が `match!` を詰めるようにする（`src/formatter.rs:1009-1015`）**
    - `matches!(previous.kind, Let | Do | Return | Yield)` に `Match` を足す。
    - 前置の `!` は `hints.prefixes` で除かれるので、`match !ok with` は空白を残したまま出力される。式の位置の `let r = match! ok with` は、今と同じく `match !ok with` になる。
-   - 整形の前後の構文木は、案 (a) では `match! m` と `match ! m` のどちらの書き方でも同じになる。
+   - 整形の前後の構文木は、`match! m` と `match ! m` のどちらの書き方でも同じになる。
 5. **構文解析キャッシュ**
    - 構文木の形は変わらず、キャッシュのキーにコンパイラの実行ファイルの大きさと時刻が入っている（`src/frontend_cache.rs:74-107`）ので、`FRONTEND_FORMAT` は上げない。
 6. **文書を更新する**
@@ -311,14 +311,12 @@ Debug.print (early true)
 Debug.print (early false)
 ```
 
-案 (b) では `chosen` が `E1003` になるので、このプログラムから外し、「修正で拒否されるプログラム」の検査に移します。
-
 ## 受け入れ条件
 
 - [ ] 欠陥 1 のプログラムが受理され、native の `-O0`・`-O3`・`-O0 --backend fast` と `--target wasm32` の `-O0`・`-O3` で `true`・`2`・`Some false` を出力する。
 - [ ] 欠陥 2 のプログラムが、同じ設定で 3 行とも `false` を出力する。
 - [ ] 「起きる条件と起きない条件」の表の各プログラムが「期待」の列の結果になり、表の下の「起きません」の各書き方の結果が変わらない。
-- [ ] 受理と値を保つプログラムの標準出力・標準エラー出力・終了コードが今と同じになる（案 (b) の場合は `chosen` を除く）。
+- [ ] 受理と値を保つプログラムの標準出力・標準エラー出力・終了コードが今と同じになる。
 - [ ] 「修正で拒否されるプログラム」の 3 つの関数が `E1003` になり、`return!`・`do!`・`match!` と続けて書くと今と同じ値になる。
 - [ ] `tsuzuri fmt --check` が、欠陥 1 のプログラムと、`match! m with` を含むプログラムで終了コード 0 になる。
 - [ ] `cargo nextest run --locked --test suite_frontend formatter`、`cargo nextest run --locked --test suite_frontend computations`、`node tests/computations.mjs target/debug/tsuzuri` が通過する。

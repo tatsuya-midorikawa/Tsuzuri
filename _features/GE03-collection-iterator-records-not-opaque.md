@@ -9,10 +9,10 @@
 | 依存 | – |
 | 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（8 種のレコードを追加した）, [C19](_completed/C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter` のレコード）, [C06](_completed/C06-map-set.md), [C09](_completed/C09-hash-map.md), [C18](_completed/C18-small-bytes-and-small-vec.md), [C22](_completed/C22-priority-queue-four-ary-heap.md), [C10](_completed/C10-shared-ownership.md)（C06 からの 5 件は、それぞれのコンテナのレコードを `opaque_record` に登録した）, [GC07](GC07-language-reference-contradictions.md)（同じ章の API の表で、`iter` の戻り値の型を直す。どちらを先に直してもよい） |
 | 状態 | todo |
-| 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: モジュール外から `E1022` にする反復子レコードの範囲と、その規則を仕様に書くこと。案 A（推奨）は 8 種をすべて `opaque_record` に登録する。案 B は `HashSet.Iter` だけを登録し、残りの 7 種のフィールドを公開 API として仕様に書く。「決定が必要な点」を参照。`HashSet.Iter` の登録は `docs/language.md:4873` に合わせる修正なので、承認を待たずに進められる |
+| 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を生成コードが変わらない形へ替え、HEAD `46034af5` の複製に当てて試した（D-76） |
+| 承認 | 承認済み（2026-12-24、D-76）: D1。反復子レコード 8 種を、モジュールの外からの構築・参照・代入・分解・更新で `E1022` にし、その規則を仕様に書く。`E1022` の判定だけに使う一覧を新しく作り、コード生成が見る `opaque_record` には足さない |
 | 影響 | `HashMap`・`HashSet`・`Map`・`Set`・`PriorityQueue`・`Vec`・`SmallVec`・`Arena` の `iter` が返すレコードを、モジュールの外で構築・フィールド参照・フィールド代入・パターン分解・更新するプログラム。`tests/`・`std/`・`src/`・`benchmarks/`・`examples/`・`docs/`・`tsuzuri-docs` をレコードの名前と `iter` の結果を束縛した変数で検索した範囲では、モジュールの外でこれらの操作をするコードは見つからない |
-| 主な影響ファイル | `crates/tsuzuri-stdlib/src/lib.rs`（`opaque_record`）, `src/stdlib.rs`（単体テスト）, `tests/iteration_protocol.rs`, `tests/guide.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md` |
+| 主な影響ファイル | `crates/tsuzuri-stdlib/src/lib.rs`（`sealed_record` を新設）, `src/check.rs`（`CheckedRecord`）, `src/check/checker_expr.rs`（`record_storage`）, `src/guide_std.rs`, `src/stdlib.rs`（単体テスト）, `tests/iteration_protocol.rs`, `tests/guide.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -100,7 +100,7 @@ trap: index out of bounds at ./Main.tz:3:7
 
 借用の検査は、フィールドをたどった参照にも働きます。取り出した `HashMap` への参照が生きている間の `HashSet.insert_mut` は `E1014`、短命な `HashMap` への参照を `it.map` に代入する式と、ローカルの `HashMap` を指す `HashMap.Iter` を返す関数は `E1013` です。解放後の読み出しや、境界検査を通らない範囲外の読み出しは見つかっていません。
 
-### 決定が必要な点: `E1022` にする範囲
+### 決定事項: `E1022` にする範囲（D1。2026-12-24 承認、D-76）
 
 文書と出力の現状は次のとおりです。
 
@@ -110,10 +110,17 @@ trap: index out of bounds at ./Main.tz:3:7
 - `docs/stability.md:14` は「公開した宣言を削除せず、シグネチャも変えません」と定め、例外を「既知の例外」に書くことにしています。
 - PR71 のチケットには、フィールドを公開するという決定も、しないという決定もありません。
 
-選択肢は次の 2 つです。
+**D1**: 8 種をすべて `E1022` にし、仕様に「反復子レコードはオペーク」と書きます。`std/` の `Iterator` レコード 34 種の扱いがそろい、`Map` のチャンク構造のような内部表現を後から変えられます。位置を作れるのが `iter` と `next` だけになるので、`next` に検査を足す必要もありません。今は受理される `it.index`・`it.index = 2`・`{ it with index: 1 }` のような式が `E1022` になるので、`docs/stability.md` の「既知の例外」に書きます。
 
-- **案 A（推奨）**: 8 種をすべて `opaque_record` に登録し、仕様に「反復子レコードはオペーク」と書きます。`std/` の `Iterator` レコード 34 種の扱いがそろい、`Map` のチャンク構造のような内部表現を後から変えられます。位置を作れるのが `iter` と `next` だけになるので、`next` に検査を足す必要もありません。今は受理される `it.index`・`it.index = 2`・`{ it with index: 1 }` のような式が `E1022` になるので、`docs/stability.md` の「既知の例外」に書きます。
-- **案 B**: `HashSet.Iter` だけを登録します。欠陥 1 はこれで直ります。`HashMap.Iter` の `map` から得られるのは、利用者が `HashMap.iter` に渡した参照だけだからです。残りの 7 種はフィールドを公開 API として仕様に書き、範囲外の位置が `next` でトラップすることも書きます。以後、これらのレコードのフィールドは変えられません。
+8 種は `opaque_record` に登録しません。この表はコード生成も使っていて、登録すると、今正しく動くプログラムのコードが悪くなるためです。
+
+| `opaque_record` を使う箇所 | 登録した場合の変化 |
+| --- | --- |
+| `src/llvm/emitter_expr.rs:1233`（`direct_ssa_leaves`） | 不変の `let it = M.iter ...` が、SSA 値ではなくスタックのスロットに置かれる |
+| `src/llvm_layout.rs:750`（`type_niche_inner`） | `Maybe<HashMap.Iter<...>>` のように反復子を入れた共用体が、参照のヌルを `None` に使う形からタグを持つ形になり、大きくなる |
+| `src/check.rs:1600`（`is_frozen`）、`src/llvm_facts.rs:544`（`hidden`） | `Vec.Iter` を受け取る関数で、参照の引数から `readonly`・`nocapture` が、ロードとストアから `!alias.scope`・`!noalias` が消える |
+
+採らない案は、起票時の推奨案（8 種を `opaque_record` に登録する）と、`HashSet.Iter` だけを登録し、残りの 7 種のフィールドを公開 API として仕様に書く案です。後者は、以後 7 種のレコードのフィールドを変えられなくなります。
 
 ### 形式モデルでの反例
 
@@ -140,25 +147,18 @@ let set_iterator_exposes_inner_map () : Lemma (reaches 3 RHashSetIter RHashMap =
 
 ## 進め方
 
-手順は案 A で書いています。案 B に決まったときは、手順 1 で `"HashSet.Iter"` だけを登録し、手順 2 の一覧テストを外し、手順 4 で残りの 7 種のフィールドを仕様に書きます。
-
-1. **`opaque_record` に登録する（`crates/tsuzuri-stdlib/src/lib.rs:315`）**: `"HashMap.Iter"`・`"HashSet.Iter"`・`"Map.Iter"`・`"Set.Iter"`・`"PriorityQueue.Iter"`・`"Vec.Iter"`・`"SmallVec.Iter"`・`"Arena.Iter"` を足します。
+1. **`E1022` の判定だけに使う一覧を作る**
+   - `crates/tsuzuri-stdlib/src/lib.rs` の `opaque_record`（`:315`）の隣に、`sealed_record(name)` を足します。`opaque_record(name)` が真のときと、`"HashMap.Iter"`・`"HashSet.Iter"`・`"Map.Iter"`・`"Set.Iter"`・`"PriorityQueue.Iter"`・`"Vec.Iter"`・`"SmallVec.Iter"`・`"Arena.Iter"` のときに真を返します。`opaque_record` は変えません。
+   - `CheckedRecord`（`src/check.rs:3522`）に、`opaque` と同じ形の `sealed` を足し、`record_storage`（`src/check/checker_expr.rs:14779`）の `record.opaque()` を `record.sealed()` に替えます。
+   - `src/guide_std.rs:269` の `opaque_record` も `sealed_record` に替えます。`tsuzuri guide std` の出力からフィールドが消えます。型付きホールの候補（`src/find.rs:586`）は `record_storage` を使うので、変更しなくても消えます。
+   - `CheckedRecord::opaque` を使うほかの箇所（`src/llvm*`、`src/check.rs:1600`、`src/const_rules.rs`、`src/const_static.rs`、`src/check.rs:7230`）は変えません。
    - `std/` のソースは変更しません。`record_storage` は宣言したモジュールの中では許すので、各モジュールの `iter` と `next` はそのまま通ります。`std/` で別のモジュールの反復子レコードを使うのは `HashSet.Iter` の `inner: HashMap.Iter<'key, unit>` だけで、`std/HashSet.tz` は `HashMap.Iter` のフィールドに触れません。
-   - `tsuzuri guide std` の出力（`src/guide_std.rs:269`）と、型付きホールの候補（`src/find.rs:586`）からもフィールドが消えます。
 2. **回帰テストを追加する**:
    - `tests/iteration_protocol.rs`（`suite_stdlib`）に、8 種のそれぞれについて、レコード式での構築・フィールド参照・フィールド代入・型名ありのパターン・型名なしのパターン・`{ it with ... }` が `E1022`（kind は `opaque_type_representation`）になるテストを足します。`(HashSet.iter (ref s)).inner.map` と `it.inner.index = -1` も入れます。
    - 同じファイルに、「受理し続けるプログラム」を `test "..." = assert (...)` の形にしたテストを足し、既存の `run_native_and_wasm` で値を確かめます。8 種の `for` がヒープを確保しないことは、既存の `pr71_phase4_state_machine_seq_constant_allocs_and_collection_iterators`（`:1248`）が検査しています。
-   - `src/stdlib.rs` の単体テストに、`SOURCES` を解析し、クラス名が `Iterator` のインスタンスの先頭の型がすべて `opaque_record` に入っていることを確かめるテストを足します。`std_instances_with_open_dispatch_positions_are_listed`（`:1222`）と同じ走査で書けます。次に反復子を追加したときの登録漏れを、このテストが見つけます。
+   - `src/stdlib.rs` の単体テストに、`SOURCES` を解析し、クラス名が `Iterator` のインスタンスの先頭の型がすべて `sealed_record` に入っていることを確かめるテストを足します。`std_instances_with_open_dispatch_positions_are_listed`（`:1222`）と同じ走査で書けます。次に反復子を追加したときの登録漏れを、このテストが見つけます。
    - `tests/guide.rs`（`suite_tooling`）に、`guide std HashMap` が `record Iter<'key, 'value> {r} (opaque)` を出力するテストを足します。
-3. **生成コードの変化を確かめる**: `CheckedRecord::opaque` は `E1022` の判定以外でも使われています。登録すると次の判定が変わりますが、プログラムの結果は変わりません。変更前後の `--emit llvm` を比べ、差がこの表の範囲に収まることを確かめます。
-
-   | 箇所 | 登録による変化 |
-   | --- | --- |
-   | `src/llvm/emitter_expr.rs:1233`（`direct_ssa_leaves`） | 8 種とも、不変の `let it = M.iter ...` が SSA 値ではなくスタックのスロットに置かれる。`for x in M.iter ...` の反復子は今もスロットにあるので変わらない |
-   | `src/llvm_layout.rs:750`（`type_niche_inner`） | `Maybe<HashMap.Iter<...>>` のように反復子を入れた共用体が、参照のヌルを `None` に使う形からタグを持つ形になり、大きくなる |
-   | `src/check.rs:1600`（`is_frozen`）、`src/llvm_facts.rs:544`（`hidden`） | `Vec.Iter` だけが変わる。`ref Vec.Iter<...>` の引数の LLVM 属性から `readonly` が消え、`src/self_tail.rs:459` の引数の転送の対象からも外れる。`Vec.Iter` を値か `ref` で受け取る関数では、ほかの参照の引数からも `nocapture` が消え、その関数のロードとストアに `!alias.scope` と `!noalias` が付かなくなる（`src/llvm_facts.rs:2194-2200`）。ほかの 7 種は、参照先のコンテナが登録済みなので今と同じ |
-   | `src/llvm_layout.rs:881`・`:917`・`:960`・`:1513`、`src/const_rules.rs:41`、`src/const_static.rs:40` | 変わらない（std のレコード、`bool` を持たないレコード、参照を持つレコードとして、今も同じ判定になる） |
-
+3. **生成コードが変わらないことを確かめる**: 変更前後の `--emit llvm` を比べます。試作（HEAD `46034af5` の複製、macOS arm64）では、`tests/fixtures/` と `examples/` の 206 個のプログラムと、不変の `let` に置いた `HashMap.Iter`・`Maybe<HashMap.Iter>`・`Vec.Iter` の引数を持つプログラムの IR が、1 バイトも変わりませんでした。最後のプログラムは、8 種を `opaque_record` に登録すると、`diff` で 507 行の差が出ます。モジュールの外からの構築・参照・代入・分解・更新を、8 種それぞれで試しました（40 個のプログラム）。変更前はすべて受理され、試作ではすべて `E1022` になりました。`iter` を呼ぶだけのプログラムは、8 種とも受理されたままです。
 4. **文書を更新する**:
    - `docs/language/05-control-and-expressions.md:874` の「ヒープ確保なしで `for ... in` 走査できます」の文の後に、次の文を足します。`docs/language.md` は `node scripts/gen-docs.mjs` で再生成します。
 
@@ -225,16 +225,14 @@ native の `-O0`・`-O1`・`-O2`・`-O3` と `-O0 --backend fast` で、終了�
 
 ## 受け入れ条件
 
-次の条件は案 A のものです。
-
 - [ ] 欠陥 1 のプログラムが、2 行目の `inner` を指す `E1022` になる。
 - [ ] `Map.Iter { map: ref m, chunk: 0, offset: -1 }` のプログラムが、2 行目の `E1022` になる。
 - [ ] 8 種のそれぞれについて、構築・フィールド参照・フィールド代入・パターン（型名あり・なし）・更新が `E1022` になるテストが `tests/iteration_protocol.rs` にあり、`cargo nextest run --locked --test suite_stdlib iteration_protocol::` が通る。
 - [ ] 「受理し続けるプログラム」の stdout・stderr・終了コードが、native の `-O0`・`-O3` で上の結果と同じになる。
-- [ ] `std/` の `Iterator` レコードがすべて `opaque_record` にあることを確かめる単体テストがあり、`cargo nextest run --locked --lib stdlib::tests` が通る。`opaque_record` から 1 件を外すと、このテストが失敗する。
+- [ ] `std/` の `Iterator` レコードがすべて `sealed_record` にあることを確かめる単体テストがあり、`cargo nextest run --locked --lib stdlib::tests` が通る。`sealed_record` から 1 件を外すと、このテストが失敗する。
 - [ ] `tsuzuri guide std` に 8 つのモジュール名を渡した出力が、どれも `Iter` を `(opaque)` と表示する。`cargo nextest run --locked --test suite_tooling guide::` が通る。
 - [ ] `cargo nextest run --locked --test suite_stdlib` と `cargo nextest run --locked --test suite_ownership arena::` が通り、`node tests/features.mjs target/debug/tsuzuri <suite>` が `iteration_protocol`・`hash_map`・`map_set`・`map_set_chunks` で通る。
-- [ ] 8 種の `for x in M.iter ...` を持つプログラムの `--emit llvm` を変更前後で比べ、差が「進め方」3 の表の範囲に収まることを PR に書く。
+- [ ] 8 種の `for x in M.iter ...`、不変の `let` に置いた反復子、`Maybe<反復子>`、反復子を引数に取る関数を持つプログラムの `--emit llvm` が、変更前後で同じになる。
 - [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通り、`docs/stability.md` の「既知の例外」に 8 種のレコードの項がある。
 
 ## 対象外

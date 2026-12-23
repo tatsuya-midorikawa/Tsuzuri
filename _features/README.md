@@ -850,7 +850,7 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GE08 | [`-g` を付けたビルドで、行の 65,536 列目以降から始まる式があると、LLVM バックエンドが `!DILocation` に 16 ビットを超える列を書き、正しいプログラムが `E2002` でビルドできない](GE08-debug-info-column-above-65535.md) | P3 | S | – | todo |
 | GE09 | [`E1042` の `certain` の修正案 `(ref ...)` が、一時値を基底にした添字にも付き、適用しても `E1013` などで拒否されるため、`tsuzuri fix` がプロジェクトのほかの修正も適用せずに `E2008` で止まる](GE09-e1042-fix-offered-for-temporary-base.md) | P3 | S | – | todo |
 | GE10 | [`Fft.fwd2_parallel`・`Fft.inv2_parallel` が、最後の 2 軸の長さがどちらも 0 のとき、`Fft.fwd2`・`Fft.inv2` と違う軸番号の `EmptyAxis` を返す](GE10-fft-parallel-2d-empty-axis-error.md) | P3 | S | – | todo |
-| GE11 | [`Tensor.arange_f64`・`arange_f32` の説明は `stop` を含まないと書くが、丸めで `stop` 以上の要素が入ることがあり、言語仕様が `Regex.compile` の誤りの一覧とメッセージの参照先とするページには、その一覧がない](GE11-docs-tensor-arange-and-regex-errors.md) | P3 | S | (GB69) | todo |
+| GE11 | [`Tensor.arange_f64`・`arange_f32` の説明は `stop` を含まないと書くが、丸めで `stop` 以上の要素が入ることがあり、言語仕様が `Regex.compile` の誤りの一覧とメッセージの参照先とするページには、その一覧がない](GE11-docs-tensor-arange-and-regex-errors.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -2596,36 +2596,38 @@ GA68〜GA88 の検証の続きです。型と名前の解決、構文解析と�
 
 検証の途中で GA89〜GD79 が `main` に入ったので、残った 135 件の反例を未完了のチケットの本文・進め方・受け入れ条件と照合しました。87 件はすでに起票されていたため、起票していません。残りの 48 件は、別の担当がもう 1 回照合しました。同じ原因のチケットがあり、その計画のままでは直らない 7 件は、[GA80](GA80-parenthesized-pattern-nested-negative-literal.md)・[GC07](GC07-language-reference-contradictions.md)・[GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)・[GC65](GC65-random-binomial-small-p-and-btpe-acceptance.md)・[GD38](GD38-implicit-computation-body-builder-selection.md)・[GD56](GD56-header-callback-types-panic.md) に「追加の調査結果（2026-12-24）」として書き足しました。`Linalg.lu_solve` に範囲外のピボットを渡す 1 件は、動作を定める文書がないため、起票していません。どのチケットも扱っていない残りの 40 件を、次の 31 件にまとめています。
 
+承認が要るとした 10 件は、2026-12-24 に利用者が承認しました（[GUIDE.md](GUIDE.md) の D-76）。GD84・GD96・GE03 は、性能を下げない案に替えてから承認しています。
+
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |
 | [GD80](GD80-ensures-index-check-removed-after-early-return.md) | 不具合（メモリ安全性・境界検査） | `@ensures` のある関数で早期 `return` の値と状態が範囲の証明に合流しないため、条件の添字の境界検査が消え、`check` を通るプログラムが配列の領域外を読む | 不要 |
-| [GD81](GD81-brace-block-branch-with-do-bang-not-executed.md) | 不具合（コンピュテーション式・文の未実行） | 波括弧ブロックの途中の `if`・`match` のブランチに `do!` を書くと、ブランチが `IO` の値として捨てられ、入出力や `return` が診断なしに実行されない | 要承認（`;` で終わる文で、ブランチの `do!` をその場で実行するか、診断で報告するか。改行で終わる文の修正は承認不要） |
+| [GD81](GD81-brace-block-branch-with-do-bang-not-executed.md) | 不具合（コンピュテーション式・文の未実行） | 波括弧ブロックの途中の `if`・`match` のブランチに `do!` を書くと、ブランチが `IO` の値として捨てられ、入出力や `return` が診断なしに実行されない | 承認済み（2026-12-24、D-76）: D1。`;` で終わる文でも、ブランチの `do!` をその場で実行する。改行で終わる文の修正は承認不要 |
 | [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md) | 不具合（型検査・型別名の解決） | 型別名の右辺に書いた長さ・スケールの定数名と `dyn` のクラス名が、宣言元ではなく使う側のモジュールで解決され、別の型になるか、正しいプログラムが拒否される | 不要 |
 | [GD83](GD83-dotted-type-lookup-reaches-private-nested-module.md) | 不具合（名前解決・可視性） | `Shop.tz` に書いた `Vault.T` が `Shop/Vault.tz` の宣言に解決され、`private` の検査が働かず、ルートの `Vault.tz` の型・型クラス・アクティブパターンの代わりに使われる | 不要 |
-| [GD84](GD84-wasm-simd128-lane-logical-right-shift.md) | 不具合（誤コンパイル・WebAssembly simd128） | `--wasm-feature simd128` の WebAssembly で、8・16 bit レーンの可変量の論理右シフトと、自動ベクトル化されたループの 8・16 bit の右シフト・回転が、レーンの幅より上のビットの混入で誤った値になる | 要承認（自動ベクトル化されたループの直し方。推奨は、simd128 のビルドで LLVM の自動ベクトル化を止める案） |
+| [GD84](GD84-wasm-simd128-lane-logical-right-shift.md) | 不具合（誤コンパイル・WebAssembly simd128） | `--wasm-feature simd128` の WebAssembly で、8・16 bit レーンの可変量の論理右シフトと、自動ベクトル化されたループの 8・16 bit の右シフト・回転が、レーンの幅より上のビットの混入で誤った値になる | 承認済み（2026-12-24、D-76）: D1。自動ベクトル化は止めず、誤る命令だけを正しい値になる形へ書き換える。simd128 では ThinLTO を使わない |
 | [GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md) | 不具合（型検査・型別名の長さ） | 括弧付きの長さを持つ型別名に関数の `const` パラメーターや名前の積を渡すと、別名の長さパラメーターが置き換わらず、正しい型が `E1003` などで拒否されるか、別の長さの型として受理される | 不要 |
 | [GD86](GD86-computed-const-in-instance-method-or-contract-type.md) | 不具合（型検査・正しいプログラムの拒否） | 計算式で初期化した `i64`・`bool` 定数を、インスタンスのメソッド本体や契約の条件だけで長さや定数実引数に使うと、事前評価の走査から漏れて `E1005` で拒否される | 不要 |
-| [GD87](GD87-module-key-collision-between-path-and-namespace.md) | 不具合（名前解決・モジュールのキー） | `A.tz` と `A/B.tz` が並ぶと、`A.B.f` が診断なしに `A::B.f` に解決される。完全名の違う 2 つのファイルのキーが重なると、`E1011` で拒否される | 要承認（キーが重なる 2 つのファイルの扱い。推奨は、制限を仕様に書いて専用の診断を出す案。名前の解決の修正は承認不要） |
+| [GD87](GD87-module-key-collision-between-path-and-namespace.md) | 不具合（名前解決・モジュールのキー） | `A.tz` と `A/B.tz` が並ぶと、`A.B.f` が診断なしに `A::B.f` に解決される。完全名の違う 2 つのファイルのキーが重なると、`E1011` で拒否される | 承認済み（2026-12-24、D-76）: D1。キーが重なる 2 つのファイルは、制限を仕様に書いて専用の診断を出す。名前の解決の修正は承認不要 |
 | [GD88](GD88-arena-bracket-write-without-base-guard.md) | 不具合（所有権検査の誤受理・評価順） | `Arena` の要素へのブラケット形の書き込み `g[key].f = v` が、キーの評価中にベースへガードを置かず、キーで `g` を排他借用・代入するプログラムを `E1014` にしないで受理する | 不要 |
 | [GD89](GD89-while-let-false-w1003-on-in-place-slice-update.md) | 不具合（誤った警告・有効なプログラムの拒否） | `while let` の本体が `Array.write` などの排他スライスで配列を更新しても、`W1003` が「更新されない」と報告し、`--deny-warnings` で有効なプログラムが拒否される | 不要 |
 | [GD90](GD90-self-tail-forwarded-argument-listed-as-copy.md) | 不具合（検査の誤り・有効なプログラムの拒否） | 自己末尾呼び出しでそのまま転送する関数値の実引数を、実際には作らない複製として数え、`@no_alloc`・`@no_copy` の誤った `E1031` と誤った `W1006` を出す | 不要 |
 | [GD91](GD91-implicit-builder-inference-destructuring-let-and-literals.md) | 不具合（コンピュテーション式・正しいプログラムの拒否） | ビルダー名を省略した本体で、最初の束縛の前に分解 `let` があるか、束縛の右辺がサフィックスのない数値リテラルだと、`E1018` で拒否される | 不要 |
 | [GD92](GD92-contract-lines-before-record-update-body.md) | 不具合（構文解析・有効なプログラムの拒否） | 契約の行の直後にレコード更新 `{ p with x = 7 }` を書いた関数の本体を `{ }` のブロックと読み、誤った `E1033` で拒否する | 不要 |
 | [GD93](GD93-formatter-keyword-member-names-and-and-bang.md) | 不具合（整形・正しいファイルの拒否） | `tsuzuri fmt` が `Set.union(a, b)` や `>>` の後の `(` の前に空白を入れ、行頭の `and!` を列 0 に出力して、`E2000` になるか字下げを崩す | 不要 |
-| [GD94](GD94-space-before-bang-read-as-computation-keyword.md) | 不具合（構文解析・有効なプログラムの拒否と誤った値） | 空白を挟んだ `return !e`・`match !e` などの `!` をコンピュテーション式のキーワードの一部と読み、誤った `E1003`・`E1018` を出すか、独自のビルダーで否定が消える | 要承認（キーワードと `!` の間に空白がある書き方の読み方。今受理されるプログラムの一部が拒否される） |
+| [GD94](GD94-space-before-bang-read-as-computation-keyword.md) | 不具合（構文解析・有効なプログラムの拒否と誤った値） | 空白を挟んだ `return !e`・`match !e` などの `!` をコンピュテーション式のキーワードの一部と読み、誤った `E1003`・`E1018` を出すか、独自のビルダーで否定が消える | 承認済み（2026-12-24、D-76）: D1。キーワードの直後の `!` と `match ! e` だけを束縛の形と読む。今受理されるプログラムの一部が拒否される |
 | [GD95](GD95-wasm32-o0-byte-match-table-invalid-module.md) | 不具合（誤コンパイル・WebAssembly） | wasm32 の `-O0` で、結果が 1 バイトの `match` の定数表と固定長配列の定数を `i64` の添字で読み、モジュールが WebAssembly の検証で拒否される | 不要 |
-| [GD96](GD96-cbor-large-integral-float-changes-value.md) | 不具合（標準ライブラリの誤った結果） | `Cbor` の読み書きで、最短の 10 進表記が正確でない大きな整数値の浮動小数点数が、別の値の整数の項目になる（`2^60` が `2^60 + 24`） | 要承認（大きな整数値の浮動小数点数の `Encode` が書く形と、整数型へ読むときの扱い。読み書きの値の修正は承認不要） |
+| [GD96](GD96-cbor-large-integral-float-changes-value.md) | 不具合（標準ライブラリの誤った結果） | `Cbor` の読み書きで、最短の 10 進表記が正確でない大きな整数値の浮動小数点数が、別の値の整数の項目になる（`2^60` が `2^60 + 24`） | 承認済み（2026-12-24、D-76）: D1・D2。最短表記が別の整数になる値だけ、`Encode` が全桁を書く。浮動小数点の項目は、今と同じ範囲で整数型へ正確に読む。読み書きの値の修正は承認不要 |
 | [GD97](GD97-simd-alignr-offset-folder-evaluates-both-operands.md) | 不具合（型検査。正しいプログラムの拒否） | `Simd.alignr` のオフセットに書いた `K == 0 \|\| 16 / K > 2` のようなガードで、評価されない右辺のゼロ除算まで計算し、正しいプログラムを `E1026` で拒否する | 不要 |
 | [GD98](GD98-type-argument-product-factors-checked-as-lengths.md) | 不具合（型検査。正しいプログラムの拒否） | 型引数の積 `Row<(A * B)>` や `fix64<(A * B)>` で、積の値ではなく因子を 1 つずつ範囲検査するため、負の定数どうしの積など値が範囲内の正しい型が拒否される | 不要 |
-| [GD99](GD99-local-shadows-constant-in-type-position.md) | 不具合（型検査。誤ったプログラムの受理）と仕様の矛盾 | 定数や `const` パラメーターと同じ名前のローカル変数があると、`f::<K>` が `E1005` にならず隠れた定数の値で特殊化され、同じ式の中の `K` が 2 つの値を持つ | 要承認（ローカル変数が定数と `const` パラメーターを隠せるか。`docs/language.md` の 1151 行目と 4058 行目が矛盾する） |
+| [GD99](GD99-local-shadows-constant-in-type-position.md) | 不具合（型検査。誤ったプログラムの受理）と仕様の矛盾 | 定数や `const` パラメーターと同じ名前のローカル変数があると、`f::<K>` が `E1005` にならず隠れた定数の値で特殊化され、同じ式の中の `K` が 2 つの値を持つ | 承認済み（2026-12-24、D-76）: D1。ローカル変数が定数と `const` パラメーターを隠すことを認め、`::<...>` の中の隠れた名前だけを拒否する |
 | [GE01](GE01-numeric-literal-exponent-limits-and-0byte.md) | 不具合（コンパイラのパニック・リテラルの受理と拒否） | 指数が `i32`・`i64` の限界にある 10 進・有理数・固定小数点のリテラルがパニック・誤受理・誤拒否になり、`0byte` が `E0001` になる | 不要 |
-| [GE02](GE02-lone-cr-handling-differs-between-tools.md) | 仕様の未定義と実装の不一致（字句解析器・言語サーバー） | LF が続かない CR を構文解析器は改行と読むが、`//` コメントと言語サーバーは改行と読まず、コメントの後のコードが実行されない（扱いの決定が必要） | 要承認（単独の CR を拒否するか、改行として扱うか、未対応と文書に書くか） |
-| [GE03](GE03-collection-iterator-records-not-opaque.md) | 不具合（型検査の誤受理） | コレクションの反復子レコード 8 種が `opaque_record` にないため、モジュールの外から内部のフィールドを読み書きでき、`HashSet` の内部の `HashMap` も取り出せる | 要承認（外から使えなくする反復子レコードの範囲。`HashSet.Iter` の登録は承認不要） |
+| [GE02](GE02-lone-cr-handling-differs-between-tools.md) | 仕様の未定義と実装の不一致（字句解析器・言語サーバー） | LF が続かない CR を構文解析器は改行と読むが、`//` コメントと言語サーバーは改行と読まず、コメントの後のコードが実行されない | 承認済み（2026-12-24、D-76）: D1。単独の CR を `E0001` で拒否する |
+| [GE03](GE03-collection-iterator-records-not-opaque.md) | 不具合（型検査の誤受理） | コレクションの反復子レコード 8 種が `opaque_record` にないため、モジュールの外から内部のフィールドを読み書きでき、`HashSet` の内部の `HashMap` も取り出せる | 承認済み（2026-12-24、D-76）: D1。反復子レコード 8 種を `E1022` の対象にする。`opaque_record` には足さず、生成コードを変えない |
 | [GE04](GE04-time-unix-and-file-stat-range-checks.md) | 不具合（標準ライブラリの結果の誤り） | `Time.unix` が `i64` に収まる 1970 年より前の時刻を `Other` エラーにし、`File.stat` が 1677 年の約 0.85 秒間の更新時刻を `i64` の最小値にする | 不要 |
 | [GE05](GE05-process-run-macos-headerless-file-shell.md) | 不具合（標準ライブラリの結果の誤り・シェルの起動） | macOS の `Process.run` が、`#!` の行もヘッダーもない実行可能ファイルを、`posix_spawnp` を通して `/bin/sh` に実行させる | 不要 |
 | [GE06](GE06-diagnostic-caret-column-shift.md) | 不具合（診断の表示の誤り） | テキスト形式の診断のキャレットが、10 行目以降では行番号の桁数に応じて左にずれ、タブの後でもずれる。見出しの列と `--json` の位置は正しい | 不要 |
-| [GE07](GE07-fix-dry-run-repeats-ineffective-fix.md) | 不具合（診断の修正案の適用） | `tsuzuri fix --dry-run` と `tz_fix_plan` が、`E1021` を消さない同じアームを 5 回足した差分を返し、再実行を勧める | 要承認（`reason` に新しい値 `no_effect` を足す） |
+| [GE07](GE07-fix-dry-run-repeats-ineffective-fix.md) | 不具合（診断の修正案の適用） | `tsuzuri fix --dry-run` と `tz_fix_plan` が、`E1021` を消さない同じアームを 5 回足した差分を返し、再実行を勧める | 承認済み（2026-12-24、D-76）: D1。`reason` に新しい値 `no_effect` を足す |
 | [GE08](GE08-debug-info-column-above-65535.md) | 不具合（デバッグ情報） | `-g` を付けると、65,536 列目以降の式の列が LLVM IR の上限（65,535）を超え、clang が IR を拒否して `E2002` になる | 不要 |
 | [GE09](GE09-e1042-fix-offered-for-temporary-base.md) | 不具合（診断の `certain` の修正案と助言の誤り） | `E1042` の `certain` の修正案 `(ref ...)` が一時値を基底にした添字にも付き、適用すると `E1013` になるので、`tsuzuri fix` がほかの修正も適用せずに `E2008` で止まる | 不要 |
 | [GE10](GE10-fft-parallel-2d-empty-axis-error.md) | 不具合（標準ライブラリ。並列版と直列版のエラー値の不一致） | 最後の 2 軸の長さがどちらも 0 のとき、`Fft.fwd2_parallel`・`inv2_parallel` が、`fwd2`・`inv2` と違う軸番号の `EmptyAxis` を返す | 不要 |
-| [GE11](GE11-docs-tensor-arange-and-regex-errors.md) | 文書（標準ライブラリの説明と参照先の欠落） | `Tensor.arange_f64`・`arange_f32` の説明は `stop` を含まないと書くが、丸めで `stop` 以上の要素が入ることがあり、`Regex.compile` の誤りの一覧は参照先のページにない | 要承認（`arange` の説明を直すか、`stop` 以上の要素を取り除くか。`Regex.compile` の誤りの一覧は承認不要） |
+| [GE11](GE11-docs-tensor-arange-and-regex-errors.md) | 文書（標準ライブラリの説明と参照先の欠落） | `Tensor.arange_f64`・`arange_f32` の説明は `stop` を含まないと書くが、丸めで `stop` 以上の要素が入ることがあり、`Regex.compile` の誤りの一覧は参照先のページにない | 承認済み（2026-12-24、D-76）: D1。`arange` の実装を変えず、説明を直す。`Regex.compile` の誤りの一覧は承認不要 |
