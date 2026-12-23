@@ -177,7 +177,7 @@ let cex_and_bang_leaves_block (block_indent: pos)
 
 ## 対象外
 
-- `match! m with` を `match ! m with` に書き換える動作と、`match !e`・`return !e`・`yield !e`・`do !e` の読み方。[GD94](GD94-space-before-bang-read-as-computation-keyword.md) の「進め方」4 が、`spacing` の同じ条件に `Match` を足します。GD94 で `src/` を変えない案が選ばれたときは、`Match` もこのチケットで足します。
+- `match! m with` を `match ! m with` に書き換える動作と、`match !e`・`return !e`・`yield !e`・`do !e` の読み方。[GD94](GD94-space-before-bang-read-as-computation-keyword.md) の「進め方」4 が、`spacing` の同じ条件に `Match` を足します。GD94 は、この案で承認済みです（D-76）。
 - 縦に揃えた `match!` のアーム、`{` で始まるプレースホルダー、`~ ~ ~n` などの `E2000`。[GC38](GC38-fmt-refuses-accepted-layouts.md) が直します。
 - `f (-1)` を `f (- 1)` に書き換える動作。[GC51](GC51-fmt-prefix-operator-in-parentheses.md) が直します。
 - `E2000` の診断に原因の行を付けることと、拒否されたファイルを飛ばしてディレクトリの残りを整形すること。

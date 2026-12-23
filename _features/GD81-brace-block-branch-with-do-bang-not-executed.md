@@ -10,7 +10,7 @@
 | 関連 | [G33](_completed/G33-spec-rule-ids-conformance.md)（SYN-003 と適合性テストを作った）, [W02](_completed/W02-break-in-do-function.md)（その場で実行する本体で `break`・`continue` の対象を外側のループにした）, [W31](_completed/W31-top-level-loop-before-do.md)（最初の束縛の型でトップレベルの制御文の扱いを決めた）, [W38](_completed/W38-top-level-plain-do-misplaced-e1003.md)・[W43](_completed/W43-plain-do-in-lambda-returns-unit.md)（`last_value_hints` を加えた）, [W46](_completed/W46-bare-do-body-ending-in-control-statement.md)（束縛のない本体を通常のブロックとして実行した）, [GD38](GD38-implicit-computation-body-builder-selection.md)（同じ `check_implicit` を変える。期待する型のビルダーが 1 つに決まる本体を扱う）, [GD35](GD35-semicolon-discard-rejected-in-do-body.md)（`do!` のある本体の `式;` を、このチケットが扱う注釈のない束縛に変える。このチケットを先に直す。「進め方」1 を参照） |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: `;` で終わる文の扱いだけ（文書の読み方が 2 通りある。「文書が定めること」を参照）。案 A（推奨）は、改行で終わる文と同じく、ブランチの `IO` の束縛をその場で実行する。案 B は、`IO` の値を捨てる今の動作を残し、`do!` を持つブランチの値を捨てる文を診断で報告する。波括弧ブロックの改行で終わる文の修正は、SYN-003 が定める動作に戻すだけなので承認は不要 |
+| 承認 | 承認済み（2026-12-24、D-76）: D1。`;` で終わる文でも、改行で終わる文と同じく、ブランチの `IO` の束縛をその場で実行する（案 A。「文書が定めること」を参照）。`IO` の値を捨てる今の動作を残し、`do!` を持つブランチの値を捨てる文を診断で報告する案 B は採らない |
 | 影響 | 波括弧ブロック（関数・ラムダ式の本体、ブランチ、ループの本体、`tzroutine { }`）の最後ではない位置か、`;` で終わる位置（インデントブロックとトップレベルを含む）に、ブランチの中で `IO` の `let!`・`do!`・`match!` を使う `if`・`if let`・`match`・`select`・入れ子のブロックを書き、同じブロックの文の位置に `let!`・`do!` などがないプログラム |
 | 主な影響ファイル | `src/check/checker_expr.rs`（`block_bindings`）, `src/computation.rs`（`check_implicit`、`implicit_root`）, `src/check.rs`（`Checker`）, `tests/computations.rs`, `tests/computations.mjs`, `tests/conformance/SYN/`, `docs/language/04-computation-and-concurrency.md`, `docs/architecture/02-build-cache-and-platform.md`, `tsuzuri-docs` |
 | 再現 | 「現状」を参照 |
@@ -124,7 +124,7 @@ indented 5
 - `;` で終わる文: 読み方が 2 通りあります。
   - その場で実行する読み方: `docs/language.md:2083` は、本体の型だけを条件にしていて、`do!` の位置や文の終わり方を条件にしていません。`tsuzuri-docs` の `docs/expressions/computation-expressions.md:159` も「**その場で即時実行**します」と書いています。
   - 値を捨てる読み方: `docs/language.md:3435`（CTL-035）は、期待する型のない `if` のブランチや `match` のアームでも、束縛の右辺の型からビルダーを選ぶと定めます。`:2059` は、`IO` の値を「破棄するだけの段階では、実際の I/O 処理は一切実行されません」と定めます。
-- どちらの読み方でも、同じブロックに無関係な `do!` があるかどうかで `AB;` の動作が変わることは、どの文書にも書かれていません。案 A は、この違いもなくします。
+- どちらの読み方でも、同じブロックに無関係な `do!` があるかどうかで `AB;` の動作が変わることは、どの文書にも書かれていません。承認した案 A（その場で実行する）は、この違いもなくします。
 
 ### 形式モデルでの反例
 
@@ -149,7 +149,7 @@ let cex_in_loop () : Lemma (braces [Loop 2 prog] == Some [] /\ spec_l [Loop 2 pr
 
 ## 進め方
 
-この手順は、コードを読んで立てた計画で、実装して確かめたものではありません。案 A の手順です。案 B を選ぶときは、手順 1 の判定を波括弧ブロックの改行で終わる文だけに使うため、`block_after_open`（`src/parser.rs:4941`）で `;` と改行を区別し、`;` の文は診断の対象にします。
+この手順は、コードを読んで立てた計画で、実装して確かめたものではありません。改行で終わる文と `;` で終わる文を、同じ判定で扱います。型検査だけを変え、ほかの文の型付きの木と IR は変えないので（手順 2）、今正しく動くプログラムの実行時の費用は増えません。
 
 1. **値を使わない文を `block_bindings`（`src/check/checker_expr.rs:1150`）で見分けます。** 条件は、名前が `_`、`provenance` が `Generated`、`pattern` と `annotation` がどちらもないことです。「欠陥 1」の表の注釈のない 3 か所は、すべてこの形です。利用者が書いた `let _ = 式` の `_` は `Provenance::User` なので（`src/parser.rs:709-715`）、対象になりません。
    - [GD35](GD35-semicolon-discard-rejected-in-do-body.md) の「進め方」1 は、`do!` のある本体の `式;` を同じ形の束縛に変えます。今の `{ do! IO.puts "s"; (AB); 5 }` は、`(AB)` に `unit` の注釈が付くので `s`・`x`・`5` を出します。GD35 だけを先に直すと、コードを読むかぎり、この `(AB)` も実行されなくなります。そのため、このチケットを先に直します（GD35 の「依存」に書いています）。GD35 を直すときは、同じ束縛を検査する `implicit_prefix`（`src/computation.rs:2377-2438`）でも、ここの判定を使います。

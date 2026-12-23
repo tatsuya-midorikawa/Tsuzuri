@@ -5,14 +5,14 @@
 | ID | GE02 |
 | 分類 | 仕様の未定義と実装の不一致（字句解析器・言語サーバー。単独の CR の扱い） |
 | 優先度 | P3（文書が対応すると書く改行コードは LF と CRLF だけで、実行した LF と CRLF のプログラムは文書どおりに動く） |
-| 規模 | S（案 A の場合。案 B は M） |
+| 規模 | S |
 | 依存 | – |
-| 関連 | [G07](_completed/G07-lsp.md)（`PositionMapper` を設計したチケット）, [E28](_completed/E28-tzlib-portable-package-archive.md)（単独の CR を `E2007` で拒否する `.tzlib` のチケット）, [GE06](GE06-diagnostic-caret-column-shift.md)（案 A で変える `write_quote` を、キャレットの位置のために変えるチケット）, [PR81](../_perfs/PR81-fmt-quadratic-in-line-length.md)（`src/formatter.rs` の行の先頭の探し方を変えるチケット。行の区切りが `\r` と `\n` であることは変えない） |
+| 関連 | [G07](_completed/G07-lsp.md)（`PositionMapper` を設計したチケット）, [E28](_completed/E28-tzlib-portable-package-archive.md)（単独の CR を `E2007` で拒否する `.tzlib` のチケット）, [GE06](GE06-diagnostic-caret-column-shift.md)（このチケットが変える `write_quote` を、キャレットの位置のために変えるチケット）, [PR81](../_perfs/PR81-fmt-quadratic-in-line-length.md)（`src/formatter.rs` の行の先頭の探し方を変えるチケット。行の区切りが `\r` と `\n` であることは変えない） |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: 単独の CR の扱いを文書が定めていないため、案を選ぶ必要がある。案 A（推奨）: 単独の CR を含むソースを `E0001` で拒否する（今は受理されるファイルがエラーになり、受理を固定する既存のテスト 2 件を変える）。案 B: 単独の CR を改行として、字句解析・行番号・言語サーバーで同じに扱う。案 C: 字句解析の動作を変えず、未対応であることを文書に書く |
+| 承認 | 承認済み（2026-12-24、D-76）: D1。単独の CR を含むソースを、コメントの中も含めて `E0001` で拒否する（案 A）。今は受理されるファイルがエラーになり、受理を固定する既存のテスト 2 件を変える。単独の CR を改行として扱う案 B と、字句解析を変えずに未対応だと文書に書く案 C は採らない |
 | 影響 | 単独の CR を含むソースファイル（行末が CR だけのファイル、`\r\r\n` を含むファイル、CRLF の LF だけが失われたファイルなど）と、それを開いた言語サーバーのクライアント |
-| 主な影響ファイル | 案 A: `src/lexer.rs`（`tokenize`）, `src/lsp.rs`（`PositionMapper`）, `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `crates/tsuzuri-diagnostics/src/diagnostic.rs`（`write_quote`）, `tests/modules.rs`, `tests/lsp.rs`, `docs/language/01-overview-and-declarations.md`, `docs/stability.md` |
+| 主な影響ファイル | `src/lexer.rs`（`tokenize`）, `src/lsp.rs`（`PositionMapper`）, `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `crates/tsuzuri-diagnostics/src/diagnostic.rs`（`write_quote`）, `tests/modules.rs`, `tests/lsp.rs`, `docs/language/01-overview-and-declarations.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -40,7 +40,7 @@ tsuzuri run Main.tz -O0
 7
 ```
 
-期待する結果は、案 A では `1:15` の `E0001` と終了コード 1、案 B では `1` と `7` の出力です。
+期待する結果は、`1:15` の `E0001` と終了コード 1 です。
 
 次の表は、`printf` の引数を変えて `-O0` と `-O3` で実行した結果です。2 つの最適化水準の結果は同じで、終了コードはどれも 0 でした。
 
@@ -154,15 +154,15 @@ let cex_trailing_cr () : Lemma (impl_pos unit16 [98; 13] 2 == 1 /\ off_of unit16
 
 ## 進め方
 
-1. **単独の CR の扱いを決めます（承認が必要）**
+1. **決定事項（D1。2026-12-24 承認、D-76）: 単独の CR を `E0001` で拒否します**
 
    | 案 | 内容 | 利点と欠点 |
    | --- | --- | --- |
-   | A（推奨） | 単独の CR を含むソースを、コメントの中も含めて `E0001` で拒否する | `.tzlib` の規則と同じになり、字句解析器の 1 か所の検査で、構文解析、整形、REPL、言語サーバーの扱いがそろう。今は受理されている、行末が単独の CR のファイルと `\r\r\n` を含むファイルが `E0001` になる |
-   | B | 単独の CR を改行として扱う | 今受理されるファイルの多くがそのまま動く。行を数える処理を手順 7 の一覧のとおりにすべて直す必要があり、コメントの本文に CR を含むソースは意味が変わる |
+   | A（承認） | 単独の CR を含むソースを、コメントの中も含めて `E0001` で拒否する | `.tzlib` の規則と同じになり、字句解析器の 1 か所の検査で、構文解析、整形、REPL、言語サーバーの扱いがそろう。今は受理されている、行末が単独の CR のファイルと `\r\r\n` を含むファイルが `E0001` になる |
+   | B | 単独の CR を改行として扱う | 今受理されるファイルの多くがそのまま動く。行を数える処理をすべて直す必要があり、コメントの本文に CR を含むソースは意味が変わる |
    | C | 字句解析の動作を変えず、未対応であることを `docs/language/01-overview-and-declarations.md` に書く | コードが実行されないまま終了コード 0 になる動作が残る |
 
-   手順 2 はどの案でも行います。手順 3〜6 は案 A、手順 7 は案 B の内容です。
+   案 A の検査は、字句解析の前にソースから CR を探すだけです。ソースに CR がなければ 1 回の `memchr` で終わります。196 KB の `std/Json.tz` で 9 マイクロ秒でした（macOS arm64、`rustc -O` で手順 3 の関数だけを測った最小値）。生成コードは変わりません。
 
 2. **`PositionMapper` の `position` と `offset` を互いに逆の関数にします（`src/lsp.rs:138-171`）**
    - `position` は、位置の直後のバイトが `\n` のときだけ、直前の CR を 1 つ除きます。
@@ -185,9 +185,9 @@ let cex_trailing_cr () : Lemma (impl_pos unit16 [98; 13] 2 == 1 /\ off_of unit16
      ```
 
    - この 2 つを単体の Rust プログラムに写し、`a`・`日`・`😀`・`\n`・`\r` からなる 6 文字までの 19,531 個のテキストで確かめました。CRLF の途中を除く文字境界の位置は、UTF-8 と UTF-16 の両方で元に戻ります。LF と CRLF だけのテキストの結果は、今の実装と同じです。
-   - 案 A でも必要です。直さないと、手順 3 の `E0001` の範囲（CR の 1 バイト）の始まりと終わりが同じ位置になります。
+   - 直さないと、手順 3 の `E0001` の範囲（CR の 1 バイト）の始まりと終わりが同じ位置になります。
 
-3. **案 A: 字句解析器で単独の CR を拒否します（`src/lexer.rs` の `tokenize`、`:319`）**
+3. **字句解析器で単独の CR を拒否します（`src/lexer.rs` の `tokenize`、`:319`）**
    - `Lexer::tokens` の結果に診断を 1 件足し、診断を `span.start` の順に並べます。範囲は最初の単独の CR の 1 バイトです。行末が単独の CR のファイルで診断が行の数だけ出ないように、2 個目以降は報告しません。
 
      ```rust
@@ -204,32 +204,27 @@ let cex_trailing_cr () : Lemma (impl_pos unit16 [98; 13] 2 == 1 /\ off_of unit16
    - 文字列の中の単独の CR（`"a<CR>b"`）は、今も `raw_newline_in_string` の `E0001` です。並べ替えにより、この診断が 1 件目のままになります。
    - `lex` と `lex_all` はどちらも `tokenize` を通るので、`lex_with_trivia` を使う整形も `E0001` になり、言語サーバーの整形は `null` を返します。`shebang_length`、`//` の分岐、`lex_header`、構文解析器の判定は変えません。
    - 構文解析キャッシュのキーはコンパイラの識別情報を含むので（`src/frontend_cache.rs:111-114`）、`FRONTEND_FORMAT` は上げません。
-4. **案 A: 引用行の単独の CR を空白 1 文字にして表示します（`crates/tsuzuri-diagnostics/src/diagnostic.rs:767-776` の `write_quote`）**
+4. **引用行の単独の CR を空白 1 文字にして表示します（`crates/tsuzuri-diagnostics/src/diagnostic.rs:767-776` の `write_quote`）**
    - この `E0001` の引用行は単独の CR を含みます。CR をそのまま端末に書くと、カーソルが行頭に戻って引用が上書きされます。`snippet` を作るときに `\r` を `' '` に置き換えます。文字数は変わらないので、キャレットの桁は変わりません。
    - [GE06](GE06-diagnostic-caret-column-shift.md) も `write_quote` を変えます。どちらを先に直しても、もう一方の変更の内容は変わりません。
-5. **案 A: テストを直し、足します**
+5. **テストを直し、足します**
    - `src/lexer.rs` の単体テスト: `:1748` の入力を `"x\r\nusing a::b"` に変えます。`"let a = 1 // c\rb\n"`（14..15）、`"#!x\rlet a = 1\n"`（3..4）、`"/* a\rb */"`（4..5）、`"a\r"`（1..2）、`"a\r\r\nb"`（1..2）が `lone_carriage_return` を 1 件出すことと、「変えてはいけない動作」の表の内容が診断を出さないことを確かめます。
    - `tests/modules.rs:1026-1034`（`suite_frontend`）: 改行を `\r\n` に変えて受理を確かめ、単独の CR のままの版が `E0001` になることも確かめます。
    - `tests/formatter.rs`（`suite_frontend`）: 単独の CR を `//` の後、`/* */` の中、行末に持つソースの整形が `E0001` になることを確かめます。
    - `src/lsp.rs` の単体テスト: `positions_preserve_utf8_utf16_crlf_and_eof`（`:4914`）の隣に、`"a\rb"`、`"a\r\rb"`、`"b\r"`、`"a\r\nb\r"`、`"a\r\r\nb"` で `offset(position(o)) == o` を両方のエンコーディングで確かめるテストを足します。CRLF の途中の位置は除きます。
    - `tests/lsp.rs`（`suite_tooling`）: 差異 2 の `Main.tz` の診断が `E0001` 1 件で範囲が 9 文字目から 10 文字目まで、`First.tz` の整形の結果が `null` であることを確かめます。
    - `tests/diagnostic_v2.rs`（`suite_frontend`）: 差異 1 のプログラムのテキスト形式の診断に `\r` が含まれないことを確かめます。
-6. **案 A: 文書を更新します**
+6. **文書を更新します**
    - `docs/language/01-overview-and-declarations.md:155` に、`\n` が続かない `\r` を含むソースはコメントの中でも `E0001`（`lone_carriage_return`）になることを足します。
    - `docs/stability.md` の「既知の例外」に、単独の CR を含むソースが `E0001` になることと、LF か CRLF で保存し直す方法を足します。
    - `src/explain/codes/E0001.md` の "What it covers" と "Fixes" に単独の CR を足します。
    - `node scripts/gen-docs.mjs` を実行します（`docs/language/07-diagnostics.md` の kind の一覧と `docs/language.md`）。
    - `tsuzuri-docs` の `docs/syntax/lexical-structure.md`（ソースエンコーディングの節）と `docs/compiler/diagnostics.md` の kind の一覧を合わせます。
-7. **案 B を選んだ場合は、手順 3〜6 の代わりに次を直します**
-   - コメントと `#!` 行: `src/lexer.rs:524`、`:282-291`、`:223-233` を、`\r` か `\n` の早い方で終わるようにします。
-   - 行の数え方: `diagnostic.rs` の `location`（`:790-799`）と `write_quote` の `source.lines()`（`:769`）、`src/overflow.rs:115`、`src/fix.rs:237`、`src/coverage.rs:290`、`src/kg/model.rs:75`、`src/kg/build.rs:275`、`src/lsp.rs:131`・`:2110`・`:3326` で、単独の CR も行の終わりに数えます。`\r\n` は 1 つと数えます。
-   - `docs/language/01-overview-and-declarations.md:155` と `:171`、LEX-004 の説明に、単独の CR も行末であることを書きます。`.tzlib` が `E2007` のままか、LF に直して格納するかも決めます。
-   - `\r\r\n` を含むファイルは、行番号が今の値から変わります。`// progress 10%<CR>20%` のようなコメントは、CR の後がコードとして解析されます。
-8. **T2 の検証を実行します**（`AGENTS.md` の Verification）。
+7. **T2 の検証を実行します**（`AGENTS.md` の Verification）。
 
 ### 変えてはいけない動作
 
-次の内容は、どの案でも今と同じ結果にします。今のコンパイラで `-O0` と `-O3` で実行し、終了コードはどれも 0 でした。
+次の内容は、今と同じ結果にします。今のコンパイラで `-O0` と `-O3` で実行し、終了コードはどれも 0 でした。
 
 | `printf` の引数 | 確かめる形 | `Debug.print` の出力 |
 | --- | --- | --- |
@@ -241,39 +236,22 @@ let cex_trailing_cr () : Lemma (impl_pos unit16 [98; 13] 2 == 1 /\ off_of unit16
 
 ## 受け入れ条件
 
-共通:
-
 - [ ] `src/lsp.rs` の単体テストで、手順 5 の 5 つのテキストの `offset(position(o))` が、CRLF の途中を除くどの文字境界でも `o` に戻る（UTF-8 と UTF-16）。
 - [ ] 「変えてはいけない動作」の 3 つのプログラムの標準出力・標準エラー出力・終了コードが、`-O0` と `-O3` で変わらない。
 - [ ] LF だけと CRLF だけのドキュメントで、診断の範囲と整形の編集が変わらない（`cargo nextest run --locked --test suite_tooling lsp::`）。
-
-案 A の場合:
-
 - [ ] 差異 1 の最初のプログラムの `tsuzuri run Main.tz -O0` が `1:15` の `E0001` を出し、終了コード 1 で終わる。`--json` の `kind` は `lone_carriage_return` で、`span` は `"start":14,"end":15` になる。
 - [ ] 差異 1 の表のうち LF と CRLF の 2 行を除く 9 行のプログラムが、`E0001` を 1 件だけ出す。`tsuzuri fmt` も `E0001` で終わり、ファイルを変えない。
 - [ ] `repro.mjs` の `Main.tz` の診断が `E0001` 1 件になり（スクリプトの `E1005` を `E0001` に変えて確かめる）、`First.tz` と `Second.tz` の整形の結果が `null` になる。
 - [ ] 差異 1 の最初のプログラムのテキスト形式の診断に、CR のバイトが含まれない。
 - [ ] `cargo nextest run --locked --lib lexer::tests`、`cargo nextest run --locked --lib lsp::tests`、`cargo nextest run --locked --test suite_frontend modules::`、`cargo nextest run --locked --test suite_frontend formatter::`、`cargo nextest run --locked --test suite_frontend diagnostic` が通る。
-- [ ] `docs/language/01-overview-and-declarations.md` と `docs/stability.md` に案 A の動作が書かれ、`node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通る。
-
-案 B の場合:
-
-- [ ] 差異 1 の最初のプログラムが `1` と `7` を、表の 1 行目が `1`・`2`・`3` を、2 行目が `1`・`7` を出力する（`-O0` と `-O3`）。
-- [ ] `"let a = 1\rtrue + a\n"` の `E1005` の位置が、`check --json` で 2 行 1 列、言語サーバーで `{"line":1,"character":0}` になる。
-- [ ] `First.tz` の整形の編集を適用すると `tsuzuri fmt` の出力と一致し、次のリクエストに `[]` が返る。
-
-案 C の場合:
-
-- [ ] `repro.mjs` の `Main.tz` の `E1005` の範囲が `{"line":0,"character":10}` から始まる。
-- [ ] `docs/language/01-overview-and-declarations.md` に、単独の CR は対応する改行コードではなく、`//` の後のコードが実行されない場合があることが書かれている。
-- [ ] `First.tz` の整形の編集を適用すると `tsuzuri fmt` の出力と一致し、次のリクエストに `[]` が返る。
+- [ ] `docs/language/01-overview-and-declarations.md` と `docs/stability.md` に手順 6 の内容が書かれ、`node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通る。
 
 ## 対象外
 
 - キャレットの位置が 10 行目以降とタブの後でずれる件は [GE06](GE06-diagnostic-caret-column-shift.md) で扱います。
 - `tsuzuri fmt` のほかの不具合（空白の誤りと、コンパイラが受理するプログラムの拒否）は [GD93](GD93-formatter-keyword-member-names-and-and-bang.md)・[GC38](GC38-fmt-refuses-accepted-layouts.md)・[GC51](GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
 - `Iter.lines_bytes` などが最後の行の `\r` を捨てる不具合は [GC49](GC49-iter-lines-keep-final-carriage-return.md) で扱います。実行時のデータの行の分割で、ソースの読み方とは別の処理です。
-- VS Code 拡張の `sourcePosition` は変えません。案 A では、`E0001` の位置（最初の単独の CR）までに単独の CR がないので、言語サーバーと同じ位置になります。
+- VS Code 拡張の `sourcePosition` は変えません。`E0001` の位置（最初の単独の CR）までに単独の CR がないので、言語サーバーと同じ位置になります。
 - `IO.gets` などが実行時の入力から読む CR と、`TensorCodec` が読むテキストの CR の扱いは変えません。
-- `Tsuzuri.toml` の改行の扱いと、`.tzlib` の `E2007` は、案 A では変えません。
+- `Tsuzuri.toml` の改行の扱いと、`.tzlib` の `E2007` は変えません。
 - U+2028・U+2029・U+0085 を行の終わりとして扱うかどうかは調べていません。

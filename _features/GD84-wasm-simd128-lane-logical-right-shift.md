@@ -9,10 +9,10 @@
 | 依存 | – |
 | 関連 | [G73](_completed/G73-wasm-simd128-mask8x32-any-all-llvm21.md)（同じバックエンドの別の誤りを `src/llvm_simd.rs` の下降で避けた前例。P1）, [F03](_completed/F03-wasm-simd128.md), [D23](_completed/D23-bitwise-shift-compound-assign-and-shift-rhs.md)（スカラーのシフト量）, [PB13](../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)・[PB37](../_perfs/_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md)（wasm32 の ThinLTO とそのキャッシュ）, [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)（別のツールチェーンの誤り）, [GD76](GD76-size-levels-ignored-by-clang-23-for-ir-input.md)（LLVM 23 の `-Os`・`-Oz`）, [GC18](GC18-thinlto-unify-equal-struct-layouts.md)（ThinLTO の unit）, [GB39](GB39-mask8x32-crosses-cpu-version-boundary.md)・[GB55](GB55-cpu-functions-accepted-by-check-fail-to-build.md)（`src/llvm_simd.rs`・`src/llvm_cpu.rs` の x86-64 の 256-bit ベクトル。どれも「対象外」を参照） |
 | 状態 | todo |
-| 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: 経路 2 の直し方を選ぶ（案 A: simd128 のビルドで LLVM の自動ベクトル化を止める。案 B: 最適化後の IR にある 8・16 bit レーンのシフトと回転を書き換える。推奨は案 A。「進め方」の 2 を参照）。`docs/architecture.md` 164 行目が挙げる `-O3` の自動ベクトル化を、案 A は simd128 で使わなくするため。経路 1 の修正は NUM-011・NUM-012 が定める値に合わせるだけなので、承認は不要 |
+| 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を性能を下げない案へ替え、HEAD `46034af5` の複製に当てて試した（D-76） |
+| 承認 | 承認済み（2026-12-24、D-76）: D1。自動ベクトル化は止めない。simd128 の最適化済みの IR に残った、レーンごとに量が異なる 8・16 bit レーンの論理右シフトと回転だけを、正しい値になる形へ書き換える。simd128 では ThinLTO を使わず、1 つのモジュールとしてビルドする。経路 1 も同じ形へ下降させる |
 | 影響 | `build --target wasm32`・`wasm64` に `--wasm-feature simd128` を付けたプログラムのうち、(1) 8・16 bit レーンの整数ベクトルを、レーンごとに量が異なるベクトルで `>>>`・`>>>=`（符号なし）・`Bits.ushr`（符号付き）するもの、(2) `Simd` を使わず、ループで 8・16 bit の値を反復ごとに異なる量で右シフト・回転するもの。native、simd128 のない WebAssembly、`--backend fast` では起きなかった |
-| 主な影響ファイル | `src/llvm_simd.rs`（`simd_binary`）, `src/driver.rs`（`wasm_target_args`、wasm-ld の呼び出し）, `src/cache.rs`（`thinlto_cache_dir_for`）, `tests/simd.rs`, `tests/simd.mjs`, `tests/wasm_simd.mjs`, `tests/features.mjs`, `tests/fixtures/simd/Main.tz`, `src/driver/tests.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/01-overview-and-principles.md` |
+| 主な影響ファイル | `src/llvm_narrow_shift.rs`（新規）, `src/llvm_simd.rs`（`simd_binary`）, `src/driver.rs`（1 モジュールのコンパイル）, `src/driver/units.rs`（`thinlto_eligible`）, `tests/simd.rs`, `tests/wasm_simd.mjs`, `tests/features.mjs`, `tests/fixtures/simd/Main.tz`, `src/driver/tests.rs`, `docs/language/05-control-and-expressions.md`, `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/01-overview-and-principles.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -154,56 +154,98 @@ let cex_simd128_lshr8 ()
 
 ## 進め方
 
-1. **経路 1: `simd_binary` で、狭いレーンの可変量の `lshr` を出さない（`src/llvm_simd.rs`）**
-   - 条件は、`self.globals.wasm_simd128` が真、`vector.kind` が `Mask` でなく `vector.bits` が 8 か 16、選んだ命令が `lshr`、シフト量がベクトル（`:496` の `Type::Integer` でない側）の 4 つがすべて成り立つときです。`Globals::wasm_simd128` は simd128 の WebAssembly だけで真です（`src/llvm.rs:3853`）。
-   - マスク済みの量 `%m` を使い、2 倍の幅へ広げた左シフトと、量が一定の右シフトに置き換えます。`K` は `vector.bits` です。
+### 決定事項
+
+**D1（2026-12-24 承認、D-76）**: 誤るシフトだけを、正しい値になり、今より速い形に置き換えます。自動ベクトル化は止めません。
+
+- 起票時の推奨案は、simd128 のビルドでループと SLP の自動ベクトル化を止める案でした。`[i32]` の総和など、今正しく動く 4 つのループが 1.9〜3.0 倍遅くなるので採りません。
+- 経路 2 のシフトは、32 bit のシフト、`ashr`、除算からも LLVM が作ります。コンパイラが出す IR を変えるだけでは防げないので、最適化が終わった IR を調べて置き換えます。
+- 置き換えるシフトがなければ、できるオブジェクトは今と 1 バイトも変わりません（「試作の結果」を参照）。
+
+### 手順
+
+1. **正しい値になる形を 1 か所に作る（`src/llvm_narrow_shift.rs` を新設）**
+   - WebAssembly にはレーンごとに量が異なるシフトがないので、2 の冪の表と乗算で計算します。`K` をレーンの幅（8 か 16）、`c` を量とすると、`x >>> c` は `(x * 2^(K-1-c)) >>> (K-1)` と等しく、積は 2K bit に収まります。
+   - 8 bit レーンの `lshr <16 x i8> %x, %c` は次の形にします。上位の 8 レーンも同じです。
 
      ```text
-     %x.wide = zext <N x iK> %left to <N x i2K>
-     %c.wide = zext <N x iK> %m to <N x i2K>
-     %up     = sub <N x i2K> splat (i2K K), %c.wide      ; 1 以上 K 以下
-     %high   = shl <N x i2K> %x.wide, %up
-     %low    = lshr <N x i2K> %high, splat (i2K K)       ; i16x8.shr_u・i32x4.shr_u
-     %result = trunc <N x i2K> %low to <N x iK>
+     %p  = call <16 x i8> @llvm.wasm.swizzle(<16 x i8> <i8 128, i8 64, i8 32, i8 16, i8 8, i8 4, i8 2, i8 1, i8 0, ...>, <16 x i8> %c)
+     %xl = zext <8 x i8> (%x の下位 8 レーン) to <8 x i16>
+     %pl = zext <8 x i8> (%p の下位 8 レーン) to <8 x i16>
+     %ml = mul <8 x i16> %xl, %pl                    ; i16x8.extmul_low_i8x16_u
+     %sl = lshr <8 x i16> %ml, splat (i16 7)         ; i16x8.shr_u
+     %r  = call <16 x i8> @llvm.wasm.narrow.unsigned.v16i8.v8i16(<8 x i16> %sl, <8 x i16> %sh)
      ```
 
-   - この形は、`module.ll` の該当する `lshr` を置き換えた Clang のラッパーで確かめました。`i8ux16`・`i8ux32`・`i16ux8`・`i16ux16` と、`Bits.ushr` の符号付きの 4 型について、量が実行時の値・定数・`Simd.splat`、元の値が配列リテラル・`Simd.splat`・配列からの読み込み・`*` の結果の場合を、Apple と LLVM 23 の `-O0`〜`-Oz`、`--lto thin`、wasm64 で実行し、どれも simd128 のない wasm32 と一致しました。
+   - 16 bit レーンでは、同じ表を `(c * 0x0101) ^ 0x0008` で引くと、`2^(15-c)` の上位と下位のバイトが 1 回で求まります。残りは `<4 x i32>` の乗算、15 bit の右シフト、`@llvm.wasm.narrow.unsigned.v8i16.v4i32` です。
+   - `@llvm.fshl(a, b, c)` は、`b` と `a` のレーンを交互に並べた 2K bit のレーンに `2^c` を掛け、K bit 右シフトします。`@llvm.fshr` は、並べた値を 2 倍し、`2^(K-1-c)` を掛けます。どちらも、量を `K - 1` でマスクしてから表を引きます。
+   - 128 bit より短いベクトルは `poison` で埋め、長いベクトルは 128 bit ずつに分けて計算します。
    - 次の形は使いません。
      - `<16 x i32>` へ広げて `lshr` し `trunc` する形: InstCombine が `-O1` で `lshr <16 x i8>` に戻し、両方のツールチェーンで誤りました。
      - レーンごとに `extractelement`・`lshr i32`・`insertelement` する形: LLVM 23 の `-O3` の SLP ベクトル化が `lshr <16 x i8>` に戻し、誤りました。
      - `ashr(x, c) & ~(shl(splat(-2), K - 1 - c))` の形: 値は一致しますが、Apple の `-O1`〜`-O3`・`-Os`・`-Oz` で、量の 1 レーンが定数 0 のプログラムが `Cannot select: v16i8 = BUILD_VECTOR` で失敗し、`E2002` になりました。
+     - 2 倍の幅へ広げて `shl` し、量が一定の `lshr` をする形: 値は一致しますが、`shl` もレーンごとに展開されます。LLVM 23 の `llc -O3` で、`<16 x i8>` の関数の命令は、今の形が 131、この形が 64、乗算の形が 22 です。
+2. **経路 1: `simd_binary` で手順 1 の形を出す（`src/llvm_simd.rs`）**
+   - 条件は、`self.globals.wasm_simd128` が真、`vector.kind` が `Mask` でなく `vector.bits` が 8 か 16、選んだ命令が `lshr`、シフト量がベクトル（`:496` の `Type::Integer` でない側）の 4 つがすべて成り立つときです。
+   - 量は、今と同じく `K - 1` でマスクした値を渡します。`-O0` と `--emit bitcode` でも正しい値になります。
    - native、simd128 のない WebAssembly、スカラーの量、マスク型の `>>>`、`shl`・`ashr`、32・64 bit レーンの IR は変えません。
-2. **経路 2: 直し方を選ぶ（要承認）**
-
-   | 案 | 内容 | 確認した結果 | 欠点 |
-   | --- | --- | --- | --- |
-   | A（推奨） | simd128 のビルドで、ループベクトル化と SLP ベクトル化を止める | 手順 1 と組み合わせ、経路 2 の表の式を含む検証用の関数 32 個（1 個につき 117 組の引数）が、Apple・LLVM 23 の `-O1`〜`-Oz`・`--lto thin`・wasm64 で一致。`tests/simd.mjs` と `tests/wasm_simd.mjs` も両方で通過 | `Simd` を使わないループが、simd128 のない WebAssembly と同じ速さになる。`[i32]` の総和・`[i32]` の積和・`[f32]` の積和・`[ubyte]` の一致数の 4 つのループで、所要時間が 1.9〜3.0 倍になった（Apple `-O3`、100,000 要素を 300 回、7 回の最小値） |
-   | B | Clang を 2 回起動する。1 回目の最適化後の IR で、量が一定でない 8・16 bit レーンの `lshr`・`fshl`・`fshr` を手順 1 の形に書き換え、2 回目（`-Xclang -disable-llvm-passes`）で機械語にする | 同じ関数が、Apple・LLVM 23 の `-O1`〜`-Oz` で一致 | 最適化後の IR のテキストを書き換える処理と、Clang の起動が 1 回増える。ThinLTO は最適化を wasm-ld の中で行うので、別に案 A が要る |
-
-   - 案 A を推奨するのは、変更が小さく、ThinLTO を含むすべてのビルドの形に使えるからです。simd128 でもループを自動ベクトル化したい場合は、案 B を別の性能チケットで扱います。
-   - 関数に `noimplicitfloat` 属性を付けてベクトル化を止める方法は使いません。全関数に付けると、Apple と LLVM 23 の両方が `__ashlti3` で `Cannot select` になりました。
-3. **案 A の実装（`src/driver.rs`・`src/cache.rs`）**
-   - `wasm_target_args`（`src/driver.rs:2721`）で、`options.wasm_simd` のとき `-fno-vectorize`・`-fno-slp-vectorize` を足します。1 モジュールのコンパイル（`:6350`）と、分割した単位のコンパイル（`:6053`）の両方に届きます。
-   - 2 つのオプションは `-O` の後に置きます。Apple clang 21.0.0 は、`-O3` より前に置いた `-fno-vectorize`・`-fno-slp-vectorize` を無視し、誤った値のままでした（LLVM 23 は順序によらず効きました）。上の 2 か所は、どちらも `-O` の後に `wasm_target_args` の結果を足しているので、今の順序を保ちます。
-   - ThinLTO では、Clang のオプションに効果がありません。最適化は wasm-ld が行うため、wasm-ld の引数を組み立てる箇所（`:6827`、`effective_lto == LtoMode::Thin`）で、`options.wasm_simd` のとき `-mllvm -vectorize-loops=false -mllvm -vectorize-slp=false` を足します。`--lto` を指定しない wasm32 の `-O2`・`-O3` のビルドも、同梱のツールチェーンの Clang を使わず、IR が 192 KiB 以上で LLD が 22 以上なら ThinLTO になります（`:5770-5789`、`units::AUTO_THINLTO_MIN_BYTES`）。
-   - wasm-ld の ThinLTO のキャッシュは、キーに `-mllvm` の値を含みません。オプションなしで作ったキャッシュを使うと、オプションを足しても誤ったコードのままになることを確かめました。`thinlto_cache_dir_for`（`src/cache.rs:1984`）に、PGO の `pgo-use-*` と同じ方法で、simd128 用のサブディレクトリを足します。
+3. **経路 2: 最適化と機械語の生成を 2 回の Clang に分け、間で置き換える（`src/driver.rs`）**
+   - 対象は、`options.wasm_simd` が真で、`-O0` 以外の、1 モジュールを Clang でコンパイルするビルドです（`--emit wasm` と `--emit object`）。
+   - 1 回目は、今の引数に `-S -emit-llvm -Xclang -emit-llvm-uselists` を足し、最適化済みの IR を一時ディレクトリに書かせます。`-emit-llvm-uselists` は必要です。付けないと、IR を読み直したときに使用箇所の順序が変わり、`local.get` の番号などが今と異なるオブジェクトになりました。
+   - IR のうち、レーンが `i8` か `i16` の `lshr`、`@llvm.fshl`、`@llvm.fshr` の行を調べます。量が全レーンで同じ定数なら、バックエンドが正しく下降させるので残します。
+   - 量が全レーンで同じ値のとき（`insertelement` と、マスクが `zeroinitializer` の `shufflevector`）は、`lshr` なら残します。回転と、同じ値だと計算をたどらないと分からない `lshr` は、量をスカラーで取り出し、シフトの直前で全レーンに広げ直します。バックエンドは、ほかの基本ブロックで広げた量を 1 命令のシフトにできないためです。
+   - 残りは手順 1 の形に置き換えます。1 つでも置き換えたら、使用箇所の数が変わるので `uselistorder` の行をすべて消します。
+   - 2 回目は、今の引数に `-Xclang -disable-llvm-passes` を足し、置き換えた IR から機械語を作ります。
    - `src/runtime/` のオブジェクトのコンパイル（`:9385` 以降）は変えません。`src/runtime/numeric.ll` を両方のツールチェーンの `-O2`・`-O3`・`-Os` で最適化した IR に、該当するシフトはありませんでした。
-   - `--emit bitcode` は、利用側の wasm-ld が最適化します。上の 4 つの `-mllvm` の引数をリンクに渡す必要があることを、`docs/language/06-numerics-recursion-abi.md` の `--emit bitcode` の段落（707 行目）に書きます。
-4. **回帰テスト**
-   - `tests/simd.rs`（`suite_numeric`）: `i8ux16`・`i8ux32`・`i16ux8`・`i16ux16` の `>>>` と、`i8x16`・`i16x8` の `Bits.ushr` について、simd128 の IR が手順 1 の形になることを確認する。8 bit レーンの関数には `lshr <N x i8>` がなく、`shl <N x i16>` と、量が 8 で一定の `lshr <N x i16>` がある。16 bit レーンの関数には `lshr <N x i16>` がなく、`shl <N x i32>` と、量が 16 で一定の `lshr <N x i32>` がある。native と simd128 のない WebAssembly の IR、およびスカラーの量・`i32ux4`・マスク型の `>>>` の IR が変わらないことも確認する。
+4. **simd128 では ThinLTO を使わない（`src/driver/units.rs` の `thinlto_eligible`）**
+   - ThinLTO の最適化は wasm-ld の中で実行されるので、手順 3 の置き換えができません。`thinlto_eligible` の条件に `!options.wasm_simd` を足します。wasm64 と同じく、`--lto thin` を指定しても 1 モジュールのビルドになります。
+   - `--lto` を指定しない `-O2`・`-O3` のビルドが自動で ThinLTO になる判定（`src/driver.rs:5770-5789`）も、同じ関数を使うので変わります。ThinLTO のキャッシュも使われないので、修正前のキャッシュが残っていても影響しません。
+   - `--emit bitcode` の `.bc` は、利用側の wasm-ld が最適化し直します。経路 2 の形が利用側で作られることがあるので、simd128 の `.bc` をリンクするときは `-mllvm -vectorize-loops=false -mllvm -vectorize-slp=false` を渡すことを、`docs/language/06-numerics-recursion-abi.md` の `--emit bitcode` の段落（707 行目）に書きます。
+5. **回帰テスト**
+   - `src/llvm_narrow_shift.rs` の単体テスト: レーン数 2・4・8・16・32 の `lshr`、`@llvm.fshl`、`@llvm.fshr`、`tail call` と `!dbg` が付いた行を置き換えること、量が一定の定数と全レーンで同じ値の `lshr` を残すこと、該当する行がない IR では何も返さないことを確かめる。
+   - `tests/simd.rs`（`suite_numeric`）: `i8ux16`・`i8ux32`・`i16ux8`・`i16ux16` の `>>>` と、`i8x16`・`i16x8` の `Bits.ushr` の simd128 の IR に、レーンが `i8`・`i16` で量が一定でない `lshr` がなく、`@llvm.wasm.swizzle` があることを確認する。native と simd128 のない WebAssembly の IR、およびスカラーの量・`i32ux4`・マスク型の `>>>` の IR が変わらないことも確認する。
    - `tests/fixtures/simd/Main.tz` と `tests/features.mjs` の `simd`: 経路 1・2 の関数と表の式を export し、BigInt で計算した値と比べる。引数には、レーンの幅より上のビットが立つ値（`-16`、`-4096`、`496`）と、`240`、量 `0`・`4`・`7`・`8`・`-5` を含める。この suite は native と wasm32 の `-O0`・`-O3` を実行し、CI は simd128 と wasm64 でも実行する（`.github/workflows/ci.yml:247`、`:264`）。
-   - `tests/wasm_simd.mjs`: `tests/fixtures/simd` を simd128 の `-O1`・`-O2`・`-Os`・`-Oz` と `-O3 --lto thin` でもビルドし、上の export を呼んで比べる。
-   - `src/driver/tests.rs` の `webassembly_compiles_get_the_target_and_feature_flags_of_one_function`（`:503`）: simd128 のときだけ 2 つのオプションが付くことを確認する。
-   - 手順 1〜3 の前に、足したテストが CI の LLVM 21 で失敗することを確かめる。
-5. **受理し続けるプログラム**: 次の形は今も正しく動くので、値が変わらないことをテストに含めます。
+   - `tests/wasm_simd.mjs`: `tests/fixtures/simd` を simd128 の `-O1`・`-O2`・`-Os`・`-Oz` と `-O3 --lto thin` でもビルドし、上の export を呼んで比べる。該当するシフトがない fixture を 1 つ選び、`module.ll` を 1 回の Clang でコンパイルしたオブジェクトと、`--emit object` のオブジェクトがバイト単位で同じことも確認する。
+   - `src/driver/units.rs` の単体テスト: `wasm_simd` が真なら `thinlto_eligible` が偽になることを確認する。
+   - 手順 1〜4 の前に、足したテストが CI の LLVM 21 で失敗することを確かめる。
+6. **受理し続けるプログラム**: 次の形は今も正しく動くので、値が変わらないことをテストに含めます。
    - 量が負（`-5`）やレーンの幅以上（`8`・`12`）のベクトルのシフト（量はマスクされる）
    - マスク型の `mask >>> mask`（量のマスクが 0 なので、結果は左辺と同じ）
    - `x >>> (Simd.splat n)` と `x >>> n`
-6. **文書**
+7. **文書**
    - `docs/language/05-control-and-expressions.md` の SIMD の節（813 行目の G73 の記述の隣）に、simd128 の 8・16 bit レーンの論理右シフトが使う形と、その理由を書く。
-   - `docs/architecture/01-overview-and-principles.md` の 164 行目に、simd128 の WebAssembly では自動ベクトル化を使わないことと、その理由を書く。272 行目の G73 の記述の隣に手順 1 の下降を書く。`node scripts/gen-docs.mjs` で統合ファイルを作り直す。
-   - `README.md` 21 行目の「自動ベクトル化」と、`tsuzuri-docs` の `docs/compiler/webassembly.md`・`docs/stdlib/numeric/simd.md` を、変更後の動作に合わせる。
-7. **計測**: 案 A の前後で、simd128 の WebAssembly の実行時間を測り、PR に書く。CI に速度の合否条件は足さない。
+   - `docs/architecture/01-overview-and-principles.md` の 272 行目の G73 の記述の隣に、手順 1〜4 の内容を書く。164 行目の自動ベクトル化の記述は変えない。`node scripts/gen-docs.mjs` で統合ファイルを作り直す。
+   - `tsuzuri-docs` の `docs/compiler/webassembly.md` に、simd128 の `--lto thin` が 1 モジュールのビルドになることを書く。`docs/stdlib/numeric/simd.md` のシフトの説明も同じ内容に合わせる。
+8. **計測**: 次の節のプログラムを実装の前後で測り、PR に書く。CI に速度の合否条件は足さない。
+
+### 試作の結果
+
+手順 1〜4 を HEAD `46034af5` の複製に当てて確かめました。ホストは macOS arm64、「Apple」は Apple clang 21.0.0、「LLVM 23」は Homebrew の clang 23.1.8、`wasm-ld` は LLD 23.1.8、Node は v26.15.1 です。CI の LLVM 21 と、ほかのホストでは試していません。
+
+**値**: 経路 1 と 2 の式を含む関数 62 個を、117 組の引数で呼びました。simd128 の `-O0`・`-O1`・`-O2`・`-O3`・`-Os`・`-Oz`、`-O3 --lto thin`、`-O3 -g`、wasm64 の `-O3` を両方のツールチェーンでビルドした 18 通りが、すべて simd128 のない wasm32 の `-O0` と一致しました。今のコンパイラでは、`-O2`・`-O3` で 28〜29 個、LLVM 23 の `-Os` で 40 個の関数が誤ります。`tests/simd.mjs`・`tests/wasm_simd.mjs`、simd128 の `tests/features.mjs` の `simd`・`bytes_search`・`hash_map`・`regex`、wasm64 の `simd` も通りました（LLVM 23）。
+
+**今正しいプログラム**: `tests/fixtures/` のうち simd128 の IR を出せた 181 個を、Apple の `-O2`・`-O3` と LLVM 23 の `-O3`・`-Os` で、1 回の Clang と 2 回の Clang でコンパイルしました。724 通りのオブジェクトが、すべてバイト単位で同じでした。
+
+**速さ**: 各ループを 200 回実行した時間です（9 回の最小値、Node）。
+
+| ループ | 要素数 | Apple 今 → 試作 | LLVM 23 今 → 試作 |
+| --- | --- | --- | --- |
+| `[i32]` の総和 | 100,000 | 3.17 → 3.17 ms | 3.11 → 3.16 ms |
+| `[i32]` の積和 | 100,000 | 4.75 → 4.75 ms | 4.76 → 4.75 ms |
+| `[ubyte]` の一致数 | 100,000 | 3.67 → 3.66 ms | 6.73 → 6.74 ms |
+| `[ubyte]` を要素ごとの量で右シフトして書く | 65,536 | 5.92 → 0.81 ms | 5.95 → 0.82 ms |
+| `[ubyte]` を要素ごとの量で回転して書く | 65,536 | 8.92 → 1.62 ms | 8.96 → 1.63 ms |
+| `[i16u]` を要素ごとの量で右シフトして書く | 65,536 | 5.88 → 1.81 ms | 5.88 → 1.81 ms |
+| `[ubyte]` の右シフトの総和 | 65,536 | 6.95 → 2.82 ms | 41.39 → 6.83 ms |
+| `i8ux16` の `>>>` | 65,536 | 5.61 → 0.72 ms | 5.61 → 0.71 ms |
+| `i16ux8` の `>>>` | 65,536 | 5.78 → 1.66 ms | 5.77 → 1.69 ms |
+
+上の 10 個の関数（表にない `[f32]` のループ 1 つを含む）を持つモジュールの大きさは、Apple で 13,164 → 11,975 バイト、LLVM 23 で 11,947 → 10,525 バイトになりました。
+
+**残る費用**: simd128 で最適化するビルドの時間だけが延びます。
+
+- Clang をもう 1 回起動し、IR のテキストを読み直します。`tsuzuri build -O3`（LLVM 23、オブジェクトのキャッシュなし、3 回の最小値）は、`regex` が 1.74 → 1.82 秒、`tensor_codec` が 2.51 → 2.63 秒、`json` が 3.23 → 3.38 秒、小さい `bindings` が 0.20 → 0.25 秒でした。
+- 今 ThinLTO になるビルドは、1 モジュールのビルドになります。同じ順に 1.39 → 1.84 秒、1.54 → 2.64 秒、2.86 → 3.38 秒、0.17 → 0.25 秒です。変更のない unit のキャッシュも使えなくなります。モジュールの大きさは、`regex` が 3.8 % 増え、`tensor_codec` が 1.0 % 増え、`json` が 4.1 % 減りました。
 
 ## 受け入れ条件
 
@@ -211,18 +253,19 @@ let cex_simd128_lshr8 ()
 - [ ] 経路 2 のプログラムの `total 240 4` と `total -16 4` が、同じ構成のすべてで `1256` になる。
 - [ ] 経路 1 と経路 2 の表のすべての行が、simd128 の `-O0`〜`-Oz` で「正しい値」になる。
 - [ ] 上の 3 項目が、CI の LLVM 21 と、LLVM 23 の両方で成り立つ（LLVM 23 は CI にないので、`TSUZURI_CLANG` を指定した手元の結果を PR に書く）。
-- [ ] simd128 で修正前の ThinLTO のキャッシュが残っていても、`--lto thin` のビルドが正しい値になる。
+- [ ] 該当するシフトがないモジュールのオブジェクトが、1 回の Clang でコンパイルしたものとバイト単位で同じになる。`tests/fixtures/` で比べた数と、違ったものの数を PR に書く。
+- [ ] 「試作の結果」の表のうち、上の 3 つのループが今より遅くならず、ほかのループが今より速い。前後の計測結果を PR に書く。
+- [ ] simd128 のビルドの wasm-ld に、ThinLTO のオプション（`--thinlto-cache-dir` など）が渡らない。
 - [ ] `cargo nextest run --locked --test suite_numeric simd` が通過し、native と simd128 のない WebAssembly の IR が変わらないことをテストが確認する。
 - [ ] `node tests/simd.mjs target/debug/tsuzuri` と `node tests/wasm_simd.mjs target/debug/tsuzuri` が通過する（`llvm-objdump` が `PATH` になければ `TSUZURI_OBJDUMP` を指定する）。
 - [ ] `TSUZURI_TEST_WASM_TARGET=wasm64 TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri simd` が通過する。
-- [ ] `cargo nextest run --locked --lib webassembly_compiles_get_the_target_and_feature_flags_of_one_function` が通過する。
-- [ ] `node scripts/gen-docs.mjs --check` が通過し、案 A の前後の計測結果が PR にある。
+- [ ] `node scripts/gen-docs.mjs --check` が通過する。
 
 ## 対象外
 
-- LLVM の WebAssembly バックエンドの修正と、修正された LLVM で自動ベクトル化を元に戻すこと。
-- 案 B の実装（案 A を採る場合は、別の性能チケットにする）。
+- LLVM の WebAssembly バックエンドの修正と、修正された LLVM で手順 3 の 2 回のコンパイルと手順 4 の制限をやめること。
+- 量がレーンごとに異なる左シフトと算術右シフトの高速化。値は今も正しく、このチケットでは変えない。
 - simd128 の `mask8x32` の縮約（[G73](_completed/G73-wasm-simd128-mask8x32-any-all-llvm21.md) で修正済み）。
 - AArch64 のネイティブの `-O0` で `match` が誤った節を選ぶ不具合（[GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)）と、wasm32 の `-O0` で `match` の表引きが不正なモジュールになる不具合（[GD95](GD95-wasm32-o0-byte-match-table-invalid-module.md)）。
 - LLVM 23 の Clang が、LLVM IR の入力で `-Os`・`-Oz` のサイズ優先を無視する不具合（[GD76](GD76-size-levels-ignored-by-clang-23-for-ir-input.md)）。GD76 が足す `optsize` を経路 2 の IR の関数に付けても、LLVM 23 の `-Os` は同じ誤った値を返したので、GD76 では経路 2 は直りません。どちらを先に直してもかまいません。
-- ThinLTO で unit をまたぐ関数の型がずれる不具合（[GC18](GC18-thinlto-unify-equal-struct-layouts.md)）と、`@cpu` 関数の 256-bit ベクトルの受け渡しとビルドの不具合（[GB39](GB39-mask8x32-crosses-cpu-version-boundary.md)・[GB55](GB55-cpu-functions-accepted-by-check-fail-to-build.md)）。どれも `simd_binary` と wasm-ld の引数を変えません。
+- ThinLTO で unit をまたぐ関数の型がずれる不具合（[GC18](GC18-thinlto-unify-equal-struct-layouts.md)）と、`@cpu` 関数の 256-bit ベクトルの受け渡しとビルドの不具合（[GB39](GB39-mask8x32-crosses-cpu-version-boundary.md)・[GB55](GB55-cpu-functions-accepted-by-check-fail-to-build.md)）。どれも、このチケットで変える `simd_binary` のシフトと 1 モジュールのコンパイルを変えません。

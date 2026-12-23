@@ -10,7 +10,7 @@
 | 関連 | [GD83](GD83-dotted-type-lookup-reaches-private-nested-module.md)（同じファイルの `type_choice`・`class_choice`・`active_pattern` で、参照元自身の宣言を探す行を直す。どちらを先に直してもよい）, [GB46](GB46-private-case-hides-own-active-pattern.md)（`case_path` のエラーを受け取る `pattern_case` で、修飾のない名前だけを直す）, [E03](_completed/E03-hierarchical-modules.md)（階層モジュールとキー）, [E20](_completed/E20-std-qualified-builtin-beside-user-union.md)・[E21](_completed/E21-own-union-beside-subdirectory-module.md)（`case_path` の無修飾の `Union.Case`）, [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)・[E33](_completed/E33-isolate-packages-whose-source-namespaces-collide.md)（パッケージの間で重なるキー） |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: 欠陥 2 の直し方（「進め方」6 の案 a か案 b。推奨は、制限を言語仕様に書き、専用の診断を出す案 a）。欠陥 1 は、`docs/language.md:275`・`:309`・`:1547`・`:1860-1861` が定める動作に戻す修正なので承認は不要 |
+| 承認 | 承認済み（2026-12-24、D-76）: D1。欠陥 2 は、キーの作り方を変えず、制限を言語仕様に書き、専用の診断 `DuplicateModule` を出す（「進め方」6）。キーが重なるときだけキーを変える案は採らない。欠陥 1 の修正は、`docs/language.md:275`・`:309`・`:1547`・`:1860-1861` が定める動作に戻すものなので、承認の対象ではない |
 | 影響 | 欠陥 1: モジュール `A`（`A.tz`・`A.tt`）と、名前空間 `A` に属するモジュール `A::B`（`A/B.tz`、または `namespace A` を宣言した `B.tz`）が並ぶプログラム。欠陥 2: 既定の名前空間の外を宣言したファイルが、同じパッケージのディレクトリのパスと同じ名前空間を使うプログラム |
 | 主な影響ファイル | `src/check/names_lookup.rs`（`canonical`、`case_path`、`type_choice`、`class_choice`、`active_pattern`、`const_scalar`）, `src/check/checker_expr.rs`, `src/const_type_expr.rs`, `src/check/ffi_objc_com.rs`, `src/check.rs`（`check_modules_collect`）, `src/explain/duplicate_module.md`, `tests/modules.rs`, `docs/language/01-overview-and-declarations.md`, `docs/architecture/02-build-cache-and-platform.md` |
 | 再現 | 「現状」を参照 |
@@ -256,10 +256,10 @@ let cex_key_not_injective ()
    | A3 | `Lib/Use.tz`（名前空間 `Proj::Lib`）に、`Lib/Tools.tz` の case を `Tools.Hammer` と書く。`Lib.tz` にも `union Tools = Nail \| Hammer` がある | `20` |
    | A4 | `A.tz` の隣の `A/B.tz` に `record T { v: i64 } deriving (Eq, Ord)` と `union U = P of i64 \| Q deriving (Eq, Ord)`。`A::B.T` の `==` と `A::B.P 1 < A::B.Q` | `true`、`true` |
    | A5 | V1 の `A/ORIGIN.tz` を `const y: i64 = 99` にし、`A.ORIGIN.x` と `A::ORIGIN.y` を書く | `3`、`99` |
-6. **欠陥 2 は、承認された案で直します。**
-   - **案 a（推奨）**: キーの作り方を変えず、専用の診断を出します。`check.rs:6234` の分岐を `!valid` と `previous.is_some()` に分け、後者は種類 `DuplicateModule` で、`module 'Geometry::Point' and module 'App::Geometry::Point' have the same internal name 'Geometry.Point'; change the namespace of one of them, or rename a file` のように 2 つの完全名を書きます。位置は、既定の名前空間の外を宣言したファイルの `namespace` のパスにします。キーが重なる 2 つのファイルのうち、完全名とキーが同じになるのはこのファイルだけなので、読む順序によらず 1 つに決まります。先に読んだファイルがそれに当たるときは、そのモジュールの `namespace` 宣言の位置を使います。`docs/language/01-overview-and-declarations.md:302` に、完全名からデフォルト名前空間を除いた名前が重なる場合も `E1011` になることを足し、`src/explain/duplicate_module.md` に例を足します。
-   - **案 b**: キーが重なるときだけ、既定の名前空間の外を宣言したモジュールのキーを、重ならない名前に変えます。再現 4 は `1` と `2` を出力します。`module_identity` は 1 ファイルずつ呼ばれるので、E33 と同じく、全ファイルの宣言を読んでからキーを決める段が要ります。`src/driver/project.rs`・`src/lsp.rs`・`src/docgen.rs`・`src/api_diff.rs` のキーもそろえます。
-   - 案 a を推奨するのは、この配置がまれで、名前空間を変えれば避けられ、LLVM のシンボル名（`@tz.fn.Geometry.Point.which`）の規則を変えずに済むからです。
+6. **欠陥 2 は、キーの作り方を変えず、専用の診断を出します（D1）。**
+   - `check.rs:6234` の分岐を `!valid` と `previous.is_some()` に分け、後者は種類 `DuplicateModule` で、`module 'Geometry::Point' and module 'App::Geometry::Point' have the same internal name 'Geometry.Point'; change the namespace of one of them, or rename a file` のように 2 つの完全名を書きます。位置は、既定の名前空間の外を宣言したファイルの `namespace` のパスにします。キーが重なる 2 つのファイルのうち、完全名とキーが同じになるのはこのファイルだけなので、読む順序によらず 1 つに決まります。先に読んだファイルがそれに当たるときは、そのモジュールの `namespace` 宣言の位置を使います。`docs/language/01-overview-and-declarations.md:302` に、完全名からデフォルト名前空間を除いた名前が重なる場合も `E1011` になることを足し、`src/explain/duplicate_module.md` に例を足します。
+   - 採らない案: キーが重なるときだけ、既定の名前空間の外を宣言したモジュールのキーを、重ならない名前に変えます。再現 4 は `1` と `2` を出力します。`module_identity` は 1 ファイルずつ呼ばれるので、E33 と同じく、全ファイルの宣言を読んでからキーを決める段が要ります。`src/driver/project.rs`・`src/lsp.rs`・`src/docgen.rs`・`src/api_diff.rs` のキーもそろえます。
+   - D1 を選んだのは、この配置がまれで、名前空間を変えれば避けられ、LLVM のシンボル名（`@tz.fn.Geometry.Point.which`）の規則を変えずに済むからです。
    - テストは、`Tsuzuri.toml` を書いてプロジェクトを読む `package_namespaces_name_root_and_dependency_modules`（`tests/modules.rs:218`）の隣に置きます。`analyze_modules` では、完全名とキーがいつも同じになり、欠陥 2 は起きません。
 7. **文書を直します。** `docs/architecture/02-build-cache-and-platform.md:304`（`canonical` の段落）を、キーとメンバーのパスを分けて返すことと、2 つの名前のメンバーが `Class.method`・`Union.Case`・フィールドだけを指すことに書き換え、`node scripts/gen-docs.mjs` を実行します。欠陥 1 について `docs/language/` は変えません。
 
@@ -274,7 +274,7 @@ let cex_key_not_injective ()
 - [ ] V6〜V9 が「期待する結果」の診断で終了コード 1 になる。V7 の `A.B.f 5` の `E1002` の文に `A::B` が入る。
 - [ ] 再現 1 の 2 つの呼び出しを `test` にしたファイルで、`tsuzuri test Main.tz` と `tsuzuri test Main.tz --target wasm32` が通る。
 - [ ] A1〜A5 が、表の値を `-O0` と `-O3` で出力する。
-- [ ] 案 a では、再現 4 とその 1〜3 行目の変形が、種類 `duplicate_module` の `E1011` を、`namespace Geometry` のパスの位置に、2 つの完全名を入れて出す。案 b では `1` と `2` を出力する。
+- [ ] 再現 4 とその 1〜3 行目の変形が、種類 `duplicate_module` の `E1011` を、`namespace Geometry` のパスの位置に、2 つの完全名を入れて出す。
 - [ ] `namespace App::Geometry` による完全名の重複は、今と同じ `module 'App::Geometry::Point' is declared by more than one file` になる。`point.tz` は、今と同じ種類 `invalid_module_name` になる。
 - [ ] `rg -n '\.canonical\(' src/check src/const_type_expr.rs` に、結果の文字列で表を引く呼び出しが残っていない。
 - [ ] `cargo nextest run --locked --test suite_frontend modules visibility explain` と `cargo nextest run --locked --test suite_ffi objc_classes objc_send com_objects` が通る。

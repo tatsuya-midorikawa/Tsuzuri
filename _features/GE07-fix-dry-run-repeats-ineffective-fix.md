@@ -10,7 +10,7 @@
 | 関連 | [G24](_completed/G24-tsuzuri-fix.md)（`tsuzuri fix` とラウンドの規則を追加したチケット）, [G22](_completed/G22-diagnostic-v2.md)（`E1021` の修正案の置き場所 D11 と、言語サーバーだけの検証 D12 を決めたチケット）, [G29](_completed/G29-mcp-server.md)（`tz_fix_plan` を追加したチケット）, [GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（`W1001` と `E1040` の `certain` の修正案の中身を直す。`src/fix.rs` は変えない）, [GE09](GE09-e1042-fix-offered-for-temporary-base.md)（`E1042` の `certain` の修正案が別のエラーを作る不具合を、修正案を出す側で直す。`t[[…]][[…]]` を 2 ラウンドで直す動作を、どちらのチケットも保つ）, [GC44](GC44-mcp-root-removed-from-wrong-paths.md)（`src/mcp/check.rs` の `fix_plan` のパスの表示を直す）。どのチケットとも、先に直す順番の制約はない |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: `tsuzuri fix --json` と `tz_fix_plan` の `reason` に、新しい値 `no_effect` を足す。`docs/stability.md` 20 行目は「`reason` … の値を変えません（キーが増えることはあります）」と書き、値を足してよいかを書いていない。案 A（推奨）: `no_effect` を足し、同じ行に「値が増えることはあります」と書く。案 B: 値を足さず、既存の `invalid_edit` で報告する（範囲や文字境界の誤りと区別できなくなる）。承認が要るのはこの値だけで、ほかの手順は文書の範囲内の修正 |
+| 承認 | 承認済み（2026-12-24、D-76）: D1。`tsuzuri fix --json` と `tz_fix_plan` の `reason` に、新しい値 `no_effect` を足し、`docs/stability.md` 20 行目に「値が増えることはあります」と書く。値を足さず既存の `invalid_edit` で報告する案は、範囲や文字境界の誤りと区別できなくなるので採らない |
 | 影響 | 網羅していない `match` の最後のアームが、かっこのない `match` で終わるプログラムに、`tsuzuri fix --applicability maybe --dry-run` か、`applicability` が `maybe` の `tz_fix_plan` を使う人とエージェント。差分をそのまま適用すると、不要なアームが 5 個増え、エラーは残る |
 | 主な影響ファイル | `src/fix.rs`（`collect`、`without_fixable`、`run_with_initial`、`render_text`、`Skip`）, `tests/fix.rs`, `tests/mcp_knowledge.rs`, `docs/language/07-diagnostics.md`, `docs/stability.md`, `docs/architecture/01-overview-and-principles.md` |
 | 再現 | 「現状」を参照 |
@@ -161,7 +161,7 @@ F* では、最後のアームの入れ子が何段あっても、ラウンド�
    - `tests/mcp_knowledge.rs`: 再現プログラムの `tz_fix_plan`（`applicability` は `maybe`）で、`fixes` が空、`dropped` の `reason` が `no_effect`、`rounds` が 0 になることを確認します。`dropped[].reason` の schema（`src/mcp/tools.json:976`）は値を列挙していないので、変えません。
 6. **文書を直し、`node scripts/gen-docs.mjs` を実行します。**
    - `docs/language/07-diagnostics.md` 46 行目に、適用しても同じ診断が残る修正案は適用せず、`reason` が `no_effect` の `skipped` として報告することを足します。
-   - `docs/stability.md` 20 行目を、承認された案に合わせて直します。
+   - `docs/stability.md` 20 行目の「`reason` … の値を変えません（キーが増えることはあります）」に、値が増えることもあると足します。
    - `docs/architecture/01-overview-and-principles.md` 35 行目の `run` の説明に、手順 1 と 2 の規則を足します。
    - `tsuzuri-docs` の `docs/compiler/cli.md` 316 行目にも、同じ規則を足します。
 
