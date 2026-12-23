@@ -509,11 +509,32 @@ G の番号は G99 で 2 桁を使い切った。チケットの ID は「英大
 | GA60 | [`src/runtime/generate_checksum.py` が Python 3.9 で `Path.write_text(..., newline="\n")` により `TypeError` を起こす](_completed/GA60-generate-checksum-python39-write-text-newline.md) | P3 | S | PW07 | done（2026-12-23。`write_lf` ヘルパー（`path.open("w", encoding="utf-8", newline="\n")`）へ置換し、Python 3.9.6 上で `tests/cpu_kernels.mjs` 通過） |
 | GA61 | [`benchmarks/run-apps.mjs` の `assertStrictFloatIR` が Homebrew LLVM 23.1.7 の `<2 x double>` `fdiv` 出力で失敗する](_completed/GA61-run-apps-strict-float-ir-llvm23-vector-fdiv.md) | P3 | S | PW07 | done（2026-12-23。`assertStrictFloatIR` がスカラー／ベクトルの `[su]itofp` → `fdiv nnan`（分子 `1.0` のみ）を許容し、Apple clang 21.0.0・Homebrew clang 23.1.7 双方で `benchmarks/run-apps.mjs --quick` 通過） |
 | GA62 | [`ranges_flow.rs` の CFG 走査が短絡評価 `&&`/`\|\|`・`match` ガード・`try`・`select` の未実行代入を伝播し、配列境界検査が誤除去されて領域外メモリアクセスになる](GA62-ranges-flow-cfg-soundness.md) | P0 | M | PW07 | todo |
-| GA63 | [ストリーム融合（`src/fusion_law.rs`）の 3 件の健全性欠陥（可変長の誤置換、非ループ P1＋`continue` の ICE・外側ループ乗っ取り、`if` 内ループ P1＋`continue` の副作用スキップ）](GA63-fusion-law-soundness.md) | P0 | M | PW07 | todo |
+| GA63 | [ストリーム融合（`src/fusion_law.rs`）の 3 件の健全性欠陥（可変長の誤置換、非ループ P1＋`continue` の ICE・外側ループの反復の打ち切り、`if` 内ループ P1＋`continue` の副作用スキップ）](GA63-fusion-law-soundness.md) | P0 | M | PW07 | todo |
 | GA64 | [`pure_rules.rs` がパイプ演算子 `\|>`・`NewArray`・`NewList` の呼び出し先を検査せず、`pure def`・`pure` 関数値・`Domain.run`・`Parallel.*` の純粋性検査を迂回できる](GA64-pure-rules-pipe-and-comprehension-bypass.md) | P1 | S | – | todo |
-| GA65 | [コンパイル時評価（`src/const_machine.rs`）の `Task::Fill` が `return` 境界を積まず実行時と乖離・不正 LLVM IR を生成する問題と、`Utf8StringValidateDetail` の負値未マスク](GA65-const-machine-fill-return-and-utf8-mask.md) | P1 | S | – | todo |
+| GA65 | [コンパイル時評価（`src/const_machine.rs`）の `Task::Fill` が `return` 境界を積まず、実行時と異なる値に評価する・不正 LLVM IR を生成する問題と、`Utf8StringValidateDetail` の負値未マスク](GA65-const-machine-fill-return-and-utf8-mask.md) | P1 | S | – | todo |
 | GA66 | [`tsuzuri prove`（`src/prove_smt.rs`）が契約内ヘルパー呼び出しで `in_contract` を消してゼロ除算契約を誤って `proved` にする問題と、`PatternStep::Bind` が `test_path` を無視して偽の反例を出す問題](GA66-prove-smt-contract-div-and-pattern-bind.md) | P1 | S | – | todo |
-| GA67 | [網羅性検査（`src/exhaustiveness.rs`）が 128 バイト以上のバイト列リテラル `"..."B` の後に `[..]` を置く網羅的な `match` を誤って `E1021` で拒否する](GA67-exhaustiveness-long-bytestring-signature.md) | P2 | S | – | todo |
+| GA67 | [網羅性検査（`src/exhaustiveness.rs`）が 128 バイト以上のバイト列リテラル `"..."B` または 128 要素の配列パターンの後に `[..]` を置く網羅的な `match` を誤って `E1021` で拒否する](GA67-exhaustiveness-long-bytestring-signature.md) | P2 | S | – | todo |
+| GA68 | [`ranges_flow.rs` が式の中の代入より後の `mut` ローカルの事実でその式を判定し、代入前に読んだオペランドの境界検査が消えて配列の領域外を読み書きする](GA68-ranges-flow-facts-after-own-assignment.md) | P0 | S | – | todo |
+| GA69 | [参照先のリージョンを書いた排他参照（`ref mut {r} T {s}`）へ入力を格納する関数に一時値を貸すと、`Checker::store_arguments` が格納される借用を書き込み先の所有者へ足さず、解放後の値を読み出すプログラムが `check` を通る](GA69-region-contract-stores-borrow-of-temporary.md) | P0 | S | – | todo |
+| GA70 | [型付き AST 簡約パス（`src/llvm_simplify.rs`）が貸した一時値を `let` 束縛へ移して本体より先に解放し、`-O1`〜`-O3` で解放済みヒープの読み出し・誤った計算結果・コンパイラの panic・解放順の逆転が起きる](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) | P0 | M | – | todo |
+| GA71 | [簡約パスの `stage_piped_before_hoist` が `場所 \|> { let ..; f }` の左辺の借用先を場所のコピーに置き換え、`-O1`〜`-O3` で `ref mut` の書き込みが失われ、所有者が空になり、解放済みのバッファを読み出す](GA71-simplifier-pipe-block-copies-borrowed-place.md) | P0 | S | – | todo |
+| GA72 | [ストリーム融合（`src/fusion_law.rs`）が、プロデューサとコンシューマの間の文と平坦な builder の文を、ムーブと束縛の位置を検査せずに並べ替え、`-O1`〜`-O3` で解放済みメモリの読み出し・誤った計算結果・コンパイラの panic が起きる](GA72-fusion-moves-statements-across-producer.md) | P0 | M | – | todo |
+| GA73 | [ストリーム融合（`src/fusion_law.rs`）が `return`・`break`・`continue` を前提の検査に入れておらず、`-O1`〜`-O3` でプロデューサのトラップが起きなくなるか、`-O0` と異なる値を返す](GA73-fusion-ignores-exits-of-producer-and-consumer.md) | P1 | S | – | todo |
+| GA74 | [直列コールバックの解析（`body_uses_callback_serially`）が `match` のパターンに書いたアクティブパターン認識関数の呼び出しを調べないため、認識関数が返したコールバックの複製による返却・重複渡し・再入でも排他借用の捕捉が `E1005` にならず、解放後のヒープ領域を読むプログラムが `check` を通る](GA74-serial-callback-analysis-skips-active-pattern-steps.md) | P0 | S | – | todo |
+| GA75 | [`i128`・`i128u` の整数リテラルを並べた `match` が `switch i128` として出力され、AArch64 ネイティブの `-O0` では対象の下位 64 bit だけで節が選ばれて、どのリテラルとも等しくない値でリテラルの節が実行される](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md) | P1 | S | – | todo |
+| GA76 | [型付き AST 簡約パス（`src/llvm_simplify.rs`）が、規則 H で残す腕と深さの上限に達したプレースでインライン展開した仮引数を置き換えず、`check` を通るプログラムが `-O1`〜`-O3` でコンパイラの panic（終了コード 101）になる](GA76-simplifier-unsubstituted-inlined-parameter-panics.md) | P1 | S | – | todo |
+| GA77 | [ストリーム融合が残す確保サイズの検査（`$wasm.__heap_fits`）のトラップに種別が付かず、`-O1`〜`-O3` で `allocation size overflow`（種別 4）が `numeric runtime trap`（種別 10）として報告される](GA77-fused-allocation-size-trap-kind.md) | P2 | S | – | todo |
+| GA78 | [コンパイル時評価（`src/const_machine.rs`）の `Utf8String.of_str` が孤立サロゲートを U+FFFD に置き換え、実行時にはトラップする呼び出しが `E1026` にならずに定数になる](GA78-const-utf8string-of-str-lone-surrogate.md) | P2 | S | – | todo |
+| GA79 | [コンパイル時評価（`src/const_machine.rs`）が、`Vec` を持つ局所変数を `match`・`if let`・`for` で読んだ後の再使用と、`Vec` を持たない値で作った局所変数のフィールド・要素への `Vec` を持つ値の代入を、実行時には動くのに `E1026` で拒否する](GA79-const-eval-vec-holding-locals-false-e1026.md) | P2 | S | – | todo |
+| GA80 | [丸括弧のパターンをアクティブパターンの引数の式かどうか判定する走査（`src/parse_control.rs` の `pattern_argument_expression`）が、括弧の先頭以外にある負の数値リテラルの `-` を演算子と読み、`((_, -1), _)` や `(Full -1)` などの有効なパターンが `E0002`・`E1020` で拒否される](GA80-parenthesized-pattern-nested-negative-literal.md) | P2 | M | – | todo |
+| GA81 | [`let mut` レコードのフィールドへの複合代入（`o.n += 1`、`report.title += "x"`）で、所有権検査がレコード全体をガードし、`string` フィールドの古い値をムーブ済みにするため、仕様が受理するプログラムが `E1014`・`E1012` で拒否される](GA81-compound-assignment-to-let-mut-record-field.md) | P2 | S | – | todo |
+| GA82 | [型検査でサフィックスなし数値リテラルだけのグループの型がメンバーの記述順で決まり、整数リテラルが先にある `1 + 2.5`・`[1, 2.5]`・`if c then 0 else 0.5` が `E1005`（`no instance for Float<i32>`）で拒否される](GA82-unsuffixed-literal-group-typing-order.md) | P2 | M | – | todo |
+| GA83 | [パターンで分解する `let` と `let ... else` の初期化式にある `ref <rvalue>` の一時値を所有権検査（`src/ownership_control.rs`）がブロックの終わりまで生かし、OWN-034 が `E1013` と定める次の文への借用の持ち越しが受理され、呼び出しへ直接渡した `ref <rvalue>` の解放時点と順序も OWN-034 の文と実装・ほかの文書で食い違う](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) | P3 | M | – | todo |
+| GA84 | [タプル一括代入の重複検査が、境界付きの排他スライス（`ref mut xs[0..]`）を通る要素と、同じ代入で先に代入した変数を添字にする要素（`(i, xs[i], xs[i]) = ...`）を比較せず、同じ配列要素へ 2 回書く代入を `E1014` にしないで受理する](GA84-tuple-assignment-duplicate-element-targets.md) | P3 | S | – | todo |
+| GA85 | [`match` の到達不能検査（`src/exhaustiveness.rs` の `intersect`）が、先頭側と末尾側の要素が合計 129 個以上になる残りパターン 2 つの AND と、129 バイト以上のバイト列リテラルと同じ長さの配列パターンの AND を「合致する値がない」と扱い、実行時に選ばれる OR パターンの節に誤った `W1003` を出す](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) | P3 | S | – | todo |
+| GA86 | [匿名関数・`let rec`・`tzroutine` の本体から捕捉した `let mut` 変数全体へ書き込むと、`E1014` の note が `let mut` の宣言を指して「`mut` なしで宣言した」と表示し、help がすでに書いてある `let mut` を勧める](GA86-e1014-note-for-captured-let-mut.md) | P3 | S | – | todo |
+| GA87 | [LLVM IR 生成（`src/llvm/emitter_builtins.rs`）の `Int.checked_lcm` が `i128`・`i128u` で `@llvm.umul.with.overflow.i128` を直接出力し、`--backend fast` を明示したビルドが `E2002` で失敗する](GA87-checked-lcm-i128-fast-backend-e2002.md) | P3 | S | – | todo |
+| GA88 | [言語仕様・設計文書・`README.md`・Tsuzuri-Reference の 3 種類の記述（`TSUZURI_RANGE_FLAGS` の既定、ジェネリック関数と部分適用の例、`const def` から呼べる文字列関数の一覧）が現在のコンパイラと食い違い、既定のビルドが `nsw`／`nuw` を書かないと読め、例のプログラムと一覧の関数名が `E1005`・`E1013`・`E1026`・`E1002` で拒否される](GA88-docs-mismatches-range-flags-generics-example-const-callable.md) | P3 | S | – | todo |
 
 ### TZ. tzroutine（Go の goroutine に相当する並行処理。第4期）
 
@@ -1922,13 +1943,41 @@ Wave 6（親 [PW06](../_perfs/_completed/PW06-wave6-ownership-lowering-static-dr
 
 ## 追加チケット（2026-12-23。Lean 4・F* による形式モデル検証で見つけた欠陥：GA62〜GA67）
 
-コンパイラ主要 8 領域（数値区間・範囲フロー、契約証明器、コンパイル時評価、所有権・解放計画、網羅性・共用体レイアウト、簡約・ストリーム融合、型システム、純粋性・隔離・並行）を Lean 4（4.37.1）および F*（2026.12.20 + Z3）で形式モデル化し、形式反例を構成したうえで HEAD `eaa1f001` の実コンパイラで 100% 再現を確認した不具合 6 件を起票しました（性能退行 1 件は [_perfs/README.md](../_perfs/README.md) の [PR74](../_perfs/PR74-drop-plan-short-circuit-self-tail.md) に起票）。
+コンパイラ主要 8 領域（数値区間・範囲フロー、契約証明器、コンパイル時評価、所有権・解放計画、網羅性・共用体レイアウト、簡約・ストリーム融合、型システム、純粋性・隔離・並行）を Lean 4（4.37.1）および F*（2026.12.20 + Z3）でモデル化して反例を作り、`bcec3845` のコンパイラで再現を確認した不具合 6 件を起票しました。モデルのファイルはリポジトリに含めていません。性能の問題 1 件は [_perfs/README.md](../_perfs/README.md) の [PR74](../_perfs/PR74-drop-plan-short-circuit-self-tail.md) に起票しました。
 
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |
 | [GA62](GA62-ranges-flow-cfg-soundness.md) | 不具合（メモリ安全性・境界検査） | `src/ranges_flow.rs` の CFG 走査が短絡評価 `&&`/`\|\|`・`match` の `when` ガード・`try`・`select` の未実行代入を伝播し、配列境界検査が誤除去されてヒープ領域外読み書きになる | 不要 |
-| [GA63](GA63-fusion-law-soundness.md) | 不具合（最適化・誤コンパイル・ICE） | `src/fusion_law.rs`（`PR71`）で可変長 `n` の `t.length` 置換（誤計算）、非ループ P1＋`continue`（コンパイラ ICE・外側ループ乗っ取り）、`if` 内ループ P1＋`continue`（後続文スキップ）が起きる | 不要 |
+| [GA63](GA63-fusion-law-soundness.md) | 不具合（最適化・誤コンパイル・ICE） | `src/fusion_law.rs`（`PR71`）で可変長 `n` の `t.length` 置換（誤計算）、非ループ P1＋`continue`（コンパイラ ICE・外側ループの反復の打ち切り）、`if` 内ループ P1＋`continue`（後続文スキップ）が起きる | 不要 |
 | [GA64](GA64-pure-rules-pipe-and-comprehension-bypass.md) | 不具合（純粋性・隔離検査） | `src/pure_rules.rs` が `\|>`・`NewArray`・`NewList` を無視し、`pure def`・`pure` 関数値・`Domain.run`・`pure def` 内 `Parallel.*`（および `PR42` 純粋判定）の検査を迂回できる | 不要 |
-| [GA65](GA65-const-machine-fill-return-and-utf8-mask.md) | 不具合（コンパイル時評価） | `src/const_machine.rs` の `Task::Fill` が `return` 境界を積まず実行時乖離・型混同不正 LLVM IR を起こし、`Utf8StringValidateDetail` が `-1i64` を `u128::MAX` のまま格納する | 不要 |
+| [GA65](GA65-const-machine-fill-return-and-utf8-mask.md) | 不具合（コンパイル時評価） | `src/const_machine.rs` の `Task::Fill` が `return` 境界を積まず、実行時と異なる値に評価するか、不正な LLVM IR を生成する。`Utf8StringValidateDetail` が `-1i64` を `u128::MAX` のまま格納する（この腕に到達するプログラムは見つかっていない） | 不要 |
 | [GA66](GA66-prove-smt-contract-div-and-pattern-bind.md) | 不具合（契約証明器 `prove`） | `src/prove_smt.rs` が契約内ヘルパー展開で `in_contract` を消してゼロ除算契約を誤って `proved` にし、`PatternStep::Bind` が `test_path` を無視して偽の反例を出す | 不要 |
-| [GA67](GA67-exhaustiveness-long-bytestring-signature.md) | 不具合（網羅性検査） | `src/exhaustiveness.rs` が 128 バイト以上の `"..."B` リテラルの後に `[..]` を置く網羅的 `match` を誤って `E1021` で拒否する | 不要 |
+| [GA67](GA67-exhaustiveness-long-bytestring-signature.md) | 不具合（網羅性検査） | `src/exhaustiveness.rs` が 128 バイト以上の `"..."B` リテラルまたは 128 要素の配列パターンの後に `[..]` を置く網羅的 `match` を誤って `E1021` で拒否する | 不要 |
+
+## 追加チケット（2026-12-23。Lean 4・F* による形式モデル検証の 2 回目で見つけた欠陥：GA68〜GA88）
+
+GA62〜GA67 の検証を 12 領域（所有権のムーブ、所有権の借用、範囲の事実、範囲フローのその他の規則、型推論、`match` のコンパイル、コンパイル時評価、整数演算、簡約パス、ストリーム融合、クロージャと末尾呼び出し、解放のコード生成）に分けてやり直しました。領域ごとに Lean 4（4.37.1）と F*（2026.12.20 + Z3）のモデルを別々に作り、反例を `e01404da` のコンパイラで実行して、再現したものだけを起票しました。モデルのファイルはリポジトリに含めていません。同じ検証で、GA62〜GA67 と [PR74](../_perfs/PR74-drop-plan-short-circuit-self-tail.md) の記述の誤り（行番号、再現の条件、コンパイルできない再現コード）を直しました。性能の問題 1 件は [_perfs/README.md](../_perfs/README.md) の [PR75](../_perfs/PR75-pipeline-function-value-callee-escape-classification.md) に起票しました。
+
+| チケット | 種別 | 概要 | 承認 |
+| --- | --- | --- | --- |
+| [GA68](GA68-ranges-flow-facts-after-own-assignment.md) | 不具合（メモリ安全性・境界検査） | `src/ranges_flow.rs` が式の中の代入より後の `mut` ローカルの事実でその式を判定し、代入前に読んだオペランドの境界検査が消えて、`-O0`〜`-O3` で配列の領域外を読み書きする | 不要 |
+| [GA69](GA69-region-contract-stores-borrow-of-temporary.md) | 不具合（メモリ安全性・所有権検査） | `ref mut {r} T {s}` へ入力を格納する関数に一時値を貸す呼び出しを `Checker::store_arguments` が受理し、解放後の値を読み出すプログラムが `check` を通る | 不要 |
+| [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) | 不具合（メモリ安全性・誤コンパイル・panic） | 簡約パス（`src/llvm_simplify.rs`）が貸した一時値を `let` 束縛へ移して本体より先に解放し、`-O1`〜`-O3` で解放済みヒープの読み出し・誤った計算結果・コンパイラの panic・解放順の逆転が起きる | 不要 |
+| [GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md) | 不具合（メモリ安全性・誤コンパイル） | 簡約パスの `stage_piped_before_hoist` が `場所 \|> { let ..; f }` の左辺の借用先を場所のコピーに置き換え、`-O1`〜`-O3` で `ref mut` の書き込みが失われ、所有者が空になり、解放済みのバッファを読み出す | 不要 |
+| [GA72](GA72-fusion-moves-statements-across-producer.md) | 不具合（メモリ安全性・誤コンパイル・panic） | ストリーム融合（`src/fusion_law.rs`）が、プロデューサとコンシューマの間の文と平坦な builder の文を、ムーブと束縛の位置を検査せずに並べ替え、`-O1`〜`-O3` で解放済みメモリの読み出し・誤った計算結果・コンパイラの panic が起きる | 不要 |
+| [GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md) | 不具合（最適化・誤コンパイル） | ストリーム融合が `return`・`break`・`continue` を前提の検査に入れておらず、`-O1`〜`-O3` でプロデューサのトラップが起きなくなるか、`-O0` と異なる値を返す | 不要 |
+| [GA74](GA74-serial-callback-analysis-skips-active-pattern-steps.md) | 不具合（メモリ安全性・所有権検査） | 直列コールバックの解析が `match` のパターンに書いたアクティブパターン認識関数の呼び出しを調べず、コールバックの複製の返却・重複渡し・再入でも `E1005` にならないので、解放後のヒープ領域を読むプログラムが `check` を通る | 不要 |
+| [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md) | 不具合（誤コンパイル・AArch64 の `-O0`） | `i128`・`i128u` の整数リテラルの `match` が `switch i128` になり、AArch64 ネイティブの `-O0` では対象の下位 64 bit だけで節が選ばれて、どのリテラルとも等しくない値でリテラルの節が実行される | 不要 |
+| [GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md) | 不具合（コンパイラの panic・簡約パス） | 簡約パスが、規則 H で残す腕と深さの上限に達したプレースでインライン展開した仮引数を置き換えず、`check` を通るプログラムが `-O1`〜`-O3` でコンパイラの panic（終了コード 101）になる | 不要 |
+| [GA77](GA77-fused-allocation-size-trap-kind.md) | 不具合（トラップの種別・報告位置） | ストリーム融合が残す確保サイズの検査のトラップに種別が付かず、`-O1`〜`-O3` で種別 4（`allocation size overflow`）が種別 10（`numeric runtime trap`）と報告される | 不要 |
+| [GA78](GA78-const-utf8string-of-str-lone-surrogate.md) | 不具合（コンパイル時評価） | コンパイル時評価の `Utf8String.of_str` が孤立サロゲートを U+FFFD に置き換え、実行時にはトラップする呼び出しが `E1026` にならずに定数になる | 不要 |
+| [GA79](GA79-const-eval-vec-holding-locals-false-e1026.md) | 不具合（コンパイル時評価の誤拒否） | コンパイル時評価が、`Vec` を持つ局所変数を `match`・`if let`・`for` で読んだ後の再使用と、`Vec` を持たない値で作った局所変数のフィールド・要素への `Vec` を持つ値の代入を、実行時には動くのに `E1026` で拒否する | 不要 |
+| [GA80](GA80-parenthesized-pattern-nested-negative-literal.md) | 不具合（構文解析の誤拒否） | 丸括弧のパターンを式かパターンか判定する走査が、括弧の先頭以外にある負の数値リテラルの `-` を演算子と読み、`((_, -1), _)` や `(Full -1)` などの有効なパターンを `E0002`・`E1020` で拒否する | 不要 |
+| [GA81](GA81-compound-assignment-to-let-mut-record-field.md) | 不具合（所有権検査の誤拒否） | `let mut` レコードのフィールドへの複合代入（`o.n += 1`、`report.title += "x"`）で、所有権検査がレコード全体をガードし、`string` フィールドの古い値をムーブ済みにするため、仕様が受理するプログラムを `E1014`・`E1012` で拒否する | 不要 |
+| [GA82](GA82-unsuffixed-literal-group-typing-order.md) | 不具合（型検査の誤拒否） | サフィックスなし数値リテラルだけのグループの型がメンバーの記述順で決まり、整数リテラルが先にある `1 + 2.5`・`[1, 2.5]`・`if c then 0 else 0.5` が `E1005`（`no instance for Float<i32>`）で拒否される | 要承認（小数リテラルを含むグループを、記述順によらず浮動小数点型にする。`tests/specs.rs:185-186` の期待が変わる） |
+| [GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) | 不具合（所有権検査の誤受理）・文書の矛盾 | パターンで分解する `let` と `let ... else` の初期化式の `ref <rvalue>` の一時値がブロックの終わりまで生き、OWN-034 が `E1013` と定める借用の持ち越しが受理される。呼び出しへ直接渡した `ref <rvalue>` の解放の時点と順序の記述も文書どうしで矛盾する | 要承認（`let ... else` の扱いと解放の時点について、どの文書の記述に合わせるかを決める） |
+| [GA84](GA84-tuple-assignment-duplicate-element-targets.md) | 不具合（型検査の誤受理） | タプル一括代入の重複検査が、境界付きの排他スライス（`ref mut xs[0..]`）を通る要素と、先に代入した変数を添字にする要素（`(i, xs[i], xs[i]) = ...`）を比較せず、同じ配列要素へ 2 回書く代入を `E1014` にしないで受理する | 不要 |
+| [GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) | 不具合（診断の誤り・到達不能の警告） | `match` の到達不能検査の `intersect` が、要素が合計 129 個以上になる残りパターン 2 つの AND と、129 バイト以上のバイト列リテラルと同じ長さの配列パターンの AND を空と扱い、実行時に選ばれる OR パターンの節に誤った `W1003` を出す | 不要 |
+| [GA86](GA86-e1014-note-for-captured-let-mut.md) | 不具合（診断の note・help の誤り） | 関数値・`let rec`・`tzroutine` の本体から捕捉した `let mut` 変数全体へ書き込むと、`E1014` の note が `let mut` の宣言を「`mut` なしで宣言した」と示し、help がすでに書いてある `let mut` を勧める | 不要 |
+| [GA87](GA87-checked-lcm-i128-fast-backend-e2002.md) | 不具合（fast バックエンドの `E2002`） | `Int.checked_lcm` が `i128`・`i128u` で `@llvm.umul.with.overflow.i128` を直接出力し、`--backend fast` を明示したビルドが `E2002` で失敗する（誤った値は出ない） | 不要 |
+| [GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md) | 文書（言語仕様・設計文書・`README.md`・Tsuzuri-Reference の食い違い） | `TSUZURI_RANGE_FLAGS` の既定を `off` と書く 5 文、`E1005`・`E1013` で拒否される `identity` と部分適用の例 4 か所、Tsuzuri-Reference の「`const def` から呼べる関数」の一覧にある呼べない 3 つの関数名を、現在のコンパイラの動作に合わせて直す | 不要 |
