@@ -101,3 +101,57 @@ A は、同じ漸化式を `f64` で計算して各結果の確率を足す Lean
 
 - NumPy の `Generator.binomial` と同じ標本を返すこと。仕様は「分布の標本は NumPy の `Generator` と一致しません（算法が違います）。」と書いている。
 - `pcg64_poisson` の、`lam` が非常に大きいときの精度（仕様に書いてある制限）。
+
+## 追加の調査結果（2026-12-24）
+
+HEAD `f9bf9498` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。`std/Random.tz` と `tests/random-cases.mjs` は `53d32133` から変わっていません。x86-64 の Linux・macOS と Windows では実行していません。
+
+### C. 試行回数が約 1e15 以上だと、BTPE の比の対数が丸めで失われる
+
+```text
+// 平均、69 以下の個数、111 以上の個数
+def tails :: i64 -> f64 -> (f64 * i64 * i64) = \n p ->
+    let mut state = Random.pcg64 2024i64u
+    let mut sum = 0
+    let mut low = 0
+    let mut high = 0
+    for _ in 0 ..< 400000 do
+        let (count, next) = Random.pcg64_binomial n p state
+        state = next
+        sum = sum + count
+        if count <= 69 then low = low + 1
+        if count >= 111 then high = high + 1
+    ((sum as f64) / 400000.0, low, high)
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts $"n = 9e6:  {tails 9000000 1e-5}"
+    do! IO.puts $"n = 9e18: {tails 9000000000000000000 1e-17}"
+    0
+```
+
+- 実際の結果: `tsuzuri run Main.tz` の `-O0`・`-O3`・`-O0 --backend fast` で同じです。wasm32 の `-O0`・`-O3` でも、2 行目の個数は同じです。
+
+```text
+n = 9e6:  (90.00658, 5200, 7023)
+n = 9e18: (89.2499, 12811, 2936)
+```
+
+- 期待する結果: 2 行目も、平均が約 90、69 以下が約 5103 個、111 以上が約 7097 個になるはずです。この個数は、二項分布の確率を 60 桁で足した値です（標準誤差は平均が 0.015、個数が 71 と 83）。
+- 原因: `binomial_btpe` の 589 行は、`Math.log (z / w)` に約 `n` を掛けます。`z - w` は `y - mode` で、`z / w` は $2^{-53}$ の倍数に丸められます。`n = 9e18` では商が 1.0、積が 0 になり、`limit` が `y - mode` だけずれるので、最頻値より小さい候補を多く受理し、大きい候補を多く棄却します。
+- 起きる条件: `n` が約 1e15 以上で、`n * p * (1 - p)` が 44 を超えるときです。579 行の条件（`distance > 20 && k < spread / 2.0 - 1.0`）は、それより小さい分散では成り立ちません。`n = 9e18` では、`p` が大きいほど平均のずれが小さくなります。400,000 回の平均のずれは、平均 90 で標準誤差の 50 倍、900 で 30 倍、9 万で 2.3 倍です。
+- A・B とは別の式なので、A と B を直しても、2 行目の値は変わりません。
+
+### 「進め方」への追加
+
+- 589 行の `Math.log (z / w)` を `Math.log1p (((y - mode) as f64) / w)` に変えます。符号に注意します。`(mode - y)` と書くと、今は期待値に近い `n = 9e6` の行も `(89.24992, 12811, 2937)` になります。
+- `tests/random-cases.mjs` の 283 行も `Math.log1p((y - m) / w)` に変えます。
+- `counts` に `[0, 9e18, 1e-17]` を足します。直す前の `std/Random.tz` では、この行から作られる `count_mix`（シード 7 の 400 回の標本）が失敗します。
+- モデルと std が同じ式なので、両方が誤っていると `count_mix` は通ります。モデルの側に、シード 2024 で `binomial(9e18, 1e-17)` を 400,000 回引き、個数が下の受け入れ条件の範囲にあることを確かめる `assert` を足します（Node.js で約 0.1 秒）。
+
+A・B・C をソースの複製に当てると、上の出力は `(90.006635, 5184, 7009)` と `(90.00665, 5184, 7009)` になりました。`cases` の 585 個と `tensorCases` の 466 個の期待値は変わらず、`node tests/features.mjs` の `random` と `random_tensor` が通りました。C だけを当てた関数の複製は、`n = 9e6` の 400,000 回で今と同じ個数を返します。
+
+### 追加する受け入れ条件
+
+- [ ] 上の `Main.tz` の 2 行とも、`-O0`・`-O3`・`-O0 --backend fast` で、平均が 89.92〜90.08、69 以下が 4748〜5458 個、111 以上が 6682〜7512 個になる。wasm32 の `-O0`・`-O3` でも同じ個数になる。
+- [ ] `counts` に `[0, 9e18, 1e-17]` があり、`node tests/features.mjs target/debug/tsuzuri random random_tensor` が通る。直す前の `std/Random.tz` では失敗する。
+- [ ] `cases` と `tensorCases` の今ある期待値が、C を足しても変わらない。

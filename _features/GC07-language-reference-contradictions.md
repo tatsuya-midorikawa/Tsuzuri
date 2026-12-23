@@ -165,3 +165,55 @@ def g :: ref string -> i64 = \t -> (\x -> { let y = ref x; let z: ref string = x
 - `TSUZURI_RANGE_FLAGS` の既定を `off` と書く文、`identity` と `add` の部分適用の例、`const def` から呼べる文字列関数の一覧（GA88）と、「整数 API」の表にない `Int.gcd` などの 6 個の関数（GA87）。
 - 相互末尾呼び出しの保証の条件（GD04）、`random.md` の `Int.max_i64`（GB74）、レコード更新の省略記法（GD34）、設計 04 の 511 行（GA89）。
 - `Fixed.clamp` の引数の順を、`Int.clamp` と `Math.clamp` にそろえること。
+
+## 追加の調査結果（2026-12-24）
+
+HEAD `f9bf9498` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。章のファイルと `README.md` は `53d32133` から変わっていません。原因は「現状」と同じで、記法や規則を変えたときに、一部の文と例が残りました。
+
+### 表 A にない場所
+
+バックスラッシュのないラムダは、`&x` と同じく `E0004` で拒否されます。`Main.tz` に `let sized = new [i64](4, i -> i)` と `Debug.print sized` を書いて `tsuzuri run Main.tz` を実行すると、次のエラーになります（`-O0` と `-O3` で同じ）。`\i -> i` に直すと `[0, 1, 2, 3]` を表示します。
+
+```text
+./Main.tz:1:26: error[E0004]: 'i ->' is not allowed; write '\i ->'
+```
+
+| 場所 | 今の説明 | 直した後の説明 |
+| --- | --- | --- |
+| 03 の 68 行、`README.md` の 143 行 | `new [i64](4, i -> i)` | `new [i64](4, \i -> i)` |
+| 05 の 363 行 | `new [i64](count, i -> i * i)` | `new [i64](count, \i -> i * i)` |
+| 05 の 452 行 | `new [\|i32\|](count, i -> (i * i) as i32)` | `new [\|i32\|](count, \i -> (i * i) as i32)` |
+| `README.md` の 170 行 | `new [i32](count, i -> i as i32)` | `new [i32](count, \i -> i as i32)` |
+| 05 の 396 行 | `Array.update index (old -> replacement) values` | `Array.update index (\old -> replacement) values` |
+| 04 の 147 行 | `B.Using source (value -> rest)` | `B.Using source (\value -> rest)` |
+| `README.md` の 99 行 | 「（`ref T`／`ref mut T`、Rust 互換の `&T`／`&mut T` も可）」 | 「（`ref T`／`ref mut T`）」 |
+| `README.md` の 126 行 | 「Rust との互換性のため、`&x`／`&mut x`／`*r` や `&T`／`&mut T` という表記も同等に解釈されます。」 | この文を削る |
+| 03 の 807 行 | `Maybe<&T>`、`Result<&T, E>` | `Maybe<ref T>`、`Result<ref T, E>`（どちらも受理される） |
+| 01 の 1272 行、03 の 328 行 | `a *b` は、関数 `a` に `*b` を渡す関数適用になる | `a *b` は、`*` の位置の `E0004`（`write 'deref'`）になる。積は `a * b` か `a*b` と書く |
+| 設計 03 の 112〜116 行 | 記号の記法とキーワードの記法は、同じ型付き IR になる | 「記号の記法は、`src/canonical.rs` の `rejections` が `E0004` で拒否する」を足す |
+| 01 の 1735 行（ジェネリックなレコードの例） | `def swap :: Pair<'a, 'b> -> Pair<'b, 'a>` | `def swap :: own Pair<'a, 'b> -> Pair<'b, 'a>`。今の例は `swap p` の位置の `E1005`（`no instance for Copy<string>`）になる。`own` を付けると、例の全体が `42` を表示する |
+
+最後の行の原因は、A18 が無修飾の引数を共有借用に変えたことです。同じ原因の例を集めた GA88 には、この例がありません。
+
+### 表 C にない場所
+
+| 場所 | 今の説明 | 直した後の説明 |
+| --- | --- | --- |
+| `tsuzuri-docs/docs/stdlib/numeric/tensor.md` 214 行（`Tensor.diag`） | 「1D ビューからは対角行列を生成、2D ビューからは第 `k` 対角線を抽出」 | 「1D ビューの要素を第 `k` 対角線に置いた 2D テンソルを生成（ほかのランクはトラップ。対角線の抽出は `Tensor.diagonal`）」 |
+
+`Tensor.diag 0` に `[2, 2]` のビューを渡すと、`std/tensor/01-types-and-views.part` の 1299 行の `assert` でトラップします（`trap: assertion failed`、`-O0` と `-O3` で同じ）。`[1, 2]` のビューでは `[1, 0, 0, 2]` になります。
+
+### 「進め方」の変更
+
+- 1 に `README.md` を足します。`README.md` は章のファイルから作られないので、直接編集します。
+- 2 に、上の表の書き換えを足します。2 は 03 の 328 行をそのまま残すと決めていますが、この行は Rust との比較ではなく、今の動作と違うので直します。480 行は残します。
+- 7 に、`tensor.md` の 214 行を足します。
+
+### 追加する受け入れ条件
+
+- [ ] ``grep -nE '(new \[[^`]*\]\([^,`]*, |Array\.update index \(|Using source \()[a-z_]+ -> ' docs/language/*.md README.md`` が 0 行になる（今は 7 行）。
+- [ ] 2 つ目の受け入れ条件の `grep` を ``grep -nE '[(`< ]&(mut |\*)?[a-zA-Z{*]' docs/language/*.md README.md`` に替えても、残る行の条件が成り立つ（今は 03 の 807 行と `README.md` の 99・126 行が増える）。
+- [ ] `docs/language.md` と `README.md` の、`text`・`tsuzuri`・言語名なしのコードブロックを 1 つずつ `Main.tz` にして `tsuzuri check` に渡すと、`E0004` が 0 件になる（今は 131 個のうち 6 個）。
+- [ ] 01 の 1272 行と 03 の 328 行が `a *b` を、設計 03 の 112〜116 行が記号の記法を、`E0004` になると説明している。
+- [ ] 01 の 1735 行を含む例が `42` を表示する。
+- [ ] `tensor.md` の 214 行と 215 行が、`Tensor.diag` は 1D、`Tensor.diagonal` は 2D のビューだけを受け取ると書いている。

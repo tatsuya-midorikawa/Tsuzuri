@@ -367,3 +367,73 @@ def main :: unit -> i32 = \() ->
 - `while let` の展開。GD25 で直す。
 - `wrap` のような関数で、`let!` のない枝の `return None` を、`Maybe { … }` と同じ `Some None` にすること。今の値を警告なしに変えることになる。
 - 名前を書いた `Maybe { … }` の中の、普通の `match` のアームに `let!` や `return` を書けるようにすること。今も拒否され、仕様は約束していない。
+
+## 追加の調査結果（2026-12-24）
+
+HEAD `f9bf9498` のコンパイラ（`2026.12.22+stable.1`、macOS arm64 の native）で確かめました。`src/computation.rs` は `53d32133` から変わっていません。
+
+### D の続き: `return!` の値も、`Bind` のあるビルダーとだけ照合される
+
+D と「進め方」4 は、束縛の右辺だけを扱います。次の `Bag` には `BindReturn`・`Bind2`・`MergeSources` もないので、「進め方」4 を実装しても拒否されたままです。
+
+```text
+// Bag.tc
+record Bag { items: [i64] }
+
+def Yield :: i64 -> Bag = \v -> Bag { items: [v] }
+
+def ReturnFrom :: own [i64] -> Bag = \vs -> Bag { items: vs }
+
+def Combine :: own Bag -> own Bag -> Bag = \a b -> Bag { items: Array.append a.items b.items }
+```
+
+```text
+// Main.tz
+def bare :: unit -> Bag = \() ->
+    yield 1
+    return! [2, 3]
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts $"{(bare ()).items.length}"
+    0
+```
+
+- 実際の結果: `tsuzuri run Main.tz` は、`-O0` でも `-O3` でも、`[2, 3]` の位置の `E1018`（`no computation builder has a Bind operation for this value; use an explicit builder or a type annotation`）になります。
+- 期待する結果と根拠: `3` です。本体を `Bag { … }` で囲むと `3` を表示します。`docs/language/05-control-and-expressions.md` の 95 行は、暗黙コンピュテーション式の文の位置では「`return`・`return!` は従来どおりビルダー操作（`B.Return`・`B.ReturnFrom`）として解釈されます」と書いています。
+- 原因: `implicit_nonbinding_sequence` の `return!` の処理（2661〜2687 行）は、値の型を `implicit_source_builder`（2152 行）に渡し、`Bind` の最初の引数と照合します（2110 行）。今のビルダーの `ReturnFrom` の引数の型は調べません。別のビルダーの `Bind` に一致すると、`B.Return (別のビルダー { return! 値 })` に展開します。
+- 同じ原因のほかの形:
+
+| 形 | 今 | 正しい動作 |
+| --- | --- | --- |
+| `Bag` に `Bind :: i64 -> own (i64 -> Bag) -> Bag` を足し、`let! a = 5i64`、`yield a`、`return! [2, 3]` と書く | 同じ `E1018` | `3` |
+| `if c then` の枝が `return! [2, 3]`、`else` の枝が `yield 1`（`c` は `true`） | 同じ `E1018` | `2` |
+| `Return` と `ReturnFrom` がどちらも `own [i64]` を取る `Tag` の本体が `return! [2, 3]` で、`Bind` が `own [i64]` を取る別のビルダー `Arr` がある | 警告なしに `Tag.Return` が呼ばれる | `Tag.ReturnFrom` が呼ばれる |
+| `Return` が `i64`、`ReturnFrom` が `own Maybe<i64>` を取る `Par` の本体が `return! Maybe.Some 42i64` | `Return` の引数の `E1003` | `Par.ReturnFrom` が呼ばれる |
+
+### 「進め方」4 への追加
+
+`return!` の値のビルダーは、次の順に決めます。`let!` などの束縛の右辺の探し方は変えません。
+
+1. 今のビルダーの `ReturnFrom` が次の 3 つを満たせば、`B.ReturnFrom` に渡す。
+   - 最初の引数の型が、型変数だけではない。
+   - 期待する結果の型に、まだ決まっていない型変数がない（`Inference::is_open` が偽）。
+   - 最初の引数の型が値の型と、結果の型が期待する結果の型と、同時に一致する。`implicit_candidates` と同じ試しの単一化で調べる。
+2. 満たさなければ、今と同じく `Bind`（と「進め方」4 で足す操作）で探す。
+3. 候補が 1 つもなければ、`B.ReturnFrom` に渡す。型の合わない値は `E1003`、`ReturnFrom` のないビルダーは `computation builder 'Bag' does not define 'ReturnFrom'` の `E1018` になり、`Bag { … }` と書いた本体の診断と同じになる。
+
+1 の 3 つの条件は、別のビルダーの値を `Return` で包む今の正しい本体を変えないためのものです。たとえば `Return` が `own 'a`、`ReturnFrom` が `own Maybe<'a>` を取って `Wrap<'a>` を返すビルダー `Wrap` で、`Wrap<Maybe<i64>>` を返す `return! Some 1i64` は、今は `Wrap.Return` を呼びます。引数の型だけを調べる規則を試すと、この本体は `E1003` になりました。型変数だけの引数を除くことは、CTL-033 も「構造が明確に定まった入力型は型変数のみの汎用入力よりも優先度が高く評価され」と定めています。
+
+この規則をソースの複製に当てると、上のすべての形が正しい動作になり、`suite_frontend` の 635 個、`tests/computations.mjs`、`tests/control.mjs` が通りました。「進め方」1〜4 と同時には試していません。
+
+文書は、04 章の選定の説明（CTL-033）にこの順を足し、`docs/stability.md` の「既知の例外」に表の 3 行目（呼ばれる操作が変わる形）を足します。回帰テストは `tests/computations.rs` に足します。
+
+### 追加する受け入れ条件
+
+- [ ] 上の `Main.tz` が `3` を、表の 1・2 行目の形が `3` と `2` を表示する（native の `-O0`・`-O3`）。
+- [ ] 表の 3・4 行目の形で `ReturnFrom` が呼ばれ、ビルダー名を書いた本体と同じ値になる。
+- [ ] `Bag` を返す本体の `return! true` が `E1003`、`Bag.tc` から `ReturnFrom` を消したときの `return! [2, 3]` が `does not define 'ReturnFrom'` の `E1018` になる。
+- [ ] 次の本体が、今と同じ値になる。
+  - `IO<Maybe<i64>>` を返す `do! IO.puts "x"` と `return! Some 1i64` は、`Some 1` を持つ `IO` になる。
+  - `Maybe<i64>` を返す `let! x = m` と `return! Some (x + 1)` は、`m` が `Some 1` のとき `Some 2` になる。
+  - `Bind` が `own Box<'a>`、`Return` と `ReturnFrom` が `own 'a` を取るビルダー `Box` で、`Box<Maybe<i64>>` を返す `return! Some 1i64` は、`Box.Return` を呼ぶ。
+  - 上の `Wrap` の `return! Some 1i64` は、`Wrap.Return` を呼ぶ。結果の型の注釈がないラムダ `\() ->` の本体 `let! x = Wrap { value: Some 1i64 }` と `return! Some (x + 1)` の型も、`Wrap<Maybe<i64>>` のままである（`Wrap` は `record Wrap<'a> { value: Maybe<'a> }`）。
