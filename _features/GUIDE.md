@@ -2374,6 +2374,47 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   3. **パース後・型検査前フィルタ方式の `@cfg(...)` 属性（[E32](_completed/E32-cfg-conditional-compilation-attribute.md)）**:
      - 全ターゲット分の宣言を常にパースして構文エラー検査・`TZFRONT` キャッシュ・`tsuzuri fmt`・`tsuzuri audit` を全分岐に効かせたうえで、名前解決・型検査の入口で `TargetProfile` に合致しないトップレベル宣言と付随属性（`@link` 等）を除去する。条件語彙は `os`・`arch`・`family` と `all` / `any` / `not` に限定し、未知キー・未知ターゲット文字列は非アクティブ分岐でもパース時に `E0002` で拒否する。
 
+### D-75 性能を優先した決定の承認（GC34 など 72 件）
+
+- **経緯**: 2026-12-24、Lean 4 と F* のモデルで見つけた欠陥のチケット（[PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md)〜[PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) の子チケットと GA82・GA83）のうち、承認が要るとした 72 件を、利用者の指示で承認した（HEAD `f9bf9498`）。指示は、[GC34](GC34-operator-result-drops-operand-borrows.md) は下の 3 点を加えた案で進めること、ほかのチケットは速度とメモリ効率を最優先とし、それに反する推奨案は、性能を下げずに直す案に替えることである。各チケットの「決定事項」の既定案が、承認した内容である。
+- **方針（2026-12-24 確定）**:
+  1. 欠陥の修正は、今正しく動くプログラムの命令数・使用メモリ・確保の回数・コードの大きさを増やさない形を既定案にする。検査を足すときは、コンパイル時に消す、ループの外へ出す、失敗したときだけ通る経路に置く、の順に検討する。
+  2. 正しい結果に必要で避けられない費用は、対象になる形と測定値をチケットに書く。
+  3. 実装で方針 1 を守れないと分かったときは、既定案のまま進めず、測定値を添えて利用者に確認する。CI に性能の合否の基準は足さない。
+  4. 承認が不要なチケットの実装にも、同じ方針を使う。[GB18](GB18-fusion-pipe-argument-order-and-nested-drops.md) の B（型で判定して、正しい融合まで止める案）は取り下げ、GC35 の「進め方」5 で直す。[GB89](GB89-fusion-loses-negative-length-and-heap-limit-traps.md) が止める融合は GD14 が戻すので、GD14 を GB89 の直後に実装する。GB36（トラップしない呼び出し 1 回で約 525 → 586 命令）、GB51（約 406 → 545 命令）、GC55（`dyn` の呼び出しごとの確保 1 回）は、実装の前に費用を減らす形を探す。
+- **GC34 に加えた 3 点**: (a) 「結果はオペランドの中身だけ」と示す証明を、フィールド・タプル・ブロック・`if`・算術だけの本体まで広げ、`Parser` などの今の使い方を受理し続ける。(b) `E1013`・`E1014` のヘルプに、受理される書き換えを出す。(c) 演算子を `own` の `def` で書く形を仕様に載せ、ループ・`return`・`Array.fold` での使い方をテストする。
+- **既定案を替えたチケット**（数は「今 → 新しい案」。特に書かないものは macOS arm64、`-O3` の試作の測定値。以前の案の値をかっこに書いた）:
+
+| チケット | 新しい既定案 | 測定値 |
+| --- | --- | --- |
+| [GB49](GB49-elementary-functions-exceed-one-ulp.md) | double-double を使わず、丸めを最後の 1 回にする | `sinh` 9.8 → 4.1 ns（9.0）、`tanh` 9.2 → 7.3 ns（20.9）、`logaddexp2` 11.1 → 10.9 ns（43.9） |
+| [GD08](GD08-f16-mean-and-variance-of-many-elements.md) | `f16` の判定を単相化で消し、変換をインラインにする | 10,000 要素の `Array.average` 1 要素あたり 15.4 → 2.9 サイクル。ほかの型の IR は同じ |
+| [GD14](GD14-fused-output-allocated-before-producer-traps.md) | 融合を残し、確保できなかったときだけ順序を直す | 754.2M → 754.2M 命令（1,066.9M） |
+| [GC35](GC35-hidden-drops-in-effect-checks-and-fusion.md) | `Drop` を融合したループの後へ移す（D2） | 今の結果が正しい融合 32 個がすべて残る（4 個） |
+| [GB38](GB38-wasm-threads-false-deadlock-help-rule.md) | 終わると分かるチャンクは、待つスレッドも手伝う | 295 → 292 ms（347）、245 → 247 ms（412） |
+| [GC99](GC99-file-write-to-broken-pipe-ends-process-by-sigpipe.md) | 記述子の種類で、シグナルの処理を省く | 1,000,000 回の書き込み 1.30 → 1.10 秒（1.88） |
+| [GB98](GB98-io-gets-then-file-stdin-loses-buffered-bytes.md) | 共有するバッファから、行をまとめて写す | 300 バイトの行 7.25G → 1.55G 命令（6.94G） |
+| [GB53](GB53-nan-inside-keys-breaks-library-orders.md) | NaN の検査をコンパイル時に省くか、ループの外へ出す | 長い文字列の `PriorityQueue` 0.73 倍（1.44 倍）、`i64` の `sort_by` 1.00 倍（1.09 倍） |
+| [GB67](GB67-tensor-set-functions-merge-elements-with-nan.md) | `Hash` を NaN の部分だけに使う | `f64` の `unique` 0.95 倍（1.51 倍以上） |
+| [GB92](GB92-packed-record-derived-decode-range-check.md) | 型の範囲の検査を、ビット幅の範囲の検査に置き換える | `Json.decode_utf8` 0.96 倍、`Json.decode` 0.58〜0.62 倍 |
+| [GB94](GB94-tensor-codec-malformed-input-checks.md) | 順番どおりのアーカイブでは整列しない | 2,000 エントリの一覧 1.00〜1.01 倍（1.04〜1.06 倍） |
+| [PR89](../_perfs/PR89-regex-captures-cost-behind-match.md) | グループの範囲を共有する記録に持たせる | 128 グループ 34.8G → 7.7G 命令 |
+| [PR93](../_perfs/PR93-einsum-path-cheapest-tree.md) | 掛け算が減るときだけ順を替える | 9.84G → 0.53G 命令。乱数で作った 3,300 個の縮約で、1 % を超えて遅くなるものはない |
+| [GD50](GD50-polynomial-roots-balance-companion-matrix.md) | 固有値だけを求める経路を分けて、平衡化の費用を取り戻す | `roots`・`eigvals` 37〜59 % 減、`eig` 6〜15 % 減 |
+| [GB91](GB91-drop-order-spec-and-implementation-mismatches.md) | コールバックの特殊化を残し、解放の順だけを直す | `visit` 24.6 → 24.6 命令（76.6）、`pass` 42.6 → 44.6 命令（88.6） |
+| [GD04](GD04-mutual-tail-calls-lose-the-guarantee-and-overflow-the-stack.md) | 保証が消えている組だけ、引数を書く領域のポインターを足す | `mixed_order_source` 10.1 → 6.1 命令（21.2） |
+| [GB20](GB20-context-done-outlives-last-handle.md) | `Context` の側で数え、`Channel` の drop を変えない | `Channel` の複製と drop 17 → 17 命令（22）、`Context.done` と drop 27 → 27 命令（62） |
+| [GB37](GB37-false-deadlock-while-host-thread-will-wake.md) | 残っている待ちを、報告の直前にだけ調べる | `Anchor.read_shared` 143 → 95 命令（186） |
+| [GC28](GC28-rwmutex-readers-starve-under-continuous-writers.md) | 遅れた読み手を、ロックの語の 1 ビットで表す | 競合しない読み 175 → 172 命令（205）、書き 226 → 225 命令（231） |
+
+- **残る主な費用**（全部は各チケットに書いた）: GB91 は、解放の順が今は仕様と違いうる呼び出しで、`-O3` で 2〜5 命令増える。GC28 は、競合するときの読みと書きの合計は減らないが、内訳が変わる（読み手 8・書き手 2 で書きが約 2 割減り、読みが増える）。GC99 は、`File.write_all` でファイルを 1 つ書くたびにシステムコールが 1 回増える（小さいファイルで 1.3 %）。GB94 は、中央ディレクトリーの順がファイルの中の順と違うアーカイブの一覧で 4〜5 % 増える。GB38 は、データによって待ち方が変わるチャンクを、ほかのスレッドが計算している間は手伝わない。GD04 は、今は深い再帰で止まる組への通常の呼び出しで 1 命令、`&&`・`||` の右辺に条件がもう 1 つある再帰の終わりで約 4 命令増える。GC35 は、間の文が `Drop` のある値を捨て、その結果を 2 つ目のループが使うときなどに、融合をやめて間の配列を 1 つ確保する。コードの大きさは、GB20 が 184 バイト、GC28 が 704 バイト、GB53・GB67 が浮動小数点数を含むキーの型ごとに 1.2〜5 KB、GD50・PR89 が使うプログラムで 2.5〜3.4 KB 増える。
+- **測定の確認**: GD14・GC35・GB67・GB92 の試作は、別にビルドしたコンパイラで性能のプログラムの一部を測り直し、修正の前後の命令数の比がチケットの値と合うことを確かめた。命令数の絶対値は Clang の版で変わる（GD14 の 8 要素のプログラムは、LLVM 23.1.8 で 546M、Apple clang 21.0.0 で 726M。どちらも修正の前後で同じ）ので、実装するときは、同じ Clang で修正の前後を比べる。
+- **試していないこと**: 試作はどれも `main` に入れていない。Linux・Windows・x86-64 の実機での速度と、リポジトリのテスト全体は、実装するときに確かめる。
+- **既定案のまま承認したチケット**: GC34・[GB45](GB45-maybe-result-blocks-keep-arc-owners-and-drop-time.md)・[GC30](GC30-parallel-fold-partial-combine-trap-contract.md) は、生成するコードを変えない範囲で既定案を書き直した。次の 50 件は、実行時の費用がないか今より速くなるので、内容を変えていない。
+  - 今より速いか、使うメモリが減る: [GB40](GB40-linalg-pivot-tolerance-false-singular.md)・[GD05](GD05-simplify-inlined-lambda-copies.md)・[GD76](GD76-size-levels-ignored-by-clang-23-for-ir-input.md)・[GD77](GD77-fixed-rational-parse-exponent-remainder.md)・[PR79](../_perfs/PR79-vec-bulk-growth-takes-needed-capacity.md)・[PR80](../_perfs/PR80-assign-back-lends-slot-and-smallvec-complexity.md)
+  - 動作中の経路の費用が変わらない: [GB55](GB55-cpu-functions-accepted-by-check-fail-to-build.md)・[GC12](GC12-gpu-reduce-operand-order-undocumented.md)・[GC17](GC17-freestanding-object-refers-to-memset-pattern16-and-bzero.md)・[GC48](GC48-timer-stop-discards-values-sent-by-the-program.md)・[GC71](GC71-random-uniform-high-and-extreme-parameters.md)・[GC84](GC84-terminates-recursion-through-function-values.md)・[GD06](GD06-dyn-partial-application-order.md)・[GD07](GD07-link-c-source-stale-binary.md)・[GD53](GD53-polynomial-fit-column-lengths-and-least-norm.md)・[GD61](GD61-bool-view-gap-bytes.md)・[GD73](GD73-fixed-rounding-overflow-unreported.md)
+  - 検査・診断・文書・ツールだけの変更で、生成するコードに費用がない: [GA82](GA82-unsuffixed-literal-group-typing-order.md)・[GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)・[GB23](GB23-bench-hoists-work-out-of-measured-loop.md)・[GB24](GB24-coverage-counts-lines-after-early-exit.md)・[GB26](GB26-routine-scope-rejects-shared-value-holding-references.md)・[GB30](GB30-property-counterexample-lost-while-shrinking.md)・[GB60](GB60-diagram-ownership-false-transitions-and-lost-events.md)・[GB64](GB64-consuming-list-arm-rejects-owned-functions.md)・[GB72](GB72-net-wasm-keepalive-and-unix-socket-results.md)・[GB81](GB81-vec-append-order-contradicts-argument-rule.md)・[GB90](GB90-no-trap-accepts-negative-vec-capacity.md)・[GC01](GC01-gpu-accepted-kernels-without-valid-wgsl-or-spirv.md)・[GC07](GC07-language-reference-contradictions.md)・[GC11](GC11-wasi-env-var-nul-and-pre-1970-mtime.md)・[GC27](GC27-function-guard-condition-read-as-pattern.md)・[GC53](GC53-mcp-text-limits-differ-from-schema.md)・[GC54](GC54-mcp-follows-link-swapped-after-check.md)・[GC76](GC76-winmd-name-collisions-renamed-silently.md)・[GC83](GC83-repl-merge-replaces-wrong-items.md)・[GC85](GC85-no-trap-accepts-negative-parallel-count.md)・[GC93](GC93-audit-unclassified-gpu-and-main-thread-builtins.md)・[GD11](GD11-exclusive-reference-in-tuple-parameter.md)・[GD13](GD13-jump-drops-waiting-argument-first.md)・[GD31](GD31-effect-summary-limit-counts-whole-program.md)・[GD36](GD36-com-object-iid-out-pointer-and-uncounted-buffer.md)・[GD38](GD38-implicit-computation-body-builder-selection.md)・[GD43](GD43-pipe-stage-checked-like-a-direct-call.md)・[GD49](GD49-brace-first-indented-body-ends-early.md)・[GD51](GD51-multiline-application-and-let-block-layouts.md)・[GD54](GD54-let-if-else-owner.md)・[GD57](GD57-export-replaces-runtime-helper.md)・[GD58](GD58-bigint-wide-literals-type-alias-and-patterns.md)・[GD79](GD79-type-level-comparison-operand-sort.md)
+
 ## 10. 完了の定義（全チケット共通）
 
 - [ ] 仕様どおりに動作し、仕様外の入力は安定した診断コードで拒否される。

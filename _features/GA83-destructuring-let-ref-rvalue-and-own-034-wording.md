@@ -6,11 +6,11 @@
 | 分類 | 不具合（所有権検査が、仕様が `E1013` と定めるプログラムを受理する）と、文書どうしの矛盾（`let ... else` の扱い、呼び出しへ直接渡した `ref <rvalue>` の解放時点と順序） |
 | 優先度 | P3（受理されたプログラムは一時値をブロックの終わりまで保持し、参照をブロックの外へ出す形は `E1013` になるので、`-O0` と `TSUZURI_SIMPLIFY=off` ではメモリ安全で、影響が仕様と実装の食い違いと、同じ束縛の 2 つの書き方で検査の結果が分かれることに限られるため） |
 | 規模 | M |
-| 依存 | –（承認で「進め方」1 の案 B に決まった場合だけ、`-O1`〜`-O3` の受け入れ条件が [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の修正を必要とします） |
+| 依存 | –（案 A・案 C に決まったので、[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の修正を待たずに実装できます） |
 | 関連 | [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <rvalue>` の一時スロットと OWN-034 を追加したチケット。決定 D1 が呼び出しの一時値の経路を残した）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解する `let` を 1 アームの `match` へ下げたチケット）, [B15](_completed/B15-let-else-diverging-guard-binding.md)（`let ... else` を 2 アームの `match` へ下げたチケット）, [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)（`-O1`〜`-O3` で `let ... else` と単一ケース union の対象の一時値を本体より先に解放する欠陥）, [GA69](GA69-region-contract-stores-borrow-of-temporary.md)（呼び出しの一時値への参照を格納する関数を検査が受理する欠陥） |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: `let ... else` について `docs/language.md:3863`（2 アームの `match` と「完全に同一」）と `:2757`（OWN-034。`let` 変数束縛で文の終端より外側へ延長すると `E1013`）が矛盾し、呼び出しへ直接渡した `ref <rvalue>` の解放時点と順序について `:2757`（文の終端で逆順）と `:3804`・`docs/architecture.md:2022`・`tsuzuri-docs` の `docs/ownership/drop.md:99`（呼び出しが戻った直後に作った順）が矛盾しているので、どちらの文に合わせるかの決定が必要（推奨は「進め方」1 の案 A と案 C）。`else` のない分解 `let` を `E1013` にする部分は、OWN-034 に書かれた動作へ戻す修正 |
+| 承認 | 承認済み（2026-12-24、D-75）: 案 A と案 C。パターンを持つ `let` の文は、`let ... else` を含めて初期化式までとし、一時値の借用を持ち越すと `E1013` にする。呼び出しへ直接渡した `ref <rvalue>` は、今の解放の時点と順序を文書に書く |
 | 影響 | (1) タプル・レコード・単一ケース union のパターンで分解する `let` か `let ... else` の初期化式に `ref <rvalue>` を書き、その借用を持つパターン変数を次の文以降で読むプログラム（今は受理され、案 A の修正後は `E1013`）。(2) 同じ `let` の初期化式に文の一時スロットがあり、パターン変数が借用を持たないプログラム（利用者定義の `Drop` の実行が、ブロックの終わりから `let` 文の終わりへ早まる）。(3) 呼び出しへ直接渡した `ref <rvalue>` の `Drop` の時点を文書から読み取る利用者（案 C では文書だけを直し、動作は変えない）。`tests/`・`std/`・`benchmarks/`・`examples/`・`docs/language/` と `tsuzuri-docs` の `docs/` に、(1) の形を 1 行で書いた箇所はない（`rg` で検索）。native（macOS arm64）で確認 |
 | 主な影響ファイル | `src/ownership_control.rs`（`eval_match`）, `src/check.rs`（`TypedMatch`）, `src/control.rs`（`match_value_with_soft`）, `src/llvm_control.rs`（`match_expression`）, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md`, `spec/rules/OWN.md`, `tests/conformance/OWN/`, `tests/borrow_syntax.rs`, `tsuzuri-docs`（`docs/ownership/borrowing.md`・`lifetimes.md`・`drop.md`、`docs/expressions/bindings-and-values.md`） |
 | 再現 | 「現状」を参照 |
@@ -405,15 +405,15 @@ let cex_lifetime_two_calls ()
 
 ## 進め方
 
-1. **承認を得て、次の 2 点を決めます。**
+1. **次の 2 点は、案 A と案 C に決まっています（2026-12-24 に承認、`_features/GUIDE.md` の D-75）。**
    - 決定 1（分解 `let` と `let ... else` の規則）:
-     - 案 A（推奨）: `else` の有無にかかわらず、パターンを持つ `let` の文は初期化式までとします。初期化式の値が文の一時スロットの借用を持てば `E1013` にし、一時スロットは初期化式の終わりに解放します。`docs/language.md:3863` には、`let ... else` が `match` と異なる点として、この規則を書き足します。推奨する理由は 3 つあります。(a) A48 の `:33` の設計（暗黙のスコープ延長をしない。`let` で次の行へ持ち越す形は拒否する）と合います。(b) `let (r, k) = (ref e, 2)` を拒否して、`W1003` だけが出る `let (r, k) = (ref e, 2) else return 0` を受理する食い違いが残りません。(c) 受理を前提にしたコードが、`tests/`・`std/`・`benchmarks/`・`examples/` と文書にありません。
+     - 案 A（決定）: `else` の有無にかかわらず、パターンを持つ `let` の文は初期化式までとします。初期化式の値が文の一時スロットの借用を持てば `E1013` にし、一時スロットは初期化式の終わりに解放します。`docs/language.md:3863` には、`let ... else` が `match` と異なる点として、この規則を書き足します。推奨する理由は 3 つあります。(a) A48 の `:33` の設計（暗黙のスコープ延長をしない。`let` で次の行へ持ち越す形は拒否する）と合います。(b) `let (r, k) = (ref e, 2)` を拒否して、`W1003` だけが出る `let (r, k) = (ref e, 2) else return 0` を受理する食い違いが残りません。(c) 受理を前提にしたコードが、`tests/`・`std/`・`benchmarks/`・`examples/` と文書にありません。
      - 案 B: 分解 `let` と `let ... else` の両方を今の動作（`match` と同じ。一時スロットはブロックの終わりまで）のままにし、OWN-034 の段落・`spec/rules/OWN.md`・`tsuzuri-docs` に「パターンを持つ `let` の文は、後続の文全体を含む」と書きます。この場合は、`let t = (ref e, 2)` が `E1013` で `let (r, k) = (ref e, 2)` が受理される理由を文書に書くか、パターンのない `let` も受理に変える必要があります。OWN-034 の文の意味が変わるなら、`spec/README.md` の決まりに従って OWN-034 を `retired` にし、新しい番号の規則を足します。`-O1`〜`-O3` の動作は GA70 の修正を必要とします。
      - `else` のない分解 `let` だけを `E1013` にし、`let ... else` は `:3863` のとおり受理のままにする案もあります。この案では、(b) の食い違いが残ります。
    - 決定 2（呼び出しへ直接渡した `ref <rvalue>`）:
-     - 案 C（推奨）: 実装を変えず、OWN-034 の段落と `tsuzuri-docs` の 2 ページに、呼び出しの一時値になる形と、その解放の時点・順序を書きます。A48 の決定 D1、`docs/architecture.md:2022`、同じ式を例にした `drop.md:99`、`tests/borrow_syntax.rs:596` が実装の側にあるためです。
+     - 案 C（決定）: 実装を変えず、OWN-034 の段落と `tsuzuri-docs` の 2 ページに、呼び出しの一時値になる形と、その解放の時点・順序を書きます。A48 の決定 D1、`docs/architecture.md:2022`、同じ式を例にした `drop.md:99`、`tests/borrow_syntax.rs:596` が実装の側にあるためです。
      - 案 D: `temporary_borrows`（`src/constants.rs:877-993`）で明示的な `ref <rvalue>` を `BorrowOperand` にせず、すべて文の一時スロットにします。既存のプログラムで `Drop` の時点と生成 IR が変わり、`tests/borrow_syntax.rs:596`、`docs/language.md:3804`、`drop.md:99` を直す必要があります。
-   - 以下の手順 2〜5 は案 A、手順 6〜9 は案 A と案 C を前提に書いています。別の案に決まった場合は、手順 2〜5 を実行せず、手順 6〜9 の文とテストの期待値を、決まった案の動作に置き換えます。
+   - 以下の手順は、案 A と案 C の実装です。案 B と案 D は、選ばなかった理由の記録として残します。
 2. **型付き木に、パターンを持つ `let` から作った `match` であることを残します（`src/check.rs:4112-4116`、`src/control.rs:1484-1488`）。**
    - `TypedMatch` に `MatchOrigin`（または「`let` の束縛から作った」ことを示す真偽値）のフィールドを足し、`match_value_with_soft` が `match_origin`（`src/control.rs:1142`）から設定します。
    - `TypedMatch {` を作る残りの 11 か所（`src/control.rs:1076`、`src/llvm_simplify.rs:1600, 1758, 1779, 1815`、`src/anonymous_union.rs:2172, 2396, 2462`、`src/llvm_ce_inline.rs:496`、`src/check/checker_expr.rs:8679, 13544`）は、「`let` から作っていない」値を設定します。簡約パスが既存の `match` を作り直す箇所は、元の `match` の値を引き継ぎます。
@@ -532,8 +532,6 @@ let cex_lifetime_two_calls ()
 10. **既存のコードへの影響を確認します。** `tests/tensor_stats.rs:231, 236` の `let (h_cnt, h_edg) = Tensor.histogram 2 (ref (Tensor.view (ref h_in)))` は、分解 `let` の初期化式に `ref (<rvalue>)` を持ちます。`Tensor.histogram` の結果は所有値（`(Tensor<i64> * Tensor<'a>)`、`std/tensor/06-cumulative-and-statistics.part:575`）で、パターン変数は借用を持たないので、受理のままになる想定です。`tests/tensor_stats.rs` はテストバイナリ `suite_numeric` に入っているので（`tests/suite_numeric.rs:49-50`）、`cargo nextest run --locked --test suite_numeric tensor_stats` で確認します。
 
 ## 受け入れ条件
-
-承認で案 A・案 C と別の案に決まった場合は、対応する項目の期待値を、決まった案の動作に置き換えます。
 
 - [ ] 再現 1a の `tsuzuri check Main.tz` が、15・21・27 行目で `E1013`（`kind` は `borrow_of_temporary`）を報告し、34 行目と 40 行目では報告しません。再現 1b は 13 行目で同じ `E1013` を報告します。
 - [ ] 再現 1a から `tuple_pattern`・`record_pattern`・`order` の定義と呼び出しを消したプログラムが、`tsuzuri run Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・オプションなし・`TSUZURI_SIMPLIFY=off` の `-O3` で `new 500 / use 500 / drop 500 / next statement / res 1005 / new 600 / use 600 / drop 600 / next statement / res 1203` を出力します。

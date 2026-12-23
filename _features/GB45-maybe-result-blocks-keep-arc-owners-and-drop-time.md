@@ -11,10 +11,10 @@
 | 関連 | PM29・PR65・PR66・PM09 |
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。D1 の既定案の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（仕様に合わせて展開をやめるか、今の動作を仕様に書くか。既定案では、`Arc` などを持ったまま `return!` で自分を呼ぶ `Maybe { }`・`Result { }` の再帰が、深さに比例してスタックを使うようになる） |
+| 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。展開をやめる案の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を書き直した（D-75）） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`Maybe { }`・`Result { }` の継続を呼び出し側の制御フローとして実行する今の動作を残し、所有者の数と解放の時点を仕様に定める。`return!` の再帰は、深さによらないスタックのままである |
 | 影響 | 標準の `Maybe { }` と `Result { }`。最適化レベル、`--backend fast`、ターゲットによらず同じ結果になる |
-| 主な影響ファイル | `src/llvm_ce_inline.rs`（`inline_std_sync_ces`、`extract_inlineable_closure`）, `src/llvm_io_direct.rs`（`watches`、`seen_to_drop`）, `tests/computations.rs`, `docs/architecture/04-ownership-and-lowering.md` |
+| 主な影響ファイル | `docs/language/04-computation-and-concurrency.md`, `docs/language/01-overview-and-declarations.md`, `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/04-ownership-and-lowering.md`, `tests/computations.rs`, `src/llvm_ce_inline.rs`（コメントと、手順 3 の確認） |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -96,32 +96,33 @@ PR65 と PR66 は、`src/llvm_io_direct.rs` の `watches`（419 行）で、参�
 
 ## 決定事項
 
-- **D1**（既定案）: 仕様に合わせます。解放の時点や所有者の数を観測できる値が関わる継続は、展開しません。PR65 の D4 と PR66 の D7 で同じ違いを観測できる値について決めた扱いと揃い、標準のビルダーと、同じ操作を持つ自作のビルダーの動作が同じになります。
-  代わりに、該当するブロックには関数値の環境の確保と複製が戻り、`return!` の再帰は深さに比例してスタックを使います。1 回ごとに `Arc.new` の値を持って `return!` で自分を呼ぶ関数は、今は 1,000,000 回でも終わりますが、修正を当てたコンパイラでは `trap: stack overflow` になりました（10,000 回は終わりました）。
-  代案は、コードを変えずに、「標準の `Maybe` と `Result` のブロックは、継続を関数値にせず、呼び出し側の制御フローとして実行する」と仕様に書くことです。性能は変わりませんが、`Maybe { }` の意味が、展開規則の表と自作のビルダーから外れます。
+- **D1**（既定案）: 今の展開を残し、仕様を合わせます。標準の `Maybe { }` と `Result { }` は、継続を関数値にせず、`match` で書いた場合と同じく、呼び出し側の制御フローとして実行すると定めます。性能を優先する決定です。
+  - 展開をやめると、`Arc` などを捕捉したブロックに、関数値の環境の確保と複製、所有者を増減する処理が戻ります。`return!` の再帰は、深さに比例してスタックを使います。1 回ごとに `Arc.new` の値を持って `return!` で自分を呼ぶ関数は、今は 1,000,000 回でも終わりますが、展開をやめたコンパイラでは `trap: stack overflow` になりました。
+  - 今の動作は、書き方と最適化レベルによらず決まっています。継続が 1 つと 2 つの形、`if` の枝、`match` の結果、レコードのフィールド、`own` の引数、`Result { }` の 8 つの形は、`-O0`・`-O1`・`-O3`・`-O0 --backend fast` のどれでも、所有者の数が 1 のままでした。
+  - 自作のビルダーは、今と同じく、操作の本体のとおりに関数値を呼びます。標準のビルダーとの違いは、所有者の数と解放の時点だけです。
+  - 採らない案: `Arc` や `Drop` を観測できる値が関わる継続を展開しない（PR65 の D4、PR66 の D7 と同じ扱い）。自作のビルダーと同じ動作になりますが、上の性能の低下があります。
 
 ## 進め方
 
-1. `inline_std_sync_ces` の先頭で `io_direct::watches(module)` を 1 回求めます。偽なら、今と同じように展開します。真のとき、`extract_inlineable_closure` は、次のどちらかに当たる継続に `None` を返します。
-   - 捕捉のどれかの型が `io_direct::seen_to_drop` に当たる（A）。`seen_to_drop` は `pub(super)` にします。関数値の環境は型から分からないので、関数値の捕捉も当たります。
-   - 書き換えている関数が、仮引数、本体、本体が作るラムダのどれかに `seen_to_drop` の値を持ち、継続の本体がその関数を呼ぶ（B）。継続が関数のまま残れば、中の `return!` も展開されません。`Delay` が返す関数値はコンパイラが作るものなので、この値に数えません。
-
-2. `tests/computations.rs` に、上の A と B のプログラム、A の表の 3 つの形（`Maybe` と `Result`）を足し、native と wasm32 の `-O0` と `-O3` で確かめます。`watches` が真のプログラムでも、`Arc` や `Drop` を実装した値を持たない関数の IR に `@tz.fn.Maybe.Bind` の呼び出しがないことも確かめます。
-
-3. `docs/architecture/04-ownership-and-lowering.md` の PM29 の段落に条件を書き、`node scripts/gen-docs.mjs` を実行します。言語仕様は変えません。D1 で代案を選んだときは、1 と 2 の代わりに、`docs/language/04-computation-and-concurrency.md` の「コンピュテーション式の性能」、`docs/language/06-numerics-recursion-abi.md` の「再帰とスタック」、`tsuzuri-docs` の `Maybe` と `Result` のページに、今の動作を書きます。
+1. 仕様を直し、`node scripts/gen-docs.mjs` を実行します。
+   - `docs/language/04-computation-and-concurrency.md` の「構文・評価順序・所有権」の「生成される継続クロージャや遅延本体は、通常の再利用可能なファーストクラス関数値です。」の後に、次の規則を足します。「標準ライブラリの `Maybe` と `Result` のブロックは例外で、継続を関数値にせず、`match` で書いた場合と同じく、呼び出し側の制御フローとして 1 回だけ実行します。ブロックが捕捉した値の所有者は増えません。本体が値を消費すると、その時点で解放されます。消費しなかった値は、ブロックが終わる時点で解放されます。同じ名前でも、利用者が定義したビルダーには適用されません。」
+   - `docs/language/01-overview-and-declarations.md` の「匿名関数と捕捉」の「最後の呼び出しも上の規則に従います」の文に、標準の `Maybe` と `Result` のブロックは除くことを足します。
+   - `docs/language/06-numerics-recursion-abi.md` の「再帰とスタック」に、`Maybe { ... }` と `Result { ... }` の最後の `return!` で自分を呼ぶ形も末尾呼び出しで、ローカルの値は次の呼び出しの前に解放されることを足します。`Arc` や `Drop` を実装した値を扱う場合も同じです。
+   - `docs/architecture/04-ownership-and-lowering.md` の PM29 の段落に、所有者の数と解放の時点がこの規則の一部であることを足します。
+   - `tsuzuri-docs` の `Maybe` と `Result` のページと、コンピュテーション式のページに、同じ規則を書きます。
+2. `tests/computations.rs` に、A と B のプログラム、A の表の 3 つの形（`Maybe` と `Result`）、D1 の 8 つの形を足し、今の値を native と wasm32 の `-O0` と `-O3` で固定します。`Arc` と `Drop` を扱うプログラムの IR に、`@tz.fn.Maybe.Bind` の呼び出しがないことも確かめます。
+3. `extract_inlineable_closure`（`src/llvm_ce_inline.rs`）が `None` を返す条件（同じラムダの 2 回目の展開、ローカル変数でない捕捉、`return` を含む本体など）に、利用者の書いた標準のブロックが当たるかを調べます。当たる形があれば、展開できるように直します。直せない形は、関数値を作る形として仕様に書きます。
 
 ## 受け入れ条件
 
-D1 で既定案を選んだときの条件です。
-
-- [ ] A の `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O3`・`-O0 --backend fast` で `block 0`、`call 0` を表示する。
-- [ ] B の `Main.tz` は、同じ 4 通りで `leave 1`、`leave 2`、`true` の順に表示する。
-- [ ] A の表の 3 つの形は、`Maybe { }` でも 3・4・2 を返す。
-- [ ] `Arc` や `Drop` を実装した値を持たない関数の、1 回ごとに文字列を作る `return!` の再帰は、同じプログラムのほかの関数が `Arc` を使っていても、1,000,000 回を native の `-O0` と `-O3` で終える。
-- [ ] `watches` が偽のプログラムの IR は変わらない。`tests/fixtures/maybe_result` の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_frontend computations::` が通る。
+- [ ] A の `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O3`・`-O0 --backend fast` で `block 6`、`call 0` を表示し、仕様がこの違いを説明している。
+- [ ] B の `Main.tz` は、同じ 4 通りで `leave 2`、`leave 1`、`true` の順に表示し、仕様がこの順を説明している。
+- [ ] A の表の 3 つの形は、`Maybe { }` で 1・1・1 を返し、テストがこの値を固定している。
+- [ ] 1 回ごとに `Arc.new` の値を持って `return!` で自分を呼ぶ関数が、1,000,000 回を native の `-O0` と `-O3` で終える。
+- [ ] 生成する IR は変わらない。`tests/fixtures/maybe_result` の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない（手順 3 で展開を広げたときは、`Arc` と `Drop` を扱わないプログラムで変わらない）。
+- [ ] `cargo nextest run --locked --test suite_frontend computations::` と `node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
-- `try` の中のブロックで `@checked` の例外が捕まること（GB31）。同じ `extract_inlineable_closure` に条件を足すので、1 つずつマージする。
+- `try` の中のブロックで `@checked` の例外が捕まること（GB31）。同じ `extract_inlineable_closure` に条件を足すので、手順 3 で展開を広げるときは、1 つずつマージする。
 - `Maybe.bind` へ自分自身を渡す再帰がループに変わること（GB34）。簡約器で起きる別の誤りである。

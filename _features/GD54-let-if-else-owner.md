@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（構文の規則を調べる中で見つけ、起草の担当がもう一度再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（仕様にない規則を決める。受理されているプログラムの一部で意味が変わる） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。束縛の値の `if` に `else` がないとき、次の行の `else`・`elif` を `if` のものにする |
 | 影響 | `let`・`let mut`・`let!`・`use`・`where` の束縛の値が、同じ行の `if` で始まる形。構文解析で決まるので、最適化レベルとターゲットによらない |
 | 主な影響ファイル | `src/parser.rs`（`binding_rest`、`conditional_else_opt`、`Parser`）, `tests/if_let.rs`, `tests/formatter.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |

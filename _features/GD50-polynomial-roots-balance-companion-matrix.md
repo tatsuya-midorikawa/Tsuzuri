@@ -6,15 +6,15 @@
 | 分類 | 不具合（数値の誤り。固有値の計算の前に行列を平衡化せず、小さい副対角要素を消す判定も粗い） |
 | 優先度 | P1（根が 1〜12 の多項式や、遮断周波数 1000 Hz の 5 次の Butterworth フィルターの分母のような普通の入力で、根が 1 桁も合わない。`Result.Ok` を返すので、呼び出し側は気付けない） |
 | 規模 | M |
-| 依存 | GD41（先に直さないと、`Linalg.eig` が誤った固有ベクトルを返す行列が増える。「進め方」4） |
+| 依存 | GD41（先に直さないと、`Linalg.eig` が誤った固有ベクトルを返す行列が増える。「進め方」5） |
 | 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
 | 関連 | NC08・NC09 |
 | 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（Lean 4 のモデルと、既知の根を持つ多項式の実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、GD41 の「進め方」1〜3 と GD40 の修正と一緒に、ソースの複製に当てて試した。`tests/linalg.rs` と `tests/polynomial.rs` のテスト、`node tests/features.mjs <コンパイラ> polynomial` が通った。リポジトリのテスト全体は実行していない。Linux と Windows は確かめていない） |
-| 承認 | 要承認: D1（`tsuzuri-docs` の、単根の精度の約束に条件を足す） |
+| 起票 | 2026-12-23（Lean 4 のモデルと、既知の根を持つ多項式の実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、GD41 の「進め方」1〜3 と GD40 の修正と一緒に、ソースの複製に当てて試した。`tests/linalg.rs` と `tests/polynomial.rs` のテスト、`node tests/features.mjs <コンパイラ> polynomial` が通った。リポジトリのテスト全体は実行していない。Linux と Windows は確かめていない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。平衡化の費用を、固有値だけを求める経路を分けて取り戻し、今より遅くしない。`tsuzuri-docs` の単根の精度の約束に条件を足す |
 | 影響 | `Polynomial.roots`、`Linalg.eigvals`、`Linalg.eig`（`f32`・`f64`）。native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で同じ値になる |
-| 主な影響ファイル | `std/Linalg.tz`（`eig`、`real_schur_2d_core`、新しい `balance_2d_core`）, `tests/polynomial.rs`, `tests/linalg.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md` |
+| 主な影響ファイル | `std/Linalg.tz`（`eig`、`eigvals`、`hessenberg_2d_core`、`real_schur_2d_core`、`schur_to_eigen`、新しい `eigen`・`balance_2d_core`・`negligible`）, `tests/polynomial.rs`, `tests/linalg.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -84,17 +84,18 @@ x^2 = 1e-18: [0+0i, 0+0i]
 
 ## 進め方
 
-1. `std/Linalg.tz` に平衡化を足し、`eig` の 3901 行で、`real_schur_2d_core` へ渡す前の行列に使います。`D` は 2 のべきだけなので、非正規化数へのアンダーフローを除いて、丸め誤差は出ません。`eigvals` と `Polynomial.roots` は `eig` を呼ぶので、変えません。
+行番号は、HEAD `f9bf9498` の `std/Linalg.tz` のものです。
+
+1. `std/Linalg.tz` に平衡化を足し、`real_schur_2d_core` へ渡す前の行列に使います。`D` は 2 のべきだけなので、非正規化数へのアンダーフローを除いて、丸め誤差は出ません。行列は複製せず、その場で書き換えます。`D` の配列は、行か列を実際に倍したときだけ作ります。
 
 ```text
-// `D^-1 A D` for a diagonal `D` of powers of two that gives row `i` and column `i` about the same length outside
-// the diagonal (Parlett and Reinsch, LAPACK dgebal), and the diagonal of `D`. Only an underflow rounds.
-private def balance_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a] * ['a]) = \n src ->
+// `D^-1 A D` in place for a diagonal `D` of powers of two that gives row `i` and column `i` about the same length outside
+// the diagonal (Parlett and Reinsch, LAPACK dgebal). Returns the diagonal of `D`, `[]` for the identity. Only an underflow rounds.
+private def balance_2d_core :: Elementary<'a> => own i64 -> ref mut ['a..] -> ['a] = \n a ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
-    let mut a = Array.copy src
-    let mut d = Array.init n (\_ -> one)
+    let mut d: ['a] = []
     let mut again = true
     while again do
         again = false
@@ -106,7 +107,7 @@ private def balance_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a] * 
                     c = c + Math.abs a[j * n + i]
                     r = r + Math.abs a[i * n + j]
             let total = c + r
-            if c > zero && r > zero && !(Math.is_infinite total) then
+            if (c < r / two || r <= c / two) && c > zero && r > zero && !(Math.is_infinite total) then
                 let mut f = one
                 while c < r / two do
                     f = f * two
@@ -116,50 +117,66 @@ private def balance_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a] * 
                     f = f / two
                     c = c / two
                     r = r * two
-                let di = d[i] * f
+                let di = (if d.length == 0 then one else d[i]) * f
                 if c + r < (0.95 as 'a) * total && di > zero && !(Math.is_infinite di) then
                     again = true
-                    Array.write i di (ref mut d)
+                    if d.length == 0 then d = Array.init n (\_ -> one)
+                    d[i] = di
                     for j in 0i64 ..< n do
                         if j != i then
-                            Array.write (i * n + j) (a[i * n + j] / f) (ref mut a)
-                            Array.write (j * n + i) (a[j * n + i] * f) (ref mut a)
-    (a, d)
+                            a[i * n + j] = a[i * n + j] / f
+                            a[j * n + i] = a[j * n + i] * f
+    d
 ```
 
    - `total` と `di` の検査は消さないでください。`total` が無限大のまま進むと、2 つ目の `while` が終わりません。NaN か無限大を含む行列は、今と同じく 3602 行の `DidNotConverge` になります。
-   - `D^-1 A D` の固有ベクトル `v` から、`A` の固有ベクトル `D v` を作ります。`D` の対角を最大の値で割ってから行 `i` に掛け、各列の長さを 1 に戻します。対角がすべて同じ値なら、この計算を省き、今と同じビットの結果を返します。
+   - `D^-1 A D` の固有ベクトル `v` から、`A` の固有ベクトル `D v` を作ります。`D` の対角を最大の値で割ってから、`v = Q w` の行 `i` に掛け、その後で列の長さを 1 にします。`D` が単位行列なら掛けません。
 
-2. `real_schur_2d_core` の 3621〜3624 行の判定を、次の規則に置き換えます。`eps` は今と同じで、`tiny = Math.nextafter zero one / eps / eps * (n as 'a)` です。
+2. `real_schur_2d_core` の 3621〜3628 行（小さい副対角要素を 0 にするループと、`lo` を探すループ）を、次の関数を使う 1 つのループに置き換えます。`hi` から上へ調べ、最初に 0 とみなせる要素で止めて、その 1 つだけを 0 にします。`eps` は今と同じで、`tiny = Math.nextafter zero one / eps / eps * (n as 'a)`、`least` は `local_iter >= 10` なら `Math.sqrt tiny`、それ以外は `tiny` です。
 
 ```text
-                    let below = Math.abs t[i * n + (i - 1)]
-                    let above = Math.abs t[(i - 1) * n + i]
-                    let lower = Math.abs t[i * n + i]
-                    let gap = Math.abs (t[(i - 1) * n + (i - 1)] - t[i * n + i])
-                    let mut near = Math.abs t[(i - 1) * n + (i - 1)] + lower
-                    if near == zero then
-                        if i > 1 then near = near + Math.abs t[(i - 1) * n + (i - 2)]
-                        if i < hi then near = near + Math.abs t[(i + 1) * n + i]
-                    let wide = Math.max lower gap + Math.max below above
-                    let coupling = Math.min below above * (Math.max below above / wide)
-                    let room = Math.min lower gap * (Math.max lower gap / wide)
-                    if below <= tiny || (local_iter >= 10 && below * below <= tiny) || (below <= eps * near && coupling <= eps * room) then
-                        Array.write (i * n + (i - 1)) zero (ref mut t)
+// Whether the subdiagonal entry left of `t[i, i]` counts as zero in the active block that ends at `hi`: it is at most `least`,
+// or small next to the diagonal and without effect on the smaller of the two eigenvalues (Ahues and Tisseur, LAPACK dlahqr).
+private def negligible :: Elementary<'a> => own i64 -> ref ['a] -> own i64 -> own i64 -> own 'a -> own 'a -> bool = \n t i hi eps least ->
+    let zero: 'a = 0i64 as 'a
+    let below = Math.abs t[i * n + (i - 1)]
+    let lower = Math.abs t[i * n + i]
+    let mut near = Math.abs t[(i - 1) * n + (i - 1)] + lower
+    if near == zero then
+        if i > 1 then near = near + Math.abs t[(i - 1) * n + (i - 2)]
+        if i < hi then near = near + Math.abs t[(i + 1) * n + i]
+    if below <= least then true
+    elif below > eps * near then false
+    else
+        let above = Math.abs t[(i - 1) * n + i]
+        let gap = Math.abs (t[(i - 1) * n + (i - 1)] - t[i * n + i])
+        let wide = Math.max lower gap + Math.max below above
+        Math.min below above * (Math.max below above / wide) <= eps * (Math.min lower gap * (Math.max lower gap / wide))
+
+                // In `real_schur_2d_core`: the last subdiagonal entry that counts as zero ends the block.
+                let mut lo = hi
+                while lo > 0 && !(negligible n t lo hi eps least) do lo = lo - 1
+                if lo > 0 then t[lo * n + (lo - 1)] = zero
 ```
 
-   - `near` は原因 2 を、`coupling` と `room` は原因 3 を直します（LAPACK の `dlahqr` と同じ、Ahues と Tisseur の判定）。
+   - `near` は原因 2 を、最後の行の比較は原因 3 を直します（LAPACK の `dlahqr` と同じ、Ahues と Tisseur の判定）。割り算は、要素が対角に比べて小さいときだけ計算します。
    - GD41 が同じ場所に足す `floor` と `thresh` の行も、この規則に置き換えます。
    - `local_iter >= 10` の条件は、固有値 0 を重複して持つ `f32` の行列のためです。2 乗が `tiny` 以下の要素は、反射の計算の積がアンダーフローするので、反復しても小さくなりません。この条件を外すと、GD41 の「見つけ方」の整数の射影行列のうち、16 次の 24,000 個中 14 個と、10 次の 26,000 個中 1 個が、`f32` で `DidNotConverge` になりました。条件があれば、`f32` でも `f64` でも 0 個です。
    - この条件を `local_iter >= 10 && below <= eps * eps` にする案は選びません。同じ射影行列は収束しますが、小さい固有値を決める要素も消します。根の大きさの範囲が `10^-20`〜`10^20` の乱数の多項式で、相対誤差の最大が `2.5e-4` から `6227` に増えました。
    - 平衡化だけを足す案は選びません。原因 3 のとおり、`(x - 1)(x - 1e40)` の根 1 と `1e-300 x^2 + x + 1` の根 -1 が 0 になり、表の `[[0, 1, 0], [1, 0, 0], [0, 0, 1e20]]` も直りません。この判定だけを変える案では、根が 1〜10 の多項式が直りません。
-   - 3639〜3660 行の 2 行 2 列の計算は、このチケットでは変えません。平衡化した後は、小さい固有値も桁を失いません。
+   - 3639〜3660 行の 2 行 2 列の計算の規則は、このチケットでは変えません。平衡化した後は、小さい固有値も桁を失いません。
 
-3. 文書を直します。
-   - `docs/language/05-control-and-expressions.md` の「Linalg」の `eig` の説明「上 Hessenberg 化＋Francis ダブルシフト実 Schur 分解」に、その前に 2 のべきで平衡化することを足し、`node scripts/gen-docs.mjs` を実行する。`docs/architecture/03-frontend-and-types.md` の「Fft と Polynomial（NC09）」の `roots` の文も同じ。
+3. 固有値だけを求める経路を分けます。今の `eigvals`（3922 行）は `eig` を呼び、固有ベクトルまで計算して捨てています。
+   - `eig` の 3877〜3907 行を、`eigen :: own bool -> ref Tensor.View<'a> -> Result<([Complex<'a>] * [Complex<'a>]), Error>` に移す。第 1 引数は、固有ベクトルを求めるかどうか。`eig` は `true`、`eigvals` は `false` で呼び、`Polynomial.roots` は今と同じく `eigvals` を呼ぶ。
+   - `eigen` は、入力を 1 回だけ複製し、行列ごとの範囲を `ref mut` で `balance_2d_core`・`hessenberg_2d_core`・`real_schur_2d_core` に渡す。3 つとも、その場で書き換える。今は、行列 1 つごとに 4 回複製している（3901・3609・3545・3738 行）。
+   - 固有値だけのときは、`Q` を作らず、回転と反射を、反復中のブロック `lo ..= hi` の行と列だけに使う。ブロックの外の要素は、固有値に影響しない。後退代入もしない。
+   - `schur_to_eigen`（3742 行）は、固有値を取り出す関数と、固有ベクトルを求める関数に分ける。後退代入と `Q w` は、`w` が 0 でない行（`k_top` まで）だけを計算する。実数と複素数の積は、実部と虚部の 2 つの積にする。
+
+4. 文書を直します。
+   - `docs/language/05-control-and-expressions.md` の「Linalg」の `eig` の説明「上 Hessenberg 化＋Francis ダブルシフト実 Schur 分解」に、その前に 2 のべきで平衡化することを足し、`node scripts/gen-docs.mjs` を実行する。`docs/architecture/03-frontend-and-types.md` の「Fft と Polynomial（NC09）」の `roots` の文も同じ。`eig` と `eigvals` の固有値の順は、GD41 の修正とこの修正で変わることがあるが、文書に規定がないので、直す文はない（`roots` は並べ替えるので変わらない）。
    - `tsuzuri-docs` の「Polynomial」の 86 行を、D1 のとおりに直す。
 
-4. 影響を確かめます。「起票」の複製での結果は次のとおりです。
+5. 影響を確かめます。「起票」の複製での結果は次のとおりです。3 を足した版の固有値は、この複製の値と、2〜30 次の無作為な行列 20,600 個のすべてでビットまで同じで、下の表の個数も同じでした。
    - 上の乱数の多項式で相対誤差が `1e-9` を超えるものは、`10^-4`〜`10^4`、`10^-8`〜`10^8`、`10^-12`〜`10^12` のどれでも 0 個になった（最大は順に `5.2e-15`、`7.0e-14`、`3.5e-12`）。`10^-20`〜`10^20` では、2,400 個のうち 1,920 個から 5 個に減った（最大 `2.5e-4`）。
    - `Linalg.eig` の残差 `|A v - w v| / |A|` が `1e-12` を超える行列と、`DidNotConverge` になる行列の数（この順）は、次の表のとおり。このチケットだけを直すと増える列があるのは、ほぼ等しい 2 つの固有値が 2 行 2 列のブロックとして残り、GD41 の誤りに当たるためである。
 
@@ -171,16 +188,36 @@ private def balance_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a] * 
 | GD40 も | 0、0 | 0、0 | 35、0（最大 `4.7e-10`） |
 
    - GD41 の「進め方」4 も入れた写しのモジュールで、この表と乱数の多項式の値は変わらず、そのチケットの D の射影行列の受け入れ条件も満たした。
-   - 3 次・8 次・40 次の多項式の `roots` を繰り返す CPU 時間は、0.50 秒から 0.54 秒になった（`-O3`）。
+   - 命令数（`-O3`、macOS arm64、プロセス全体、単位は 100 万）は次のとおり。右の 2 列は、GD40・GD41 の修正を含む。
 
-5. 回帰テストを足します。
+| 計算 | 今 | 1 と 2 だけ | D1 |
+| --- | --- | --- | --- |
+| `roots`、3 次を 10 万回 | 1,376 | 1,466 | 866 |
+| `roots`、8 次を 2 万回 | 2,521 | 2,847 | 1,447 |
+| `roots`、40 次を 500 回 | 3,538 | 3,792 | 1,468 |
+| `roots`、根の大きさが離れた 8 次を 2 万回 | 1,946 | 2,312 | 1,206 |
+| `eigvals`、3 行 3 列を 10 万回 | 1,386 | 1,388 | 810 |
+| `eigvals`、8 行 8 列を 2 万回 | 2,644 | 2,760 | 1,496 |
+| `eigvals`、30 行 30 列を 500 回 | 1,796 | 1,835 | 777 |
+| `eig`、2 行 2 列を 10 万回 | 398 | 465 | 364 |
+| `eig`、3 行 3 列を 10 万回 | 1,409 | 1,411 | 1,232 |
+| `eig`、8 行 8 列を 2 万回 | 2,666 | 2,781 | 2,491 |
+| `eig`、30 行 30 列を 500 回 | 1,815 | 1,855 | 1,550 |
+| `eig`、大きさのそろわない 8 行 8 列を 2 万回 | 2,797 | 3,057 | 2,625 |
+
+   - コードの大きさ（native の `__text`）は、`roots` を 1 回呼ぶプログラムで 41,840 バイトから 37,892 バイトに減り、`eig` では 41,328 バイトから 43,832 バイトに増えた。`eig` の増加は、平衡化と GD40・GD41 の修正の分で、1 と 2 だけの版では 46,124 バイトである。
+
+6. 回帰テストを足します。
    - `tests/polynomial.rs`: 再現プログラムの 4 個と、表の多項式の根。Butterworth の根は `w * (-sin t ± i cos t)`（`t` は `π/10`、`3π/10`、`π/2`）で計算できる。
    - `tests/linalg.rs`: 表の `Linalg` の 3 つの行列（`[[1, 2, -1], [0.5, -3, 4], [2, 1, 3]]` の行と列に 2 のべきを掛けた行列を含む）。かっこの中の行列は、残差だけでなく固有値も比べる。`eig` の列の長さが 1 であること。
 
 ## 決定事項
 
-- **D1**（既定案）: 「単根はマシンイプシロン程度の精度で求まります」を、「単根の誤差は、係数を相対誤差 $\varepsilon$ だけ変えたときに根が動く大きさと同じ程度です」に直す。根が 1〜20 の多項式では、係数を相対誤差 `2^-52` だけ変えると根が最大で `0.17` 程度動くので、`f64` の計算では元の約束を守れない（直した規則の誤差は `0.054`）。
-- D1 の別案: 文を変えず、`roots` の誤差だけを直す。約束と結果が、条件の悪い多項式で食い違ったまま残る。
+- **D1**（既定案）: 平衡化と新しい判定を足し、その費用は、固有値だけを求める経路を分けて取り戻す（「進め方」3）。命令数は、`roots` と `eigvals` で今より 37〜59 %、`eig` で 6〜15 % 少なくなる。
+  同時に、`tsuzuri-docs` の「単根はマシンイプシロン程度の精度で求まります」を、「単根の誤差は、係数を相対誤差 $\varepsilon$ だけ変えたときに根が動く大きさと同じ程度です」に直す。根が 1〜20 の多項式では、係数を相対誤差 `2^-52` だけ変えると根が最大で `0.17` 程度動くので、`f64` の計算では元の約束を守れない（直した規則の誤差は `0.054`）。
+- 採らない案:
+  1. 今の `eig` に平衡化と新しい判定を足すだけにする（このチケットの元の案）。精度は D1 と同じだが、`roots` の命令数が 7〜19 %、2 行 2 列の `eig` の命令数が 17 % 増える。
+  2. 精度の約束の文を変えず、`roots` の誤差だけを直す。約束と結果が、条件の悪い多項式で食い違ったまま残る。
 
 ## 受け入れ条件
 
@@ -192,9 +229,11 @@ private def balance_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a] * 
 - [ ] 要素が -1〜1 の 3 次の行列 19,683 個と、0 か 1 の 4 次の行列 65,536 個のすべてで、`Linalg.eig` が `Ok` を返し、`|A v - w v|` が `1e-12 * |A|` 以下である（GD41 の修正の後で確かめる）。
 - [ ] GD41 の「見つけ方」の 16 次の射影行列 4,000 個で、`f32` と `f64` の `Linalg.eigvals` が `Ok` を返す。
 - [ ] `Polynomial.roots [0, 0, -3, 1]` の 2 つの根が、今と同じ 0 のままである。NaN か無限大を含む行列の `Linalg.eig` が、`DidNotConverge` で終わる。
+- [ ] 「進め方」5 の命令数の表のどの行でも、修正前を超えない（同じマシンで、修正前と修正後のコンパイラを `/usr/bin/time -l` か `perf stat -e instructions` で比べる。CI の合否には使わない）。
+- [ ] 2〜30 次の無作為な行列 1,000 個で、`Linalg.eigvals` と `Linalg.eig` の固有値がビットまで同じである。
 - [ ] `cargo nextest run --locked --test suite_numeric linalg:: polynomial::` と `node tests/features.mjs target/debug/tsuzuri polynomial` が通る。
 
 ## 対象外
 
 - すべての要素が `1e-8`（`f32` では `3e-4`）程度より小さい行列や、`1e154` より大きい行列で、`Linalg.eig` の固有ベクトルが誤ること。同じ関数の別の計算（`schur_to_eigen` の絶対値のしきい値）なので、GD40 で直す。
-- 平衡化の前に、独立した固有値を行と列の置換で外すこと（`dgebal` の置換）。定数項が 0 の多項式でも、置換なしで正しい根になった。「進め方」4 の表の最後の 35 個のような、0 の多い行列の残差には影響する。LAPACK でも、置換をする `dgeev` は同じ 65,536 個で 0 個だが、置換を省いた `dgeevx` は 7 個で `1e-12` を超える（最大 `1.3e-10`）。
+- 平衡化の前に、独立した固有値を行と列の置換で外すこと（`dgebal` の置換）。定数項が 0 の多項式でも、置換なしで正しい根になった。「進め方」5 の表の最後の 35 個のような、0 の多い行列の残差には影響する。LAPACK でも、置換をする `dgeev` は同じ 65,536 個で 0 個だが、置換を省いた `dgeevx` は 7 個で `1e-12` を超える（最大 `1.3e-10`）。

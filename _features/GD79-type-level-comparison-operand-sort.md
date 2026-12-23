@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（型の中の定数式を扱う別の 2 つのチケットを書くときに、ソースを読んで見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。複製で、`suite_stdlib` の `fixed_arrays`（22 件）と `suite_frontend`（635 件）が通った。GC33 の修正に重ねた複製では、`suite_stdlib`（380 件）が通った。ほかのテストは実行していない） |
-| 承認 | 要承認: D1（型の中の `bool` の `<`・`<=`・`>`・`>=` を拒否する） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。型の中でも、`bool` の `<`・`<=`・`>`・`>=` を `E1005` で拒否する |
 | 影響 | `[T; (式)]` や `f::<(式)>` のように、型の中に比較を直接書くプログラム。型検査だけの問題で、バックエンドと最適化レベルには関係しない。名前付きの `const` の初期化式では起きない |
 | 主な影響ファイル | `src/const_type_expr.rs`（`resolve_expr_in_type_mode`、`eval_apply`）, `tests/fixed_arrays.rs`, `docs/language/05-control-and-expressions.md` |
 | 再現 | 「現状」を参照 |

@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（解放の順についての仕様の文を直す） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。今の解放の順を仕様に書く。生成するコードは変わらない |
 | 影響 | `own` の引数を評価した後で、別の引数の中の `ref (値)` を貸し、その後の引数が `return`・`break`・`try` が受け止める例外で抜ける文。native の既定・`-O0`・`-O3`・`--backend fast` で同じ |
 | 主な影響ファイル | `docs/language/05-control-and-expressions.md`, `docs/language/03-types-and-memory.md`, `docs/architecture/04-ownership-and-lowering.md`, `tests/fixtures/drop_plan/Main.tz`, `tests/drop_plan.rs` |
 | 再現 | 「現状」を参照 |

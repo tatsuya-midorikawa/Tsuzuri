@@ -12,7 +12,7 @@
 | 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（同じファイルを `:load` し直したとき、前の `:load` が入れた項目を全部置き換えるか。B〜E と、A の手順 1 は、承認を待たずに進められる） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。同じファイルを `:load` し直したときは、前の `:load` が入れた項目を全部置き換える |
 | 影響 | `tsuzuri repl` のセッション（手で入力した宣言・`let`・文と、`:load`）。最適化レベルによらない。`tsuzuri run`・`script`・`check` には影響しない |
 | 主な影響ファイル | `src/repl.rs`（`merge`、`Session::merged`、`generate`、`declarations`、`signature_names`、`statements`、`Item`、`Input`、`Key`、単体テスト）, `src/check.rs`（`polymorph_dispatch_positions`）, `tests/repl.mjs`, `docs/architecture/02-build-cache-and-platform.md`, `README.md` |
 | 再現 | 「現状」を参照 |

@@ -6,15 +6,15 @@
 | 分類 | 不具合（効果の解析の誤り。属性が禁じる効果を持つ関数を受理し、融合の条件も誤る） |
 | 優先度 | P2（利用者の表明を誤って認める。既定の最適化では、起きてはならない `Drop` をトラップの前に実行する（D）。どちらも、`Drop` を持つ値を関数値・`dyn`・チャネルなどに入れて捨てるときに限られる。値の解放は 1 回だけで、メモリの誤りはない） |
 | 規模 | M |
-| 依存 | GC36（「進め方」1 の「値を捨てうる場所だけを数える」規則を、ここの「進め方」2 で使う）・GB18（「進め方」2 の融合の検査に、ここの「進め方」5 で足す） |
+| 依存 | GC36（「進め方」1 の「値を捨てうる場所だけを数える」規則を、ここの「進め方」2 で使う）・GB89（「P が無音」の判定を、ここの「進め方」5 で使う） |
 | 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
-| 関連 | A20・A28・A31・B07・M09・PR71・TZ03・TZ07・TZ17・GB54（`open_type` の別の抜け） |
+| 関連 | GB18（同じ融合の不具合の B を、ここの「進め方」5 で直す）・GD14（同じ関数の、トラップと確保の失敗の順序）・A20・A28・A31・B07・M09・PR71・TZ03・TZ07・TZ17・GB54（`open_type` の別の抜け） |
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（値を捨てる形を並べたプログラムで見つけ、別の担当が最初から再現して確かめた。C と D は起草のとき、`Array.write` と `select` の形はレビューのときに見つけて実行した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜5 の修正は、GC36 の修正と GB18 の「進め方」2 と一緒に、ソースの複製に当てて試した。受け入れ条件の 3 つの既存のテストが通り、`examples/` と `benchmarks/` の 57 個のプログラムの LLVM IR は修正の前後で同じだった。診断の文は仮のもので、文書は変えていない。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（型が中身を表さない値を捨てる関数の扱い。今は受理されるプログラムの一部が `E1031` になる） |
+| 起票 | 2026-12-23（値を捨てる形を並べたプログラムで見つけ、別の担当が最初から再現して確かめた。C と D は起草のとき、`Array.write` と `select` の形はレビューのときに見つけて実行した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正と、D2 の採らない案 1 は、GC36 の修正と GB18 の「進め方」2 と一緒に、ソースの複製に当てて試した。受け入れ条件の 3 つの既存のテストが通り、`examples/` と `benchmarks/` の 57 個のプログラムの LLVM IR は修正の前後で同じだった。診断の文は仮のもので、文書は変えていない。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1（型が中身を表さない値を捨てる関数は、プログラムの中のどの `Drop` も実行しうるとみなす。今は受理されるプログラムの一部が `E1031` になる）と D2（トラップを追い越す `Drop` は、融合したループの後へ移して融合を残し、移せない組だけ融合をやめる） |
 | 影響 | 効果の属性を付けた関数が、関数値・`dyn` の値・チャネルのハンドル・`Anchor.Shared` などを捨てるプログラム（`tsuzuri check` の判定なので、最適化の水準とターゲットによらない）。配列を作る式とその配列を読むループの間で、関数値か `dyn` の値を捨てるプログラム（既定・`-O1`・`-O3`。`-O0` と `--backend fast` では起きない） |
-| 主な影響ファイル | `src/effects.rs`（`State::drop_functions`、`open_type`、`Scan`、`Summary`、`summarize_roots`、`Report::check`、`Report::argument_violation`、`FusionEffects`）, `tests/effects_attributes.rs`, `tests/effects_higher_order.rs`, `tests/fusion_law.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md` |
+| 主な影響ファイル | `src/effects.rs`（`State::drop_functions`、`open_type`、`Scan`、`Summary`、`summarize_roots`、`Report::check`、`Report::argument_violation`、`FusionEffects`）, `src/fusion_law.rs`（`try_execute_fusion`）, `tests/effects_attributes.rs`, `tests/effects_higher_order.rs`, `tests/fusion_law.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -133,7 +133,7 @@ def main :: unit -> i32 = \() ->
 
 - 原因: 融合（`src/fusion_law.rs`、PR71）は、間の文を、配列を作る式より前へ動かしてよいかを `src/effects.rs` の `function_disjoint_from`（4768 行）と `expr_disjoint_with_env`（4980 行）で調べます。この 2 つは、型自身の `Drop` の実装と、A で書いた要約だけを見るので、関数値の中の `Drop` を見落とします。
 
-- GB18 との関係: 捨てる値が `Owned.Function`・`dyn` の値・`Arc<Lease>`・`Job<Lease>` のときも同じ順になりますが、それらは GB18 の「進め方」2 で直ります。その規則は、ふつうの関数値を「`Drop` を持つ値を捕捉できない」として除くので、上の `spend` は直りません。その規則だけを当てたコンパイラでも、`spend` は既定・`-O1`・`-O3` で `assertion failed` のままでした。
+- GB18 との関係: 捨てる値が `Owned.Function`・`dyn` の値・`Arc<Lease>`・`Job<Lease>` のときも同じ順になります。GB18 の「進め方」2 の採らない案（型の検査）はそれらを直しますが、ふつうの関数値を「`Drop` を持つ値を捕捉できない」として除くので、上の `spend` は直りません。その規則だけを当てたコンパイラでも、`spend` は既定・`-O1`・`-O3` で `assertion failed` のままでした。ここの「進め方」5 は、どちらの形も直します。
 
 ### 見つけ方
 
@@ -153,12 +153,19 @@ def main :: unit -> i32 = \() ->
    - 所有の引数の分まで呼び出し元に伝える案も使いません。`@no_trap def f :: (i64 -> i64) -> ref [i64] -> i64 = \g xs -> Array.fold (\n x -> n + x) 0 xs` のように、ラムダを渡すだけの関数まで `E1031` になります（試して確かめた）。
 3. `Report::check` は、`HiddenDrop` が残った関数と `drops_params` の関数を、D1 の規則で判定します。属性を付けた関数に、関数値として渡された関数を調べる `argument_violation`（4244 行）も、同じ規則で判定します。`unknown` があれば必ず拒否する今の書き方のままでは、`Drop` が何もしないプログラムでも `E1031` になります。診断の文には、捨てる値と、原因になる `Drop` の型を書きます（例: `'skip' is marked '@no_trap' but it drops a function value that may hold a 'Lease', whose Drop can trap`）。
 4. トークンで表を使う形: `Anchor.release_shared` は、外す値の型が分からないので、プログラムのすべての `Drop`（`module.user_drops`）への辺を足します。`Anchor.read`・`read_shared`・`update` は、値の型が関数値を持てるとき、閉じた関数でも消えない理由（`UNRESOLVED`）を記録します。この理由はどの属性も破るので、取り出した関数値の `while` を `@terminates` が見落とす形も直ります（GC84 の「対象外」）。
-5. D: GB18 の「進め方」2 を先に当て、その上に足します。プログラムに利用者の `Drop` があるとき、次のどちらかなら融合しません。
-   - `expr_disjoint_with_env` で調べる式が、型が `Type::drop_runs_code`（`src/check.rs` の 980 行、A28）を満たす場所から、値をムーブするかコピーする。関数値を呼ぶ位置（`f y` の `f`）、借用（`ref f`）、欄の読み取りは除きます。関数値は Copy なので、`TypedExpr::consuming_use` では見つかりません。
-   - 呼ぶ関数の要約に `HiddenDrop` がある。
-   - `Type::Function` を GB18 の規則に足すだけの案は使いません。関数値を呼ぶだけの式も数えるので、受け入れ条件の `Keep.tz` の融合が失われます。
-6. 回帰テスト: `tests/effects_attributes.rs` の `unused_owned_parameters_run_their_destructors` の隣に A と B の形を、`tests/effects_higher_order.rs` に C の形を、`tests/fusion_law.rs` に D の `spend` と受け入れ条件の `Keep.tz` を、`tests/contracts.rs` に受け入れ条件の契約を書きます。
-7. 仕様の「利用者の `Drop`」の項に、D1 の規則と、チャネルのハンドルが型引数の値を持つことを書き、`node scripts/gen-docs.mjs` を実行します。`docs/stability.md` の「既知の例外」に、新しく `E1031` になる形を書きます。`tsuzuri-docs` は、属性のページ（`contracts-and-attributes.md`）を直します。
+5. D: 融合の条件を D2 にします。行番号は HEAD `f9bf9498` のものです。1 つ目のループを P、2 つ目のループを K と書きます。
+   - `src/effects.rs` の `FusionEffects` に、間の文を調べる `drops_before_trap` を足します。式の値の行き先を、読むだけ（借用、欄の読み取り、呼ばれる関数値）、融合したブロックの変数（解放はループの後）、文の中で捨てる（内側のブロックの変数、値渡しの引数、`match` の対象）に分けてたどり、3 つ目の行き先にある場所の式だけを調べます。そのうち、次の値は数えません。
+     - 中身が分かっていて、`Drop` を持つ値がないもの（プログラムの関数、そのような値だけを捕捉したクロージャと、それらを入れたレコード・タプル）
+     - Copy の値の欄や要素の読み取りと、K か後の文も読む Copy の変数。どちらも複製で、最後の所有者ではありません。
+   - 残った式がある文は、次の順に処理し、どちらも当てはまらなければ融合しません。足す文と移す文は、融合したループの直後、後続の文（`tail_bindings`）の前に、元の順で置きます。`Drop` は、P のトラップの後、後続の文の前という元の順で実行されます。
+     - Copy の変数そのものを必ず捨てる文: 文は動かさず、`{ let _d = <変数>; () }` を足します。最後の使用がそこへ移り、文の中の読み取りは複製になります。`let _held = work` のように、束縛した変数を読まないときは、その束縛を文から取り除くので、複製は増えません。`src/last_use.rs` は、位置と変数の番号で読み取りを区別し、位置が同じ読み取りをどれも複製とみなすので、足す読み取りの位置は、元の読み取りの先頭の、長さ 0 の範囲にします。
+     - 文の結果を、K も後ろの間の文も使わない文（`Owned.drop f` など）: 文ごと移します。
+   - どちらも、K か間の文がその文の読む変数へ代入しないことを条件にします。K が配列を作る組と、間の文に `WasmHeapFits` がある組では、確保の失敗が `Drop` より先になるので使わず、融合をやめます。K の本体が、利用者の `Drop` を持つ値を作る組も融合しません。
+   - `src/fusion_law.rs` の `try_execute_fusion` で、P を調べた後（1918〜1922 行）に呼びます。P が無音（GB89）の組と、利用者の `Drop` がないプログラムでは呼びません。K が途中で抜ける組では、P が利用者の `Drop` を持つ値を作るなら融合しません。
+   - 今の `has_user_drop` の検査（`src/effects.rs` の 4768 行と 4980 行）は残し、GB18 の「進め方」2 の採らない案（型の検査）は入れません。GB18 の B の 7 つの形（`Door`、`Lock` の配列、`Owned.Function` の 3 つ、`dyn Display` の 2 つ）は、この条件で直ることを確かめました。
+   - `function_disjoint_from` は、要約の `unknown` から `HiddenDrop` を除いて読みます。参照の先の値を捨てる関数は、`ref mut` の引数か、`atomic` の効果を持つので、今も融合の条件で拒否されます。
+6. 回帰テスト: `tests/effects_attributes.rs` の `unused_owned_parameters_run_their_destructors` の隣に A と B の形を、`tests/effects_higher_order.rs` に C の形を、`tests/fusion_law.rs` に D の `spend` と受け入れ条件の `Keep.tz`・`KeepDrop.tz` を、`tests/contracts.rs` に受け入れ条件の契約を書きます。
+7. 仕様の「利用者の `Drop`」の項に、D1 の規則と、チャネルのハンドルが型引数の値を持つことを書き、`node scripts/gen-docs.mjs` を実行します。`docs/stability.md` の「既知の例外」に、新しく `E1031` になる形を書きます。`docs/architecture/04-ownership-and-lowering.md` の融合の段落（472 行）に、D2 の条件を書きます。`tsuzuri-docs` は、属性のページ（`contracts-and-attributes.md`）を直します。
 8. `src/effects.rs` を変えるほかのチケット（GC78・GC84・GB90 など）とは、1 つずつマージします。
 
 ## 決定事項
@@ -168,6 +175,20 @@ def main :: unit -> i32 = \() ->
   - 採らない案 2: 判定を変えず、「型が中身を表さない値の `Drop` は数えない」と仕様に書く。`@no_alloc`・`@no_trap` を付けた関数が、確保やトラップをしうるまま残る。
   - 採らない案 3: 関数型の引数の呼び出しと同じく、捨てる関数値の中身を呼び出し側で検査する。`apply (\x -> x) n` のように何も捕捉しないラムダなら、離れた `Drop` に影響されない。ただし、使えるのは引数で受け取った関数値だけで、`dyn`・`IO`・`Seq`・チャネルから受け取った値には D1 の規則が要る。D1 の後で足しても、受理が増えるだけなので、必要になったときに別のチケットで足せる。
 
+- **D2**（既定案、D の融合の条件）: 融合をやめるのは、1 つ目のループがトラップしうるうえに、間の文が、`Drop` を実行しうる値の最後の所有者を捨て、その `Drop` をループの直後へ移せない組だけにする。ふつうの関数値を必ず捨てる文と、`Owned.drop f` のように 2 つ目のループが結果を使わない文では移せるので、融合が残る。型に `Drop` がありうるだけでは、融合をやめない。
+  - 捨てる形と読む形を並べた 50 個のプログラムを、修正を試したコンパイラで実行すると、すべて `-O0` と `-O3` の結果が同じだった（macOS arm64）。今融合される 42 個の内訳は次のとおり。
+
+    | 今の結果 | 個数 | D2 で融合が残る | 採らない案 1 で融合が残る |
+    | --- | --- | --- | --- |
+    | 正しい | 32 | 32 | 4 |
+    | 誤っている（どちらの案でも直る） | 10 | 6 | 0 |
+
+  - 利用者の `Drop` が 1 つあるプログラムで、`xs |> Array.map (\x -> 1000000 / x) |> Array.map (\x -> x + k) |> Array.sum` を 100,000 要素で 2,000 回呼ぶと、`-O3` の命令数は、今が 1,412.3M、D2 が 1,412.0M、採らない案 1 が 2,598.6M（+84%）、最大のメモリは順に 1.95 MB、1.95 MB、3.54 MB だった。
+  - 融合を失うのは、2 つ目のループが結果を使う間の文が、Copy でない値（`Door` や `Owned.Function`）を捨てるか、`if` の片方だけで値を捨てる組と、2 つ目のループが配列を作る組で、間の配列を 1 つ確保する。このうち、捨てる値の `Drop` が何もしない組は、今の結果が正しいのに遅くなる。`{ let _held = f; 0 }` を `let _held = f` と `0` の 2 つの文に分ければ、融合は残る。
+  - 受け入れ条件の `hold` を 8 要素で 5,000,000 回呼ぶと、`-O3` の命令数は、今が 315.9M、D2 が 315.7M、採らない案 1 が 606.1M（+92%）だった。関数値を、それを読まない関数の値渡しの引数や `match` の対象にして捨てる文では、関数値の複製が 1 回増える（捕捉があれば、小さい確保 1 回）。
+  - 採らない案 1: 型で判定する。GB18 の「進め方」2 の検査に、`Drop` を実行しうる型の値をムーブするかコピーする式の検査と、要約の `HiddenDrop` の検査を足す。実装は短いが、`door.width` を読むだけの文や、上のふつうのパイプラインまで融合されなくなる。
+  - 属性の判定（「進め方」1〜4）は、生成するコードを変えない。`examples/`・`benchmarks/`・`tests/fixtures/` の 291 個のプログラムの IR を修正の前後で比べると、採らない案 1 と一緒に当てたときに変わったのは、融合を 1 つ失う `tests/fixtures/conventions/Main.tz` だけだった。D2 だけを当てたときは、291 個がすべて同じだった。
+
 ## 受け入れ条件
 
 - [ ] A と B の `Main.tz` が、`tsuzuri check` で `skip` を指す `E1031` になる。A と B の「ほかの形」も、`Array.write`・`fs[0] = …`・`Vec.pop_mut`・`select` の `recv _f`・`for _f in ch do` の形も、すべて `E1031` になる。
@@ -175,7 +196,7 @@ def main :: unit -> i32 = \() ->
 - [ ] A と B の `Lease` の `drop` を `fn drop _lease = ()` に替えると、`skip` が受理される。そのプログラムと、`Drop` のないプログラムで、次の 2 つも今と同じく受理される: `@no_alloc def apply :: own (i64 -> i64) -> i64 -> i64 = \f x -> f x` に捕捉のないラムダを渡す呼び出しと、`@no_trap def run :: ((i64 -> i64) -> i64) -> i64 = \k -> k (\x -> x)` に `def take :: own (i64 -> i64) -> i64 = \g -> g 1` を渡す呼び出し。
 - [ ] `Lease` のあるプログラムでも、次の `@no_trap` の関数は今と同じく受理される: `(i64 -> i64)` を借用して受け取る関数、その中で `Array.fold (\n x -> n + x) 0 xs` や `Int.max n` の部分適用を使う関数、`ref Channel<Lease>` の長さを読む関数、関数の中で作った `IO.pure n` を捨てる `i64 -> i64` の関数、`own Channel<i64>` を捨てる関数、関数値の欄を持つレコードの `ref Arc<…>` を `Arc.share` して整数の欄を読む関数、`ref Vec<i64 -> i64>` を `Vec.clone` して長さを読む関数。
 - [ ] `Lease` のあるプログラムでも、`ref [i64]` の引数 `xs` への `@requires Array.forall (\x -> x > 0) xs` と、`@ensures \r -> r == Array.fold (\n x -> n + x) 0 xs` が、今と同じく受理される。
-- [ ] D の `spend` のプログラムと、間の文を替えた形が、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で `integer division by zero` でトラップする。
+- [ ] D の `spend` のプログラムと、間の文を替えた形、GB18 の B の形が、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で `integer division by zero` でトラップする。
 - [ ] 関数値を呼ぶだけの融合は残る。次の `Keep.tz` を `tsuzuri build Keep.tz --emit llvm -o keep.ll` でビルドすると、`total` の IR に `@tz.alloc(` がない（HEAD `53d32133` でもない）。`Main.tz` という名前で実行すると、`33 1` を表示する。
 
 ```text
@@ -196,6 +217,45 @@ export def total :: i64 -> i64 = \n ->
 def main :: unit -> i32 = \() ->
     let lease = Lease { taken: 1, returned: 1 }
     do! IO.puts $"{total 4} {lease.taken}"
+    0
+```
+
+- [ ] `Drop` のあるプログラムで、正しい融合が減らない。次の `KeepDrop.tz` を `tsuzuri build KeepDrop.tz --emit llvm -o keep.ll` でビルドすると、`rate`・`area`・`hold` の IR に `@tz.alloc(` がない（HEAD `f9bf9498` でもない）。`Main.tz` という名前で実行すると、`-O0` でも `-O3` でも `1750006 624 208` を表示する。`tests/fixtures/conventions/Main.tz` の既定の IR も、修正の前後で同じになる。
+
+```text
+record Lease { taken: i64, returned: i64 }
+
+instance Drop<Lease> {
+    fn drop lease = assert (lease.taken == lease.returned)
+}
+
+record Door { lease: Lease, width: i64 }
+
+@inline(never)
+def rate :: i64 -> ref [i64] -> i64 = \k xs ->
+    xs |> Array.map (\x -> 1000000 / x) |> Array.map (\x -> x + k) |> Array.sum
+
+@inline(never)
+def area :: own Door -> i64 -> i64 = \door n ->
+    let t = new [i64] (n, \i -> 100 / (i + 1))
+    let width = door.width
+    let mut s = 0
+    for y in t do
+        s = s + y * width
+    s
+
+@inline(never)
+def hold :: own (i64 -> i64) -> i64 -> i64 = \work n ->
+    let t = new [i64] (n, \i -> 100 / (i + 1))
+    let mut s = { let _held = work; 0 }
+    for y in t do
+        s = s + y
+    s
+
+def main :: unit -> i32 = \() ->
+    let door = Door { lease: Lease { taken: 1, returned: 1 }, width: 3 }
+    let k = door.width
+    do! IO.puts $"{rate 2 (ref [1, 2, 4])} {area door 4} {hold (\x -> x + k) 4}"
     0
 ```
 

@@ -5,16 +5,16 @@
 | ID | GB20 |
 | 分類 | 不具合（並行処理。取り消しと期限の通知が届かない） |
 | 優先度 | P2（`done` だけを関数から返すか、tzroutine に捕捉させると起きる。実行が終わらないか、デッドロックの報告で終わる。メモリ安全性の問題はなく、`Context` のハンドルを残せば避けられる） |
-| 規模 | S |
+| 規模 | M |
 | 依存 | – |
 | 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 関連 | TZ07・TZ05・TZ03 |
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（残っている `done` と `AfterFunc` にも取り消しと期限を届けるか、最後の `Context` のハンドルの drop で `done` を閉じるか、制限として文書に書くか） |
+| 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。残っている `done` と `AfterFunc` にも取り消しと期限を届ける。使っているハンドルは `Context` の側で数え、`done` の最後の drop だけがそれを知らせる。`Channel` の操作は今の命令数のままである |
 | 影響 | `Context.done` と `Context.after_func`。native の `-O0`・`-O3`・`--backend fast` と、`--wasm-feature jspi` の wasm32（`-O0`・`-O3`）で同じ |
-| 主な影響ファイル | `src/runtime/tzroutine.c`（`struct tzr_chan`、`tsuzuri_tz_chan_release`、`tsuzuri_tz_ctx_new`・`_done`・`_release`・`_after`・`_free_after`）, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `tests/fixtures/context/Main.tz`, `tests/features.mjs`, `tests/tzroutine_wasm.mjs`, `std/Context.tz`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md` |
+| 主な影響ファイル | `src/runtime/tzroutine.c`（`struct tzr_chan`、`struct tzr_ctx`、`tzr_ctx_unref`・`_disarm`・`_after_unpin`・`_cancel`、`tsuzuri_tz_ctx_new`・`_share`・`_release`・`_after`・`_free_after`、`tsuzuri_tz_chan_unused`（新規））, `src/llvm_channel.rs`（`channel_release`）, `src/llvm.rs`（`ConcurrencyTraits`）, `src/llvm_tzroutine_stack.rs`, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `tests/fixtures/context/Main.tz`, `tests/features.mjs`, `tests/tzroutine_wasm.mjs`, `std/Context.tz`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -106,19 +106,42 @@ def main :: unit -> i32 = \() ->
 
 ## 決定事項
 
-- **D1**（既定案）: `done` のチャンネルのハンドルと `AfterFunc` のハンドルも、`Context` のハンドルと同じように数える。期限を早めに止めて記録を解放するのは、3 種類のハンドルがすべて drop されたときだけにする。Go の `ctx.Done()` と同じ動作になり、「期待する結果と根拠」に引用した仕様と `std` の文が、そのまま正しくなる。
-  - 別の案 1: `Context` の最後のハンドルの drop で `done` を閉じる。待ち続けることはなくなるが、`with_timeout` の `done` が期限より前に閉じ、期限が来た場合と区別できない。`tests/fixtures/context/Main.tz` の `release_order`（ハンドルがなくなった後の `done` は `Channel.Empty`）も変わる。
-  - 別の案 2: 動作を変えず、`done` を使う間は `Context` のハンドルを残すことを、仕様と `tsuzuri-docs` に書く。TSK-029 の "every descendant" も弱める。報告なしに終わらないプログラムは残る。
+- **D1**（既定案）: 期限を止めて記録を解放するのは、`Context`・`done`・`AfterFunc` のハンドルがすべて drop されたときだけにする。Go の `ctx.Done()` と同じ動作になり、「期待する結果と根拠」に引用した仕様と `std` の文が、そのまま正しくなる。`done` が残っているかどうかは `Context` の側で覚え、`Context` が先に離れた `done` の最後の drop だけが、それを知らせる。`Channel` の操作は 1 命令も増えない。
+  - 性能（macOS arm64、`-O3`、1 回の命令数。「数える案」は採らない案 1）:
+
+    | 操作 | 今 | 数える案 | D1 |
+    | --- | ---: | ---: | ---: |
+    | `Channel` のハンドルの複製と drop | 17 | 22 | 17 |
+    | `Channel` の作成と最後の drop（割り当てを含む） | 257 | 262 | 257 |
+    | `send` と `recv` | 268 | 268 | 268 |
+    | `Context` のハンドルの複製と drop | 33 | 33 | 16 |
+    | `Context.done` と drop | 27 | 62 | 27 |
+    | `with_cancel` と drop | 705 | 706 | 687 |
+    | `with_cancel`・`done`・`cancel`・drop | 1,177 | 1,213 | 955 |
+    | `with_timeout` と drop | 1,372 | 1,373 | 1,365 |
+    | `after_func` と drop | 1,568 | 1,579 | 1,554 |
+
+  - 避けられない費用: `Context` を使うプログラムの実行ファイルの `__text` が 184 B 増える（`-O3` で 40,992 B から 41,176 B。`--wasm-feature jspi` の wasm32 は 340 B）。`Context` を使わないプログラムは 264 B 減る。
+  - 採らない案 1: `done` のハンドルの数が 1 と 2 の間を変わるたびに、`Context` のハンドルを増減する。直る範囲は同じだが、すべての `Channel` の drop が `context` を調べ、`Context.done` と drop の命令数が 2 倍を超える。
+  - 採らない案 2: `Context` の最後のハンドルの drop で `done` を閉じる。待ち続けることはなくなるが、`with_timeout` の `done` が期限より前に閉じ、期限が来た場合と区別できない。`tests/fixtures/context/Main.tz` の `release_order`（ハンドルがなくなった後の `done` は `Channel.Empty`）も変わる。
+  - 採らない案 3: 動作を変えず、`done` を使う間は `Context` のハンドルを残すことを、仕様と `tsuzuri-docs` に書く。TSK-029 の "every descendant" も弱める。報告なしに終わらないプログラムは残る。
 
 ## 進め方
 
-1. `src/runtime/tzroutine.c` を次のように変えます（この変更をランタイムの複製に当て、手順 2 の C のテスト 2 件が、直す前は失敗し、直した後は `-O0`・`-O3`・ThreadSanitizer・AddressSanitizer で通ることと、「現状」のプログラムが native の `-O0` と `-O3` で期待どおりに動くことを確かめました。`--backend fast` と wasm32 では試していません）。
-   - `struct tzr_chan` の `reserved` の 1 語を、`struct tzr_ctx *context` にする。`tsuzuri_tz_ctx_new` が `done` のチャンネルにだけ設定し、ほかのチャンネルでは `NULL` のままにする（`tsuzuri_tz_chan_init` がヘッダーを 0 で埋める）。ヘッダーは 128 バイトのままである。
-   - `tsuzuri_tz_ctx_done`: チャンネルの参照が 1（記録自身の分だけ）から増えたときに、`tsuzuri_tz_ctx_share(ctx)` を呼ぶ。外にある `done` のハンドルは、いくつあっても、まとめて 1 つのハンドルとして数える。
-   - `tsuzuri_tz_chan_release`: 参照が 2 から 1 に減り、`context` があれば、`tsuzuri_tz_ctx_release(context)` を呼んで 0 を返す。チャンネルのブロックは、記録の解放が `ctx->release` で解放する。**`context` は、参照を減らす前に読む**。減らした後は、別のスレッドがチャンネルを解放していることがある。`TZR_SINGLE` のビルドには `Context` がないので、今のコードを残す。
-   - `tsuzuri_tz_ctx_release`: 「`handles` を減らし、0 なら期限を止める」部分を別の関数（例: `tzr_ctx_unuse`）に分ける。`tsuzuri_tz_ctx_after` は `refs` に加えて `handles` も増やし、`tsuzuri_tz_ctx_free_after` は `tzr_ctx_after_unpin` の前に `tzr_ctx_unuse(after->ctx)` を呼ぶ。`refs` を減らす場所は `tzr_ctx_after_unpin` のままにする（取り消しが `AfterFunc` の記録を使っていることがある）。
+1. `src/runtime/tzroutine.c` とコード生成を、次のように変えます。
+   - **数え方**: `done` のチャンネルの参照は、`Context` と `AfterFunc` のハンドル全体で 1 つと、`Context.done` が作ったハンドルの数にします。`ctx->handles` は、`Context` と `AfterFunc` のハンドルの数にします。`ctx->refs` は、これらのハンドル全体で 1 つと、生きている子と、発火していない期限のタイマーの数にします。`tsuzuri_tz_ctx_share`（7263 行）が増やすのは `handles` だけになります。
+   - **`Context` と `AfterFunc` の最後の drop**（`tsuzuri_tz_ctx_release`・`tsuzuri_tz_ctx_free_after`）:
+     - `done->refs` が 1 なら、外に `done` はないので、今と同じように期限を止めて記録を手放します。
+     - 外に `done` があり、`Context` がまだ終わっていなければ、`done` の全体の 1 つだけを手放します。記録と期限のタイマーは残り、親の取り消しも期限も `done` を閉じます。
+     - 外に `done` があり、`Context` がもう終わっていれば、`tzr_ctx_lock` を 1 度取って取り消しの処理が終わるのを待ち、`ctx->done` と `done->context` を `NULL` にして、記録だけを先に解放します。`done` のブロックは、残りのハンドルがふつうのチャンネルと同じように解放します。
+   - **`done` の最後の drop**: `struct tzr_chan`（4382 行）の `reserved` の 2 語を、`void *context` と `void (*unused)(void *)` にします。`tsuzuri_tz_ctx_new` が `done` のチャンネルにだけ設定し、ほかのチャンネルでは `NULL` のままです（`tsuzuri_tz_chan_init` がヘッダーを 0 で埋めます）。ヘッダーは 128 バイトのままです。`src/llvm_channel.rs` の `channel_release`（187 行）は、プログラムが `Context.done` を使い、要素の型が `unit` のときだけ、最後のハンドルの分岐の中で `context` を読みます。`NULL` でなければ、`tz.free` の代わりに `tsuzuri_tz_chan_unused` を呼びます。この関数が期限を止め、記録とチャンネルを解放します。それ以外のプログラムとチャンネルの drop の IR は変わりません。
+   - **`context` の位置**: コード生成が読むので、`_Alignas(8)` で 112 バイト目に置き、静的アサーションで確かめます。
+   - **守る条件**: `armed` が 1 の間は、期限のタイマーの参照が `ctx->refs` に含まれていなければなりません。`armed` は、最後の参照を手放す前に、`tzr_ctx_lock` の中で 0 にします。この条件を破っても、ThreadSanitizer と AddressSanitizer のテストでは見つからないことがあります。
+   - **命令数を減らす変更**: 期限のない `Context` の drop は `tzr_ctx_lock` を取りません。`tzr_ctx_cancel`（7009 行）は、子のない `Context` の取り消しで、子をたどるためのスタックを割り当てません。
 
    期限を早めに止める処理を消すだけでは直りません。期限のない子は最後の参照で親の一覧から外れるので、再現プログラムの取り消しは届かないままです（付録の `no_stop_is_not_enough`）。
+
+   この設計の試作では、手順 2 の C のテスト 2 件が、直す前は失敗し、直した後は `-O0`・`-O3`・ThreadSanitizer・AddressSanitizer で通りました。「現状」の 4 つのプログラムは、native の `-O0`・`-O3`・`--backend fast` で期待どおりに動き、足した fixture は jspi の wasm32 でも native と同じ値を返しました。Linux と Windows では確かめていません。
 
 2. 回帰テストを足します。
    - `tests/tzroutine_runtime.c` と `tests/tzroutine_runtime.mjs` の `cases`: 次の 2 件。
@@ -128,7 +151,7 @@ def main :: unit -> i32 = \() ->
 
 3. 文書を直します。`docs/architecture/03-frontend-and-types.md` の「最後のハンドルの drop」に、`done` と `AfterFunc` のハンドルも数えることを書きます。`docs/language/05-control-and-expressions.md` の「取り消しと ErrGroup（TZ07）」と `std/Context.tz` の `done`・`after_func` には、「`Context` のハンドルが先になくなっても届く」と 1 文ずつ足します。`tsuzuri-docs/docs/stdlib/sync/context.md` は、ハンドルの破棄でタイマーを手放せるという説明（77 行目）に、「`done` と `AfterFunc` のハンドルも残っていなければ」と加えます。その後で `node scripts/gen-docs.mjs` を実行します。
 
-4. ふつうのチャンネルで増える処理は、ハンドルの drop ごとの読み出し 1 回と比較 1 回だけです。`send`・`recv`・`select` の経路は変わりません。`Context` のハンドルより長く残る `done` があると、期限のタイマーは期限か境界の終わりまで残ります。
+4. まだ終わっていない `Context` の `done` か `AfterFunc` が、`Context` のハンドルより長く残ると、224 バイトの記録と期限のタイマーも残ります。残るのは、取り消し、期限、最後のハンドルの drop、境界の終わりのうち、最も早いものまでです。取り消しと期限を届けるために要る記録なので、減らせません。
 
 ## 受け入れ条件
 
@@ -138,6 +161,8 @@ def main :: unit -> i32 = \() ->
 - [ ] `--wasm-feature jspi` の wasm32 でも、足した `export def` が native と同じ値を返す（`node tests/tzroutine_wasm.mjs target/debug/tsuzuri`）。
 - [ ] `context_users` と `context_done_race` を含む `node tests/tzroutine_runtime.mjs` が、`TSUZURI_TSAN=1` と `TSUZURI_ASAN=1` を付けても通る。
 - [ ] だれも `done` を持たないときの早い停止が残る。`tests/tzroutine_runtime.c` の `test_context_deadline` の「`distant` の drop の直後に `pending_timers() == 0`」と、`context` の `release_order` を変えずに通す。
+- [ ] D1 の表の 9 つの操作の命令数が、修正前を超えない。`src/runtime/tzroutine.c` を取り込んで `-O3` でコンパイルした C のプログラムで、`proc_pid_rusage` の `ri_instructions` を、修正前と交互に測った最小値で比べる。手元で 1 度確かめ、CI には入れない。
+- [ ] `Context.done` を使わないプログラムの `Channel` の drop の IR が、修正前と同じである。
 - [ ] `cargo nextest run --locked --test suite_concurrency context::`、`node tests/tzroutine.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外

@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（`dyn` のメソッドの段階について、言語仕様に例外を書く） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`dyn` のメソッドの部分適用の順は今のままにし、仕様に例外を書く。1 回の間接呼び出しで引数を渡す形を保つ |
 | 影響 | `fn price rule = { ...; \amount -> ... }` のように、宣言の引数の一部だけを名前で受け取るインスタンスを、`dyn` の値で部分適用するか、後の引数に副作用のある呼び出し。native の既定・`-O0`・`-O3` で確かめた。`--backend fast` は、この形を `E2002` でビルドできない（GC56） |
 | 主な影響ファイル | `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `tests/dyn_dispatch.rs`, `tests/fixtures/dyn_dispatch/Shapes.tt`, `tests/fixtures/dyn_dispatch/Main.tz`, `tests/features.mjs` |
 | 再現 | 「現状」を参照 |

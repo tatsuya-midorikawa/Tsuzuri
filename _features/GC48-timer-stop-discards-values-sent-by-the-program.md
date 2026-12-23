@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（実装と仕様の文を読み比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。D1 の既定案の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（プログラムが送った値を残すか、捨てることを文書に書くか、受信専用の型にするか） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`Timer.stop` と `Timer.reset` は、タイマー自身が送った時刻だけを捨て、プログラムが送った値を残す。チャンネルの送受信の処理は変わらない |
 | 影響 | `Timer.stop`・`Timer.reset`・`Ticker.stop`・`Ticker.reset`。native の `-O0`・`-O3`・`--backend fast` と、`--wasm-feature jspi` の wasm32 で同じ |
 | 主な影響ファイル | `src/runtime/tzroutine.c`（`struct tzr_timer`、`tzr_timer_offer`、`tzr_timer_discard`）, `tests/tzroutine_runtime.c`, `tests/fixtures/timers/Main.tz`, `tests/features.mjs`, `tests/tzroutine_wasm.mjs`, `docs/language/05-control-and-expressions.md` |
 | 再現 | 「現状」を参照 |

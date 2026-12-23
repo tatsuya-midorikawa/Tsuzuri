@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（`tests/size.mjs` を LLVM 23.1.8 で実行して見つけ、変更のないコンパイラで再現して原因を確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（PM08 の決定 D3「`optsize`・`minsize` 属性は付けない」を変える） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`-Os` では `optsize`、`-Oz` では `optsize` と `minsize` を、Clang に渡す直前の IR に付ける。`-O0`〜`-O3` は変わらない |
 | 影響 | `build` と `run` の `-Os`・`-Oz`。native と wasm32 の、LLVM IR から Clang がコンパイルする部分（プログラム本体と `numeric.ll`・`math.ll`）。C のランタイムは影響を受けない。Apple clang 21.0.0 では、レベルの指定が今も効く。同梱ツールチェーンと CI の LLVM 21 でも同じだと考えられる【推定】。LLVM 22 は確かめていない |
 | 主な影響ファイル | `src/driver.rs`（`build_complete_keyed`、`build_runtime_job_specs`）, `src/driver/lto.rs`, `tests/lto.rs`, `tests/size.mjs`, `README.md`, `docs/language/02-io-trap-debug-test.md`, `docs/architecture/02-build-cache-and-platform.md` |
 | 再現 | 「現状」を参照 |

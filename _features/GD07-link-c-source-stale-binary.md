@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（リンク入力があるときのキャッシュについて、仕様の文を実装に合わせて書き直す） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。リンク入力があるビルドのキャッシュを残し、仕様の文を実装に合わせる |
 | 影響 | `--link` か `[native]` の `link` に、オブジェクトと静的ライブラリ以外のファイルを渡した `build`・`run`・`test`。`script` と `bench` も同じ関数で判定するので同じ【推定】。Linux と Windows では確かめていない |
 | 主な影響ファイル | `src/driver.rs`（`LinkInputs::is_cacheable`）, `tests/cache.mjs`, `docs/language/01-overview-and-declarations.md`, `docs/architecture/01-overview-and-principles.md` |
 | 再現 | 「現状」を参照 |

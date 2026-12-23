@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（配列の融合が使う効果の表を仕様と突き合わせて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（負の容量を、`@no_trap` が禁じるトラップに数える。今は受理されるプログラムの一部が `E1031` になる） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。負の容量を `@no_trap` が禁じるトラップに数え、0 以上と証明できる呼び出しだけを受理する。検査だけの変更で、IR は変わらない |
 | 影響 | `@no_trap` の関数から、この 3 つの組み込み関数か、引数の容量でこれらを呼ぶ `PriorityQueue.with_cap`・`Arena.with_cap` を呼ぶコード。`tsuzuri check` の判定の誤りなので、最適化の水準とターゲットによらない |
 | 主な影響ファイル | `src/effects.rs`（`builtin_facts`、`Scan` の `K::Call` と `\|>`）, `src/ranges.rs`, `src/ranges_flow.rs`（`Walk::visit`）, `std/List.tz`（`prefix`）, `tests/effects_trap.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |

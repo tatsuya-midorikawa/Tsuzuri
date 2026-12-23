@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Python から渡すストライド付きビュー 3,579 個の結果を参照実装と比べて見つけ、別の担当が最初から再現して確かめた。要素のないビューの形（B）は起票のときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の D1 の既定案の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（要素の間に 0・1 以外があるときに、複製を渡すか、ホストに 0・1 を求めるか。ゼロコピーの約束の文が変わる） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`bool` のビューで、要素でないバイトに 0・1 以外があるときだけ、入口で複製を作る。今受理されるビューはゼロコピーのままである |
 | 影響 | `ref Tensor.View<bool>` を受け取るネイティブの `export def` を、C・C++ か `--emit bindings-py` のモジュールから呼ぶとき。すべての最適化レベル。WebAssembly はテンソルの ABI を `E1008` で断るので関係しない |
 | 主な影響ファイル | `src/llvm_abi.rs`（`read_host_tensor_view`、`wrapper`）, `tests/python_tensor_interop.rs`, `tests/host_bindings.mjs`, `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/03-frontend-and-types.md` |
 | 再現 | 「現状」を参照 |

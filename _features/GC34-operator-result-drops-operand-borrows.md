@@ -11,10 +11,10 @@
 | 関連 | NC03・A28・A37・A38・GA35 |
 | 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（演算子がオペランドを渡す処理をソースで読んで見つけ、別の担当が仕様・NC03 の記録・対照のプログラムで反証を試みたうえで再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（結果がオペランドを借用する条件。今は正しく動くプログラムの一部が `E1013`・`E1014` になる） |
+| 起票 | 2026-12-23（演算子がオペランドを渡す処理をソースで読んで見つけ、別の担当が仕様・NC03 の記録・対照のプログラムで反証を試みたうえで再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜5 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を書き直した（D-75）） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1（演算子の結果がオペランドを借用する条件を広げ、「中身だけ」と示せる本体は今と同じく受理する。本体がほかの関数を呼ぶインスタンスの一部は `E1013`・`E1014` になる）と D2（ヘルプと仕様に、受理される `own` の `def` の書き方を載せる）。生成するコードは変わらない |
 | 影響 | `Add`・`Sub`・`Mul`・`Div`・`Rem`・`Pow`・`Neg` の利用者のインスタンスのうち、結果の型が関数値か参照を含むもの。借用検査は最適化の前に実行されるので、native と wasm32 のどの最適化レベルでも、`--backend fast` でも受理される |
-| 主な影響ファイル | `src/ownership/checker_body.rs`（`eval_call`・`eval_value`）, `src/ownership/call_facts.rs`（`contents_targets`）, `src/check.rs`（`FunctionOrigin`）, `src/polymorph/classes.rs`, `src/polymorph/specializer.rs`, `src/ownership.rs`, `tests/borrowed_arithmetic.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md` |
+| 主な影響ファイル | `src/ownership/checker_body.rs`（`eval_call`・`eval_value`）, `src/ownership/call_facts.rs`（`contents_targets`・`lending_bodies`）, `src/check.rs`（`FunctionOrigin`）, `src/polymorph/classes.rs`, `src/polymorph/specializer.rs`, `src/ownership.rs`, `tests/borrowed_arithmetic.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -153,10 +153,34 @@ def main :: Array<string> -> i32 = \args ->
 
 - **D1**（既定案）: 算術演算子の結果は、インスタンスの本体が「オペランドの中身だけを結果に入れる」と示せるときを除き、オペランドを借用します。
   - 示せるかどうかは、`Index` のための `CallFacts::returns_contents`（A37）で決めます。オペランドのフィールドを先にコピーする `fn add a b = { let first = a.run; let second = b.run; Step { run: \x -> second (first x) } }` は示せるので、`step 1 + step 10` も、ループの `all = all + step k` も、今と同じく受理されます。
-  - 拒否されるようになる正しいプログラム: コピーした関数が参照を受け取る型（`record Parser { run: (ref string -> i64) }` で、`add` の結果が `\text -> first text + second text`）の `times 2 + times 10` は、今は正しい値を返しますが、`E1013` になります。`returns_contents` が、参照を受け取る未知の関数の呼び出しを「中身だけ」と示せないからです。同じ本体を `Index` のインスタンスに書くと、今も `E1013` になります。オペランドに `let` で名前を付け、後で代入しなければ受理されます。
-  - 本体がほかの関数に両方のオペランドを渡すインスタンス（`fn sub a b = copied a b`。`copied` は、上と同じようにフィールドを先にコピーする関数）の `step 1 - step 10` も、今は正しい値を返しますが、`E1013` になります。`copied (step 1) (step 10)` と直接書いた形と、同じように書いた `Index` のインスタンスは、今も `E1013` です。
+  - コピーした関数が参照を受け取る型も、示せるようにします。今の判定は、`first text` のように中身の分からない関数へ参照を渡すラムダがあると、そのラムダを書いた `add` についても証明を諦めます。`add` の本体が何も呼ばなければ、ラムダは `add` が戻るまで実行されないので、ラムダが後で何を呼んでも、`add` の結果に残るものは変わりません。この場合に証明を諦めないようにすると（「進め方」3）、次の `Parser` の `times 2 + times 10`、ループの `all = all + times k`、`a + b` を戻り値にする関数、`Array.fold Add.add` が、今と同じく受理されます。
+
+```text
+record Parser { run: (ref string -> i64) }
+
+instance Add<Parser> {
+    fn add a b =
+        let first = a.run
+        let second = b.run
+        Parser { run: \text -> first text + second text }
+}
+```
+
+  - 拒否されるようになる正しいプログラム: 本体の中でほかの関数を呼ぶインスタンスです。次の 2 つの一時値の演算は、今は正しい値を返しますが、`E1013` になります。
+    - 参照を受け取る関数のフィールドを持ち、別のフィールドを `Int.min a.min b.min` のような呼び出しで計算するもの。整数の演算と `if` で計算するものは受理されます。
+    - 両方のオペランドをほかの関数に渡すもの（`fn sub a b = copied a b`。`copied` は、上と同じようにフィールドを先にコピーする関数）。`copied (step 1) (step 10)` と直接書いた形と、同じように書いた `Index` のインスタンスは、今も `E1013` です。
   - 採らない案 1: 普通の関数と同じ規則にする。フィールドを先にコピーする本体でも一時値を渡せないので、`step 1 + step 10` や `all = all + step k` と書いた正しいプログラムがすべて拒否される。
   - 採らない案 2: オペランドへの参照を結果に残すインスタンスの宣言を拒否する。名前を付けたオペランドを変えずに使う、正しいプログラムまで拒否される。
+  - 採らない案 3: ラムダの引数に `own` を書けるようにする。ラムダの引数は、型に `ref` がなければ今も値で受け取られるので、意味が変わらない。`(\f g -> \text -> f text + g text) a.run b.run` は、`own` の有無によらず、「進め方」3 を当てても `E1013` になる。
+- **D2**（既定案）: 拒否したときのヘルプと仕様に、受理される書き方を載せます。関数のフィールドを `own` の引数で受け取る別の `def` に分ける形です。この形は、ループ、戻り値、`Array.fold` のどれでも、一時値のまま使えます。
+
+```text
+def sum_of :: own (ref string -> i64) -> own (ref string -> i64) -> (ref string -> i64) = \f g -> \text -> f text + g text
+
+instance Add<Parser> {
+    fn add a b = Parser { run: sum_of a.run b.run }
+}
+```
 
 ## 進め方
 
@@ -166,19 +190,24 @@ def main :: Array<string> -> i32 = \args ->
    - 前の検査の結果を使い回すときの比較: `src/ownership.rs` の 404 行。
    - `borrowed_arithmetic_adapter` が作る関数は、今の関数の `FunctionOrigin` を `..self.current` で写すので、`arithmetic_method: false` と書いて印を戻す。この関数は、引数を参照ではなく値で受け取る。
 2. 印のある関数で、結果の型が借用を持ちうるものを、`contents_targets`（`src/ownership/call_facts.rs` の 1383〜1403 行）に足します。`returns_contents` が計算されるようになります。
-3. A: `eval_call` の、`Index` の検査（9954〜9971 行）の隣に、次の規則を足します。対象は、印のある関数の引数 `E::BorrowOperand(inner)` で、結果の型が借用を持ちうる（`carries_loans`）ときです。
+3. `lending_bodies`（`src/ownership/call_facts.rs` の 4055 行）で、`close_marks(&mut reads, &related)` の後に、次の条件をすべて満たす関数の `reads` を `false` に戻します。`contents_targets` に入っていても、`reads` が真の関数では `returns_contents` が計算されないからです。
+   - `drops_store` が `false` で、その関数自身がセルを貸さない（`cells[id]` が `false`）。
+   - ラムダから作られた関数ではない（どの `E::Closure` の対象でもない）。ラムダの捕捉には、外側の本体が入れた値が入るので、印を残す。
+   - 本体が何も呼ばない。本体の式が、ローカル変数・フィールドの読み取り、参照、ラムダ・レコード・タプルの作成、ブロック、`if`、数値と `bool` の演算、リテラルだけでできている。
+4. A: `eval_call` の、`Index` の検査（9954〜9971 行）の隣に、次の規則を足します。対象は、印のある関数の引数 `E::BorrowOperand(inner)` で、結果の型が借用を持ちうる（`carries_loans`）ときです。
    - `facts.closed[id]` か `facts.returns_contents(id, index)` が真のとき、または結果の型が参照を含まず `facts.temporary(id, index)`（A28）が真のときは、今のまま評価する。
-   - それ以外で、`inner` が場所（`is_place`）でなければ、`borrow_of_temporary(inner)` の `E1013` を返す。`Index` と同じように、`let` で名前を付ける書き方をヘルプに書く。
+   - それ以外で、`inner` が場所（`is_place`）でなければ、`borrow_of_temporary(inner)` の `E1013` を返す。`Index` と同じように、`let` で名前を付ける書き方と、D2 の書き換え方（関数のフィールドを `own` の引数で受け取る別の `def` に分ける）をヘルプに書く。ループ、戻り値、`Array.fold` では、オペランドに名前を付けても直らないからである。
    - それ以外で、`inner` が場所なら、`E::Borrow(inner, false)` と同じように評価する。値がその場所の共有の借用を持つので、10240 行がそれを結果に入れる。10715 行からの `E::Borrow` の処理を関数に分けて呼ぶ。式を複製して評価する方法は使わない。`store_key`（5656 行）が式のアドレスを鍵に使うので、解放された複製と別の式が混ざる。
    - `borrowed_arithmetic_adapter` の本体もこの規則で検査される。自分の引数への参照を返すので、`Add.add` と書いた位置の `E1013`（`cannot return a reference to a local value`）になる。`combine` では、本体の `x + y` の位置の同じ `E1013` になる。`Add.add` の形では利用者の書いていない引数の話になるので、演算子の結果がオペランドを借用することを説明するヘルプを付ける。
-4. B: `E::Binary`（算術演算子）と `E::Unary(Negate)` の腕で、結果の型が参照を含む（`contains_stored_reference`）とき、10390〜10413 行と同じ静的なデータの借用を結果に持たせます。その処理は、呼び出しと共有する関数に分けます。特殊化の後では、演算子は呼び出しになり、オペランドの本当の借用で検査し直されるので、1 回目で借用を正確に求める必要はありません。型変数の演算は、今のまま変えません。
-5. 確かめた結果: 1〜4 の修正を当てたコンパイラでは、A のどの形も `E1013` か `E1014` になり、受け入れ条件の受理されるプログラムと B の 3 つの形は、4 つの経路で期待どおりの値を出力しました。`examples/`・`tests/fixtures/`・`benchmarks/` の 379 個のプログラムの判定は、修正の前と同じでした。`suite_ownership` の `borrowed_arithmetic` と `reference_operands` のテストは通りました。
-6. 回帰テストを `tests/borrowed_arithmetic.rs` に足します。A の 2 つの関数と「ほかの形」は `rejects` で、受け入れ条件の受理される形は `emits` で確かめます。実行した値は、`tests/fixtures/` のプログラムと `tests/features.mjs` で確かめます。
-7. 仕様を直し、`node scripts/gen-docs.mjs` を実行します。
-   - `docs/language/03-types-and-memory.md` の「関数の結果が持つ借用」に、算術演算子の結果の規則（D1）と、一時値のオペランドの例を足す。
+5. B: `E::Binary`（算術演算子）と `E::Unary(Negate)` の腕で、結果の型が参照を含む（`contains_stored_reference`）とき、10390〜10413 行と同じ静的なデータの借用を結果に持たせます。その処理は、呼び出しと共有する関数に分けます。特殊化の後では、演算子は呼び出しになり、オペランドの本当の借用で検査し直されるので、1 回目で借用を正確に求める必要はありません。型変数の演算は、今のまま変えません。
+6. 確かめた結果: 3 を除く 1〜5 の修正を当てたコンパイラでは、A のどの形も `E1013` か `E1014` になり、受け入れ条件の受理されるプログラムと B の 3 つの形は、4 つの経路で期待どおりの値を出力しました。`examples/`・`tests/fixtures/`・`benchmarks/` の 379 個のプログラムの判定は、修正の前と同じでした。`suite_ownership` の `borrowed_arithmetic` と `reference_operands` のテストは通りました。
+   3 を足したコンパイラでは、D1 の `Parser` の 4 つの使い方が正しい値を出力し、A の 11 個のプログラムと、`a` か `b` を捕捉したままにする `Parser` の 3 つの形は拒否されたままでした。`suite_ownership` の 487 件が通りました。`suite_types`・`suite_frontend`・`suite_stdlib`・`suite_concurrency` は、受け入れる式に演算と `if` を足す前の 3 で通りました。3 が安全であることは、D1 の理由とこれらのテストで確かめただけで、証明はしていません。
+7. 回帰テストを `tests/borrowed_arithmetic.rs` に足します。A の 2 つの関数と「ほかの形」は `rejects` で、受け入れ条件の受理される形は `emits` で確かめます。実行した値は、`tests/fixtures/` のプログラムと `tests/features.mjs` で確かめます。D1 の `Parser` と D2 の `sum_of` は、`times 2 + times 10`、ループの `all = all + times k`、`a + b` を戻り値にする関数、`Array.fold Add.add` の 4 つの使い方で確かめます。`a` か `b` を捕捉したままにする `Parser`（`first` だけを先にコピーする形を含む）は `rejects` に入れます。
+8. 仕様を直し、`node scripts/gen-docs.mjs` を実行します。
+   - `docs/language/03-types-and-memory.md` の「関数の結果が持つ借用」に、算術演算子の結果の規則（D1）、一時値のオペランドの例、D2 の `sum_of` の書き方を足す。
    - `docs/language/01-overview-and-declarations.md` の 1611 行の「（算術演算やビット演算のクラスは従来どおり値そのものを受け取ります）」は、NC03 の前の説明なので、算術演算のクラスを除く。
    - `tsuzuri-docs` の演算子と借用のページに、同じ規則を書く。
-8. 性能への影響: 標準ライブラリの算術演算のインスタンス（`BigInt`・`Rational`・`Fixed`・`Complex` など）は、型が関数値も参照も含まないので、新しい規則の対象になりません。修正を当てたコンパイラが作る LLVM IR は、`tests/fixtures/` の `rational`・`polymorphism`・`polynomial`・`fft`・`last_use`・`reference_operands` と `examples/polymorphism` で、修正の前と 1 バイトも違いませんでした。
+9. 性能への影響: 標準ライブラリの算術演算のインスタンス（`BigInt`・`Rational`・`Fixed`・`Complex` など）は、型が関数値も参照も含まないので、新しい規則の対象になりません。修正を当てたコンパイラが作る LLVM IR は、`tests/fixtures/` の `rational`・`polymorphism`・`polynomial`・`fft`・`last_use`・`reference_operands` と `examples/polymorphism` で、修正の前と 1 バイトも違いませんでした。
 
 ## 受け入れ条件
 
@@ -238,11 +267,13 @@ def main :: Array<string> -> i32 = \args ->
 ```
 
 - [ ] B のプログラムが、同じ 4 つの経路で 6 を出力する。`a + b` を `(ref a) + (ref b)` に変えても 6 を出力し、`Neg<View>`（`fn neg a = View { text: a.text }`）を足して `-a` に変えても 6 を出力する。
-- [ ] D1 で拒否されるようになる `Parser` と `copied` の形は、オペランドに `let` で名前を付けると受理される。
+- [ ] D1 の `Parser` と D2 の `sum_of` は、次の 4 つの使い方が、既定・`-O0`・`-O3`・`--backend fast` で正しい値を出力する: `times 2 + times 10`、ループの `all = all + times k`、`a + b` を戻り値にする関数、`Array.fold Add.add (times 0) parsers`。
+- [ ] `first` だけを先にコピーし、`b` を捕捉する `Parser` の `times 2 + times 10` は、`times 10` の位置の `E1013` になる。
+- [ ] D1 で拒否されるようになる `copied` の形は、オペランドに `let` で名前を付けると受理される。`E1013` のヘルプに、`own` の引数で受け取る別の `def` に分ける書き方がある。
 - [ ] `cargo nextest run --locked --workspace`、`node tests/features.mjs target/debug/tsuzuri bigint`、`node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
 - `a + { a = …; b }` のように、もう片方のオペランドを評価する間にオペランドを変えるプログラム（GD64）。評価中の借用の誤りで、結果の借用とは別である。同じ `E::BorrowOperand` の処理を変えるので、2 つは順番にマージする。
 - `Bits` の演算子（オペランドを値で受け取る）、`Eq`・`Ord`（結果が `bool`）、`+=` などの代入演算子（結果が `unit`）。結果は借用を持たない。
-- コピーした関数が参照を受け取る型でも「中身だけ」と示せるように、`returns_contents` を広げること。
+- 本体がほかの関数を呼ぶインスタンスでも「中身だけ」と示せるように、`returns_contents` をさらに広げること。

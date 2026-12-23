@@ -12,7 +12,7 @@
 | 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A と C は Lean 4 のモデルと実行の比較で、B と D はその前後の手書きのプログラムで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の A〜D の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（無修飾の `do` のある `match` のアームと分岐の扱い）、D2（`IO` 以外のビルダーの型を返す関数の中の `do! IO…` の扱い） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1（ビルダー名を省略した本体の規則を、`match` のアームと `if` の枝にも使う）と D2（`IO` 以外のビルダーの型を返す関数の、制御文の中の `do! IO…` は、今の動作を残して文書に書く） |
 | 影響 | `let!`・`do!`・`match!`・`and!` か無修飾の `do` があり、ビルダー名を書かない本体。型検査までに決まるので、最適化レベル・バックエンド・ターゲットによらない（native の `-O0`・`-O3`・`--backend fast` で同じ結果を確かめた） |
 | 主な影響ファイル | `src/computation.rs`（`check_implicit`、`implicit_root`、`has_only_plain_returns`、`implicit_candidates`、`implicit_source_builder`、`lower_implicit_binding`、`io_direct_thunk`）, `src/check/checker_expr.rs`（`Checker::expression`）, `src/check.rs`（`Checker`）, `src/closures.rs`, `tests/computations.rs`, `tests/fixtures/computations/Main.tz`, `tests/computations.mjs`, `spec/rules/CTL.md`, `docs/language/02-io-trap-debug-test.md`, `docs/language/04-computation-and-concurrency.md`, `docs/architecture/03-frontend-and-types.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |

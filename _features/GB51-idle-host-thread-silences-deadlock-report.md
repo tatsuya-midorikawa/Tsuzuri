@@ -86,7 +86,7 @@ clang -std=c11 -O1 -pthread -I. host.c lib.o -o host
   印は、前は、tzroutine を起動するプログラムのすべての `export` にありました。PR36（`d9ed69d6`）は、tzroutine の起動か `Parallel.*` に届く `export` だけに減らしました（`src/llvm_concurrency.rs` の `analyze` の `needs_scope`、1928〜1929 行）。PR36 は、印の役割を、境界が tzroutine の終わりを待つことだけとして検討していて、スレッドを数える役割を検討していません。`tz_bump` には印がないので、呼び出しが終わっても数が戻りません。`tzr_checkdead`（1456〜1457 行）は、走っているスレッドがいると判断し続けます。
 
 - 同じ原因のほかの形: tzroutine を起動しないプログラムには、印が 1 つもありません（`src/llvm.rs` の 3143 行）。`spread` と、`host.c` の `tz_spread` の呼び出しを消しても、`./host 2` は止まったままになります。tzroutine を起動しない実行ファイルで、GCD のスレッドがコールバックの中で `Mutex` を 1 度使い、その後で `main` が、誰も送らない `Channel` を待つ形も、25 秒待っても報告されません。W12 はこの形を例外にしましたが、`docs/language/` には例外が書かれていません。
-  GB37 を直すと、`Anchor.read_shared` で値を読んだだけのスレッドも数えられるので、次のプログラムも止まったままになります（今は、`waiting` の後で報告を書いてトラップします）。
+  `Anchor.read_shared` で値を読んだだけのスレッドは、今も GB37 の D1（2026-12-24 に決定）の後も数えられないので、次のプログラムは、`waiting` の後で報告を書いてトラップします。この動作を変えないことを、受け入れ条件で確かめます。
 
 ```text
 @trusted
@@ -128,7 +128,7 @@ def main :: unit -> i32 = \() ->
    - tzroutine を起動するプログラムのコールバックには、`with_blocking_externs` がすでに `tsuzuri_tz_callback_scope_enter` を足しているので、重ねて足しません。Objective-C のブロックとメソッドのコールバックは、名前が `tz.callback.objc-block.<名前>` と `tz.callback.objc-imp.<クラス>.<メンバー>` です。
    - 印を足したプログラムでは、`emit_program_tracked_with_reachability_stats` が集めたシンボルの一覧を使わないようにします（3216 行の `symbols.filter` の条件に足す）。足さないと、デバッグビルドのコンパイラが、`src/driver.rs` の `assert_eq!` で止まります。
 
-   手順 1 と 2、GB37 の修正を当てたコンパイラでは、「現状」の止まったままになる形が、`-O0` でも `-O3` でも、すべて報告を書いてトラップしました（Objective-C の 2 つのコールバックは試していません）。`tests/host_abi.rs` のテストと、`tests/tzroutine_runtime.mjs`・`tests/tzroutine.mjs`・`tests/main_thread.mjs`・`tests/trap_return_sync.mjs` も成功しました。`tz_bump` の 1 回の命令数は、印がない今が約 406、手順 1 を省いて印だけを足すと約 742、両方で約 545 です。
+   手順 1 と 2、GB37 の修正を当てたコンパイラでは、「現状」の止まったままになる形が、`-O0` でも `-O3` でも、すべて報告を書いてトラップしました（Objective-C の 2 つのコールバックは試していません）。`tests/host_abi.rs` のテストと、`tests/tzroutine_runtime.mjs`・`tests/tzroutine.mjs`・`tests/main_thread.mjs`・`tests/trap_return_sync.mjs` も成功しました。`tz_bump` の 1 回の命令数は、印がない今が約 406、手順 1 を省いて印だけを足すと約 742、両方で約 545 です。この 1 回あたり約 139 命令の増加は、`_features/GUIDE.md` の D-75 の方針に反します。実装の前に減らす形（たとえば、出口の処理を報告の直前の検査へ移す形）を探し、残る増加は測定値を添えて利用者に確認します。
 
 3. 先に、依存する 2 つのチケットを直します。3 つとも `src/runtime/tzroutine.c` の同じ関数を変えるので、1 つずつマージします。このチケットだけを当てると、次の 2 つの形が悪くなります。
    - GB37 の `fetch` を、先に `tz_bump` を呼んだホストのスレッドが `tz_complete` で終わらせる形。今は 10 回中 10 回 `fetch: 42` を出力しますが、10 回中 10 回トラップしました。そのチケットの修正も当てると、10 回中 10 回 `fetch: 42` を出力しました。

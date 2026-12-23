@@ -12,7 +12,7 @@
 | 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（計算量の記載を測定と生成コードで確かめて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（標準ライブラリの計算量の記載を変える） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。同じ変数への代入の形で値全体の複製をなくし、`O(1)` の記載を残す。`clone`・`of_slice`・`of_array` の記載は `O(n + k)` に直す |
 | 影響 | 64 バイトを超え、解放が要る値（大きい N の `SmallVec`、固定長配列を持つレコードなど）を `v = f .. v` で更新するループと、`SmallVec.clone`・`of_slice`・`of_array`。値は変わらない |
 | 主な影響ファイル | `src/llvm/emitter_expr.rs`（`TypedExprKind::Assign`）, `src/llvm_drop_plan.rs`（`Planner::fill`）, `src/llvm_inplace.rs`（`lent_slot`）, `std/SmallVec.tz`, `tests/in_place_abi.rs`, `docs/architecture/04-ownership-and-lowering.md` |
 | 再現 | 「現状」を参照 |

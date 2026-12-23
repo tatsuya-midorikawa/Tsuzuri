@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A は Lean 4 のモデルの網羅的な列挙で見つけ、別の担当が最初から再現して確かめた。B の原因はレビューで分かった。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（仕様が列挙している計数の単位を増やす） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。途中で抜けることがある文の後ろも、カバレッジの計数の単位にする。`--coverage` を付けないビルドの IR は変わらない |
 | 影響 | `tsuzuri test --coverage`（ネイティブのみ）の `DA` の行と要約の割合。`let!`・`do!` のある関数では `FNDA` の回数も。`-O0`・`-O3` |
 | 主な影響ファイル | `src/coverage.rs`（`RegionKind`、`RegionKey`、`plan`）, `src/llvm/emitter_expr.rs`（`bind_with_next`、`cover_call`、`RegionKind::Body` を数える行）, `src/llvm.rs`（`lower_std_builders`）, `tests/coverage.rs`, `docs/language/02-io-trap-debug-test.md`, `docs/architecture/03-frontend-and-types.md` |
 | 再現 | 「現状」を参照 |

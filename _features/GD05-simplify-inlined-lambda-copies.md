@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（最後の使用と判定する条件を広げ、`docs/language/01-overview-and-declarations.md` の文を直す） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。最後の使用と判定する条件を広げ、`-O0` を含むすべての設定で、余分な複製をなくす |
 | 影響 | Copy の配列・リスト（要素が関数のものも含む）を値で受け取るローカルのラムダを、`-O1`〜`-O3` でビルドするプログラム。native と wasm32。`-O0` と `--backend fast` では起きない |
 | 主な影響ファイル | `src/call_specialization.rs`（`single_use_locals`）, `tests/simplify.rs`, `tests/last_use.rs`, `tests/copy_cost.rs`, `docs/language/01-overview-and-declarations.md` |
 | 再現 | 「現状」を参照 |

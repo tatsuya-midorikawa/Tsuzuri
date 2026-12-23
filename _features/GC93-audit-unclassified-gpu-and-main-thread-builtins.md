@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（コンパイラのすべての組み込み関数の表の比較と、権限の使い方の列挙で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（今は受理される依存パッケージが `E1036` になる） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`Gpu.map2`・`Gpu.reduce`・`Gpu.matmul` と `_relaxed` に `gpu`、`MainThread.after` に `time` の権限を求める |
 | 影響 | `tsuzuri audit`、権限の検査（`check`・`build`・`run`・`test`・`bench` の `E1036`）。最適化レベルには関係しない |
 | 主な影響ファイル | `src/capabilities.rs`（`explicit`・`primitive`・`analyze`・`Declared`・`render_text`・`render_json`、単体テスト `every_private_builtin_is_classified`）, `src/polymorph/specializer.rs`（`generic_declarations`）, `src/gpu_devices.rs`（`DEVICE_FORMS`）, `tests/fixtures/capabilities/std-table.txt`, `tests/capabilities.rs`, `tests/audit.rs`, `docs/language/01-overview-and-declarations.md` |
 | 再現 | 「現状」を参照 |

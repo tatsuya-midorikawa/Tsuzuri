@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルと実行の照合で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（交換律を前提条件として文書に書くか、順序を保つ縮約に変えるか） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`Gpu.reduce` の今の順序を変えず、`combine` に交換律が要ることを文書に書く |
 | 影響 | `Gpu.reduce` と `Gpu.reduce_relaxed` の、3 要素以上のすべての長さ。CPU 参照と WebGPU・Vulkan は同じ値を返す |
 | 主な影響ファイル | `docs/language/05-control-and-expressions.md`, `std/Gpu.tz`（`reduce` と `reduce_relaxed` のドキュメントコメント）, `tests/gpu_ops.mjs` |
 | 再現 | 「現状」を参照 |

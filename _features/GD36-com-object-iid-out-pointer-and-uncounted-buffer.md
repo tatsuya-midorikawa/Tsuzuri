@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（`QueryInterface` の表と、メソッドの引数の NULL の組み合わせを列挙して実行し、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（今は受理している `@count(k, none)` のメソッドの実装を拒否する） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`@count(k, none)` のバッファを持つメソッドを、`Com.object` で実装できないようにする |
 | 影響 | `Com.object` を使うネイティブのプログラム。`-O0` と `-O3` |
 | 主な影響ファイル | `src/check/ffi_objc_com.rs`（`Builtin::ComObject` の検査）, `src/llvm_com.rs`（`emit_com_object_classes`）, `crates/tsuzuri-diagnostics/src/diagnostic_kinds.rs`, `tests/com_objects.rs`, `tests/com_objects.mjs`, `docs/language/01-overview-and-declarations.md` |
 | 再現 | 「現状」を参照 |

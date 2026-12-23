@@ -8,13 +8,13 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
-| 関連 | GA72（間の文が、P の読む値を先にムーブする不具合）・GA73（間の文の `return`・`break`・`continue` が、P のトラップを飛ばす不具合）・[GA63](GA63-fusion-law-soundness.md)・PR71・PR43・PR52 |
+| 関連 | GC35（B を直す）・GA72（間の文が、P の読む値を先にムーブする不具合）・GA73（間の文の `return`・`break`・`continue` が、P のトラップを飛ばす不具合）・[GA63](GA63-fusion-law-soundness.md)・PR71・PR43・PR52 |
 | 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（B は Lean 4 のモデルの網羅的な探索で、A はその検証の実行で見つけた。どちらも、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、GA63・GA72・GA73 の不具合を防ぐ修正と一緒に、ソースの複製に当てて試した。`suite_stdlib` の 380 件のテストと、足した回帰テストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値・トラップ・解放の順に戻す修正で、言語の意味も文書の約束も変えない） |
-| 影響 | 配列を作る式か、配列を 1 回だけ読む関数を `lhs \|> f a` の形で書いたコード（A）と、配列を作る式とその配列を読むループの間で、利用者の `Drop` を持つ値を中に持つ値を捨てるコード（B）。`-O1`〜`-O3`（既定を含む）の `tsuzuri run`・`tsuzuri build`。native と wasm32。ただし、wasm32 の既定のヒープでは伸びるビルダーを融合しないので、A の再現プログラムは native だけで起きる。std の関数を通る形は `tsuzuri build` だけ。`-O0`、`--backend fast`、`TSUZURI_SIMPLIFY=off` では起きない |
-| 主な影響ファイル | `src/fusion_law.rs`（`match_producer`、`match_producer_call`、`try_fuse_consumer_call`、`find_single_consumer_call`）, `src/effects.rs`（`function_disjoint_from`、`expr_disjoint_with_env`）, `tests/fusion_law.rs`, `tests/features.mjs`, `tests/fixtures/fusion_order/Main.tz`（新規）, `docs/architecture/04-ownership-and-lowering.md` |
+| 影響 | 配列を作る式か、配列を 1 回だけ読む関数を `lhs \|> f a` の形で書いたコード（A）と、配列を作る式とその配列を読むループの間で、利用者の `Drop` を持つ値を中に持つ値を捨てるコード（B。GC35 で直す）。`-O1`〜`-O3`（既定を含む）の `tsuzuri run`・`tsuzuri build`。native と wasm32。ただし、wasm32 の既定のヒープでは伸びるビルダーを融合しないので、A の再現プログラムは native だけで起きる。std の関数を通る形は `tsuzuri build` だけ。`-O0`、`--backend fast`、`TSUZURI_SIMPLIFY=off` では起きない |
+| 主な影響ファイル | `src/fusion_law.rs`（`match_producer`、`match_producer_call`、`try_fuse_consumer_call`、`find_single_consumer_call`）, `tests/fusion_law.rs`, `tests/features.mjs`, `tests/fixtures/fusion_order/Main.tz`（新規）, `docs/architecture/04-ownership-and-lowering.md` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
@@ -163,7 +163,7 @@ def main :: unit -> i32 = \() ->
 
 融合の手順と、仕様から書いたインタプリターを Lean 4 で書き、2 つのループの小さいプログラム 906,372 個を列挙して、7 通りの入力で結果を比べました。融合されたのは 630,668 個です。そのうち、B だけが原因で結果が変わるものは 8 個でした。融合のほかの不具合も含めてすべての条件を直した規則では、0 個になります。A は、このモデルが扱わない形です。途中で抜ける式をパイプの引数に置いて見つけました。A の `t` を読む関数の側の形と、B の型に `Lock` が現れない形は、レビューでソースを読んで見つけました。
 
-B の反例と、「進め方」2 の規則が結果を変えないことの証明は、[GB18-appendix-model.md](GB18-appendix-model.md) にあります。同じモデルは、GA72 の欠陥 1 と GA73 の欠陥 1 の反例も含みます。
+B の反例と、「進め方」2 の採らない案の規則が結果を変えないことの証明は、[GB18-appendix-model.md](GB18-appendix-model.md) にあります。同じモデルは、GA72 の欠陥 1 と GA73 の欠陥 1 の反例も含みます。
 
 ## 進め方
 
@@ -172,18 +172,16 @@ B の反例と、「進め方」2 の規則が結果を変えないことの証�
    - `try_fuse_consumer_call`: 827〜837 行の、融合する配列を先頭へ移す処理をやめ、左辺を先頭へ移します。融合する配列が左辺でないときは、移した数だけ `t_setup_idx` をずらします。
    - `find_single_consumer_call`: 使っていない `is_pipe`（1595 行）で、同じように並べ替えます。
 
-2. **B**: `src/effects.rs` の 4980 行と 4768 行の `has_user_drop` を、「値を解放すると、利用者の `drop` を実行しうるか」を調べる関数に変えます。`Type::stores_some`（`src/check.rs` の 987 行）で、`runs_on_drop`（1019 行）が真になる型を中に持つかを調べます。ただし、`Type::Function` は除きます。ふつうの関数値は `Drop` を持つ値を捕捉できないので（`E1005`）、除いても漏れません。除かないと、利用者の `Drop` があるプログラムでは、K か間の文にクロージャがある組がすべて融合されなくなります。
-   - `holds_user_drop` では足りません。`Owned.Function` と `dyn` の値が捕捉した `Lock` を数えないからです。
-   - この 2 つの関数を使うのは融合だけなので、`@no_trap` などの効果の検査は変わりません。
-   - この変更で、K か間の文が `door.width` のように、そうした値のフィールドを読むだけの組も、融合されなくなります。値は変わりません。`let w = door.width` を P より前に書けば、融合されます。読むだけの形を区別するには、式がその値を消費するかどうかを型と別に調べる必要があるので、ここでは区別しません。
+2. **B**: このチケットでは直しません。[GC35](GC35-hidden-drops-in-effect-checks-and-fusion.md) の「進め方」5（D2）が、`Drop` を融合したループの後へ移して、正しい融合を残したまま直します。`Door`、`Lock` の配列、`Owned.Function`、`dyn Display` の形が直ることは、GC35 の試作で確かめてあります。
+   - 採らない案（2026-12-24 に取り下げ）: `src/effects.rs` の 4980 行と 4768 行の `has_user_drop` を、型を見て「値を解放すると、利用者の `drop` を実行しうるか」を調べる関数に変える。`Type::stores_some`（`src/check.rs` の 987 行）で、`runs_on_drop`（1019 行）が真になる型を中に持つかを調べ、`Type::Function` は除く。実装は短いが、`door.width` のように、そうした値のフィールドを読むだけの組まで融合されなくなり、間の配列の確保が 1 回増える。
 
 3. 回帰テストを足します。`tsuzuri test` は、オーバーフローを数えるために融合を実行しないので、`.tz` のテストでは見つかりません。
    - `tests/features.mjs` の suite `fusion_order` と `tests/fixtures/fusion_order/Main.tz`（新規）: `cases` に、`main` の中身を関数にした A（39）、A の `weighted`（6）と `owned`（4016）を入れる。`traps` に、A の左辺がトラップする 2 つの形を入れる。native と wasm32 の `-O0`・`-O3` で実行される。`owned` は、解放済みのメモリを読んだ値が実行のたびに変わるので、`TSUZURI_ASAN=1` を付けた実行でも確かめる。
-   - `tests/fusion_law.rs`: B の `spend` と、`Owned.Function` の形が融合されないことを、`emit_test_ir` の IR で確かめる（`fn_body` に `@tz.alloc(` がある）。受け入れ条件の `piped` が融合されることも、同じように確かめる（`@tz.alloc(` がない）。
+   - `tests/fusion_law.rs`: 受け入れ条件の `piped` が融合されることを、`emit_test_ir` の IR で確かめる（`fn_body` に `@tz.alloc(` がない）。
 
-4. `docs/architecture/04-ownership-and-lowering.md` の「配列」の PR71 の段落に、間の文が利用者の `drop` を実行しうるときの条件と、パイプの左辺を先に束縛することを書き、`node scripts/gen-docs.mjs` を実行します。言語仕様と `tsuzuri-docs` は、直した後の動作のとおりなので変えません。
+4. `docs/architecture/04-ownership-and-lowering.md` の「配列」の PR71 の段落に、パイプの左辺を先に束縛することを書き、`node scripts/gen-docs.mjs` を実行します。言語仕様と `tsuzuri-docs` は、直した後の動作のとおりなので変えません。
 
-5. 性能への影響は、`examples/` と `benchmarks/` のプログラムの `tsuzuri build <Main.tz> --emit llvm` の出力を、修正の前後で比べて確かめます。1・2 を、GA72 と GA73 の不具合を防ぐ修正と一緒に試したときは、57 個のうち 49 個が同じでした。残りの 8 個は、そのとき試した GA73 の側の修正が、確保の大きさの検査を間の文の前へ移すものだったので、行の順だけが変わりました（GA73 の「進め方」は検査を移しません）。行の数と `@tz.alloc(` の数は変わりませんでした。
+5. 性能への影響は、`examples/` と `benchmarks/` のプログラムの `tsuzuri build <Main.tz> --emit llvm` の出力を、修正の前後で比べて確かめます。1 と「採らない案」を、GA72 と GA73 の不具合を防ぐ修正と一緒に試したときは、57 個のうち 49 個が同じでした。残りの 8 個は、そのとき試した GA73 の側の修正が、確保の大きさの検査を間の文の前へ移すものだったので、行の順だけが変わりました（GA73 の「進め方」は検査を移しません）。行の数と `@tz.alloc(` の数は変わりませんでした。
 
 GA72 と GA73 が足す条件は、`find_single_consumer_call` などが作った束縛の並びを調べます。A は並びの順を直すので、どちらが先でも構いません。GA72 と GA73 だけでは、A の 5 つのプログラムも B も直りません。`src/fusion_law.rs` は、融合のほかの不具合のチケットも変えるので、1 つずつマージします。
 
@@ -191,7 +189,6 @@ GA72 と GA73 が足す条件は、`find_single_consumer_call` などが作っ�
 
 - [ ] A の `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で `39` を、`weighted 1` と `owned 4` のプログラムは `6 4016` を出力する。`Array.filter` のプログラムは、`tsuzuri build` の既定・`-O0`・`-O3` で作った実行ファイルで `3` を出力する。`d` が 0 のとき、`pick` の 2 つの形は、どちらも `index out of bounds` でトラップする。
 - [ ] `owned 1000` は 2000000 を、native と wasm32 の `-O0`・`-O3` で返す。`TSUZURI_ASAN=1 node tests/features.mjs target/debug/tsuzuri fusion_order` で、AddressSanitizer の報告がない。
-- [ ] B の `Main.tz` は、`tsuzuri run` の同じ設定で、`unlock` で始まる行を出力せずに、`integer division by zero` でトラップする。`Lock` の配列、`Owned.Function`、`dyn Display` の形も同じ。
 - [ ] 正しい融合が残る。次の `Keep.tz` を `tsuzuri build Keep.tz --emit llvm -o keep.ll` でビルドすると、`piped` の IR に `@tz.alloc(` がない（HEAD `53d32133` でもない）。実行すると `5` を出力する。
 
 ```text
@@ -222,4 +219,4 @@ def main :: unit -> i32 = \() ->
 - 間の文が、P の読む値をムーブするか解放する不具合。GA72 の欠陥 1 で扱う。
 - 間の文の `break`・`continue`・`return`。GA73 の欠陥 1 で扱う。K と P の中のものは、GA73 の欠陥 2・3、[GA63](GA63-fusion-law-soundness.md) の欠陥 2・3、GD68 で扱う。
 - まとめたループを囲む関数やブロックが持つ値の解放が、呼び出し元の残りの文の後まで遅れる不具合。GB86 で扱う。
-- 間の文が、`Drop` を持つ値を捕捉したふつうの関数値を捨てる形。GC35 で扱う。
+- 間の文が、`Drop` を持つ値を中に持つ値（B）か、`Drop` を持つ値を捕捉したふつうの関数値を捨てる形。GC35 の「進め方」5 で扱う。

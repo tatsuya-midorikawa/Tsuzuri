@@ -11,8 +11,8 @@
 | 関連 | F15・D16 |
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（仕様の約束を狭める） |
+| 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。2026-12-24 に、既定案を書き直した（D-75）） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。仕様の約束を狭め、`--report parallel` は、有理数でも途中のトラップの注意を付けて提案を続ける。並列の計算は変わらない |
 | 影響 | 途中の値によってトラップする `combine`（`r64`・`r128` の `Monoids.Sum`・`Monoids.Product` と、溢れを検査する利用者の instance）を使う `Parallel.fold`。すべてのバックエンドとターゲット |
 | 主な影響ファイル | `docs/language/05-control-and-expressions.md`, `src/parallel_report.rs`（`REPLACEMENTS`、`suggestion`）, `std/Parallel.tz`（`fold` のコメント）, `tests/parallel_report.rs`, `tests/monoid.rs` |
 | 再現 | 「現状」を参照 |
@@ -71,23 +71,22 @@ instance Monoid<Exact> {
 
 ## 決定事項
 
-- **D1**（既定案）: `Parallel.fold` の動作と有理数の対応は変えず、仕様の約束を直し、有理数の提案をやめます。
-- **D2**: 有理数の `Monoids.Sum`・`Monoids.Product` を `E1039` で拒否します。仕様が対応すると書いた使い方と、逐次の `Array.fold_monoid` まで使えなくなり、利用者の instance の差は残ります。
+- **D1**（既定案）: `Parallel.fold` の動作と有理数の対応は変えず、仕様の約束を直します。`--report parallel` は、有理数の `Array.fold_monoid` にも並列化の提案を続け、理由の文に「途中の値がトラップしなければ」という条件を書きます。提案は `maybe` で、自動では書き換わらないので、利用者が条件を読んで選べます。
+- 採らない案 1: 有理数の提案をやめる。範囲を超えない `MaxOf<r64>`・`MinOf<r64>` を含めて、並列化で速くできる場所が報告に出なくなります。
+- 採らない案 2: 有理数の `Monoids.Sum`・`Monoids.Product` を `E1039` で拒否する。仕様が対応すると書いた使い方と、逐次の `Array.fold_monoid` まで使えなくなり、利用者の instance の差は残ります。
 
 ## 進め方
 
 1. `docs/language/05-control-and-expressions.md` の「逐次との同一と `Monoid`」のかっこの中を、次の内容に直します。「`combine` が途中の値によってトラップするとき（`r64`・`r128` の `Sum`・`Product`、溢れを検査する instance など）は、`Parallel.fold` と `Array.fold_monoid` の片方だけがトラップすることがあり、どの位置のトラップが報告されるかも未規定」。
    同じ節の表の `fold` の条件に「`combine` がトラップしないこと」を足し、`node scripts/gen-docs.mjs` を実行します。
 2. `std/Parallel.tz` の `fold` のコメントと、`tsuzuri-docs/docs/stdlib/sync/parallel.md`・`tsuzuri-docs/docs/stdlib/core/monoid.md`・`tsuzuri-docs/docs/compiler/cli.md` に、同じ条件を書きます。
-3. `src/parallel_report.rs` の `suggestion` の `"Array.fold_monoid"` の条件に、要素の型が `Type::Rational` を含まないこと（`types.reaches`）を足します。範囲を超えない `MaxOf<r64>`・`MinOf<r64>` の提案も出なくなります。
-   利用者の instance のために、`REPLACEMENTS` の理由の文を `the result is the same by the laws of Monoid unless combine traps` に変え、今の文を期待する `tests/parallel_report.rs` の 73 行も直します。仕様の「`--report parallel`」の説明（`docs/language/07-diagnostics.md`）に、有理数を提案しないことを書き足します。
-4. 回帰テスト: `tests/parallel_report.rs` に、`Array.fold_monoid` を `[Monoids.Sum<r64>]` に使う関数へ提案が出ないことと、新しい理由の文を足します。`tests/monoid.rs` に、`Main.tz` の 4 通りの結果を足します。
+3. `src/parallel_report.rs` の `REPLACEMENTS` の理由の文を、`the result is the same by the laws of Monoid unless combine traps` に変えます。有理数と利用者の instance の両方に当てはまるので、型による場合分けは足しません。今の文を期待する `tests/parallel_report.rs` の 73 行も直します。仕様の「`--report parallel`」の説明（`docs/language/07-diagnostics.md`）に、`combine` が途中の値でトラップするときは、片方だけがトラップすることがあると書き足します。
+4. 回帰テスト: `tests/parallel_report.rs` に、`[Monoids.Sum<r64>]` と `[Monoids.Sum<i64>]` の `Array.fold_monoid` への提案が、どちらも新しい理由の文で出ることを足します。`tests/monoid.rs` に、`Main.tz` の 4 通りの結果を足します。
 
 ## 受け入れ条件
 
 - [ ] 仕様・`std/Parallel.tz`・`tsuzuri-docs` に、「トラップすること自体は同じ」という約束が残っていない（`grep -rn 'トラップすること自体は同じ' docs` が 0 件）。
-- [ ] `tsuzuri check Main.tz --report parallel` が `parallel report: 0 suggestions, 1 sites` で始まる。
-- [ ] `[Monoids.Sum<i64>]` の `Array.fold_monoid` への提案は残り、理由の文が手順 3 のものになる。
+- [ ] `tsuzuri check Main.tz --report parallel` が、`Array.fold_monoid` への提案を、手順 3 の理由の文で出す。`[Monoids.Sum<i64>]` の提案も同じ文になる。
 - [ ] `Main.tz` の 4 通りの実行結果は、「現状」の表と同じである（`Parallel.fold` の動作を変えていない）。
 - [ ] `cargo nextest run --locked --test suite_concurrency parallel_report::`、`cargo nextest run --locked --test suite_types monoid::`、`node scripts/gen-docs.mjs --check` が通る。
 

@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（結果が型の範囲を超えたときの扱いを決めて、仕様に書く） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。範囲を超えた 6 つの丸めの関数は、今と同じく値を折り返し、`@checked` とオーバーフローの報告だけが検出する。検査を付けない呼び出しのコードは変わらない |
 | 影響 | `fix64<S>`・`fix128<S>` の `Fixed.floor`・`ceil`・`round`・`round_even`・`mul_trunc`・`div_trunc`。native と wasm32 の `-O0`〜`-O3`、`--backend fast`。`Fixed.trunc` は絶対値が増えないので影響を受けない |
 | 主な影響ファイル | `src/runtime/numeric.c`（`tz_fix_round_unit`）, `src/runtime/numeric.ll`・`src/runtime/math.ll`（生成物）, `src/llvm/emitter_expr.rs`（`fixed_builtin`、`emit_expression_mode`）, `src/llvm_exception.rs`（`checked`）, `src/check/checker_expr.rs`（`check_call_tail`、`finish_binary_with_soft`）, `src/call_specialization.rs`, `src/overflow.rs`, `src/llvm_overflow.rs`, `tests/fixtures/fixed_point/Main.tz`, `tests/overflow_report.rs`, `docs/language/02-io-trap-debug-test.md`, `docs/language/05-control-and-expressions.md`, `docs/language/06-numerics-recursion-abi.md` |
 | 再現 | 「現状」を参照 |

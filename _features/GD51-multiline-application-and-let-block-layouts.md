@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（構文の規則を Lean 4 のモデルと手で書いた例で調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、GD49 の修正と一緒に、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（配列とリストの中でも、引数が改行を越えるか）。ほかは、仕様どおりに受理する修正なので不要 |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。関数適用の引数が改行を越えるのは、最も内側の括弧が `(` のときだけにする |
 | 影響 | 構文解析。最適化レベルとターゲットによらない |
 | 主な影響ファイル | `src/parser.rs`（`space_argument`、`application`、`keyword_prefix`、`expressions`、`DelimitedFlags`、`binding_rest`、`expression_inner_body`）, `src/parse_control.rs`（`body_expression_inner`）, `tests/control.rs`, `tests/diagnostic_v2.rs`, `tests/formatter.rs`, `docs/language/01-overview-and-declarations.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |

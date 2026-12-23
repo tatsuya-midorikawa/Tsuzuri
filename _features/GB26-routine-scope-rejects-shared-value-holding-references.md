@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（借用検査に小さいプログラムを与えて仕様と比べる調査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない。再現を確かめた担当による試行は「進め方」1 に書いた） |
-| 承認 | 要承認: D1（参照を持つ値を受理するか、拒否を仕様に書くか） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。参照を持つ値の共有を受理する |
 | 影響 | `Routine.scope` の型検査後の所有権検査。最適化レベルとターゲットによらず、`tsuzuri check` で拒否される |
 | 主な影響ファイル | `src/ownership/checker_body.rs`（`E::Parallel` の分岐）, `tests/parallel_chunk_with.rs`, `tests/concurrency.rs`, `docs/architecture/03-frontend-and-types.md` |
 | 再現 | 「現状」を参照 |
@@ -69,7 +69,7 @@ $ tsuzuri run Main.tz
 ## 決定事項
 
 - **D1**（既定案）: 参照を持つ値を受理する。仕様の文を変えずに済み、`Routine.scope` は、すべての子と、子が起動した tzroutine が終わってから戻るので、呼び出しのときに有効な借用は、子の実行中も有効である。
-  代案は、拒否を残し、「共有状態と Routine.scope」と `routine.md` に制限を書き、診断を「参照を持つ値は共有できない」に変える。`tests/parallel_chunk_with.rs` の 193〜194 行のコメントは「keeping `Routine.scope` strict on `Tensor.View`」と書いており、今の拒否は意図して残されたものなので、承認を求める。
+  代案は、拒否を残し、「共有状態と Routine.scope」と `routine.md` に制限を書き、診断を「参照を持つ値は共有できない」に変える。`tests/parallel_chunk_with.rs` の 193〜194 行のコメントは「keeping `Routine.scope` strict on `Tensor.View`」と書いており、今の拒否は意図して残されたものである。承認で既定案に決まったので、この代案は採らない。
 
 ## 進め方
 

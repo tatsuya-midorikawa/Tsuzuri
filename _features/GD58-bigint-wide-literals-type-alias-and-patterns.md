@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（整数とパターンの仕様を調べ、書ける形を 1 つずつ試して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（公開の宣言で型名 `bigint` を受理するか。A・C と、B の型別名の修正は、承認を待たずに進められる） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。公開の宣言でも、型名 `bigint` を `BigInt` と同じ型として受理する |
 | 影響 | `bigint` を使うプログラムと、2^128 以上の整数を `f64`・`f128`・`d64`・`d128` に書くプログラム。構文解析と型検査で拒否されるので、`check`・`build`・`run`・`test` のすべてと、すべてのターゲットに影響する |
 | 主な影響ファイル | `src/parser.rs`（`Parser::literal`、`integer`、`can_start_pattern`）, `src/syntax.rs`（`ExprKind`）, `src/syntax_codec.rs`, `src/frontend_cache.rs`（`FRONTEND_FORMAT`）, `src/check/checker_expr.rs`（`integer`、`untyped_number` ほか）, `src/numeric.rs`（`ensure_exact_integer_in_float`）, `src/polymorph.rs`・`src/polymorph/specializer.rs`・`src/const_machine.rs`（同じ関数の呼び出し元）, `src/constants.rs`（`validate`）, `src/const_type_expr.rs`（`resolve_expr_in_type_mode`）, `src/anonymous_union.rs`（`literal_class`）, `src/check.rs`（`TypeAliasExpansion::expand`、`validate_public_type`）, `src/parse_control.rs`（`pattern_atom`、`named_pattern` ほか）, `tests/specs.rs`, `tests/type_aliases.rs`, `tests/pattern_matching.rs` |
 | 再現 | 「現状」を参照 |
@@ -142,7 +142,7 @@ def main :: unit -> i32 = \() ->
 - [ ] A の再現プログラムが `340282366920938463463374607431768211456` を表示する。−2^128、`0x`・`0b` の 2^128、`1n + 2^128`、`2^128 + 1n`、`[1n, 2^128]` も受理され、`n` を付けたものと同じ値になる。
 - [ ] 2^128 を `let x: f64` と `const K: f64` の初期化式に書いたプログラム、`let xs = [1.5, 340282366920938463463374607431768211456]` の `xs[1]` を `f64` として使うプログラム、`d128` の 10^39 が受理される。最初の 3 つの値を 2^128 + 1 に変えると `E1009`（`float_literal_inexact`）、`i64` の 2^128 と、型が決まらない 2^128 は `E1009`（`integer_literal_out_of_range`）になる。
 - [ ] B の再現プログラムが `2` を表示する。B の表で「別名なし」が受理の場所は、別名があっても受理される。`type Big = bigint` が受理され、`Big` と `BigInt` が同じ型になる。
-- [ ] D1 を既定案で承認した場合: `def next :: bigint -> bigint` と、公開の `record`・`union` の `bigint` が、別名の有無に依らず受理される。
+- [ ] D1 の既定案: `def next :: bigint -> bigint` と、公開の `record`・`union` の `bigint` が、別名の有無に依らず受理される。
 - [ ] C の再現プログラムが `zero` を表示する。C の表の書き方がすべて受理され、native と wasm32 の `-O0`・`-O3` で、サフィックスのない書き方と同じ結果になる。
 - [ ] 今まで正しく動いていた形が変わらない: 2^128 未満のリテラルの型と値、`uq` を付けた 2^128 の `E0002`、存在しない型名の `E1004`（`type Missing = Unknown`）、公開の宣言が非公開の型を使ったときの `E1022`。`cargo nextest run --locked --test suite_types --test suite_frontend` が通る。
 

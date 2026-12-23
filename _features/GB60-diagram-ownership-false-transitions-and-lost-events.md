@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索とソースの読解で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（`ownership` の図が実行のパスを区別しないことを文書に書く） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。`Moved` と `Dropped` の後の出来事をその前の状態から描き、図が静的近似であることを文書に書く |
 | 影響 | `tsuzuri kg diagram ownership` と MCP の `tz_diagram`。B は `target/tz/kg/facts/*.jsonl` の `drop` の位置も誤る |
 | 主な影響ファイル | `src/diagram/ownership.rs`（`variable_diagram`・`markdown`）, `src/diagram/input.rs`（`Param`・`FactRow`）, `src/ownership_control.rs`（`finish_return_scope`）, `src/kg/dependency.rs`（`GRAPH_FORMAT`）, `tests/diagram.rs`, `tests/kg.rs` |
 | 再現 | 「現状」を参照 |

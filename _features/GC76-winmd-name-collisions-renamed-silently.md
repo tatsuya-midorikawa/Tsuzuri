@@ -12,7 +12,7 @@
 | 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（自作のメタデータで仕様の文を確かめて見つけ、起草の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
-| 承認 | 要承認: D1（今は `_2` の名前で生成される宣言を、`W2002` で省く） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。名前の衝突した宣言は、先に割り当てたものだけを生成し、残りを `W2002` で省く |
 | 影響 | `tsuzuri bindgen --winmd` が生成する関数、定数、enum の定数、型、構造体のフィールドの名前 |
 | 主な影響ファイル | `src/bindgen_winmd.rs`（`ModuleNames`、`generate_winmd`、`emit_api_constant`、`map_struct_fields`）, `tests/bindgen_winmd.rs`, `tests/fixtures/winmd/Names.cs`（新規）, `tests/fixtures/winmd/Names.winmd`（新規） |
 | 再現 | 「現状」を参照 |

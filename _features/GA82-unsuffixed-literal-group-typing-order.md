@@ -10,7 +10,7 @@
 | 関連 | [NL02](_completed/NL02-unsuffixed-numeric-inference-symmetry-and-exactness.md)（サフィックス省略の対称推論を入れたチケット。型の決まった隣がある形だけを扱い、この形が残った）, [W44](_completed/W44-literal-constraint-error-location.md)（`no instance for Float<i32>` の文言を別のチケットの候補とした）, [A40](_completed/A40-reference-operands.md)（演算子の被演算子に参照を書けるようにしたチケット。その試行の経路 `a40_binary_inner` が、二項演算の検査順を同じ条件で決める） |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
-| 承認 | 要承認: 小数リテラルを含むグループを、メンバーの記述順によらず浮動小数点型（文脈がなければ `f64`）にし、グループの整数リテラルをその型の値にすること（`(10 / 4) + 0.5` は、今の `let x: f64 = (10 / 4) + 0.5` と同じ `3` になる）。`docs/language.md` 6100 行目は対称な単一化を定めるが、6101 行目の例は型の決まった隣がある形だけで、この形を明示する文書はない。修正は、`let x = 2 ** 0.5` を `E1005` と定める `tests/specs.rs:185-186` の期待を変え、6101 行目に文を足し、規則 `TYP-028` を足す |
+| 承認 | 承認済み（2026-12-24、D-75）: 小数リテラルを含むグループは、メンバーの記述順によらず浮動小数点型（文脈がなければ `f64`）にし、グループの整数リテラルをその型の値にする。`tests/specs.rs` の `let x = 2 ** 0.5` の期待を変え、規則 `TYP-028` を足す |
 | 影響 | 型注釈、型付きの引数、サフィックス、型の決まった隣の値のどれもない位置に、サフィックスなしの整数リテラルと小数リテラルを混ぜて書き、整数リテラル（または整数リテラルだけの算術式）が小数リテラルより先に検査されるプログラム。二項演算と比較（`1 / 2.0`、`2 * 3.5`、`1 < 2.5`、`(1 + 2) + 2.5`、`2.5 + (1 + 2)`）、配列・リストのリテラル（`[1, 2.5]`）、`if`／`elif`／`else`（`if c then 0 else 0.5`）、`match` の腕が該当する。どれもコンパイルエラーになり、受理されているプログラムの意味は変わらない |
 | 主な影響ファイル | `src/check/checker_expr.rs`（`binary_expression_same_type_with_soft`、`a40_binary_inner`、`ExprKind::If` の腕、`ExprKind::Array`・`ExprKind::List` の腕）, `src/control.rs`（`match_value_with_soft`）, `tests/specs.rs`, `spec/rules/TYP.md`, `tests/conformance/TYP/`, `docs/language/06-numerics-recursion-abi.md`, `tsuzuri-docs` の `docs/syntax/literals.md`・`docs/types/type-inference.md` |
 | 再現 | 「現状」を参照 |

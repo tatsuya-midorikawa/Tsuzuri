@@ -12,7 +12,7 @@
 | 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（受理された std の呼び出しに境界の値を渡す網羅的な実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。`suite_types` の `effects_` と、`--lib` の `ranges` のテストは通った。リポジトリのテスト全体は実行していない） |
-| 承認 | 要承認: D1（負の個数を、`@no_trap` が禁じるトラップに数える。今は受理されるプログラムの一部が `E1031` になる） |
+| 承認 | 承認済み（2026-12-24、D-75）: D1。負の個数を `@no_trap` が禁じるトラップに数え、0 以上と証明できる呼び出しだけを受理する。検査だけの変更で、IR は変わらない |
 | 影響 | `@no_trap` の関数から、この 3 つの組み込み関数を、変数の個数で呼ぶコード。`tsuzuri check` の判定の誤りなので、最適化の水準とターゲットによらない |
 | 主な影響ファイル | `src/effects.rs`（`Scan::node` の `K::Parallel`）, `src/ranges.rs`, `src/ranges_flow.rs`（`Walk::visit`）, `tests/effects_trap.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md` |
 | 再現 | 「現状」を参照 |
