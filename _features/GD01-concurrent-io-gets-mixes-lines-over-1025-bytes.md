@@ -11,7 +11,7 @@
 | 関連 | PR32・TZ08 |
 | 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
 | 状態 | todo |
-| 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。どの長さでも行が混ざらなくなり、期待値を直した `tests/io.mjs` が通った。リポジトリのテスト全体は実行していない） |
+| 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。どの長さでも行が混ざらなくなり、期待値を直した `tests/io.mjs` が通った。最後の確保が失敗したときの後始末は、`main` の `5ff7a166` の `io.c` に当て、C のハーネスで確かめた。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりに 1 行を返す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `IO.gets` と `IO.try_gets` を 2 つ以上のスレッドから同時に呼ぶネイティブのプログラム。最適化レベルとバックエンドによらない。Linux と Windows も同じ行を通る（実行していない）。WebAssembly は別の実装で、1 行の読み取りの途中でほかの tzroutine に切り替わらないので、起きない（ソースを読んで確かめた） |
 | 主な影響ファイル | `src/runtime/io.c`（`tz_io_read_line_inner`）, `tests/io.mjs`, `docs/architecture/02-build-cache-and-platform.md` |
@@ -84,12 +84,16 @@ $ ./app < lines.txt
 1. `tz_io_read_line_inner` で、行を読み終えるまでロックを持ち続けます。PR32 の理由（トラップでロックを残さない）を守るため、ロックを持つ間は、トラップしない `malloc` だけでバッファを広げます。
    - 132〜147 行: `TZ_IO_UNLOCK`・`TZ_IO_LOCK`・`tsuzuri_alloc`・`tsuzuri_free` をやめ、`malloc(next_capacity)`・`memcpy`・`free`（ヒープのバッファだけ）に変えます。`realloc` は使いません。GA28 が、macOS 27.2.1 の `realloc` で伸ばした大きい領域のメモリが `free` の後も残ることを確かめ、`os.c` の `tz_os_grow` で避けているためです（macOS 27.3 では、この現象は再現しませんでした）。CPU 時間は、どちらでも同じです。
    - `malloc` が失敗したら（容量が `INT64_MAX / 2` を超えるときも同じ）、ループを抜けてロックを放し、バッファを解放してから、`tsuzuri_alloc(INT64_MAX)` でトラップさせます。行の一部はもう読んでいるので、続けられません。仕様は、メモリの枯渇をトラップと決めています（「IO と標準入出力」）。
-   - 152〜173 行: 返すバイト列は、長さによらず、ロックを放した後に `tsuzuri_alloc(length)` を 1 回だけ呼んで確保し、バッファから写します。`malloc` のバッファは `free` で解放します。
+   - 152〜173 行: 返すバイト列は、長さによらず、ロックを放した後に 1 回だけ確保し、バッファから写します。`malloc` のバッファは `free` で解放します。
+   - この最後の確保に、`tsuzuri_alloc(length)` をそのまま使いません。`--trap-mode return` では、確保に失敗すると `longjmp` で抜けるので、`malloc` のバッファが残ります（`trap.c` が回収するのは、`tsuzuri_alloc` で確保した領域だけです）。
+     境界があるプログラムでは、共有の表 `tsuzuri_trap_hooks` の `allocate` が設定されています。設定されていれば、`tsuzuri_alloc` の代わりに `allocate(length)` を呼びます。失敗が `NULL` で返るので、バッファを `free` してから `tsuzuri_alloc(INT64_MAX)` でトラップさせます。設定されていなければ、トラップでプロセスが終わるので、`tsuzuri_alloc(length)` のままにします。
+     表は、`trap.c` と `tzroutine.c` と同じく、`TSUZURI_TRAP_HOOKS_DEFINED` で囲んで `io.c` にも宣言します（POSIX は弱い定義、Windows は弱い参照と `NULL` の検査）。
    - `malloc` と `free` を宣言する標準ヘッダー（stdlib）は、今は Windows の節（16〜31 行）だけが読み込んでいるので、POSIX の節にも足します。
 2. `tests/io.mjs` を直します。
    - PR32 の C のハーネス（238 行から）: 1,026 バイトの行と 1,048,577 バイトの行の期待値を、確保 1 回（大きさは行の長さ）に変えます。今は 1 回（2,048 バイト）と 11 回です。
+   - 同じハーネスに、確保の失敗を足します。`tsuzuri_trap_hooks.allocate` に、指定した回だけ `NULL` を返す関数を入れ、`tsuzuri_alloc` は `INT64_MAX` で `longjmp` させます。`io.c` の `malloc` と `free` は、`-Dmalloc=…`・`-Dfree=…` で数えます。
    - 再現プログラムを、10,000 バイトの行 3,000 行の入力で `-O0` と `-O3` で実行し、`3000 lines, 0 mixed` を確かめるテストを足します。
-3. `docs/architecture/02-build-cache-and-platform.md` の「標準入出力」の、「1,025 B を超過する行のみロック解放下で `2048` からの倍増ヒープバッファへ退避します」を、「1,025 B を超過する行は、ロックを持ったまま `malloc` したバッファへ 2 倍ずつ広げ、ロックを放した後に確定した長さで 1 回だけ `tsuzuri_alloc` する」に直し、`node scripts/gen-docs.mjs` を実行します。言語仕様と `tsuzuri-docs` は、直した後の動作のとおりなので変えません。
+3. `docs/architecture/02-build-cache-and-platform.md` の「標準入出力」の、「1,025 B を超過する行のみロック解放下で `2048` からの倍増ヒープバッファへ退避します」を、「1,025 B を超過する行は、ロックを持ったまま `malloc` したバッファへ 2 倍ずつ広げ、ロックを放した後に確定した長さで 1 回だけ確保する。確保に失敗したときは、バッファを解放してからトラップする」に直し、`node scripts/gen-docs.mjs` を実行します。言語仕様と `tsuzuri-docs` は、直した後の動作のとおりなので変えません。
 4. 性能: 読み手が 1 つのときの CPU 時間は、手順 1 を当てた複製で変わりませんでした（10,000 バイトの行 30,000 行で 0.8 秒、40 バイトの行 2,000,000 行で 0.3 秒）。12,000,000 バイトの行 30 行では、CPU 時間は 1.0 秒、メモリの最大の使用量は 24 MiB で、どちらも変わりませんでした。
 
 ## 受け入れ条件
@@ -97,9 +101,11 @@ $ ./app < lines.txt
 - [ ] 再現プログラムが、1 行の長さが 1,025・1,026・1,500・10,000 バイトの入力で、`-O0` でも `-O3` でも、5 回とも `3000 lines, 0 mixed` を出力する。
 - [ ] `tests/io.mjs` の C のハーネスで、1,026 バイトと 1,048,577 バイトの行の `tsuzuri_alloc` が、行と同じ大きさの 1 回になる。空行は 0 回、1,025 バイト以下の行は 1 回のままで、変わらない。
 - [ ] `src/runtime/io.c` で、`tsuzuri_alloc` と `tsuzuri_free` が `stdin` のロックを持つ間に呼ばれない（`TZ_IO_LOCK` から `TZ_IO_UNLOCK` までの間に、この 2 つの呼び出しがない）。
+- [ ] 10,000 バイトの行の読み取りで、最後の確保が失敗したときも、バッファを広げる `malloc` が失敗したときも、トラップした後に `malloc` した領域が 1 つも残らず、`stdin` のロックも放されている（C のハーネス）。
 - [ ] `node tests/io.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - 1 つのハンドルから複数の tzroutine が `File.read` で読むときの分かれ方。`File.read` は行を約束しない。
+- `Process.run` の出力（`src/runtime/os.c` の 1281 行）も、`malloc` したバッファを持ったまま `tsuzuri_alloc` を呼ぶので、確保に失敗すると同じ形でバッファが残る【推定】。`io.c` の外なので、ここでは直さない。
 - `IO.puts` の同時の呼び出し。`fwrite` は、1 回の呼び出しの間ロックを持つ。
