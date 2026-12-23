@@ -219,6 +219,7 @@ let cex_assigned_index_twice : unit =
    - `StaticAssignStep::LocalIndex(usize)` と `FromEndLocal(usize)` に、「この一括代入がその変数へ代入した後で読んだか」を表す `bool` を足します（例: `LocalIndex(id, assigned_locals.contains(id))`）。`:8279` と `:8294` の条件 `if !assigned_locals.contains(id)` を外し、代入済みの変数にも `DynamicIndex` ではなくこのステップを返します。
    - これで、代入の後の 2 回の読み取りは等しくなり（`(i, xs[i], xs[i])` は `E1014`）、代入の前の読み取りと後の読み取りは異なるステップになります（`(xs[i], i, xs[i])` は受理のまま）。
    - `bool` は 1 つで足ります。同じ変数を 2 回ターゲットにした代入は `(i, ..., i)` の重複として `E1014` になり、別名を通る書き込み（`let p = ref mut i` の後の `(i, deref p)`）は所有権検査側が `E1014` にします（`tests/tuples.rs:184-192`）。受理される一括代入が変数名を通して同じ変数へ代入するのは、1 回までです。
+   - ターゲットの添字の式の中でその変数へ代入する一括代入（`(i, xs[i], ys[{ i = 2; 0 }], xs[i]) = (1, 10, 5, 20)`）では、その変数の添字に今と同じ `DynamicIndex` を返します。2 つの `xs[i]` の間で `i` が変わるので、`bool` が同じでも同じ要素とは限りません。この代入は今は受理され、`xs[1]` と `xs[2]` へ書きます（`tsuzuri run Main.tz -O0` の `xs[1] + xs[2]` は 30。Copilot のレビューを受けて確認）。ターゲットの式を先に走査し、ターゲットそのもの以外の位置で代入されるローカル変数の集合を作って判定します。
    - `Construct` と `TupleIndex` の再帰（`:8304-8320`）は同じ関数を呼ぶので、`m[i, 1]` のような `IndexMut` の添字にも同じ変更が適用されます。
 2. **境界付きスライスを通過して元の配列へ進みます（欠陥 1、`:8329-8409`）**
    - `extract_static_assign_path` に、境界を持つ `TypedExprKind::Slice { value: inner, start, end }` の arm を足します。スライスを引く添字のステップ（`Array.at_mut` の arm が `:8403` で、`Index` の arm が `:8369` で直前に積んだもの）をスライスの位置に合わせて書き換え、`cur = inner` で元の配列へ進みます。
@@ -252,6 +253,7 @@ let cex_assigned_index_twice : unit =
      - `"let mut xs = [1, 2, 3]\n(deref (Array.at_mut 0 (ref mut xs[0..1])), deref (Array.at_mut 0 (ref mut xs[2..]))) = (10, 20)\nxs[0] + xs[2]"`（30）
      - `"let mut xs = [1, 2, 3]\n(xs[0], deref (Array.at_mut 0 (ref mut xs[1..]))) = (10, 20)\nxs[0] + xs[1]"`（30。定数の開始位置を足した結果が別の要素になる）
      - `"let mut xs = [1, 2, 3]\nlet k = 1\n(xs[0], deref (Array.at_mut k (ref mut xs[1..]))) = (10, 20)\nxs[0] + xs[2]"`（30。開始位置が 0 以外でキーが変数なので `DynamicIndex` になる）
+     - `"let mut xs = [1, 2, 3]\nlet mut ys = [0]\nlet mut i = 0\n(i, xs[i], ys[{ i = 2; 0 }], xs[i]) = (1, 10, 5, 20)\nxs[1] + xs[2]"`（30。添字の式の中で `i` へ代入するので、2 つの `xs[i]` は別の要素になる）
 5. **文書を更新します**
    - `docs/language/05-control-and-expressions.md:341`（`docs/language.md:4063` の元の章）の例の並びに、境界付き排他スライスを通る形（`(a[i], deref (Array.at_mut i (ref mut a[0..]))) = ...`）と、同じ代入で先に代入した変数を添字にする形（`(i, a[i], a[i]) = ...`）を足します。
    - `docs/architecture/04-ownership-and-lowering.md:40`（`docs/architecture.md:1602` の元の章）の `check_tuple_assign_static_overlaps` の説明に、スライスの定数の開始位置を添字に足すことと、代入済みのローカル変数の添字を代入の前後で区別することを足します。
@@ -264,7 +266,7 @@ let cex_assigned_index_twice : unit =
 - [ ] 再現 1 と再現 2 のプログラムで、`target/debug/tsuzuri check Main.tz` が終了コード 1 になり、`error[E1014]: cannot assign to duplicate or overlapping places in the same tuple assignment` を報告します（`check Main.tz --target wasm32` も同じです）。
 - [ ] 欠陥 1 の 49 組の一覧にある 7 通りの書き方の 49 組が、手順 4 のテストで 49 組とも `E1014` になります。
 - [ ] 手順 4 の `rejects_2027` に足した 12 個のソース（入れ替えた形を含む）が `E1014` になります。
-- [ ] 手順 4 の `accepts_2027` に足した 6 個のソースが受理され、`target/debug/tsuzuri run Main.tz -O0` と `-O3` が 30、40、2、30、30、30 を出力します。
+- [ ] 手順 4 の `accepts_2027` に足した 7 個のソースが受理され、`target/debug/tsuzuri run Main.tz -O0` と `-O3` が 30、40、2、30、30、30、30 を出力します。
 - [ ] `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend tuple_destructuring_assignment` が通り、既存のケース（`tests/tuples.rs:150-203`、`:457-485`）の結果が変わりません。
 - [ ] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` が通ります。
 - [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通り、`docs/language.md` と `docs/architecture.md` に手順 5 の記述が入っています。
@@ -273,6 +275,7 @@ let cex_assigned_index_twice : unit =
 
 - 実行時にだけ一致する添字（`(a[i], a[j])` で `i == j`、`(i, xs[i], xs[1])` で `i` に 1 を代入する形）。[B14](_completed/B14-tuple-destructuring-assignment.md) の定めどおり、左から右へ順に格納します。
 - 式の計算や比較が要る添字（`(xs[i + 0], xs[i + 0])`、`(xs[0 + 1], xs[1])`、`(xs[r.k], xs[r.k])`）。今は受理されます（起票時に、3 つの形とも `check` が終了コード 0 になることを確認しました）。定数の畳み込みと式どうしの比較は、この修正では足しません。
+- 一括代入が代入しないローカル変数を添字にした 2 つのターゲットの間で、別のターゲットの添字の式がその変数へ代入する形（`(xs[i], ys[{ i = 2; 0 }], xs[i]) = (10, 5, 20)`）。2 つの `xs[i]` は別の要素ですが、今は `E1014` になります。この拒否は今の動作で、この修正では変えません。
 - 開始位置が定数でないスライスと、開始位置が 0 以外でキーが変数のスライス。「進め方」2 のとおり `DynamicIndex` として扱い、受理のままにします。
 - 所有権検査側が配列の全要素を 1 つの場所 `ELEMENT` として扱う設計の変更。
 - `let mut` レコードのフィールドへの複合代入が `E1014`・`E1012` で拒否される問題（[GA81](GA81-compound-assignment-to-let-mut-record-field.md)）。
