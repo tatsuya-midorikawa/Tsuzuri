@@ -125,3 +125,48 @@ $ echo $?
 
 - `E1008` の診断の文「buffers, records and nested functions are not supported」。W26 で受理されるようになった型まで拒否するように読めるが、拒否の判定は正しく、この修正とは別に直せる。
 - 明示的なリンクシンボル名を付けた `extern def` のプロトタイプと、COM インターフェースを含むプロトタイプ。どちらも、出さないことが決まっている。
+
+## 追加の調査結果（2026-12-24）
+
+HEAD `f9bf9498` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。「進め方」4 が直すのは `docs/language/01-overview-and-declarations.md` の 2 文だけです。`tsuzuri-docs` の 2 ページにも、W26 より前の規則が残っています。
+
+### `tsuzuri-docs` の古い説明
+
+原因は 796 行と 854 行の 2 文と同じです。W26 は「コールバック」の節（901 行）だけを書き換えました。
+
+| 場所 | 今の説明 | 直した後の説明 |
+| --- | --- | --- |
+| `docs/compiler/native-interop.md` 241 行の最後の文 | 「静的コールバックおよび `FnPtr<F>` の引数・戻り値には `ref` の有無を問わずレコード型を指定できません（スカラーとハンドルのみ許可され、違反時は `E1008`）。」 | 「静的コールバックと `FnPtr<F>` では、ネイティブターゲットに限り、`@c_layout` レコードを引数に `R`・`ref R`・`ref mut R`、戻り値に `R` と書けます。`@c_layout` のないレコードは `E1008` です。」 |
+| 同じページの 182 行 | 「`extern` の引数にスカラー・ハンドルを入出力とする関数型を書くと」 | 「`extern` の引数に関数型を書くと」とし、使える型として、下の `fnptr.md` の 43・44 行と同じ型を挙げる |
+| `docs/stdlib/memory/fnptr.md` 43 行（使用可能な引数型） | 整数・浮動小数点・`bool`・ハンドルだけ | ハンドルの `ref H` を足す。ネイティブターゲットだけの型として、COM インターフェースの `ref J`・`Maybe<ref J>`、スカラーと `copy` ハンドルの `ref mut T`、`@c_layout` レコードの `R`・`ref R`・`ref mut R`、配列スライスの `ref [T]`・`ref mut [T]`・`ref [R]`・`ref mut [R]` を足す |
+| `docs/stdlib/memory/fnptr.md` 44 行（使用可能な戻り値型） | スカラーか `unit` だけ | ネイティブターゲットだけの型として、`@c_layout` レコード `R`、`Result<J, i32>`、`Result<Maybe<J>, i32>` を足す |
+
+### 再現
+
+```text
+@c_layout
+record P { x: i32, y: f64 }
+
+extern "each" def each :: (ref P -> P -> P) -> i32
+extern "sum_with" def sum_with :: FnPtr<(ref [i64] -> i64)> -> i64
+
+def join :: ref P -> P -> P = \a b -> P { x: a.x * 10 + b.x, y: a.y + b.y }
+def total :: ref [i64] -> i64 = \items -> Array.sum items
+
+export def start :: i64 -> i64 = \n -> n + (each join) as i64 * 100 + sum_with (FnPtr.of total)
+```
+
+- 241 行に従うと、4 行目が `E1008` になるはずです。
+- 実際には、`tsuzuri check Main.tz` が診断なしに終了コード 0 で終わります。C のホストで、`each` が `{4, 0.5}` と `{2, 1.5}` を、`sum_with` が `10, 20, 3` をコールバックに渡し、`each` が結果の `x` を、`sum_with` が結果をそのまま返すと、`tsuzuri build Main.tz --emit object` の出力をリンクしたプログラムの `tz_start(0)` は、`-O0` でも `-O3` でも 4233 を返します。値を確かめたのは macOS arm64 だけです。構造体の値渡しの規約が違う x86-64 の Linux・macOS と Windows では実行していません。
+- 1 行目の `@c_layout` を消すと、4 行目が `E1008` になります。`--target wasm32` のビルドも `E1008`（`this callback signature requires a native target`）です。この 2 つの拒否は今の規則どおりなので、変えません。
+
+### 「進め方」4 への追加
+
+`tsuzuri-docs` の上の 4 か所を、表の「直した後の説明」に合わせて直します。変えた 2 ページは `scripts/check-docs.mjs` で確かめます。`E1008` のメッセージの古い制限は、GD16 の「進め方」3 が直します。
+
+### 追加する受け入れ条件
+
+- [ ] `grep -rnE 'レコードを書けません|どのバッファも書けません|レコード型を指定できません' docs/language ../tsuzuri-docs/docs` が 0 行になる（今は `docs/language/01-overview-and-declarations.md` の 796・854 行と `native-interop.md` の 241 行の 3 行）。
+- [ ] `native-interop.md` の 182 行と `fnptr.md` の 43・44 行が挙げる型と、`native-interop.md` の 241 行が挙げるレコードの形が、`docs/language/01-overview-and-declarations.md` の 901 行と同じで、901 行がネイティブ専用とする型は WebAssembly で使えないことも書いている。
+- [ ] 上のプログラムの `tsuzuri check Main.tz` が診断なしに通り、`@c_layout` を消した形と `--target wasm32` のビルドは `E1008` のままである。
+- [ ] `tsuzuri-docs` の `scripts/check-docs.mjs` が、変えた 2 ページで通る。

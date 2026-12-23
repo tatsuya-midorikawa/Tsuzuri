@@ -95,3 +95,46 @@ A と B は別の関数なので、コミットを分けられます。
 ## 対象外
 
 - `tsuzuri fix` が、`E2008` の原因になった修正案だけを捨てて続けること（G24 の D2 が却下した案）。
+
+## 追加の調査結果（2026-12-24）
+
+HEAD `f9bf9498` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。`src/check/checker_expr.rs` は `53d32133` から変わっていません。
+
+### B の続き: レコードの省略記法では、`E1040` の修正案がフィールドの名前も変える
+
+```text
+record Printer { to_string: i64 -> string }
+
+def main :: unit -> i32 = \() ->
+    let unrelated = 1
+    let format = Printer { to_string }
+    let show = format.to_string
+    do! IO.puts (show 5)
+    0
+```
+
+- 実際の結果: `tsuzuri check Main.tz` は、`to_string` に `E1040` と `fix (certain): write 'str'` を出します。`tsuzuri fix Main.tz` は何も変えずに止まり、4 行目の `unrelated` も直りません。
+
+```text
+<command line>:1:1: error[E2008]: the fixes would introduce E1007 in 'Main.tz' at line 5: record 'Main.Printer' has no field 'str'; no file was changed; review the fixes with tsuzuri check --json
+```
+
+- 期待する結果: 5 行目が `Printer { to_string: str }`、4 行目が `let _unrelated = 1` になり、`5` を出力します。`Printer { to_string: to_string }` と書いた形は、今もこう直ります。
+- 原因: 省略記法では、値の名前がフィールドの名前と同じ範囲にあります（`src/parser.rs` の `record` と `record_update` が、1 つの識別子から両方を作ります）。`renamed_builtin_diagnostic`（15450 行）は、その範囲を `str` に置き換えます。ローカルの `str` はないので、「進め方」2 の条件では修正案が残ります。
+- 同じ原因のほかの形: `{ base with to_string }` と、`to_int`・`to_float`・`clone_string` の省略記法も、同じ `E2008` になります。
+
+### 「進め方」2 への追加
+
+`Checker` に、省略記法で書いたフィールドの開始位置の集合を足します。レコードの構築と更新で、`field.shorthand` を読める 2 か所（`src/check/checker_expr.rs` の 12580 行と 13273 行）が、値を検査する前に記録します。A で足す集合は束縛した変数の位置なので、別にします。
+
+`renamed_builtin_diagnostic` は、位置がこの集合にあれば、編集を `to_string: str`、タイトルを `write 'to_string: str'` にします。新しい名前がローカル変数か定数の型引数に解決するときに修正案を付けない規則は、省略記法でも先に調べます。
+
+この変更と「進め方」2 をソースの複製に当てると、上の形がすべて期待どおりに直り、`suite_frontend` の 635 個（`fix::` を含む）が通りました。
+
+### 追加する受け入れ条件
+
+- [ ] 上の `Main.tz` で、`tsuzuri fix Main.tz` が 2 つの修正を適用し、5 行目が `let format = Printer { to_string: str }`、4 行目が `let _unrelated = 1` になる。結果は警告なしで `5` を出力する。
+- [ ] `{ base with to_string }` が `{ base with to_string: str }` になる。
+- [ ] `record Convert { to_int: f64 -> i64, to_float: i64 -> f64, clone_string: ref string -> string }` の `Convert { to_int, to_float, clone_string }` が `Convert { to_int: int, to_float: flt, clone_string: strdup }` になる。
+- [ ] ローカルの `str` が見える場所の `Printer { to_string }` には修正案が付かず、`tsuzuri fix` がその行を変えない。
+- [ ] ローカルの `let to_string = \(n: i64) -> $"<{n}>"` がある `Printer { to_string }` と `{ base with to_string }` は、今と同じく `E1040` にならず、ローカルの関数を使う。

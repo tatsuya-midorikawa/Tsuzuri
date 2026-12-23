@@ -1,0 +1,274 @@
+# GD96: `std/Cbor.tz` と `std/Json.tz` が、整数値の浮動小数点数を最短の 10 進表記にしてから正確な整数として扱い、`Cbor` の読み書きで `2^60` が `2^60 + 24` に、`65504.0f16` が `65500` に変わる
+
+| 項目 | 内容 |
+| --- | --- |
+| ID | GD96 |
+| 分類 | 不具合（標準ライブラリの誤った結果。CBOR の整数項目の値が元の浮動小数点数と異なる） |
+| 優先度 | P2（エラーなしに値が変わるが、隣り合う値の間隔が 4 以上になる大きさの整数値に限られ、同じ浮動小数点型へ読み戻せば元の値になり、メモリ安全性に影響しないため） |
+| 規模 | S（推奨する案 A の場合。案 B は L） |
+| 依存 | – |
+| 関連 | [D08](_completed/D08-json-serialization.md)（`Json`・`Cbor` と `Encode`／`Decode` を追加した）, [D29](_completed/D29-direct-streaming-utf8-json-derive.md)（`encode_into` を追加し、`Json.serialize` と `Json.encode_utf8` の出力を同じにすると決めた）, [GC08](GC08-decoders-report-later-error-before-duplicate-key.md)（同じ `std/Cbor.tz` の `members_at` で、返すエラーの順序を直すチケット。変える関数が違うので、どちらを先に直してもよい） |
+| 状態 | todo |
+| 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
+| 承認 | 要承認: (1) 経路 2 の直し方。案 A（推奨）は `f16`〜`f128` の `Encode` が整数の全桁を書き、`Json` の出力も一部の値で変わる。案 B は `Encode` に CBOR 用のメソッドを足し、`Json` の出力を変えない。案 C は実装を変えずに文書へ書く。(2) `Cbor.deserialize` が浮動小数点の項目を整数型へ読むときの扱い。推奨は、今と同じ範囲で受理し、正確な値を返す。どちらも「決定が必要な点」を参照。経路 1 の値の修正は、数値を値で保存するという文書に合わせるものなので、承認を待たずに進められる |
+| 影響 | 次の範囲の整数値を持つ `f16`（4112 以上）・`f32`（33554448 以上）・`f64`（`2^54` 以上）・`f128`（`2^114` 以上）を `Cbor.serialize` で書くプログラムと、その範囲の浮動小数点の項目を `Cbor.decode`・`Cbor.deserialize` で読むプログラム。負の値も同じ。レコードや配列の要素でも起きる。最短表記が正確な値と一致する値、指数表記になる値、小数部のある値は、整数の項目にならないか、正しい整数の項目になる。`f16`・`f32` の小数と指数表記になる `f32` の値は、別の規則で値が変わる（「文書が一つに決めていない動作」を参照） |
+| 主な影響ファイル | `std/Cbor.tz`（`simple`）, `std/Json.tz`（`encode_number`・`encode_number_into` と浮動小数点の `Encode`）, `tests/fixtures/cbor/Main.tz`, `tests/fixtures/json/Main.tz`, `tests/features.mjs`, `docs/language/05-control-and-expressions.md` |
+| 再現 | 「現状」を参照 |
+
+## 現状
+
+`Cbor.encode` は、`Json.Numeral` の字句に `.`・`e`・`E` がなければ、その数字列を正確な整数として書きます（`std/Cbor.tz:22-29` の `is_integer_text`、`:100-119` の `number`）。一方、浮動小数点数から字句を作る 2 か所は、`str` と同じ最短表記を使います。最短表記は「同じ型へ解析し直すと元の値に戻る最短の桁数」で（`docs/language.md:6384`）、大きな整数では下位の桁が 0 で埋められ、正確な値と異なります。指数表記になるのは、指数が「有効桁数 + 6」以上のときだけなので（`docs/language.md:6390`）、それより小さい値は別の整数の数字列になります。
+
+以下の `tsuzuri` は `target/debug/tsuzuri` です。プログラムは 1 つずつ別のディレクトリに `Main.tz` として置き、そのディレクトリで実行しました。2 つのプログラムの出力は、native の `-O0`・`-O1`・`-O2`・`-O3` と `-O0 --backend fast` で同じでした。同じ値を調べる `tsuzuri test` は、native と wasm32 の `-O0`・`-O3`、wasm64 の `-O3` で同じ結果でした。実行したホストは macOS（AArch64）だけで、Linux・Windows・x86-64 では実行していません。
+
+### 経路 1: `Cbor.decode` が浮動小数点の項目を最短表記の字句にする（`std/Cbor.tz:291`）
+
+`simple`（`:281-297`）は、読んだ `f64` を `numeral_of (str number)` で `Json.Number` にします。その値を `Cbor.encode` に渡すと別の整数になり、`Cbor.deserialize` で整数型へ読んでも別の整数になります。
+
+```text
+def hex :: ref [ubyte] -> string
+fn hex bytes =
+    let digits = "0123456789abcdef"
+    let mut units = Vec.empty()
+    for byte in bytes do
+        units = Vec.push_owned digits[(byte >>> 4ubyte) as i64] units
+        units = Vec.push_owned digits[(byte &&& 15ubyte) as i64] units
+    String.of_u16 (Vec.to_array units)
+
+def main :: unit -> i32 = \() ->
+    let two64: [ubyte] = [0xfa, 0x5f, 0x80, 0x00, 0x00]
+    let two60: [ubyte] = [0xfa, 0x5d, 0x80, 0x00, 0x00]
+    let value = Cbor.decode (ref two64) |> Result.get
+    let again = Cbor.encode (ref value) |> Result.get
+    do! IO.puts $"decode fa5f800000 -> {Json.to_utf8 (ref value)}"
+    do! IO.puts $"encode again -> {hex (ref again)}"
+    let whole: Result<i64, Json.Error> = Cbor.deserialize (ref two60)
+    do! IO.puts $"deserialize<i64> fa5d800000 -> {Result.get whole}"
+    0
+```
+
+`tsuzuri run Main.tz -O0` の stdout は次のとおりです。stderr は空で、終了コードは 0 です。
+
+```text
+decode fa5f800000 -> 18446744073709552000
+encode again -> c249010000000000000180
+deserialize<i64> fa5d800000 -> 1152921504606847000
+```
+
+入力は単精度の `2^64`（18446744073709551616）と `2^60`（1152921504606846976）です。2 行目は `2^64 + 384` の bignum、3 行目は `2^60 + 24` です。期待する結果は、2 行目が `2^64` を表す項目（進め方 1 では `c249010000000000000000`）、3 行目が `1152921504606846976` です。
+
+### 経路 2: `Cbor.serialize` が浮動小数点数を最短表記の字句にする（`std/Json.tz:574-576`）
+
+`Cbor.serialize`（`std/Cbor.tz:394-397`）は `Encode.encode` の結果を `Cbor.encode` に渡します。`f16`・`f32`・`f64`・`f128` の `Encode`（`std/Json.tz:1630-1645`）は `encode_number` を呼び、`Display.display value` を字句にします。
+
+```text
+def hex :: ref [ubyte] -> string
+fn hex bytes =
+    let digits = "0123456789abcdef"
+    let mut units = Vec.empty()
+    for byte in bytes do
+        units = Vec.push_owned digits[(byte >>> 4ubyte) as i64] units
+        units = Vec.push_owned digits[(byte &&& 15ubyte) as i64] units
+    String.of_u16 (Vec.to_array units)
+
+def main :: unit -> i32 = \() ->
+    let double: f64 = 1152921504606846976.0
+    let single: f32 = 134217728.0f32
+    let half: f16 = 65504.0f16
+    let quad: f128 = 41538374868278621028243970633760768.0f128
+    let double_bytes = Cbor.serialize (ref double) |> Result.get
+    let single_bytes = Cbor.serialize (ref single) |> Result.get
+    let half_bytes = Cbor.serialize (ref half) |> Result.get
+    let quad_bytes = Cbor.serialize (ref quad) |> Result.get
+    do! IO.puts $"f64 2^60 -> {hex (ref double_bytes)}"
+    do! IO.puts $"f32 2^27 -> {hex (ref single_bytes)}"
+    do! IO.puts $"f16 65504 -> {hex (ref half_bytes)}"
+    do! IO.puts $"f128 2^115 -> {hex (ref quad_bytes)}"
+    let back: Result<f64, Json.Error> = Cbor.deserialize (ref half_bytes)
+    do! IO.puts $"f16 65504 read as f64 -> {Result.get back}"
+    0
+```
+
+`tsuzuri run Main.tz -O0` の結果です。stderr は空で、終了コードは 0 です。
+
+| 出力の行 | 書かれた整数 | 正しい整数の項目 |
+| --- | --- | --- |
+| `f64 2^60 -> 1b1000000000000018` | `2^60 + 24` | `1b1000000000000000` |
+| `f32 2^27 -> 1a08000002` | 134217730（`2^27 + 2`） | `1a08000000` |
+| `f16 65504 -> 19ffdc` | 65500 | `19ffe0` |
+| `f128 2^115 -> c24f080000000000000000000000000002` | `2^115 + 2` | `c24f` の後に `08` と 14 個の `00` |
+| `f16 65504 read as f64 -> 65500` | 65500 | 65504 |
+
+`f16`・`f32` では、最短表記が `f16`・`f32` としての最短なので、書かれた整数を `f64` で読んでも元の値になりません。`f16` の 0 から 65504 までの整数値を全部調べると、2456 個が別の数として書かれます。
+
+### 仕様との関係
+
+個々の段階は文書に書かれています。`Encode` の数値は `str` の最短表記で（`docs/language.md:4345`）、整数の字句は CBOR の整数になります（`:4353`）。整数値の浮動小数点数が CBOR の整数項目になること（`1.0` が `01`）も、D08 の既知の制限に記録されています。しかし、数値そのものが変わることを書いた文書はなく、次の記述に反します。
+
+- `docs/language.md:4353`: 「RFC 8949 の決定的な符号化（最短の引数、長さを前置、値を保つ最短の浮動小数点、符号化したキーの辞書順）」「整数の字句は整数（64 ビットを超えれば bignum）、それ以外の数値は `f64` に一度だけ丸めた値です。」
+- `_features/_completed/D08-json-serialization.md:814`: 「CBOR は数値を値で保存するので JSON の字句（`1.0` と `1`）は残らない。」
+- `tsuzuri-docs` の `docs/stdlib/encoding/cbor.md:9` と `:11`: 「同じ論理値からは常に同一のバイト列が得られます。」「浮動小数点数は値を正確に保持できる最短精度（…）へ自動短縮され」
+
+### 起きる条件と起きない条件
+
+影響を受けるのは、整数値で、隣り合う値の間隔が 4 以上あり、最短表記が指数のない別の整数になる値です。間隔が 2 以下の範囲では、10 の倍数がすべてその型の値なので、最短表記は正確な値になります。見つかった最小の値は、`f16` が 4112（`4110` になる）、`f32` が 33554448（`33554450`）、`f64` が 18014398509481992（`18014398509481990`）です。`f128` の 2 のべき乗では `2^115` が最小です。
+
+`Cbor.decode` した値の JSON の字句、`Cbor.encode` し直したバイト列、整数型への `Cbor.deserialize` は、native の `-O0`・`-O3` で次のとおりです。
+
+| 入力の項目（値） | 字句 | 再符号化 | `i64`／`i128` で読む | 正誤 |
+| --- | --- | --- | --- | --- |
+| `f93c00`（1.0） | `1` | `01` | 1 / 1 | 正（型だけが変わる既知の制限） |
+| `fa5a000000`（`2^53`） | `9007199254740992` | `1b0020000000000000` | 同じ値 | 正 |
+| `fa5a800000`（`2^54`） | `18014398509481984` | `1b0040000000000000` | 同じ値 | 正 |
+| `fa5b000000`（`2^55`） | `36028797018963970` | `1b0080000000000002` | 字句と同じ値 | 誤（+2） |
+| `fadd800000`（`-2^60`） | `-1152921504606847000` | `3b1000000000000017` | 字句と同じ値 | 誤（-24） |
+| `fa5f000000`（`2^63`） | `9223372036854776000` | `1b80000000000000c0` | `NumberRange` / 字句と同じ値 | 誤（+192） |
+| `fa62800000`（`2^70`） | `1180591620717411300000` | `c2493ffffffffffffff2a0` | `NumberRange` / 字句と同じ値 | 誤（-3424） |
+| `fb4415af1d78b58c40`（1e20） | `1e+20` | 入力と同じ | どちらも `ExpectedType "integer"` | 正 |
+| `f93e00`（1.5）、`f98000`（-0.0） | `1.5`、`-0` | 入力と同じ | 1.5 は `ExpectedType "integer"`、-0.0 は 0 | 正 |
+
+同じ型の浮動小数点数へ読み戻すと元の値になります（`f64` と `f16` のフィールドを持つレコードの往復で確認）。`i128`・`d64`・`d128` の `Cbor.serialize` は、調べた値（それぞれ 18446744073709552000、1152921504606847、`2^64`）では正確でした。
+
+### 文書が一つに決めていない動作: `f16`・`f32` の小数と指数表記
+
+`Cbor.serialize 0.1f32` は `fb3fb999999999999a`（倍精度の 0.1）を書き、`f32` の値を正確に表す `fa3dcccccd` にはなりません。字句 `0.1` を `f64` に一度だけ丸めるという `docs/language.md:4345`・`:4353` の規則どおりですが、`cbor.md:11` の「値を正確に保持できる最短精度」とは合いません。`f16` の正の有限値 31743 個のうち、小数部のある 23214 個が `f64` で読むと別の値になります。指数表記になる `f32` の整数値も同じ規則を通り、`18446744073709551616.0f32`（`2^64`）は字句 `1.8446744e+19` から倍精度の 18446744000000000000（`fb43effffffddad230`）になります。これは不具合と確定していません。扱いは「決定が必要な点」1 で決めます。
+
+### 決定が必要な点
+
+1. **経路 2 の直し方**
+   - 案 A（推奨）: `f16`・`f32`・`f64`・`f128` の `Encode` が、最短表記が別の整数になる値だけ、整数の全桁を書きます。`Json.serialize` などの JSON の出力も同じ値で変わります。例えば、`1152921504606846976.0` の出力は `1152921504606847000` から `1152921504606846976` に、`134217728.0f32` は `134217730` から `134217728` に、`65504.0f16` は `65500` から `65504` に変わります。変更後の JSON も同じ型へ読み戻せば元の値になり、これらの整数値は、`f64` や整数型で読む側にも正確に渡ります。ただし、`docs/language.md:4345` の「数値は `str` の最短表現」に例外を足し、`tests/features.mjs:4137` の期待値 `{"Blue":1.5,"Red":65500}` を `65504` に変える必要があります。`f16`・`f32` の小数と指数表記になる `f32` の値は今のままとし、その規則を `cbor.md` に書きます。
+   - 案 B: `Encode` に CBOR 用の 3 番目のメソッドを足し、浮動小数点のインスタンスが値から直接 CBOR の数値を作ります。JSON の出力は変わらず、`f16`・`f32` の小数と、指数表記になる `f32` の値も正確に書けます。ただし、`src/polymorph/classes.rs:425-465` のシグネチャと `:1399-1420` の既定メソッド、`src/derive.rs`、`src/anonymous_union.rs`、`dyn Encode` のスロット、std の全コレクションのインスタンスを変えます。`encode` だけを手書きしたインスタンスの内側では、誤った値が残ります。
+   - 案 C: 実装を変えず、`Cbor.serialize` の整数が最短表記の値になることを文書に書きます。CBOR を読む他の実装へ誤った整数が渡り続けます。
+   - 案 A を推す理由は、変更が浮動小数点の 4 つのインスタンスに収まり、型クラスの形を変えないためです。`Json.serialize` だけを `encode_into` 経由に変えて JSON の出力を保つ方法は、`Json.serialize` と `Json.encode_pretty` の数値の字句が食い違うので採りません。
+2. **浮動小数点の項目を整数型へ読むときの扱い**。文書は定めていません。今は、字句に指数がなければ受理し（1.0 は 1）、指数があれば整数値でも `ExpectedType "integer"` です（1e7 と 1e20 で確認）。推奨は、受理する範囲を変えずに正確な値を返し、その規則を `cbor.md` に書くことです。浮動小数点の項目をすべて拒否すると、`f93c00` を `i64` で読む今のプログラムが失敗します。
+
+### 形式モデルでの反例
+
+Lean 4 の定理です。`implIntegerOfFloat m k` は `m * 2^k` の最短表記を整数として読んだ値、`specIntegerOfFloat m k` は `m * 2^k` です。
+
+```text
+theorem cex_float_2p60 :
+    implIntegerOfFloat (2 ^ 52) 8 = 1152921504606847000 ∧
+    specIntegerOfFloat (2 ^ 52) 8 = 1152921504606846976 ∧
+    implIntegerOfFloat (2 ^ 52) 8 < 2 ^ 63
+theorem impl_exact_below_2p53 (m : Nat) (_hm : m < 2 ^ 53) :
+    implIntegerOfFloat m 0 = specIntegerOfFloat m 0
+```
+
+F* の補題です。
+
+```text
+let shortest_text_of_2p60 (n:nat)
+  : Lemma (requires (reads_back_as_2p60 n /\ n % 1000 = 0)) (ensures n = 1152921504606847000)
+let cex_float_2p64 ()
+  : Lemma (reads_back_as_2p64 18446744073709552000 /\ 18446744073709552000 <> two64 /\
+           distance 18446744073709552000 = 384)
+```
+
+`f64` の `2^53` 未満では字句が正確な値になること（上の 2 番目の定理）と、CBOR のヘッダの往復（`head_roundtrip`）は証明できました。モデルは `f64` だけを扱い、`str` が指数表記へ切り替える条件を含みません。
+
+## 進め方
+
+手順 1 は承認を待たずに進められます。手順 2・3・5、手順 4 の `float_bytes` と `half_integers`、手順 6 の `:623` は、案 A が承認された場合の手順です。
+
+1. **`std/Cbor.tz` の `simple`（`:291`）が正確な整数の字句を作るようにします**。`str number` を、次の `float_text (str number) number 9007199254740992.0` に替えます。
+
+   ```text
+   private def whole_text :: ref string -> bool = \text -> !(String.contains "." text) && !(String.contains "e" text)
+
+   private def float_text :: own string -> own f64 -> own f64 -> string = \text value limit ->
+       let magnitude = if value < 0.0 then 0.0 - value else value
+       if magnitude >= limit && magnitude < 1e23 && whole_text (ref text) then str (value as i128) else text
+   ```
+
+   - `limit` は、整数の間隔が 1 以下の範囲の上限です（`f16` は 2048.0、`f32` は 16777216.0、`f64` は 9007199254740992.0）。それ未満では `text` が正確なので、文字列を調べません。
+   - 有効桁数が 17 以下なので、指数のない字句は 1e23 未満です。`inf` と `nan` には `.` も `e` もないので、無限大は上限の `1e23` で、NaN は比較が偽になることで除いています。`1e23` の比較を外すと、`NonFinite` になるはずの無限大が整数の字句になります。
+   - `private def` なので、手順 2 で使う `std/Json.tz` にも同じ 2 つの関数を書きます（`failure` も両方のファイルにあります）。
+   - `Cbor.number` の規則は変えません。`18446744073709552000i128` は、今と同じ `c249010000000000000180` になる必要があります。
+2. **`std/Json.tz` の `f16`・`f32`・`f64`・`f128` の `Encode`（`:1630-1645`）を変えます**。
+   - `encode_number`（`:574-576`）と `encode_number_into`（`:783-788`）は、整数・10 進・固定小数点の型も使うので変えません。字句を受け取って `NonFinite` を調べる部分を補助関数に分け、浮動小数点のインスタンスはそれに `float_text (Display.display value) ((deref value) as f64) limit` を渡します。
+   - `encode` と `encode_into` の両方を変えます。片方だけを変えると、`Json.serialize` と `Json.encode_utf8` の出力が同じだと定める `docs/language.md:4351` に反します。
+   - `f128` には次の関数を使います。指数のない字句は 42 桁まであり、`i128u` に入らないためです。`BigInt` は使いません（`src/stdlib.rs:109-114` で `Json` は `BigInt` を読み込みません）。
+
+   ```text
+   private def quad_text :: own string -> own f128 -> string = \text value ->
+       let magnitude = if value < 0.0f128 then 0.0f128 - value else value
+       if !(magnitude >= 10384593717069655257060992658440192.0f128 && magnitude < 1e42f128 && whole_text (ref text)) then text
+       else
+           let high = (magnitude / 18446744073709551616.0f128) as i128u
+           let low = (magnitude - (high as f128) * 18446744073709551616.0f128) as i128u
+           let unit = 10000000000000000000i128u
+           let rest = (high % unit) * 18446744073709551616i128u + low
+           let upper = (high / unit) * 18446744073709551616i128u + rest / unit
+           let mut lower = str (rest % unit)
+           while lower.length < 19 do lower = "0" + lower
+           (if value < 0.0f128 then "-" else "") + str upper + lower
+   ```
+
+   この 3 つの関数は、利用者のプログラムに書いて確認済みです。`f16` の全整数値、`f64` と `f32` の疑似乱数の整数 40 万個、`f128` の疑似乱数の整数 6 万個で、字句が正確な値になり、同じ型へ読み戻せました（native の `-O3`）。
+3. **既存の期待値を変えます**。`tests/features.mjs:4137` の `65500` を `65504` にします（`tests/fixtures/json/Main.tz:283` の `65504.0f16`）。この行のほかに期待値の変更が必要になったら、変わった値が「決定が必要な点」1 の範囲にあるか確認します。
+4. **`tests/fixtures/cbor/Main.tz` と `tests/features.mjs` の `cbor`（`:4183`）にテストを足します**。
+   - `cbor_input` の `| _ -> "f93c00"` を `| 34 -> "f93c00"` にし、`fa5f800000`・`fa5d800000`・`fa5b000000`・`fa62800000`・`fadd800000`・`fa5a000000`・`fb4415af1d78b58c40` を足します。`decode_hash` の期待値は、順に `18446744073709551616`・`1152921504606846976`・`36028797018963968`・`1180591620717411303424`・`-1152921504606846976`・`9007199254740992`・`1e+20` です。
+   - `fa5d800000` を `i64`、`fa5f800000` を `i128` で読み、`1152921504606846976` と `18446744073709551616i128` に等しいかを `bool` で返す `export def` も足します。`f93c00` は `i64` で 1、`fb4415af1d78b58c40` は `i128` で `ExpectedType "integer"` のままであることも確認します。
+   - 次の関数を足します。
+
+   ```text
+   def serialized :: Encode<'a> => ref 'a -> i64
+   fn serialized value = fnv (ref (Result.get (Cbor.serialize value)))
+
+   /// The FNV-1a hash of `Cbor.serialize` of the integer-valued float of case `case`.
+   export def float_bytes :: own i64 -> i64
+   fn float_bytes case =
+       match case with
+       | 0 -> serialized (ref 65504.0f16)
+       | 1 -> serialized (ref 134217728.0f32)
+       | 2 -> serialized (ref 18014398509481992.0)
+       | 3 -> serialized (ref (-1152921504606846976.0))
+       | 4 -> serialized (ref 18446744073709551616.0)
+       | 5 -> serialized (ref 41538374868278621028243970633760768.0f128)
+       | 6 -> serialized (ref 9007199254740992.0)
+       | 7 -> serialized (ref 1e22)
+       | _ -> serialized (ref 18446744073709552000i128)
+
+   /// The number of `f16` integers from 0 to 65504 that `Cbor.serialize` writes as another number.
+   export def half_integers :: i64
+   fn half_integers =
+       let mut wrong = 0
+       for n in 0 ..= 65504 do
+           let half = n as f16
+           if (half as f64) == (n as f64) then
+               let bytes = Result.get (Cbor.serialize (ref half))
+               let back: Result<f64, Json.Error> = Cbor.deserialize (ref bytes)
+               if Result.get back != (n as f64) then wrong = wrong + 1
+       wrong
+   ```
+
+   - `float_bytes` の期待値は、順に `19ffe0`・`1a08000000`・`1b0040000000000008`・`3b0fffffffffffffff`・`c249010000000000000000`・`c24f08` と 14 個の `00`・`1b0020000000000000`・`fb4480f0cf064dd592`・`c249010000000000000180` の `fnv64(hexBytes(...))`、`half_integers` は `0n` です。今のコンパイラでは、`float_bytes` の 0〜5 が一致せず、6〜8 は一致し、`half_integers` は 2456 です（wasm32 の `-O0`・`-O3` と wasm64 の `-O3` で確認）。
+5. **`tests/fixtures/json/Main.tz` と `tests/features.mjs` の `json` にテストを足します**。`1152921504606846976.0`・`134217728.0f32`・`65504.0f16`・`41538374868278621028243970633760768.0f128` について、`Json.serialize` と `Json.encode_utf8` が全桁の同じ字句を返すことを確認します。`f128` の NaN と無限大が `NonFinite` のままであることも足します（`f64` の NaN と `f32` の無限大は `text_rules` の 2・3 にあります）。
+   - `tests/json.mjs` の `cbor_hash`（`:468-484`）には、これらの値の入力を足せません。この関数は再符号化したバイト列が最初と同じことを求めますが、小数の字句で書いた整数値は、整数の項目に変わるためです。
+6. **文書を直します**。
+   - `docs/language/05-control-and-expressions.md:623`: 「数値は `str` の最短表現」に、`f16`・`f32`・`f64`・`f128` の整数値で最短表現が指数のない別の整数になるときは全桁を書く、という例外を足します。
+   - 同 `:631`: `Cbor.decode` が浮動小数点の項目を同じ規則の字句にすること、整数型へ読めるのは字句に小数部と指数がないときだけであることを足し、`node scripts/gen-docs.mjs` で `docs/language.md` を作り直します。
+   - `tsuzuri-docs` の `docs/stdlib/encoding/json.md:90` と `cbor.md:11`・`:66-72` を同じ内容に合わせます。`f16`・`f32` の小数と、指数表記になる `f32` の値は、最短表記を `f64` に丸めた値になることも書きます。
+7. **検証します**。`cargo build` の後に「受け入れ条件」のコマンドを実行します。
+
+## 受け入れ条件
+
+案 A の場合の条件です。
+
+- [ ] 経路 1 の再現プログラムが `18446744073709551616`、`c249010000000000000000`、`1152921504606846976` を出力し、stderr が空で、終了コードが 0 です（native の `-O0`・`-O3`）。
+- [ ] 経路 2 の再現プログラムの 5 行が、表の「正しい整数の項目」の列と一致します（native の `-O0`・`-O3`）。
+- [ ] `node tests/features.mjs target/debug/tsuzuri json cbor` が、追加したケースを含めて通ります（native と wasm32 の `-O0`・`-O3`）。`TSUZURI_TEST_WASM_TARGET=wasm64` を付けた実行も通ります。
+- [ ] `half_integers` が 0 を返します。
+- [ ] 今の正しい結果が変わりません。「起きる条件と起きない条件」の表の「正」の行、`Json.parse u8"1.8446744073709551616e19"` の `Cbor.encode`（`fa5f800000`）、`18446744073709552000i128` の `Cbor.serialize`（`c249010000000000000180`）、`Json.serialize` の `0.1f32`（`0.1`）・`10000000.0`（`1e+7`）・`-0.0`（`-0`）・`1e22`（`1e+22`）を、テストか実行で確認します。
+- [ ] NaN と無限大の `Json.encode`・`Json.encode_utf8`・`Cbor.serialize` が、4 つの型とも `NonFinite` を返します。
+- [ ] `node tests/json.mjs target/debug/tsuzuri` が通ります。
+- [ ] `cargo nextest run --locked --test suite_stdlib json:: std_examples:: std_argument_order::` が通ります。
+- [ ] `node scripts/gen-docs.mjs --check` と、`tsuzuri-docs` の `node scripts/check-docs.mjs docs/stdlib/encoding/json.md docs/stdlib/encoding/cbor.md` が通ります。
+- [ ] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
+
+## 対象外
+
+- 整数値の浮動小数点数が CBOR の整数項目になること（`1.0` が `01`）は、D08 の既知の制限のまま変えません。
+- `f64` の項目を `f32` で読むとき、値が隣り合う 2 つの `f32` のちょうど中間にあると、`x as f32` と異なる側へ丸められることがあります。`1 + (2k + 1) / 2^24` の 2000 個では 1009 個が異なりました（native の `-O3`）。最短表記の小数を `f32` へ丸めるためで、このチケットの変更では直りません。
+- 重複キーの後ろに別の誤りがあるとき、`Json.decode_utf8` と `Cbor.decode` が後ろの誤りを返す不具合は、[GC08](GC08-decoders-report-later-error-before-duplicate-key.md) で扱います。
