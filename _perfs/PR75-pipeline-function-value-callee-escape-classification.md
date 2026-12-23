@@ -439,10 +439,10 @@ Lean の `impl_eq_spec` と F* の `impl_is_spec` は、モデルが扱う 5 種
        let b = pipe_known 2 3 + pipe_chosen 1 2 3 + pipe_chosen 3 2 3
        let pipe = Alloc.since middle
        assert (a == b)
-       assert (call.allocs == 0)
-       assert (pipe.allocs == 0)
+       assert (call.allocs == pipe.allocs)
    ```
 
+   - `Target::Wasm32` と、Windows 以外のホストの `Target::Native` では、ソースの `test` の末尾に `assert (pipe.allocs == 0)` を足します。native Windows は留まるローカルの集合を空にするので（`src/llvm/emitter_expr.rs:229-233`。`tests/closure_representation.rs:908-914` も `framed` にヒープの確保を期待します）、2 つの形式の確保回数が等しいことだけを確かめます。
    - 同じテストに、次の 2 つの `test` を足します。
      - 文字列のパイプライン: 再現 1a の `call_param` と `pipe_param` を、`\x -> x`（文字列を返す）と `\x -> x + "!"` の関数値、128 code unit を超える連結（バッファに収まらない長さ）で呼びます。2 つの形式の結果が等しく、`Alloc.since` の `allocs` と `frees` が形式の間で等しいことを確かめます。確保と解放の回数は今も 2 つの形式で同じなので、この `test` は修正の前も通ります（レビュー時に追加。native と wasm32 の `-O0` と `-O3` で確認）。
      - 捕捉をムーブするクロージャ: `let items = Vec.of_array [n, n + 1]`、`let extra = Vec.of_array [n + 2]`、`let f = \x -> Vec.len (ref (Vec.push_owned x items)) + Vec.len (ref extra)` を束縛し、`f 1` と `1 |> f` で 1 回だけ呼ぶ 2 つの関数を比べます。結果が等しく、`allocs == frees` であることを確かめます。今は、2 つの形式とも結果が 4、確保 3 回、解放 3 回で、`TSUZURI_DROP_PLAN=off`・`static`・`audit` の `-O0` と `-O3` で同じです（起票時に確認）。
@@ -452,6 +452,8 @@ Lean の `impl_eq_spec` と F* の `impl_is_spec` は、モデルが扱う 5 種
    - `docs/language.md` の変更は要りません（2574〜2575 行と 4555 行の記述に実装を合わせる修正です）。`docs/architecture/04-ownership-and-lowering.md` 254 行（PR55 の段落）に、`as_saturated_direct_call` が `None` を返すパイプラインも `Call` と同じ位置で分類することを 1 文で足し、`node scripts/gen-docs.mjs` で `docs/architecture.md` を作り直します。
 
 ## 受け入れ条件
+
+件数と回数を 0 と書いた項目（`buf256=0`、`tz.alloc=0`、`allocs 0` など）の値は、WebAssembly と、Windows 以外のホストの native のものです。native Windows は留まるローカルのスタック配置を無効にするので（`src/llvm/emitter_expr.rs:229-233`）、native Windows では、パイプライン形式の値が呼び出し形式の値と等しいことを確かめます。
 
 - [ ] 再現 1a のプログラムで、`count out.ll call_param pipe_param call_strn pipe_strn` の `pipe_param` の行が `call_param` の行と、`pipe_strn` の行が `call_strn` の行と、関数名を除いて同じ（`buf256=0 buf40=0 concat_into=0 string.new=0`）。`--target wasm32` の IR でも同じ。
 - [ ] `cargo nextest run --locked --test suite_ownership storage` が通り、「進め方」4 で `tests/storage.rs` に足したソース（右辺が関数値の仮引数、`if` で選んだローカルの関数値、レコードのフィールド、`if` 式、飽和しない名前付き関数の 5 つ、`utf8string` の連結、`str n`）の `f` の本体に、スタックのバッファがない。

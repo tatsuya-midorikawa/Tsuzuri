@@ -586,7 +586,7 @@ let cex_two_temporaries ()
    - `stage_piped_before_hoist`（`:2542-2626`）の `other` の分岐（`:2598-2624`）は、左辺を `let $pipe = 左辺` にします。起票時に確認した `identity (ref (mk n)) |> { let k = n + 1; \(r: ref T) -> peek r + k }`（再現 2c の `f` の本体を置き換えた形）は、`-O0`〜`-O3` で同じ出力（`new 100 / use 100 / drop 100 / res 304`）でした。この形をテストに足し、左辺が手順 1 の関数を満たすまま `other` の分岐へ入る形が見つかれば、同じ判定を入れます。同じ関数の `Borrow` の分岐は [GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md) も変更するので、変更が重ならないようにします。
    - `extract_known_with_block`（`:665-731`。呼び出しは `:1089`・`:1902`・`:2151`・`:2215`・`:2422`・`:2744`・`:3098`）と、`match` の対象がブロックのときにその束縛を外側へ移す処理（`rewrite_match_after_value` の `:1324-1376`）は、もとから束縛だった式を外側へ移すだけです。初期化式が一時値を持つ束縛を移しても解放時点が変わらないことを、手順 7 のテストで確認します。
 7. **回帰テストを追加します**:
-   - `tests/simplify.rs`: 再現 1a〜1d、2a〜2c と表の変種、3a〜3c と表の変種、4a・4b を `target/scratch/<名前>/Main.tz` に書き、`tsuzuri run Main.tz` を `-O0`・`-O1`・`-O2`・`-O3` と `TSUZURI_SIMPLIFY=off` の `-O3` で実行して、標準出力と終了コードが `-O0` と一致することを検証します（`tests/anonymous_unions.rs:4446-4450` と同じく `CARGO_BIN_EXE_tsuzuri` を使います）。`tsuzuri test` は「現状」のとおり再現しないので使いません。
+   - `tests/simplify.rs`: 再現 1a〜1d、2a〜2c と表の変種、3a〜3c と表の変種、4a・4b を `target/scratch/<名前>/Main.tz` に書き、`tsuzuri run Main.tz` を `-O0`・`-O1`・`-O2`・`-O3` と `TSUZURI_SIMPLIFY=off` の `-O3` で実行して、標準出力・標準エラー出力・終了コードが `-O0` と一致することを検証します（`tests/anonymous_unions.rs:4446-4450` と同じく `CARGO_BIN_EXE_tsuzuri` を使います）。`Debug.print` は標準エラー出力へ書くので（`src/runtime/debug.ll:17`・`:24`）、標準出力だけを比べると、再現 1a・1b の誤った値を見逃します。`tsuzuri test` は「現状」のとおり再現しないので使いません。
    - `tests/simplify.rs`: `llvm::emit_simplified` の IR で、再現 1b の `@tz.fn.Main.run` に `call void @tz.free` より後の添字の `load i64` がないことと、経路 3 の表の 4 行目で `tz.free` がクロージャの呼び出しより後にあることを検証します。
    - `tests/fixtures/simplify/Main.tz` と `tests/features.mjs` の `simplify.cases`（`:3968-3981`）: 「WebAssembly での確認」の 5 つの関数と、再現 2b・3a を `export def` にした関数を足し、native と WebAssembly で `-O0` の値（`4244`、`12`、`4242`、`53`、`1212`、`263`、`53`）を期待値にします。`Drop` の順と解放時点（再現 1d・3c）は、`two_lent` と同じく `Arc<Mutex<i64>>` に記録して整数で比べます。
    - 各経路で発生しない形として挙げたプログラム（場所の借用、`def` の呼び出し先、タプルの対象、ガード付きのアーム、貸す一時値が 1 個の呼び出し）も同じテストに入れ、結果が変わらないことを検証します。
@@ -596,7 +596,7 @@ let cex_two_temporaries ()
 
 ## 受け入れ条件
 
-- [ ] 再現 1a・1b・1c・1d と経路 1 の「値渡しの引数」のプログラムで、`tsuzuri run Main.tz` の `-O1`・`-O2`・`-O3`・オプションなしの標準出力と終了コードが、`-O0` と一致します（`4244 4244`、`12 12`、`new 400 / use 400 / drop 400 / res 804`、`1 500 1000 600 2 2000 1106`、`new 100 / use 100 / body / drop 100 / res 303`）。
+- [ ] 再現 1a・1b・1c・1d と経路 1 の「値渡しの引数」のプログラムで、`tsuzuri run Main.tz` の `-O1`・`-O2`・`-O3`・オプションなしの標準出力・標準エラー出力・終了コードが、`-O0` と一致します（`4244 4244`、`12 12`、`new 400 / use 400 / drop 400 / res 804`、`1 500 1000 600 2 2000 1106`、`new 100 / use 100 / body / drop 100 / res 303`）。
 - [ ] 経路 1 の表の 5 つの呼び出しが、`-O1`・`-O2`・`-O3` で `42`、`1042`、`1042`、`1042`、`1042` になります。
 - [ ] 再現 2a・2b・2c と経路 2 の表の 5 つの形で、`-O1`・`-O2`・`-O3`・オプションなしの出力と終了コードが `-O0` と一致します（`4242`、`263`、`new 100 / in arm / use 100 / drop 100 / res 203` など）。
 - [ ] 再現 3a・3b・3c と経路 3 の表の 1〜4 行目が、`-O1`・`-O2`・`-O3`・オプションなしで panic せず、`-O0` と同じ出力になります（`53`、`53`、`600 2 2000 605`、`56`、`56`、`7`、`9`）。再現 3c の暗黙の形は `2 600 2000 605` になります。
