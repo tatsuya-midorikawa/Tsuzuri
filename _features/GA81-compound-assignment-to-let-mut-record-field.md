@@ -757,3 +757,31 @@ let rejected_pure_field_path (ls : list link)
 - 局所変数全体以外の場所への `string`・`utf8string` の `+=` が、古いバッファを `realloc` で再利用しないこと。参照の先・要素・右辺が変数を含むフィールドは HEAD でも確保 1 回で、このチケットは、フィールドの形を同じ経路で受理し、計測値を文書に書くところまでを扱います。場所の中でバッファを伸ばす最適化は、性能の課題として別に扱います。
 - タプル代入の対象の重複（[GA84](GA84-tuple-assignment-duplicate-element-targets.md)）。
 - キャプチャした `let mut` への書き込みの `E1014` に付く注記の文言（[GA86](GA86-e1014-note-for-captured-let-mut.md)）。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133`（`2026.12.22+stable.1`、macOS arm64）のソースの複製に、「進め方」1・2 の修正を当てて試しました。
+
+### 修正を試した結果
+
+- 再現 1a・1b、欠陥 2 の最小の再現、`const def` の 2 つの再現、対照のプログラム 1・2 は、どれも「受け入れ条件」の位置と値になりました（`-O0`・`-O3`・`--backend fast`）。再現 1a・1b と最小の再現は、`check --target wasm32`・`wasm64` でも診断が出ません。
+- 144 個の組み合わせで拒否されるのは、対象そのものへの借用が生きている 48 個だけになり、38 個の組み合わせでは拒否がなくなりました。
+- `TSUZURI_DROP_PLAN=audit` の再現 1b と対照のプログラム 2 は、トラップせずに同じ値を出力しました。
+- `suite_ownership` のすべて（487 個）と、`suite_frontend` の `compound_assignment::`・`diagnostic_v2::`・`diagnostics::` は、期待値を変えずに通りました。ほかのテストと `scripts/conformance.mjs` は実行していません。
+
+### 欠陥 2 の `help` と、追記の時間
+
+- `help`（`borrow the field with 'ref'`）に従って `ref report.title += "y"` と書いても、`E1012`（`write the target without 'ref'`）で拒否されます。
+- 直した後も、フィールドへの追記は 1 回ごとに文字列の全体を複製します。1 つのフィールドに繰り返し追記する時間は、長さの 2 乗に比例します。「進め方」6 で確保の回数を書き足すときに、この点も書きます。
+
+### 追加の受け入れ条件
+
+- [ ] 欠陥 2 の最小の再現の 5 行目を `report.title += { report.title = "k"; "y" }` に替えたプログラムは、今と同じく `E1014` で拒否され、`help` は `the right side of '+=' cannot change 'report.title'; compute it into a 'let' first` のままである。
+- [ ] 次の関数の `-O0 --emit llvm` の IR で、`local` の本体が今と同じく `@tz.string.append` を呼ぶ。
+
+```text
+export def local :: i64 -> i64 = \k ->
+    let mut s = String.repeat k "x"
+    s += "y"
+    s.length
+```

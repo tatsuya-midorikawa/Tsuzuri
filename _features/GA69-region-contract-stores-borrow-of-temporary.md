@@ -399,3 +399,96 @@ let cex_region_assign_store_of_temporary ()
 - `-O1` から `-O3` のインライン展開と Simplify が、貸した一時値を `let` へ移して読み出しの前に解放する欠陥: [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)。`place |> { let ..; f }` が借用した場所の複製を貸す欠陥: [GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)。
 - 書き込みの事実で扱う格納（`Vec.push_mut`・`Array.write` と、それらを呼ぶ関数）。一時値への参照の格納は既に `E1013` です。
 - 書き込み契約の関数の本体や型を調べて、参照そのものを格納しない関数へ渡した一時値を受理する改良。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。
+
+### 再現にない、今は受理される形
+
+```text
+def first :: ref string -> i64 = \t -> if t.length == 0 then 0 else t[0] as i64
+
+record Label { r } { text: ref { r } string, width: i64 }
+record Item { name: string }
+
+def set_text { w r } :: ref mut { w } Label { r } -> ref { r } string -> unit = \label text ->
+    deref label = Label { text: text, width: text.length }
+
+def copy { w q r } :: ref mut { w } Label { r } -> ref { q } Label { r } -> unit = \label source ->
+    deref label = Label { text: source.text, width: source.width }
+
+const TITLE: string = "none"
+
+// 受け取った排他参照を、そのまま書き込み契約の関数へ渡す
+def clear { w r } :: ref mut { w } Label { r } -> unit = \label -> set_text label TITLE
+
+export def constant :: i64 -> i64 = \n ->
+    let title = str n
+    let mut label = Label { text: ref title, width: 0 }
+    clear (ref mut label)
+    let other = String.repeat n (ref "z")
+    first label.text + 0 * other.length
+
+// 一時値のフィールドの借用
+export def field :: i64 -> i64 = \n ->
+    let blank = "-"
+    let mut label = Label { text: ref blank, width: 1 }
+    set_text (ref mut label) (ref (Item { name: String.repeat n (ref "b") }).name)
+    let other = String.repeat n (ref "z")
+    first label.text + 0 * other.length
+
+// 経路 2: 一時値が、別の一時値への参照を持つ
+export def nested :: i64 -> i64 = \n ->
+    let blank = "-"
+    let mut label = Label { text: ref blank, width: 1 }
+    copy (ref mut label) (Label { text: ref (String.repeat n (ref "b")), width: n })
+    let other = String.repeat n (ref "z")
+    first label.text + 0 * other.length
+
+// 経路 2: 借用元を、後で move する
+export def moved :: i64 -> i64 = \n ->
+    let blank = "-"
+    let mut label = Label { text: ref blank, width: 1 }
+    let text = String.repeat n (ref "b")
+    copy (ref mut label) (Label { text: ref text, width: n })
+    let kept = text + "!"
+    first label.text + 0 * kept.length
+```
+
+各関数に `40` を渡した結果です。「正しい値」は、借用先が残っていれば返る値です。
+
+| 関数 | 正しい値 | native `-O0` | native `-O3` | `--backend fast` | wasm32 `-O0` | wasm32 `-O3` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `constant` | 110 | 実行ごとに変わる値 | トラップ | 3 | 0 | トラップ |
+| `field` | 98 | 0 | 0 | 0 | 0 | 0 |
+| `nested` | 98 | 0 | 0 | 0 | 0 | 0 |
+| `moved` | 98 | 221 | 221 | 0 | 0 | 0 |
+
+- `constant`: `string` の定数は、`[i64]` の定数と違って静的データの借用にならず、使う場所で一時値に展開されます。そのため、「進め方」1 の「定数の借用は `Borrow(Static)` なので、この条件に入りません」は、`string` の定数には当てはまりません。リテラル `"none"` を直接書いた形も同じです。
+- `nested` と `moved` は経路 2 です。経路 1 の検査を足すだけでは、どちらも拒否されません。`moved` の `kept` の行は `E1014` になるはずです。AddressSanitizer を付けた `-O0` では `heap-use-after-free` になります。
+
+### 「既定の読み取り引数」という説明は誤り
+
+「経路 1 が起きない条件」、「進め方」1 と 4、「受け入れ条件」は、`set_pair` の `Pair {s}` を既定の読み取り引数と呼んでいます。実際には、リージョンを書いた型の仮引数は既定の読み取り引数になりません。`src/check.rs` の 7690〜7697 行が `!regions::has_regions(&parameter.ty)` を条件にしているからです。`Pair {s}` に `name: string` を足して `set_pair p (ref mut cell)` の後で `p.name` を読むと、`E1012`（`use of moved or partially moved value 'p'`）になるので、値で渡されています。
+
+このため、「進め方」1 が「最初に確かめます」と書いている確認は、次の結果になります。
+
+- 既定の読み取り引数の `parameters[input].ty` は `Type::Reference(_, false)` です（同じファイルの 7699〜7700 行）。
+- 格納される入力の仮引数にはリージョンが書いてあるので、既定の読み取り引数にはなりません。すべての引数を読み取りにする `pure def` は、`ref mut` の仮引数を `E1029` で拒否します。`read_by_default` を調べる条件は要りません。
+- `set_pair` の `Pair {s}` は `Type::Record` で、実引数も `E::BorrowOperand` ではないので、「`Type::Reference(_, false)` である」という条件だけで受理が残ります。
+
+### 修正を試した結果
+
+「進め方」1・2 と同じ判定を、`input_slot_loans` ではなく `store_arguments` の中に書いた修正を、ソースの複製に当てて試しました。仮引数の型は調べず、「書き込み先の参照が排他で、入力スロットが 0 番目である」を条件にしました。この修正には、ほかの関数の変更も入っています。
+
+- 再現 1a〜1d、`keep_part`、再現 2a・2b は、明示的な `ref (…)` の形も含めて、「現状」の「期待」に書いた呼び出しの `E1013` になりました。
+- 上のプログラムは、`constant` が `clear` の本体の 15 行、`field` が 28 行、`nested` が 36 行の `E1013`、`moved` が 46 行の `E1014` になりました。
+- 受理される 4 つの対照は受理されたままで、`-O0` と `-O3` の出力も「現状」の値と同じでした。
+- `examples/`・`benchmarks/`・`tests/fixtures/` の 319 個のプログラムで、新しく拒否されたものはありませんでした。`suite_ownership` の `borrowed_records::` の 41 個のテストも通りました。リポジトリのテスト全体は実行していません。
+- 格納した参照を後で読まないプログラムと、読む前に別の参照で上書きするプログラムも、新しく `E1013` になります。内側のブロックの名前のあるローカル変数では、今も同じです。
+
+### 受け入れ条件（追加）
+
+- [ ] 上のプログラムの `tsuzuri check` が、15・28・36 行の `E1013` と 46 行の `E1014` を報告する。
+- [ ] `clear` の `TITLE` をリテラル `"none"` に替えても、15 行の `E1013` になる。

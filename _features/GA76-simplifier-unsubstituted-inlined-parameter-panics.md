@@ -525,3 +525,44 @@ Lean 4 の上限 32 の定理と列挙の定理は `native_decide` を使いま�
 - `tsuzuri test` の `-O1`・`-O3` で再現しない理由の調査。[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の手順 8 が扱います。
 - `MAX_DEPTH` とノード予算の値の変更、規則 G が書き換える腕の形を増やす最適化。本チケットは、置き換えの漏れだけを直します。
 - `emit_place`（`src/llvm/emitter_expr.rs:4300`）を、登録のないローカルで診断を出す処理に変える変更。
+
+## 追加の調査結果（2026-12-23）
+
+別の調査で同じ 2 つの欠陥を見つけ、「進め方」1〜3 をソースの複製（HEAD `53d32133`。`src/llvm_simplify.rs` は `e01404da` と同じ）に当てて試しました。再現 1a〜1j と 2a〜2d、次の形は、すべて `-O0` と同じ値になり、手順 3 の `debug_assert!` は失敗しませんでした。
+
+### 欠陥 1 と同じ原因のほかの形
+
+どれも今の既定で panic します。
+
+- ケースが 1 つの共用体: 腕が 1 個なので、対象の末尾がどれでも規則 G が `None` を返します。`union Span = Between of i64 * i64` と、`let g = \n -> match (if n > 10 then Between (n, 2) else Between (2, n)) with | Between (a, b) -> a * b + n` です。`g 20` は `60` です。
+- ペイロードの一部だけに名前を付ける腕（`Some (a, _) -> a + n`）と、レコードのパターン（`Some (Pair { x, y }) -> x * y + n`）。
+- `Array.fold`・`Array.filter`・`Maybe.map` に渡すラムダ式: 次の関数は `tsuzuri build` だけで panic します。`tsuzuri run` は標準ライブラリの関数を展開しないので、`run` のテストでは見つかりません。
+
+```text
+def main :: Array<string> -> i32 = \args ->
+    let fee = args.length + 3
+    let xs = [4, 20, 30 + args.length]
+    let v = Array.fold (\s n -> match (if n > 10 then Some (n, 2) else None) with | Some (count, rate) -> s + count * rate + fee | None -> s + n) 0 (ref xs)
+    do! IO.puts $"{v}"
+    0
+```
+
+### 欠陥 2 が起きる普通の式
+
+文字列の連結も、項が 1 個増えるたびに 1 段深くなります。`cell row 1 + "," + cell row 2 + "," + …` は、16 列のときだけ panic します（`let cell: ref Row -> i64 -> string = \r k -> label r.name (r.first + k)`、`def label :: ref string -> i64 -> string`。13〜24 列で確認）。同じ式を `if first > 0 then … else ""` に入れると、16 列以上（16・17・20・24 列で確認）で panic します。
+
+### 出力するコードへの影響
+
+引数を読まない腕も、今は書き換えられずに残り、中の呼び出しが展開されません。手順 1 で、その腕のコードが変わることがあります。`examples/`・`benchmarks/`・`tests/fixtures/` の `Main.tz` のうち `-O3 --emit llvm` だけを付けてビルドできる 291 個で、手順 1 と 2 により IR が変わったのは `benchmarks/algorithm/deflate/tsuzuri_fp` の 1 個です。`decompress_blocks` の `| Result.Ok (hdr, br1) -> …` の中で、`parse_block_type` の呼び出しが展開されます。400,000 バイトの入力の圧縮と展開の結果は、修正の前と同じでした。
+
+GA94 も `try_rule_g_construct` を変えるので、1 つずつマージします。どちらを先にしてもかまいません。
+
+### 追加の受け入れ条件
+
+- [ ] `Between` の `g 20` が、native と `wasm32` の `-O0`・`-O3` で `60` を返す。
+- [ ] 上の `Array.fold` のプログラムを `tsuzuri build Main.tz` でビルドした実行ファイルが、`110` を表示して終了コード 0 で終わる。
+- [ ] `cell` の連結を 13〜24 列にしたソースのすべてで、`llvm::emit_simplified` が成功する。
+
+### 反例のモデル
+
+反例の核を Lean 4 で書いたモデルは [GA76-appendix-model.md](GA76-appendix-model.md) にあります。

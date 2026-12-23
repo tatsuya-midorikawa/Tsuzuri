@@ -87,3 +87,81 @@ Debug.print ESCAPED[1]
 ## 対象外
 
 - `while` 条件内の `break`・`continue`（[GA57](_completed/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md) で修正済み）。
+
+## 追加の調査結果（2026-12-23）
+
+欠陥 1（初期化ラムダの `return`）について、HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。修正は、ソースの複製に当てて試しました。
+
+### 型が違っても clang が失敗せず、範囲外を読む
+
+`E2002` で止まるのは、配列・文字列・union の場所に別の型の値が入ったときだけです。`i64` の定数に `bool` の値が入ると、診断なしで実行ファイルができ、1 バイトの静的データを 8 バイトとして読みます。
+
+```text
+const def primes :: i64 -> i64 = \n ->
+    let prime = new [bool] (n, \i ->
+        if i < 2 then return false
+        for d in 2 ..< i do
+            if i % d == 0 then return false
+        true)
+    let mut count = 0
+    for p in prime do
+        if p then count = count + 1
+    count
+
+const COUNT: i64 = primes 100
+
+def read :: ref i64 -> i64 = \value -> deref value
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts $"{read (ref COUNT)} {primes 100}"
+    0
+```
+
+`primes 100` は、どの経路でも 25 です。`read (ref COUNT)` は、隣の静的データで決まる値になり、native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` のどれでも 25 になりません。AddressSanitizer は `-O0`・`-O3` とも `global-buffer-overflow` を報告します。
+普通の初期化ラムダの `return false` だけで、安全なコードが範囲外を読むので、優先度は P1 でなく P0 が合います。ほかの形は次のとおりです。
+
+| `const def` の結果 | `return` の値 | 結果 |
+| --- | --- | --- |
+| `[i64]`（2 要素） | 200,000 バイトの `[ubyte]` | 長さが 200000 になる。最後の要素を読むと、`-O0` は SIGSEGV、`--backend fast` は SIGBUS |
+| `Point { x: i64, y: i64 }` | `i64` の 5 | 既定の設定は SIGABRT。`-O0` と `--backend fast` は `x` が 5、`y` が不定の値 |
+| `i64` | `[i64]` | `E2002`。定数を `export def` の結果にすると、コンパイラがパニックする（`src/llvm/emitter_expr.rs:4136`） |
+| `i64`（`const N` を `[i64; N]` の長さに使う） | `i64` の 1 | 正しい長さ 3 が 1 になる |
+| `i64`（同上） | `bool` | `E1005`（`constant 'N' cannot be a length; …`） |
+
+### 「進め方」1 は、フレームを積まずに実装する
+
+「進め方」1 のとおりに、呼び出し元のローカル変数を複製した `Frame` と `Task::Return` を積むと、値は正しくなりますが、2 つの問題が起きます。
+
+- `const def` の呼び出しの深さの上限 128 は、フレームの数で数えられます（`call`、`src/const_machine.rs:1438`）。初期化ラムダの中で自分を呼ぶ `const def` は、1 段で 2 フレームを使います。今は受理されて 101 になる次の `DEPTH` が、`E1026`（`128 nested const def calls`）で拒否されました。
+- 複製は要素ごとに行われ、予算からも引かれません。`return` のない初期化ラムダも遅くなります。`let base = new [i64] (n, \i -> i * 3)` の後の `let twice = new [i64] (n, \i -> base[i] * 2)` で、`tsuzuri check` の CPU 時間が、`n` が 16,000 で 3.0 秒、32,000 で 11.2 秒と 2 乗で増えました。今は 0.07 秒、下の修正では 0.10 秒です（どちらの `n` でも）。
+
+```text
+const def rec down :: i64 -> i64 = \n ->
+    if n == 0 then return 1
+    let below = new [i64] (1, \i -> down (n - 1) + i)
+    below[0] + 1
+
+const DEPTH: i64 = down 100
+```
+
+次の修正は、フレームを変えません。
+
+1. `Task` に `LambdaReturn(usize)`（ラムダの本体を始めたときのスタックの高さ）を足し、`fill` のラムダの分岐（1833 行）で、`Task::Eval(body)` の前に `Task::LambdaReturn(self.stack.len())` を積みます。
+2. `Task::EarlyReturn`（506〜516 行）は、捨てたタスクが `Task::LambdaReturn(height)` なら、スタックを `height` に切り詰めて値を積み、そこで止まります。フレームは外しません。
+3. `step` で `Task::LambdaReturn` を実行したときは、何もしません。
+
+スタックの切り詰めは省けません。`1 + (if i == 2 then return 500 else i)` のように式の途中で `return` すると、先に評価した `1` が残り、`Task::Fill` が取り出す要素の数が合わなくなります。
+
+この修正を当てたコンパイラで、上のすべての形と `sum_fill`・`sum_fixed`・`fill_type_escape` の定数が、実行時の呼び出しと同じ値になり、`read (ref COUNT)` は全経路で 25、AddressSanitizer の報告はなくなりました。`tests/features.mjs` の `const_functions` に `primes` を足したものと `const_statics` も、native と WebAssembly の `-O0`・`-O3` で通りました。`suite_stdlib`（380 件）と `suite_frontend`（635 件）も通りました。
+
+### テストと受け入れ条件に足す形
+
+- [ ] 上の `primes` の `COUNT` が 25 で、`read (ref COUNT)` に AddressSanitizer の報告がない。`tests/fixtures/const_functions/Main.tz` に入れ、WebAssembly でも確かめる。
+- [ ] 上の表の 5 つの形が、実行時の呼び出しと同じ値になる。
+- [ ] ラムダの中の `for`・`while`・`match` の中、二項演算の右辺、`const def` の引数、配列リテラルの要素で `return` しても、また `new` のラムダを 3 段入れ子にして各段で `return` しても、`(\i -> …) |> FixedArray.init` と書いても、定数が実行時の呼び出しと等しい。
+- [ ] `down 100` の定数が、今と同じく 101 になる。上の `base` と `twice` の検査の CPU 時間が、`n` を 16,000 から 32,000 にしても 2 倍以下である。
+- [ ] ラムダを介さない `const X: i64 = if true then return 5 else 1` は、今と同じく `E1026` で拒否される。
+
+### 反例のモデル
+
+反例の核を Lean 4 で書いたモデルは [GA65-appendix-model.md](GA65-appendix-model.md) にあります。

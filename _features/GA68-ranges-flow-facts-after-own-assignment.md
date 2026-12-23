@@ -418,3 +418,127 @@ let impl_does_not_refine_spec ()
 - 式の走査より前の状態で判定する `access_proof`（`Simd.load`・`Simd.store`・`Bytes` のワード。`:814-823`）と `slice_proof`（`:879-884`）は変更しません。区間による証明は代入されないローカルとリテラルだけを使います。窓による証明は、オフセットと境界が `based` の形（`b`・`b + c`。`src/ranges.rs:1883-1900`）のときに限られ、その中にも、先に評価される配列の引数（`view_target`・`slice_target` が場所と認める式）にも代入を書けません。実コンパイラでは `Simd`・`Bytes`・スライスのプログラムを実行していません。
 - 代入を含む式について、証明できる範囲を広げることは扱いません。
 - `interval.rs` の区間演算、`for` 範囲のカウンター、PR15 の窓、PR45 の二分探索、PR72 の入口の事実（`src/ranges_entry.rs`）は変更しません。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133`（`2026.12.22+stable.1`、macOS arm64）のソースの複製に「進め方」1〜3 をそのまま実装し、native と wasm32 の `-O0`・`-O3` で確かめました。経路 1〜3 の 12 個の関数はどれもトラップに戻りますが、直らない形が 1 つあり、今は受理される正しい関数が拒否されます。Linux・Windows・wasm64 では確かめていません。
+
+### 「進め方」1〜3 で直らない形: 添字の中の `if` の分岐が代入する
+
+```text
+// branch 100000
+export def branch :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    xs[if i >= 0 && i < xs.length then (({ i = n; -1 }) & i) else 0]
+
+// other_branch 100000
+export def other_branch :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    xs[if i < 0 || i >= xs.length then 0 else (({ i = n; -1 }) & i)]
+```
+
+条件は代入の前の `i`（1）を比べ、`&` の右のオペランドは代入の後の `i`（`n`）を読みます。HEAD でも「進め方」1〜3 の後でも、コメントの呼び出しは native で SIGSEGV、wasm32 で `memory access out of bounds` になり、`branch 9` は配列の外の値を返すか、`memory access out of bounds` になります。
+
+経路 1〜3 とは逆に、新しい値に古い事実を使う誤りです。`expr_in_bounds` の `If`（`src/ranges_flow.rs` の 1646〜1671 行）は、判定のときに条件の事実をもう一度入れて分岐を調べます。確かめるのは、条件の中に代入がないこと（1651 行の `clean`）だけで、分岐の中の代入は見ません。入れる事実は `mut_locals` ではなく窓 `windows` と下限 `floors` なので、`mut_locals` を外すヘルパーは効きません。「進め方」3 の「変えません」は、この `If` には当てはまりません。
+
+### 「進め方」1・2 で拒否されるようになる正しい関数
+
+次の 5 つは、今はどれも受理されます。「進め方」1〜3 の後は `reads_after` が、上の `If` も手順 3 のとおりに直すと `reads_new` と `reads_old` も `E1031` になります。値を読んだ時点の事実を捨てるためです。
+
+```text
+@no_trap
+export def reads_after :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    xs[({ i = 0; -1 }) & i]
+
+@no_trap
+export def reads_new :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    xs[if i >= 0 && i < xs.length then (({ i = 2; -1 }) & i) else 0]
+
+@no_trap
+export def reads_old :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    xs[if i >= 0 && i < xs.length then (i & { i = 9; -1 }) else 0]
+
+@no_trap
+export def counted :: i64 -> i64 = \k ->
+    let xs = [10i64, 20, 30]
+    let mut count = 0i64
+    xs[if k >= 0 && k < xs.length then (k & { count = count + 1; -1 }) else 0] + count
+
+@no_trap
+export def chosen :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    if n > 5 then i = 0 else i = 2
+    xs[i]
+```
+
+### 「進め方」1・2 の代わりに、読んだ時点の事実を使う
+
+次の修正では、このチケットの経路の判定箇所と `branch`・`other_branch` がすべてトラップになり、上の 5 つの関数は受理されたままでした。判定する場所は変えません。
+
+1. `Walk` に `reads: BTreeMap<usize, MutLocalState>` を足します。キーは、読み出しの式の `address(expression)` です。`visit` に `TypedExprKind::Local(id)` のアームを足し、`tracked` に入っていて `fixed` に入っていない変数なら、そのときの `mut_locals` の事実（なければ `MutLocalState::default()`）を入れます。そのとき有効な条件の事実も足します（`slack` が 1 以上で `counted` でない窓の配列を `lt_arrays` に、`floor_at(id, 1)` を `ge_one` に）。
+2. `mut_locals` を読む 3 か所（`expr_in_bounds` の 1580〜1583 行、`arrays_bounding_expr` の 1259〜1266 行、`expr_ge` の 1377〜1384 行）は、`reads` から取ります。`reads` にない読み出しにだけ、今の `mut_locals` を使います。まだ走査していない式を調べるのは `record_site` だけで、代入を含む式を飛ばす（1748 行）ので、今の事実が読んだ時点の事実です。`while` の条件は、ループの中で代入される変数の事実を `Step::Loop`（410〜424 行）が消した後で走査されるので、どの反復でも成り立ちます。
+3. `expr_in_bounds` の `If` は、条件の事実を入れた後、その分岐が代入する変数（`assigned_locals(分岐)`）の窓と下限だけを無効にしてから、分岐を調べます。分岐に代入があれば条件の事実を全部使わない規則にすると、`counted` が `E1031` になります。
+
+この修正に合わせて、次の 2 つを変えます。
+
+- 「進め方」4 の `values[{ x = 0; -1 } &&& x]` は、`false` でなく `true` のままです。
+- 「進め方」7 の文は、「可変のローカル変数の事実は、その変数を読んだ時点のものを使う」にします。
+
+`examples/`・`benchmarks/`・`tests/fixtures/` のうちビルドできる 307 個のプログラムの `-O0` と `-O3` の LLVM IR は、修正の前後で 1 バイトも変わりませんでした（GA91 の修正も一緒に当てて比べました）。
+
+### 「現状」にない形
+
+次の形も、HEAD では検査が消えます。「進め方」1〜3 でも、上の修正でも、トラップに戻りました。
+
+```text
+// 比較の後の項が、比べた上界に代入する: condition 100000
+export def condition :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    let mut cap = 1000000i64
+    if i >= 0 && i < cap && { cap = xs.length; true } then xs[i] else 7
+
+// 逆順の `for` の始端: down 100000
+export def down :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    let mut total = 0i64
+    for k in i .. -1 ..= { i = 0; 0 } do total = total + xs[k]
+    total
+```
+
+- `condition` と同じ条件を、`assert`、`match` の `when` ガード、否定して `||` で書いた `if` の `else` で使う形。
+- 文字列の添字 `text[i & { i = 0; -1 }]` と、`let k = i & { i = 0; -1 }` の `k` を渡した内部関数の `xs[j]`（`src/ranges_entry.rs` の入口の事実）。
+
+### GA62 より先に直すか、同じプルリクエストで直す
+
+GA62 の「進め方」1 だけを当てると、今は正しくトラップする次の `first` の検査が消えます。左辺の比較が代入の前の `cap` を読むのに、右辺の証明が代入の後の 3 を使うためです。このチケットの修正（「進め方」1〜3 でも、上の修正でも）を一緒に当てると、`first 9` と `first 100000` はトラップに戻りました。
+
+```text
+export def first :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    let mut cap = 1000000i64
+    if i < (cap >>> { cap = 3; 0 }) && i >= 0 && xs[i] > 15 then 1 else 0
+```
+
+### 追加する受け入れ条件
+
+- [ ] `branch`・`other_branch` を `9` と `100000` で呼ぶと、native と wasm32 の `-O0`・`-O3` で `index out of bounds` のトラップになる。`branch 1` は 20 を返す。
+- [ ] `condition`・`down` を `9` と `100000` で呼ぶと、同じくトラップになる。`condition 1` は 20、`down 1` は 30 を返す。上の 2 つの箇条書きの形も、添字を `9` にするとトラップになる。
+- [ ] `branch` と、経路 1 の `index_band` の前に `@no_trap` を書くと、どちらも添字の位置の `E1031` になる。
+- [ ] `reads_after`・`reads_new`・`reads_old`・`counted`・`chosen` が、今と同じように受理される。
+- [ ] `first 9` と `first 100000` がトラップし、`first 1` が 1 を返す。
+
+### 反例のモデル
+
+反例の核を Lean 4 で書いたモデルは [GA68-appendix-model.md](GA68-appendix-model.md) にあります。
