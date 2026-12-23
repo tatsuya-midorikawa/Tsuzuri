@@ -6,7 +6,7 @@
 | 分類 | 不具合（A・B は契約のテストの生成の誤り、C は最適化による `@ensures` の検査の漏れ） |
 | 優先度 | P1（C は、`tsuzuri run` の既定の設定で、契約に反した値がトラップせずに呼び出し元へ渡る。`@ensures`、関数値の戻り値、早期 `return` の 3 つがそろったときだけ起きる。A と B だけなら P2 で、早期 `return` を使う普通の関数で契約のテストの結果が誤るか、プロジェクトのテスト全体が止まる） |
 | 規模 | S |
-| 依存 | – |
+| 依存 | GD80（先に直す。「進め方」1 が契約のテストの本体も `$contract.result` に束縛するので、直す前は、早期 `return` の値を使う `@ensures` の添字の境界検査が契約のテストでも消える） |
 | 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
 | 関連 | A21・B11・A49・PR70 |
 | 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |

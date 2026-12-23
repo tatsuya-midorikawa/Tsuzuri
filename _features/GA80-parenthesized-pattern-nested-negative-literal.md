@@ -687,3 +687,73 @@ GC27 は、関数ガードの `guard_predicate` を、この修正の読み方�
 ### 反例のモデル
 
 反例の核を Lean 4 で書いたモデルは [GA80-appendix-model.md](GA80-appendix-model.md) にあります。
+
+## 追加の調査結果（2026-12-24）
+
+HEAD `f9bf9498` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。前の節の規則は、丸括弧で囲んだ引数だけを対象にしています。次の形は、その規則を実装しても拒否されたままです。
+
+### 丸括弧で囲まない配列・リスト・レコードの引数が拒否される
+
+```text
+record Cfg { divisor: i64 }
+
+def (|InSet|_|) :: ref [i64] -> i64 -> bool = \set value -> Array.contains value set
+def (|InList|_|) :: ref [|i64|] -> i64 -> bool = \set value -> List.contains value set
+def (|By|_|) :: ref Cfg -> i64 -> bool = \cfg value -> value % cfg.divisor == 0
+
+def array :: i64 -> i64 = \n -> match n with | InSet [12, 13] -> 1 | _ -> 0
+def empty :: i64 -> i64 = \n -> match n with | InSet [] -> 1 | _ -> 0
+def list :: i64 -> i64 = \n -> match n with | InList [|12, 13|] -> 1 | _ -> 0
+def by :: i64 -> i64 = \n -> match n with | By Cfg { divisor: 4 } -> 1 | _ -> 0
+
+Debug.print $"{array 12} {array 14} {empty 12} {list 12} {list 14} {by 12} {by 13}"
+```
+
+- 実際の結果: `tsuzuri run Main.tz` は、`-O0` でも `-O3` でも、4 つの引数の位置の `E1020`（`a recognizer argument must be a value expression, not a binding pattern`）になります。
+- 期待する結果: 標準エラー出力に `1 0 0 1 0 1 0` を表示します。4 つの値を先に `let` で束縛し、その名前を引数に書くと、今もこの結果です。`docs/language.md` 3984 行目は、追加の引数を「対象値よりも前に評価されて引き渡されます」と書き、書ける式の種類を制限していません。
+- 原因: `named_pattern` は、引数を `pattern(4)` で読みます（`src/parse_control.rs:1868`）。`[12, 13]` は配列のパターンになり、`active_argument`（`src/control.rs:2702-2751`）が式に直すのは名前・リテラル・タプルだけなので、最後の `_` の場合で `E1020` になります。`InSet [d, 20]` も同じです。`InSet [d - 1, d + 1]` は、配列のパターンとして読めないので `E0002`（`expected the end of the collection pattern`）になります。
+
+### 前の節の規則への追加
+
+1. 大文字の名前の引数の位置では、`[ … ]`・`[| … |]`・`Name { … }` も、前の節の表の「大文字の名前の引数の `( … )`」の列で読みます。式として読むのは、対応する閉じ括弧までです（`Parser::primary`）。後ろの `|`・`&`・`as`・`when` はパターンの続きなので、`expression(0, …)` で先まで読んではいけません。読んだ結果を覚える位置にも、この 3 つの括弧を足します。
+2. 両方で読めた `[12, 13]` や `[d, 20]` では、式としての読みを必ず残します。`active_argument` で配列・リスト・レコードのパターンを式に直す方法は採りません。パターンは、要素の区切りの `;` とフィールドの `=` も認めます。式に直すと、配列とレコードの式では書けない `InSet [12; 13]` と `By Cfg { divisor = 4 }` まで受理されます。
+3. どちらの読みを使うかは、位置で決めます。union のケースの引数と、認識関数の引数の後ろのペイロードは、今と同じくパターンです。
+
+1〜3 をソースの複製に当てると、上のプログラムと下の受け入れ条件の配列・リスト・レコードの形が期待する結果になり、`suite_frontend` の 635 個と `tests/control.mjs` が通りました。前の節の `( … )` の規則と、読んだ結果を覚えることは、同時に試していません。
+
+「仕様の文書」の 2 つに書く規則は、`( … )` だけでなく `[ … ]`・`[| … |]`・`Name { … }` も含めます。ペイロードの位置がパターンであることも書きます。回帰テストは `tests/pattern_matching.rs` に足します。
+
+### 追加する受け入れ条件
+
+- [ ] 上のプログラムが、`tsuzuri run Main.tz` の `-O0` と `-O3` で、診断なしに `1 0 0 1 0 1 0` を標準エラー出力に表示し、終了コード 0 で終わる。
+- [ ] `InSet [d, 20]` と `InSet [d - 1, d + 1]` が受理され、`d` が 12 のとき、前者は 12 に一致して 13 に一致せず、後者は 13 に一致して 12 に一致しない。
+- [ ] `InSet [1, 2] | InSet [3, 4]`・`InSet [5, 6] & k when k > 5`・`By Cfg { divisor: 7 } as whole`、変数 `divisor` を使う `By Cfg { divisor }`、`if let InSet [12, 13] = n`、関数ガードの `| InSet [12, 13] -> …` が受理される。
+- [ ] `Divisible (Int.max 2 3)`・`(24 >>> d)`・`(d ^^^ 1)`・`(d ||| 1)`・`(d &&& 6)`・`(~~~d)` が受理される（今はどれも `E0002`）。
+- [ ] `InSet [1, _]`・`InSet [1, ..rest]`・`InSet [12; 13]`・`By Cfg { divisor = 4 }`（今はどれも `E1020`）と `Some [k + 1]`（今は `E0002`）が、コンパイルエラーのままである。
+- [ ] 次のプログラムが、今と同じく `7 -9 5 6 0` と `3 100 -1` を標準エラー出力に表示する。`Some [1, b]` の `b` は、引数の `b` ではなく新しい束縛である。
+
+```text
+record Point { dx: i64, dy: i64 }
+
+def (|Digits|_|) :: i64 -> i64 -> Maybe<[i64]> = \base value ->
+    if value < base * base then Some [value / base, value % base] else None
+def (|Moved|_|) :: i64 -> i64 -> Maybe<Point> = \by value ->
+    if value > by then Some (Point { dx: value - by, dy: by }) else None
+
+def case :: Maybe<[i64]> -> i64 -> i64 = \m b ->
+    match m with
+    | Some [1, b] -> b
+    | Some [2] | Some [3] -> -b
+    | Some [4, n] & Some [_, 5] -> n
+    | Some [6] as whole when Maybe.is_some whole -> 6
+    | _ -> 0
+
+def payload :: i64 -> i64 = \n ->
+    match n with
+    | Digits 10 [4, low] -> low
+    | Moved 100 Point { dx: 1, dy } -> dy
+    | _ -> -1
+
+Debug.print $"{case (Some [1, 7]) 9} {case (Some [3]) 9} {case (Some [4, 5]) 9} {case (Some [6]) 9} {case None 9}"
+Debug.print $"{payload 43} {payload 101} {payload 7}"
+```
