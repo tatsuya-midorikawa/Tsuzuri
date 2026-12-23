@@ -618,3 +618,89 @@ let cex_two_temporaries ()
 - ストリーム融合（`src/fusion_law.rs`）の欠陥（[GA72](GA72-fusion-moves-statements-across-producer.md)、[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
 - 関数値を呼び出し先にするパイプのエスケープ分類（[PR75](../_perfs/PR75-pipeline-function-value-callee-escape-classification.md)）。
 - エミッタ（`src/llvm/emitter_expr.rs`）で、束縛の初期化式が持つ一時値をブロックの終わりまで延ばす変更。解放時点が `-O0` と変わり、経路 3 の panic と経路 4 の解放順は直りません。
+
+## 追加の調査結果（2026-12-23）
+
+別の調査で同じ欠陥を見つけ、「進め方」1〜5 の修正をソースの複製（HEAD `53d32133`。`src/llvm_simplify.rs` は `e01404da` と同じ）に当てて試しました。「現状」の再現 1a〜4b は、すべて `-O0` と同じ出力になりました。次の 2 つの形は、「進め方」のとおりに直しても残ります。
+
+### 直しても残る形 1: 関数の一時値を貸す引数
+
+「進め方」3 が挙げる kind 4・5・6 のほかに、kind 1（どの関数か分かっている引数。`src/llvm_simplify.rs` の 3095〜3130 行）も、`ref (\x -> …)` を短い寿命の束縛にします。kind 1 はクロージャを `let $fn = …` に作り直し、仮引数を `$fn` の借用に置き換えます（3303〜3343 行）。`$fn` は展開したブロックの終わりで解放されるので、仮引数を返す関数の結果は、解放済みのクロージャを指します。
+
+```text
+def first :: ref (i64 -> i64) -> i64 -> ref (i64 -> i64) = \action _ -> action
+export def closure :: i64 -> i64 = \n ->
+    let m = n + 1
+    (deref (first (ref (\x -> x * n + m)) 0)) 10
+```
+
+`closure 5` は、`-O0` で `56`、「進め方」1〜5 を当てた native と `wasm32` の `-O3` でトラップします。引数を束縛するループの先頭（3091 行の `let arg = …` の直後）で、kind を選ぶ前に手順 1 の関数を調べて `None` を返すと、`56` になります。変数の借用 `ref scale` を渡す形は別の修正が要り、GB87 が扱います。
+
+### 直しても残る形 2: 呼び出しが、外へ移した束縛のブロックに入る
+
+`inline_call` が `None` を返しても、`apply_known_call` と `apply_already_rewritten` は、呼び出し先から移した束縛で呼び出しを包みます（`wrap_bindings(head_hoist, call, …)`、`wrap_bindings(pre, call, …)`）。一時値を作る式がそのブロックの中に入るので、解放が文の終わりではなくブロックの終わりになります。
+
+```text
+record Res { id: i64 }
+instance Drop<Res> { fn drop value = do! IO.puts $"drop {value.id}" }
+def mk :: i64 -> Res = \n -> Res { id: n }
+def noisy :: i64 -> i64 = \k -> { do! IO.puts $"work {k}"; k }
+def staged :: i64 -> (ref Res -> i64) = \k ->
+    let next = k + 1
+    \row -> row.id + next
+
+def main :: Array<string> -> i32 = \args ->
+    let n = 1 + args.length
+    let a = staged n (ref (mk 1)) + noisy 10
+    let b = ({ let k = n * 2; \(id: i64) (r: ref Res) -> r.id + id + k }) 7 (ref (mk 2)) + noisy 20
+    do! IO.puts $"{a} {b}"
+    0
+```
+
+| コンパイラ | 出力 |
+| --- | --- |
+| `-O0`（正しい） | `work 10`、`drop 1`、`work 20`、`drop 2`、`13 31` |
+| 今の既定 | `drop 1`、`work 10`、`drop 2`、`work 20`、`12 29` |
+| 「進め方」1〜5 を当てた既定 | `drop 1`、`work 10`、`drop 2`、`work 20`、`13 31` |
+
+`apply_known_call` の先頭（`total` を求めた後）で、引数の数が仮引数より多いか `head_hoist` が空でなく、手順 1 の関数を満たす引数が 1 つでもあれば `None` を返すと、`-O0` と同じ順になります。この判定は、「進め方」4 の `ref (mks n) |> mk 3` も含みます。GA71 の修正にも必要です。
+
+### 手順 1 の関数は、狭い条件で足りる
+
+手順 1 の条件のままでは、`mix sum (ref (i + 1))` のように解放の要らない値を貸すラムダ式も展開されなくなります。ループの中でこの呼び出しを繰り返す関数の `-O3 --emit llvm` に、今はないラムダ式の呼び出しが残りました。次の 2 つを足しても、このチケットと上の 2 つの形はすべて `-O0` と同じになり、その関数の IR は今と 1 バイトも変わりません。
+
+- 手順 1 の条件に「`value.ty.needs_drop(types)` が真」を足します。手順 1 が挙げるスタック上の配列（`Frame::Array`・`Vec`・`List`）は、型がどれも解放を必要とするので、この条件で漏れません。
+- `Block`・`Closure`・`If`・`Match`・`Try` と、`&&`・`||` の中へは進みません。それぞれの部分が 1 つの評価単位で、一時値を外へ残さないからです。`ForEach` は走査元の式だけを調べます。
+
+手順 1 の「`value` が `Static` でない」は、必ず残します。この条件を落とすと、`const TABLE: [i64]` を `pick i (ref TABLE)` のように貸す呼び出しまで展開されなくなり、ループの中に特殊化した関数の呼び出しが残りました。
+
+### 同じ原因のほかの形
+
+どれも今の既定で `-O0` と違い、上の修正で一致しました。
+
+- 経路 3: 解放の要らない一時値でも panic します。`def above :: i64 -> (ref i64 -> bool) = \limit -> { let twice = limit * 2; \n -> deref n > twice }` への `(args.length + 9) |> above 3` です。
+- 経路 1: `IO` を返す関数へ貸す `do! show (ref (label n))`（`def show :: ref string -> IO<unit> = \text -> IO { do! IO.puts $"[{text}]" }`、`label` は文字列を返す）は、空の `[]` を表示します。
+- 経路 1 と 2: 借用を返す短い関数の結果を調べる `match find (ref (load n)) with | Maybe.Some row -> …`（`find` は `ref Row -> Maybe<ref Row>`）と、`first_of (Maybe.Some (ref (load n)))`（`first_of` は `Maybe<ref Row>` を `match` する関数）です。前者は 0 を返し、後者は `index out of bounds` でトラップします。
+- 経路 1: 関数の合成へのパイプ `ref (String.repeat n "ab") |> (size >> twice)` と、標準ライブラリの関数へのパイプ `ref (load n).items |> Array.fold (\sum x -> sum + x) 0`（`load` は配列 `items` を持つレコードを返す）です。後者は `tsuzuri build` だけで起きます。`tsuzuri run` は標準ライブラリの関数を展開しません。
+- 経路 4: 関数値を渡さなくても、展開される呼び出しなら起きます。結果がすぐ `match` される `match larger (Ticket { id: 1 }) (Ticket { id: 2 }) with …`（`larger` は `Maybe<i64>` を返す）と、`Some …` を受け取って `match` する関数の `scaled (Some 3) (Ticket { id: 1 }) (Ticket { id: 2 })` です。
+
+### `tsuzuri test` で再現しない理由（「進め方」8 の答え）
+
+`tsuzuri test` は、`-g` を付けないとき、いつもオーバーフローの報告を有効にします（`src/main.rs` の 2594〜2599 行）。`src/test_runner.rs` の 983〜986 行は、報告が有効なら簡約パスを実行しません。文書との違いは GC07 の D2 が扱います。
+
+### 出力するコードへの影響
+
+`examples/`・`benchmarks/`・`tests/fixtures/` の `Main.tz` のうち `-O3 --emit llvm` だけを付けてビルドできる 291 個で、「進め方」1〜5 により IR が変わるのは、`tests/fixtures/in_place_writes` と `tests/fixtures/tensor` の 2 個だけでした。どちらも、一時値を 2 つ貸す呼び出し（`relay_two`、`Tensor.divmod`）が展開されずに残ります。上の追加の判定も入れた複製で、`llvm::simplify::` の単体テスト 13 個と、`tests/features.mjs` の `simplify`（native と WebAssembly の `-O0`・`-O3`）は通りました。リポジトリのテスト全体は実行していません。
+
+### 追加の受け入れ条件
+
+- [ ] `closure 5` が、native と `wasm32` の `-O0`・`-O3` で `56` を返す。
+- [ ] 上の `staged` のプログラムが、`-O0`・`-O1`・`-O2`・`-O3` とオプションなしで `work 10`、`drop 1`、`work 20`、`drop 2`、`13 31` の順に表示する。
+- [ ] 「同じ原因のほかの形」の 8 つの式が、native と `wasm32` の `-O0`・`-O3` で同じ値と同じ解放の順になる。
+- [ ] `mix sum (ref (i + 1))` をループで呼ぶ関数（`let mix = \(k: i64) (a: ref i64) -> deref a * 3 + k`）の `-O3 --emit llvm` に、ラムダ式の呼び出しが残らない。`pick i (ref TABLE)` をループで呼ぶ関数（`let pick = \(k: i64) (xs: ref [i64]) -> xs[k] * 3 + n`）の IR は、修正の前と同じである。
+
+### このチケットの修正では直らない、近い誤り
+
+- `ref (値)` の一時値の解放が、文の終わりより遅れる誤りと、ループの融合が `ref (値)` を含む引数を `let` に移す誤り（GB85）。
+- 後ろの引数の中の `return` などで抜けるとき、展開した呼び出しの引数の解放の順が変わる誤り（GB33）。
+- `{ x }` に写した値が、元の変数そのものに戻る誤り（GB84）。

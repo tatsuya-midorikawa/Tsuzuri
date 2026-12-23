@@ -444,3 +444,39 @@ let every_vec_into_frozen_is_a_counterexample (target:cell) (i:nat) (rhs:cell)
 - `Task::Fill` が `return` の境界を積まない欠陥と、`Utf8StringValidateDetail` の負値のマスクは、[GA65](GA65-const-machine-fill-return-and-utf8-mask.md) で扱います。
 - `moved_error` と `into_frozen` の診断の文言は変えません。修正後は、この 2 つの文言が「現状」のプログラムに出なくなります。評価器の内部エラー用の文言を別に設けるかどうかは、診断の変更として別に判断します。
 - `match` で取り出した `Vec` を更新するときの予算の消費は変えません。`let mut state = (v, 0)` を作り、ループの各回で `let (acc0, j) = state`、`let mut acc = acc0`、`Vec.push_mut i (ref mut acc)`、`state = (acc, j + 1)` を実行する `const def` は、1,400 回では評価でき、1,500 回では `E1026`（`const evaluation exceeds the compiler limit`）になります（`Vec.push_mut` だけのループは 3,000 回で評価できます。起票時に実行）。`subject` が束縛した隠しローカルは `match` の後もフレームに残り（`:1886-1887`）、`vec_make_mut` は `Rc::strong_count` が 2 以上のときに要素数を予算から引いて複製します（`:3328-3332`）。この動作は修正の前からあります。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133`（`2026.12.22+stable.1`、macOS arm64）のソースの複製に「進め方」1・2・4 をそのまま実装して試しました。
+
+### 「進め方」1 だけでは、今は受理される定数が予算を超える
+
+```text
+const def run :: i64 -> i64 = \n ->
+    let mut v: Vec<i64> = Vec.empty()
+    for i in 0 ..< 2000 do Vec.push_mut i (ref mut v)
+    let mut state = (v, 0i64)
+    for _ in 0 ..< n do
+        let (acc, count) = state
+        state = (acc, count + 1)
+    let (acc, count) = state
+    count + Vec.len (ref acc)
+
+const TOTAL: i64 = run 1000
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts $"{TOTAL}"
+    0
+```
+
+HEAD では `3000` を表示します。「進め方」1 の後は、6 行 28 桁の `state` で `E1026`（`const evaluation exceeds the compiler limit`）になります。「対象外」にある、`Vec.push_mut` を 1,400 回実行する `const def` も、受理されなくなります。
+
+今は `state` の値を取り出すだけなので、照合対象の読み取りは予算から何も引きません。`read_place` は、混在表現の集約を複製するときに `size()` を引きます（`src/const_machine.rs` の 2295〜2301 行）。`size()` は `Vec` の要素も数えますが（126 行）、`Vec` の複製は `Rc` のハンドルを 1 つ増やすだけで、要素は複製しません。
+
+`read_place` で引く数を、実際に複製するノードの数（`size()` と同じ数え方で、`Vec` だけは要素を見ずに 1 と数える）に変えると、上の 2 つの定数は今と同じ値になりました。欠陥 1・2 の 21 個の再現プログラムは表の実行時の値に、対照の 7 形は今の値になり、`suite_frontend` の `const_eval` と `const_fuzz` も通りました。
+`size()` を使うほかの 3 か所（3410・3419・3431 行。`Vec` の要素を配列へ複製する処理など）は変えません。
+
+### 追加する受け入れ条件
+
+- [ ] 上のプログラムが、今と同じく `3000` を表示する。
+- [ ] 「対象外」にある、`(v, 0)` を分解して `Vec.push_mut` を実行するループが、今と同じく 1,400 回で受理される。

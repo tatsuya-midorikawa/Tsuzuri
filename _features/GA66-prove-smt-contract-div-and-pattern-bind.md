@@ -77,3 +77,104 @@ def pat_bind_bug :: i64 -> i64 -> i64 = \x y ->
 ## 対象外
 
 - 契約内でのゼロ除算に対する新規トラップ義務導入による `proved` 対応（現状方針どおり契約内除算は `unsupported` とする）。
+
+## 追加の調査結果（2026-12-23）
+
+2 件とも HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64、z3 5.5.0）で再現し、「進め方」1・2 をソースの複製にそのまま当てて試しました。`helper_div` は `unsupported`、`pat_bind_bug` は `proved` になりますが、次の問題が残ります。
+
+### 欠陥 2: 「進め方」2 だけでは、OR パターンの 2 つ目以降の候補が直らない
+
+```text
+def (|Few|_|) :: i32 -> bool = \people -> 1000 / people > 100
+
+// `people` が 0 のときは左側の `0` に一致し、`Few` は実行されない
+def small :: i32 -> bool = \people ->
+    @ensures \r -> r || people != 0
+    match people with
+    | 0 | Few -> true
+    | _ -> false
+
+def main :: unit -> i32 = \() -> if small 0 then 0 else 1
+```
+
+`tsuzuri run` はトラップしませんが、`tsuzuri prove` は、今も「進め方」2 の後も `'the body' of 'Main.small' can fail: Main.small 0 traps: integer division by zero` を出します。各候補が `reached` から始まり（424〜458 行）、前の候補が一致しなかったことを条件に加えないためです。仕様は「`p1 | p2` は左辺のマッチを優先」と定めています（`docs/language/05-control-and-expressions.md` の「match と分解」）。
+
+直す規則: 候補の始まりの条件を、1 つ目は `reached`、2 つ目以降は「前の候補の始まりの条件が成り立ち、前の候補が一致しない」にし、テスト・`PatternStep::Bind`・`alternative.bindings` の条件をそこから作ります。この規則を当てた複製では、`small` も `proved` になりました。さらに、認識関数を組・レコード・OR パターン・入れ子・ガードの中に置いた、乱数で作った関数 1,774 個（引数は `i8` 2 個と `bool`）の答えを、引数の全部の組の実行と比べました。このうち 395 個では、「進め方」2 だけだと、誤った反例が 9 個残ります。
+
+| 答え | 今 | 直した後 |
+| --- | --- | --- |
+| トラップする引数も `@ensures` を破る引数もないのに `counterexample` | 47 | 0 |
+| 反例が示す引数の 1 つで、実際にはその誤りが起きない | 108 | 0 |
+| `@ensures` を破る引数があるのに、その行の結果が `proved` | 8 | 0 |
+
+### 欠陥 2 は、誤った `@ensures` の行を `proved` にもする
+
+```text
+def (|Share|) :: i32 -> i32 = \people -> 1000 / people
+
+def shared :: bool -> i32 -> i32 = \open people ->
+    @requires open == (people != 0)
+    @ensures \r -> r != 9
+    match (open, people) with
+    | (true, Share s) -> if s == 9 then 8 else s
+    | _ -> 9
+
+def main :: unit -> i32 = \() -> shared false 0
+```
+
+`shared false 0` は 9 を返して `@ensures` を破りますが、`tsuzuri prove --json` はこの行を `{"kind":"ensures","index":0,"result":"proved"}` と報告します（関数全体の結果は `counterexample`）。`@ensures` は「トラップしない」を前提にして問うので（`src/prove.rs` の 590〜593 行）、広すぎるトラップの条件が `false 0` を除くためです。「進め方」2 で直ります。
+
+### 反例の引数が、トラップしない引数になることもある
+
+```text
+def (|Share|) :: i32 -> i32 = \people -> 1000 / people
+
+// `true 0` では、`Share` が実際にトラップする
+def unguarded :: bool -> i32 -> i32 = \open people ->
+    @requires people >= 0
+    match (open, people) with
+    | (true, Share s) -> s
+    | _ -> 0
+
+def main :: unit -> i32 = \() -> unguarded false 0
+```
+
+`counterexample` は正しい答えですが、示される引数は、トラップしない `false 0` です。「進め方」2 の後は `true 0` になります。
+
+### 欠陥 1: 「進め方」1 は、正しい証明を失い、除算以外のトラップを見逃す
+
+次のプログラムの 3 つの関数は、今どれも `proved` です。
+
+```text
+pure def middle :: i32 -> i32 -> i32 = \a b -> a + (b - a) / 2
+pure def per :: i32 -> i32 = \n -> 100 / n
+pure def checked :: i32 -> i32 = \n -> { assert (n != 0); n }
+
+def halfway :: i32 -> i32 = \n ->
+    @requires n >= 0 && n < 1000
+    @ensures \r -> r == middle 0 n
+    n / 2
+
+def guarded :: i32 -> i32 = \n ->
+    @requires n != 0 && per n < 50
+    @ensures \r -> r != 0
+    n
+
+// `with_assert 0` は、`@requires` の中の `assert` でトラップする
+def with_assert :: i32 -> i32 = \n ->
+    @requires checked n != 0
+    10 / n
+```
+
+- `halfway` と `guarded` の `proved` は正しい答えです。`in_contract` を呼び出し先でも保つと、0 で割らない除算まで断られ、どちらも `unsupported (a division in a contract)` になりました。
+- `with_assert` は `helper_div` と同じ形ですが、除算ではなく `assert` なので、「進め方」1 の後も `proved` のままです。
+
+`@requires` の条件のトラップが、その `@requires` が真になる引数だけで問われることが原因です。次の規則も試しました。`in_contract` は変えず、`src/prove.rs` の `prove_function` で、`@requires` の行ごとに「それより前の行がすべて真で、この行の評価がトラップする」引数があるかをソルバーに問い、あれば `unsupported (a contract condition that can trap)` にします。`helper_div` と `with_assert` は `unsupported` になり、`halfway` と `guarded` は `proved` のままでした。今ある `prove::` の 10 個のテストも通りました。`@ensures` の中のトラップは、今も `trap_free` の問いに入り、`counterexample` になります。「進め方」1 の代わりに、この規則をお勧めします。その場合、「進め方」3 の欠陥 1 のテストのうち、`@ensures` から除算を呼ぶものの期待値は、`unsupported` ではなく `counterexample` です。
+
+GD09 の B も、同じ規則を使います。先にマージしたほうが規則を実装し、もう一方は回帰テストだけを足します。今 `proved` になる、`assert` で引数を確かめる関数は、`unsupported` に変わります。
+
+### 追加する受け入れ条件
+
+- [ ] `small` が `proved` になり、`shared` の `E1034` が `'@ensures \r -> r != 9' of 'Main.shared' can fail: Main.shared false 0 returns 9` になる。`shared` の `--json` の `clauses` は、`trap_free` が `proved`、`ensures` が `counterexample` になる。
+- [ ] `unguarded` は `counterexample` のままで、`E1034` が `Main.unguarded true 0 traps: integer division by zero` になる。
+- [ ] `halfway` と `guarded` が `proved` のままで、`with_assert` が `proved` にならない。

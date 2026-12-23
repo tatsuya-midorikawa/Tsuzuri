@@ -571,3 +571,36 @@ let cex_lifetime_two_calls ()
 - パイプラインの左辺に書いた `ref expr`（`ref e |> f`）と、同じ呼び出し `f (ref e)` の解放の時点をそろえる変更。本チケットは、今の動作を文書に書くところまでを扱います。
 - 所有権検査が受理するほかの形: アクティブパターンの認識関数を通したコールバックの複製は [GA74](GA74-serial-callback-analysis-skips-active-pattern-steps.md)、タプル代入の重複した要素は [GA84](GA84-tuple-assignment-duplicate-element-targets.md)。
 - 完了チケット A48 の `:38` の括弧書きの訂正。完了チケットは履歴なので書き換えず、本チケットの文書の修正で規則を定めます。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。「文書の矛盾 2」に加える内容だけを書きます。
+
+### `ref <rvalue>` のフィールドを読む式も、文の一時スロットを使う
+
+「現状」の表と「進め方」6 の文案には、この形がありません。呼び出しの引数ではないので、一時値は、文の終わりに作った逆の順で解放されます。
+
+```text
+record Lock { id: i64 }
+instance Drop<Lock> { fn drop lock = do! IO.puts $"drop {lock.id}" }
+def lock :: i64 -> Lock = \id -> Lock { id }
+def step :: unit -> i64 = \() -> { do! IO.puts "step"; 0 }
+
+def main :: unit -> i32 = \() ->
+    let b = (ref (lock 1)).id + (ref (lock 2)).id + step ()
+    do! IO.puts $"{b}"
+    0
+```
+
+既定・`-O0`・`-O3`・`-O0 --backend fast` のどれでも、`step / drop 2 / drop 1 / 3` を出力します。「進め方」6 の文案の「文の一時スロットを使います」の前の列挙に、「フィールドを読む `(ref expr).field`」を足します。
+
+### `tsuzuri explain borrow_of_temporary` の説明も合わない
+
+`src/explain/borrow_of_temporary.md` の「Why」は、呼び出しや演算の結果について「there is nothing to borrow (`E1013`)」と書いています。A48 の後は、`ref <rvalue>` を同じ文の中で使う式は受理され、文の後へ持ち越したときだけ `E1013` になります。「Bad」の例（`let r = ref (1 + 2)`）は、今も `E1013` です。
+
+「Why」を、「`ref` は一時値も借用できるが、一時値は文の終わりまで（呼び出しへ直接渡したときは、呼び出しから戻るまで）に解放されるので、その後へ持ち越す借用は `E1013` になる」という内容に書き換えます。案 A に決まったときは、パターンで分解する `let` も同じであることを足します。
+
+### 受け入れ条件（追加）
+
+- [ ] 上のプログラムの出力が、`-O0` と `-O3` で変わらず、OWN-034 の段落の説明と合っている。
+- [ ] `tsuzuri explain borrow_of_temporary` が、「一時値は借用できない」とは説明せず、一時値の借用を持ち越せる範囲を説明する。

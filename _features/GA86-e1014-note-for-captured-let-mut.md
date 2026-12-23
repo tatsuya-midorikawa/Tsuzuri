@@ -375,3 +375,41 @@ let lemma_no_field_false_note_is_capture (via_empty: bool) (l: wf_local)
 - `tzroutine` の本体に合わせた help の文言は扱いません。`tzroutine` の本体は引数を取らないので、`pass it by 'ref mut' as an argument instead` はそのままでは使えません。フィールドを経由する経路は、HEAD でも `tzroutine` の本体にこの help を出します（再現 1d の 4 行目を、レコード `p` のフィールドへの `p.x = p.x + n` に替えた形で確認しました）。このチケットは 2 つの経路の出力をそろえるところまでを扱い、`tzroutine` 用の文言は別に判断します。
 - 捕捉でない変数（ラムダ自身の仮引数、捕捉のない `let`）の note と help は変えません。
 - 共有参照を捕捉して `deref r = x` と書く形は、kind `mutate_through_shared_reference` の別の診断（`cannot mutate or exclusively reborrow through a shared reference`）で、このチケットの対象ではありません。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。「進め方」1・2 の修正は、ソースの複製に当てて試しました。
+
+### 呼び出しの実引数に直接書いたラムダでも起きる
+
+「現状」の「直列と示せない位置（…）は `E1005`」は、呼び出し先が組み込み関数のときには成り立ちません。次のプログラムは、欠陥 1 と同じ誤った `note` と `help` を付けた `E1014`（3:36）になります。
+
+```text
+def main :: unit -> i32 = \() ->
+    let mut seen = 0
+    let _r = Parallel.map (\x -> { seen += 1; x }) [10, 20, 30]
+    0
+```
+
+`let mut seen` へ `seen += 1` と書くラムダを、組み込みの関数に直接渡した結果です。
+
+| 呼び出し | 今の結果 |
+| --- | --- |
+| `Parallel.map`、`Parallel.init`、`Domain.run` | `E1014` と、誤った `note`・`help` |
+| `List.map`、`List.fold` | 同じ。ただし、拒否すること自体が誤りで、GB15 が受理するように直す |
+| `Array.map`、`Array.filter`、`Array.init`、`Array.sort_by`、`List.filter`、`List.exists`、`Maybe.map`、`FixedArray.init`、`new [i64] (3, …)`、`Mutex.with_lock` | 受理 |
+| `IO.map` | `E1005` |
+
+そのため、「進め方」5 で `tsuzuri-docs/docs/expressions/lambdas.md` を直すときは、「直列と示せない位置に直接書いたラムダは `E1005`」とだけ書かず、`Parallel.*` と `Domain.run` のコールバックの中の代入が `E1014` になることも書きます。同じページの 131 行は並行の境界を `E1013`、170 行は `Parallel.*` を `E1013`、`Domain.run` を `E1005` と書いていて、外側の `let mut` への代入が `E1014` になることを書いていません。
+
+### 修正を試した結果
+
+- 再現 1a〜1h、表の変形 5 個、再現 2a・2b と、上の表の `E1014` の 5 個は、どれも同じ位置の `E1014` のまま、`note` がなくなり、`help` が捕捉の文になりました。「`let rec` が借用で捕捉する `string`」の形も、`captured_name` の今の計算のままで直るので、「進め方」2 の最後の項目の追加の判定は要りません。
+- `capture_roots` が持つのは `usize::MAX - 変数の番号` です。`place.root` をそのまま探すと見つからないので、1932 行の変換も一緒にメソッドへ移します。
+- 対照 A・B・C、要素への代入、捕捉のない `let`、ラムダ自身の仮引数の出力は変わりませんでした。
+- `suite_frontend` の `diagnostic_v2::`・`diagnostic_kinds::`・`diagnostics::`・`explain::`・`compound_assignment::` は、期待値を変えずに通りました。
+
+### 追加の受け入れ条件
+
+- [ ] 上の `Parallel.map` のプログラムと、`Parallel.map` の行を `let _r = Domain.run (\() -> { seen += 1; 1 })` に替えたプログラムが、今と同じ位置（3:36、3:35）の `E1014` のまま、`note:` の行を出さず、`help:` の行が `a closure captures 'seen' as an immutable value; pass it by 'ref mut' as an argument instead` になる。
+- [ ] `tsuzuri-docs/docs/expressions/lambdas.md` が、`Parallel.*` と `Domain.run` のコールバックの中の代入のコードを `E1014` と書いている。

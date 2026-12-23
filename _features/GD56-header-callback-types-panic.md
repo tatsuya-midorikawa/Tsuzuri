@@ -1,0 +1,127 @@
+# GD56: 可変借用・スライス・`@c_layout` レコードの値を受け渡すコールバックの型が 1 つでもあると、`--emit header` がパニックして C ヘッダーを出せない
+
+| 項目 | 内容 |
+| --- | --- |
+| ID | GD56 |
+| 分類 | 不具合（コンパイラのパニックと、誤った C プロトタイプ。型の網羅の漏れ） |
+| 優先度 | P1（仕様が許すコールバックを 1 つ宣言するだけで、呼ばなくてもヘッダーの生成が終了コード 101 で止まり、同じモジュールのほかの `export def` の宣言も得られない。`check` と `--emit object` は成功する） |
+| 規模 | S |
+| 依存 | – |
+| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 関連 | W26・W22・W21・W36・E12 |
+| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 状態 | todo |
+| 起票 | 2026-12-23（コールバックに書ける型を列挙してヘッダーを生成して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
+| 承認 | 不要（仕様が受理すると決めている宣言のヘッダーを出せるようにし、仕様の古い 2 文を同じ章の新しい規則に合わせる） |
+| 影響 | `--emit header`（`--trap-mode return`、`--target` の指定によらない）と、ヘッダーを読む C++・Swift のバインディング（`--emit bindings-cpp`・`bindings-swift`）。生成されるコードは正しい |
+| 主な影響ファイル | `src/llvm_abi.rs`（`c_parameters`、`c_layout_c_field`、`record_types_for`、`header_types`）, `src/abi.rs`（コメント）, `tests/fnptr.rs`, `tests/ffi_extensions.mjs`, `tests/fixtures/callback_header/Main.tz`（新規）, `docs/language/01-overview-and-declarations.md` |
+| 再現 | 「現状」を参照 |
+
+## 現状
+
+- 再現プログラム（`Main.tz`）:
+
+```text
+extern def play :: (ref mut [f32] -> unit) -> unit
+
+def fade :: ref mut [f32] -> unit = \block ->
+    for i in 0 ..< block.length do
+        block[i] = block[i] * 0.5f
+
+export def start :: i32 -> i32 = \rate ->
+    play fade
+    rate
+```
+
+- 実際の結果: `tsuzuri check Main.tz` と `tsuzuri build Main.tz --emit object -o kernel.o` は成功します。ヘッダーだけが作られません。
+
+```text
+$ tsuzuri build Main.tz --emit header -o kernel.h
+thread 'main' panicked at src/llvm.rs:7060:14:
+internal error: entered unreachable code: the type checker enforces scalar exports
+$ echo $?
+101
+```
+
+  `play fade` の行を消して、`play` を呼ばないようにしても同じです。`--trap-mode return`、`--target wasm32`、`--target x86_64-pc-windows-msvc` を付けても同じです。
+
+- 期待する結果と根拠: `kernel.h` に `void tsuzuri_host_Main_play(void (*arg0)(float *, int64_t));` が出力されるはずです。`docs/language/01-overview-and-declarations.md` は次のように書いています。
+  - 「コールバック」: 「コールバック関数の引数として許容される型はスカラー型、ハンドル型、ハンドルの共有借用 `ref H`、およびネイティブ環境での `Maybe<H>`・`Maybe<ref H>`・インターフェースの借用（`ref J`・`Maybe<ref J>`）・スカラーまたは `copy` ハンドルの可変借用 `ref mut T`・`@c_layout` レコードの参照（`ref R`・`ref mut R`）および値渡し `R`・配列スライス（`ref [T]`・`ref mut [T]`・`ref [R]`・`ref mut [R]`、`R` は `@c_layout` レコード）です」
+  - 「ホスト関数のインポート」: 「生成される C ヘッダーには、ホスト側で実装すべき関数のプロトタイプ宣言が出力されます（明示的なリンクシンボル名を指定した extern を除く）。」
+
+- 起きる形: 次の表の型は、どれも `check` が受理します。`P` は `@c_layout` を付けた `record P { x: i32, y: f64 }`、`K` は `extern type copy K` です。`tz_record_4Main_1P` と `tz_handle_4Main_1K` は、ヘッダーでの名前です。
+
+| コールバックの型 | 期待する C の型（`f` は引数かフィールドの名前） | 今の結果 |
+| --- | --- | --- |
+| `ref mut i64 -> unit` | `void (*f)(int64_t *)` | パニック |
+| `ref mut i8 -> unit` | `void (*f)(int8_t *)` | パニック |
+| `ref mut bool -> unit` | `void (*f)(int32_t *)` | パニック |
+| `ref mut K -> unit` | `void (*f)(tz_handle_4Main_1K *)` | パニック |
+| `ref mut P -> unit` | `void (*f)(tz_record_4Main_1P *)` | パニック |
+| `P -> i64` | `int64_t (*f)(tz_record_4Main_1P)` | パニック |
+| `i32 -> P` | `tz_record_4Main_1P (*f)(int32_t)` | パニック |
+| `ref [i32] -> i64` | `int64_t (*f)(const int32_t *, int64_t)` | パニック |
+| `ref mut [f32] -> unit` | `void (*f)(float *, int64_t)` | パニック |
+| `ref [Complex<f32>] -> f32` | `float (*f)(const float *, int64_t)`（長さは `Complex` の要素の数） | パニック |
+| `ref [P] -> i64` | `int64_t (*f)(const tz_record_4Main_1P *, int64_t)` | パニック |
+| `ref mut [P] -> unit` | `void (*f)(tz_record_4Main_1P *, int64_t)` | パニック |
+| `ref P -> i32` | `int32_t (*f)(const tz_record_4Main_1P *)` | 終了コード 0 で、誤った `int32_t (*f)(const char *)`。`P` の構造体の定義もない |
+
+  表の結果は、次の 3 つの場所で同じです。
+  - `extern def` の関数型の引数（`extern def each :: (ref mut i64 -> unit) -> unit`）
+  - `extern def` の `FnPtr` の引数（`extern def each :: FnPtr<(ref mut i64 -> unit)> -> unit`）
+  - `extern def` が受け取る `@c_layout` レコードの `FnPtr` フィールド（`record T { cb: FnPtr<(ref mut i64 -> unit)> }` と `extern def reg :: ref T -> unit`）。ヘッダーは構造体を必ず定義するので、`extern "reg" def reg` のように明示的なリンクシンボル名を付けてもパニックします。関数型の引数の形は、明示的な名前を付けるとプロトタイプが省かれるので、パニックしません。
+
+  `ref P` の行は、C のホストが `const` の構造体のポインターで定義すると、clang が `conflicting types for 'tsuzuri_host_Main_each'` で拒否します。
+  スカラー、`H`、`ref H`、`Maybe<H>`、`Maybe<ref H>`、`unit` だけのコールバックは、今も正しいプロトタイプになります。COM インターフェースを含むコールバックは、仕様どおりプロトタイプを出しません（W25）。
+
+  表の「期待する C の型」は、13 個の `extern def` を C で定義したホストを `--emit object` の出力とリンクし、`-O0` と `-O3` で正しい値が受け渡されることで確かめました。
+
+- 原因（行番号は HEAD `53d32133` のもの）: コールバックの引数と結果を C の型にする処理は、`src/llvm_abi.rs` の `c_layout_c_field`（407〜421 行）と `c_parameters`（800〜816 行）に 1 つずつあり、どちらも各引数に `c_type(&c_view(input))`、結果に `c_type(output)` を使います。
+  `c_type`（`src/llvm.rs` の 7044〜7062 行）が扱うのは、スカラー、`unit`、ハンドルと、`ref` の付いたハンドルかレコードだけで、ほかは `unreachable!` です。`ref` の付いたレコードに返す `const char *` は、`ZUtf8String` の結果のための型です。
+  W26 は、検査（`src/abi.rs` の `callback_parameter` と `callback_result`、1618〜1691 行）とラッパーの生成（`src/llvm_abi.rs` の `wrapper`）に新しい型を足しましたが、ヘッダーを変えていません。
+  構造体の定義は、`record_types_for`（162〜282 行）が集めたレコードから出力されます。`include_views` が偽のとき、つまりヘッダーのときは、関数型と `FnPtr` の中を調べないので（186〜201 行）、コールバックだけに現れるレコードは集まりません。
+
+- 見つけ方: `callback_parameter` と `callback_result` が受理する型を列挙し、上の 3 つの場所に置いてヘッダーを生成しました。型の網羅の漏れなので、モデルの付録はありません。
+
+## 進め方
+
+1. `src/llvm_abi.rs` に、コールバックの C の宣言を作る関数を 1 つ足し（例: `callback_declaration(inputs, output, declarator, module)`）、`c_parameters` と `c_layout_c_field` の両方から呼びます。規則は、呼び出される側の `wrapper` と同じ順に書きます。
+
+   | 引数の型 | C の型 |
+   | --- | --- |
+   | `ref [R]`、`ref mut [R]`（`c_layout_array_buffer`） | `const R *, int64_t`、`R *, int64_t` |
+   | `ref [T]`、`ref mut [T]`（`extern_buffer_parameter`） | `const C *, int64_t`、`C *, int64_t`（`C` は `Buffer::c_element`） |
+   | `ref R`、`ref mut R`、`R`（`c_layout_record`） | `const R *`、`R *`、`R` |
+   | `ref mut T`（`mutable_extern_scalar`） | `T *`。幅の表は、`c_parameters` の 852〜865 行を関数に取り出して共有する |
+   | それ以外（唯一の `unit` は `void` になる） | 今と同じ `c_type(&c_view(input))` |
+
+   結果は、`c_layout_record` なら `record_name`、それ以外は今と同じ `c_type(output)` です。`c_type` に型を足す案は採りません。`c_type` は 1 つの型の名前だけを返すので、ポインターと長さの 2 つの引数になるスライスを書けず、レコードの名前に必要な `module` も受け取らないからです。
+
+2. コールバックだけに現れるレコードの構造体を、プロトタイプより前に定義します。
+   - `record_types_for` は、`include_views` によらず `Type::Function` と `Type::FnPtr` の中を調べるようにします。フィールドのレコードを先に出す今の順序のままで、使う前に定義されます。コールバックの型に書けるレコードは `FnPtr` のフィールドを持てない（`c_layout_input_only`）ので、循環は起きません。明示的なリンクシンボル名を付けた `extern def` のコールバックにだけ現れるレコードも、構造体が出力されるようになります。使われない定義が増えるだけで、害はありません。`tests/fixtures` と `examples` のうち、`extern` か `export def` を持つプロジェクトのヘッダー 191 個で変わったのは、この形の `tests/fixtures/com_objects`（構造体 `Pair64` と、その前の `#include` が 1 行増える）だけでした。
+   - `header_types` は、`uses_host_abi` が偽だと何も出力しません（575 行）。`uses_host_abi` は関数型と `FnPtr` の引数を数えないので（51 行）、上の再現プログラムのようにコールバックだけを使うモジュールでは偽になります。構造体は常に出力し、`tsuzuri_alloc`・`tsuzuri_free` のプロトタイプだけを `uses_host_abi` のときに出力するように分けます。`uses_host_abi` の値は変えません。WebAssembly の `memory` とアロケーターの公開（`src/driver.rs` の 6890 行と 6898 行）も、この値で決まるからです。
+
+3. 回帰テストを足します。
+   - `tests/fnptr.rs`: 表の 13 個の型を 3 つの場所に置き、`llvm::header` の出力が期待する宣言を含むことを確かめる。`P` の構造体の定義が、使う行より前に 1 回だけあることも確かめる。
+   - `tests/ffi_extensions.mjs` と `tests/fixtures/callback_header/Main.tz`（新規）: 表の `extern def` を既定の名前で宣言して呼ぶプログラムのヘッダーを C のホストが include し、同じ名前の関数を定義して、`-O0` と `-O3` で値を確かめる。
+
+4. 文書を直します。`docs/language/01-overview-and-declarations.md` の次の 2 文は、W26 より前の規則のままで、「コールバック」の節と矛盾しています。今の規則に直して、`node scripts/gen-docs.mjs` を実行します。
+   - 「静的コールバックと `FnPtr<F>` の引数と結果には、`ref` の有無によらずレコードを書けません（スカラーとハンドルだけです）。」（796 行）
+   - 「コールバックの引数には、どのバッファも書けません。」（854 行）
+
+   `src/abi.rs` の 1736 行のコメント「A callback takes no record at all」も直します。
+
+## 受け入れ条件
+
+- [ ] 上の `Main.tz` の `--emit header` が終了コード 0 で終わり、`void tsuzuri_host_Main_play(void (*arg0)(float *, int64_t));` を出力する。
+- [ ] 表の 13 個の型を、関数型の引数、`FnPtr` の引数、`@c_layout` レコードの `FnPtr` フィールドの 3 つの場所に置いた 39 個のモジュールで、`--emit header` が成功し、期待する C の型を出力する。どのヘッダーも、それを include するだけの C と C++ のファイルを、`clang -std=c11 -Wall -Wextra -Werror -fsyntax-only` と `clang++ -std=c++20 -fsyntax-only` が受理する。
+- [ ] 生成したヘッダーを include した C のホストが、表の `extern def` を定義してコンパイルでき、`-O0` と `-O3` の `--emit object` とリンクして、引数、書き戻し、結果の値が正しい（`node tests/ffi_extensions.mjs target/debug/tsuzuri`）。
+- [ ] スカラーとハンドルだけのコールバックを使うモジュールのヘッダー（`tests/fixtures/ffi_extensions` など）と、コールバックのないモジュールのヘッダーが、修正の前後で 1 バイトも変わらない。
+- [ ] 上の `Main.tz` のように `uses_host_abi` が偽のモジュールのヘッダーには、`tsuzuri_alloc` と `tsuzuri_free` のプロトタイプが出力されない。
+- [ ] `cargo nextest run --locked --test suite_ffi` と `node scripts/gen-docs.mjs --check` が通る。
+
+## 対象外
+
+- `E1008` の診断の文「buffers, records and nested functions are not supported」。W26 で受理されるようになった型まで拒否するように読めるが、拒否の判定は正しく、この修正とは別に直せる。
+- 明示的なリンクシンボル名を付けた `extern def` のプロトタイプと、COM インターフェースを含むプロトタイプ。どちらも、出さないことが決まっている。

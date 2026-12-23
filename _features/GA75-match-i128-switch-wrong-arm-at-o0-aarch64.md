@@ -275,3 +275,42 @@ F* の `cex_i128_switch` は 2 節の `| 0 -> a | _ -> d` を反例にしてい�
 - x86-64 と、Linux・Windows の AArch64 の `-O0` で同じ誤りが起きるかの調査は扱いません。修正は target によらず `switch i128` を出力しなくします。
 - `-O0` での 128-bit の `match` の比較の回数を減らすこと（上位 64 bit を先に検査してから `i64` の `switch` にする案）は扱いません。性能の測定で必要になったときに `_perfs/` で起票します。
 - 言語全体の差分ファズ（`tests/progfuzz.mjs`）に 128-bit の整数の `match` を足すことは扱いません。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。「進め方」1 は、ソースの複製に当てて試しました。再現 1〜3 は、`-O0 --backend llvm`・`-O0 --backend fast`・`-O3` のどれでも期待する結果になります。
+
+### `--backend fast` は、リテラルが 1 つの `match` でも失敗し、同じ修正で直る
+
+`i128`・`i128u` の `match` は、腕がリテラル、`|` でつないだリテラル、`_`、名前だけのどれかなら、リテラルが 1 つでも `switch i128` になり、`--backend fast` のビルドが `E2002` で失敗します。連続するリテラルの結果がどれも定数で、表の参照に変わる `match`（`lookup_match`。例: `0`〜`3` に整数を返す 4 つの腕）だけは、今もビルドでき、正しい値を返します。wasm32 でも失敗し、メッセージは `the fast backend cannot translate a switch on a value of more than one scalar in …` です（`crates/tsuzuri-fast-backend/src/wasm/lower.rs` の `terminator`、1276〜1278 行）。
+
+```text
+def near :: i128 -> string = \k ->
+    match k with
+    | 18446744073709551614 -> "2^64 - 2"
+    | 18446744073709551615 -> "2^64 - 1"
+    | 18446744073709551616 -> "2^64"
+    | _ -> "other"
+
+def ends :: i128u -> string = \k ->
+    match k with
+    | 0 | 340282366920938463463374607431768211455 -> "end"
+    | 7 -> "seven"
+    | other -> str other
+
+test "near" = assert (near 18446744073709551614 == "2^64 - 2" && near 18446744073709551615 == "2^64 - 1" && near 18446744073709551616 == "2^64" && near 0 == "other")
+test "ends" = assert (ends 0 == "end" && ends 340282366920938463463374607431768211455 == "end" && ends 7 == "seven" && ends 18446744073709551615 == "18446744073709551615")
+```
+
+`tsuzuri test Main.tz --backend fast` は、今は `E2002`、「進め方」1 の後は 2 つとも成功します。wasm32 の `--backend fast` でも、同じ種類の腕を持つ `export def` が `--backend llvm` と同じ値を返しました。
+
+高速バックエンドに `switch i128` の翻訳を足す必要はありません。後で足すときは、native の `switch`（`crates/tsuzuri-fast-backend/src/lower.rs` の 874〜876 行）の拒否を消すだけにしてはいけません。使っている `cranelift-frontend` 0.121.2 の `Switch` は、続いた case の先頭が 2^63 より大きく 2^64 より小さいと、先頭を引く計算の即値が 64 ビットで折り返します。拒否を消すだけの修正を試すと、`near` は 2^64 - 2・2^64 - 1・2^64 のどれにも `other` を返しました。
+
+### GA98 が先にマージされた場合
+
+GA98 は、別の不具合を直すために、arm64 の `-O0` で Clang に `-fno-global-isel` を渡します。`0`〜`9` の 10 個の `switch i128` を持つ IR を Clang の `-O0` で直接コンパイルすると、2^64・2^64 + 1・1 の結果は `1`・`2`・`2` で、`-fno-global-isel` を付けると `0`・`0`・`2` です（Apple clang 21 と Homebrew の clang 23）。先にマージされると、再現 1〜3 は `tsuzuri run` と `tsuzuri test` で起きなくなります。`E2002` は残るので、「進め方」1 の修正と IR のテストは、そのときも必要です。
+
+### 追加する受け入れ条件
+
+- [ ] 上のプログラムが、`tsuzuri test Main.tz` の `--backend fast`・`--backend llvm`・`-O3` と `--target wasm32` で `2 passed; 0 failed; 0 ignored` になる。
+- [ ] `i128` の引数を `match` で分ける `export def` が、`tsuzuri build Main.tz --target wasm32 -O0 --backend fast` でビルドでき、`--backend llvm` と同じ値を返す。

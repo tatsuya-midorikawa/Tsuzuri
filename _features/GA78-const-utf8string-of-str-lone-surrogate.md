@@ -256,3 +256,37 @@ Lean の `of_str_refines_on_well_formed` と F* の `impl_refines_spec_on_well_f
 - 利用者向けリファレンスが定数から呼べると書いている `find_from`・`rfind`・`try_from_utf8_slice` をコンパイラが拒否する不一致は、[GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md) で扱います。
 - `Task::Fill` が `return` の境界を積まない欠陥と、`Utf8StringValidateDetail` の負値のマスクは、[GA65](GA65-const-machine-fill-return-and-utf8-mask.md) で扱います。
 - `src/const_machine.rs` の `trapped` が作るメッセージのうち、trap の表にないもの（`string length exceeds limit`、`invalid UTF-8 bytes` など）を表に足すことは扱いません。
+
+## 追加の調査結果（2026-12-23）
+
+### 普通の文字列を `String.sub` で切っても起きる
+
+孤立サロゲートを直接書かなくても、絵文字の 2 つのコード単位の間で文字列を切ると起きます。HEAD `53d32133`（`2026.12.22+stable.1`、macOS arm64）で確かめました。
+
+```text
+// 題名の先頭の count 単位（UTF-16）を UTF-8 にする
+const def head :: own string -> i64 -> utf8string = \title count ->
+    match String.sub 0 count title with
+    | Some part -> Utf8String.of_str part
+    | None -> u8""
+
+const HEAD: utf8string = head "ab😀cd" 3
+
+def main :: unit -> i32 = \() ->
+    let constant = HEAD
+    do! IO.puts $"constant: {constant} ({constant.length} bytes)"
+    let live = head "ab😀cd" 3
+    do! IO.puts $"call: {live} ({live.length} bytes)"
+    0
+```
+
+`tsuzuri check` は受理します。`tsuzuri run` は、定数を `ab` と U+FFFD の 5 バイトとして表示した後、実行時の呼び出しで `trap: numeric runtime trap at ./Main.tz:4:20` になります。
+
+### 修正の試行と、ほかの文字列関数
+
+デコードエラーを `trapped` で返す修正をソースの複製に当てると、`suite_stdlib`（380 件）と `suite_frontend`（635 件）が通りました。
+「進め方」2 の点検の材料として、文字列の関数を使う 5,269 個の定数を、同じ関数の実行時の呼び出しと比べました（native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3`）。違いは、`Utf8String.of_str` に孤立サロゲートを渡したときだけでした。
+
+### 追加する受け入れ条件
+
+- [ ] 上のプログラムの `tsuzuri check` が、`Utf8String.of_str` の位置（4:20）で `E1026` になる。

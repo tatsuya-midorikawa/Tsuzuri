@@ -144,3 +144,103 @@ fn bug3_if_loop flag limit =
 ## 対象外
 
 - ストリーム融合の対象範囲を新規拡大すること（本件は既存 `PR71` の健全性修正に限定する）。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。最初に欠陥 2・3、最後に欠陥 1 の結果を書きます。
+
+### 欠陥 2 と同じ原因の形: `Array.scan` で作った配列
+
+`Array.scan` は、最初の値をループの前で push するので、欠陥 2 と同じパニックになります。
+
+```text
+def main :: Array<string> -> i32 = \args ->
+    let xs = new [i64] (5 + args.length, \i -> i + 1)
+    let sums = xs |> Array.scan (\a x -> a + x) 0
+    let mut s = 0
+    for y in sums do
+        if y % 2 == 1 then continue
+        s = s + y
+    do! IO.puts $"{s}"
+    0
+```
+
+`tsuzuri build` は、既定と `-O3` で `src/llvm_control.rs:94:14` の `loop context checked before lowering` でパニックし、`-O0` で作った実行ファイルは `16` を出力します。計算を `export def` にすると、`--target wasm32 -O3` でも同じパニックになります。`tsuzuri run` は std の関数を展開しないので、既定でも `16` です。
+
+### 「進め方」2 の規則だけでは直らない形
+
+最初の形は GA73 の「進め方」1 で、残りの 2 つは GD68 で直します。
+
+- **K の `continue` が、内側の `for` の範囲の端にある形**: `for _j in 0 ..< { if y % 2 == 1 then continue; 1 } do`。`expr_has_outer_continue`（3589 行）が範囲の端を調べないので、`builder_allows_continue` は呼ばれません。push の後に `pos = pos + 1` を書いたビルダーで、66 のはずが 36 になります。
+- **push がループの見出しにある形**: `while { Vec.push_mut i (ref mut b); i = i + 1; i < n } do ()`。「進め方」2 は、見出し（`while` の条件、範囲の端、`for` の配列の式）の push を認めるかどうかを書いていません。見出しはループの外で評価されるので、ループの外の push と同じに扱う必要があります。K が `continue` でも `break` でもパニックになる形があり、`break` は `builder_allows_early_exit` を直さないと防げません。
+- **push がアクティブパターンの引数にある形**: `| Is (2 + { Vec.push_mut x (ref mut b); 0 }) -> Vec.push_mut 100 (ref mut b)`。枝の本体だけを調べる規則では、引数の push に置かれた `continue` が本体の push を飛ばすことを見つけられません。909 のはずが 709 になります。
+
+### 残す必要がある融合
+
+「push を含む文がループでなければ `false`」とする短い規則は、次の関数の融合をやめてしまいます。今は `@tz.alloc(` のない 1 つのループになり、値も正しい形です（`tail_in_if 5 1` は 18）。
+
+```text
+export def tail_in_if :: i64 -> i64 -> i64 = \n on ->
+    let mut b = Vec.empty()
+    if on > 0 then
+        for x in 0 ..< n do
+            Vec.push_mut (x * 3) (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        if y % 2 == 1 then continue
+        s = s + y
+    s
+```
+
+### 試した修正
+
+次の規則を、GD68 の修正と、GA73 の不具合を防ぐ修正と一緒にソースの複製に当てて試しました。push を含む文は、次のどちらかでなければなりません。
+
+1. 見出しに push がなく、本体が `pushes_only_at_tail` を満たすループ
+2. `if`・`match`・ブロックで、その中の push が、どれも 1 のループの中にあるもの
+
+再現 2a は `10`、2b は `330`、欠陥 3 は `604`、`Array.scan` のプログラムは `16` になり、上の `tail_in_if` は融合されたままでした。`suite_stdlib` の 380 件のテストは通りました。リポジトリのテスト全体は実行していません。
+
+### 追加する受け入れ条件
+
+- [ ] `Array.scan` のプログラムを `tsuzuri build` の既定・`-O0`・`-O3` でビルドでき、実行ファイルが `16` を出力する。
+- [ ] `tail_in_if` を `tsuzuri build --emit llvm` でビルドすると、その関数の IR に `@tz.alloc(` がない（HEAD `53d32133` でもない）。
+
+### 欠陥 1 の範囲と、試した修正
+
+native の既定と wasm32 の `-O3` で、`grown 2` は 13 ではなく 19、`indexed 5` は 20 ではなく 115 を返します。`-O0` と `--backend fast` の値は正しいです。`indexed` のように、代入ではなく `ref mut` を通した書き込みでも起きます。
+
+```text
+// ループの中の配列: grown 2 は (0 + 1) + 2 + (0 + 1 + 2 + 3) + 4 = 13
+export def grown :: i64 -> i64 = \first ->
+    let mut size = first
+    let mut total = 0
+    while size <= 4 do
+        let buf = new [i64] (size, \i -> i)
+        let mut s = 0
+        for x in buf do s = s + x
+        size = size * 2
+        total = total + s + buf.length
+    total
+
+def bump :: ref mut i64 -> unit = \r -> deref r = deref r + 95
+
+// 代入がなく、`ref mut` を通して書き込む: indexed 5 は 20
+export def indexed :: i64 -> i64 = \k ->
+    let mut n = k
+    let t = new [i64] (n, \i -> i + 1)
+    let mut s = 0
+    for i in 0 ..< t.length do s = s + t[i]
+    bump (ref mut n)
+    s + t.length
+```
+
+`is_simple_atom` が真になる変数を、`fn_mutated`（関数の中で代入されるか、`ref mut` で借用される変数）にないものだけにして試しました。2 つの関数は native と wasm32 の `-O0`・`-O3` で正しい値を返し、`tests/fusion_law.rs` と `tests/arrays.rs` の今の 46 個のテストは通りました。
+
+次の 2 つは、この修正では直りません。GC26 で直します。
+
+- `ref t.length` と `$"{t.length}"` では、借用ごと要素数の値に置き換わるので、SIGSEGV かコンパイラのパニックになる。
+- 初期化関数の捕捉が、要素数の式（`$fuse_n` の値）より先に評価される。
+
+- [ ] 追加する受け入れ条件: `grown 2` が 13、`indexed 5` が 20 を、native と wasm32 の `-O0`・`-O3` で返し、2 つの関数の IR（`-O3`）に `@tz.alloc(` がない（HEAD `53d32133` でもない）。

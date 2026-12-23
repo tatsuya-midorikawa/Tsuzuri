@@ -404,3 +404,92 @@ let dangling_after_copy (s:st) (p:nat) (t:nat{t <> p}) (h:nat)
 - 融合が文をプロデューサのループをまたいで動かす欠陥（`-O1`〜`-O3` の解放後の読み出しを含みます）は、[GA72](GA72-fusion-moves-statements-across-producer.md) が扱います。
 - 関数値を右辺に置いたパイプラインが、同じ意味の呼び出しと異なるエスケープ分類になる性能の問題は、[PR75](../_perfs/PR75-pipeline-function-value-callee-escape-classification.md) が扱います。
 - 簡約パスを実行しないビルド（`docs/language.md:139` の `-O0`・`-Os`・`-Oz`・`-g`・`--coverage`・`--overflow-report`）は対象にしません。このうち `-O0`・`-Os`・`-Oz`・`-g` では、経路 1 が発生しないことを実行して確認しています。
+
+## 追加の調査結果（2026-12-23）
+
+「進め方」1 の修正をソースの複製（HEAD `53d32133`。`src/llvm_simplify.rs` は `e01404da` と同じ）に当てて試しました。経路 1〜3 と「進め方」4 の表の 11 個の関数は期待値になりましたが、`pipe_block_sound_shapes` は `123394` から `123340` に変わりました。今は正しい `ref (一時値) |> { let ..; f }` が、解放後の値を読むようになるためです。
+
+### 「進め方」1 の修正だけでは、`ref (mks n)` の形が壊れる
+
+「進め方」1 は、`inner.is_place()` が偽になる例として `ref (mks n)` を挙げていますが、この左辺でも真になります。検査器は、参照の値を参照の仮引数へ渡すとき、`reborrow_operand`（`src/check/checker_expr.rs` の 14821 行）で `Dereference` を付けてから `Borrow` で包みます。左辺は `Borrow(Dereference(Borrow(mks n)))` で届き、`TypedExpr::is_place`（`src/check.rs` の 4196 行）は `Dereference` をいつも場所とみなします。そのため、束縛は `let $pipe_N = ref (deref (ref (mks n)))` になり、一時値は、この `let` の終わり、関数の本体が読む前に解放されます。
+
+```text
+record Res { id: i64 }
+instance Drop<Res> { fn drop value = do! IO.puts $"drop {value.id}" }
+def mk :: i64 -> Res = \n -> Res { id: n }
+def mks :: i64 -> string = \n -> String.repeat (n + 20) "ab"
+def view :: ref Res -> ref Res = \r -> r
+
+def main :: Array<string> -> i32 = \args ->
+    let n = 1 + args.length
+    let a = ref (mk 4) |> { let k = n * 2; \(r: ref Res) -> r.id + k }
+    let b = view (ref (mk 6)) |> { let k = n * 2; \(r: ref Res) -> r.id + k }
+    let c = ref (mks n) |> { let k = n * 2; \(r: ref string) -> String.len r + k }
+    do! IO.puts $"{a} {b} {c}"
+    0
+```
+
+| コンパイラ | 最後の行 |
+| --- | --- |
+| `-O0`、今の既定 | `6 8 44` |
+| 「進め方」1 を当てた既定 | `2 2 2` |
+
+今の処理が正しい値になるのは、一時値の中身を `$pipe_N` へ移すからです。ただし、解放の時点は今も違います。`(ref (mk 4) |> { let k = n * 2; \(r: ref Res) -> r.id + k }) + noisy 40`（`noisy` は `work 40` と表示して引数を返す）は、`-O0` で `work 40`、`drop 4`、今の既定で `drop 4`、`work 40` の順です。
+
+開発ビルド（`target/debug/tsuzuri`）では、今の処理が panic になる形もあります。`main` の中に、`mks` を貸す上の `c` の行と、`let d = ref [n, n + 1] |> { let k = n * 2; \(r: ref [i64]) -> r[1] + k }` を続けて書くと、`implicit clone at … is missing from copies::sites`（`src/llvm.rs:5574`）で終わります。`-O0` と、`d` だけのプログラムでは起きません。リリースビルドにはこの検査がなく、正しい値を返します。
+
+### 直し方
+
+`Borrow` の腕で束縛を作る前に、左辺の式が明示的な `ref (値)` の一時値を残すかを調べ、残すなら「進め方」3 の方法でパイプを書き換えずに残します。調べる関数は、GA70 の「進め方」1 が足すものと同じです。GA70 の追加の調査結果の「直しても残る形 2」の判定（`apply_known_call` の先頭で、`head_hoist` が空でなく、一時値を残す引数があれば `None` を返す）を入れると、このチケットの「進め方」1 と合わせて、上のプログラムの値と解放の時点が `-O0` と一致し、`pipe_block_sound_shapes` も `123394` になりました。GA70 を先にマージするか、この関数と判定をこのチケットに含めます。
+
+### 「進め方」2 の答え
+
+`stage_piped_before_hoist` に出力を足して確かめました。「進め方」4 の 12 個の関数では、暗黙の借用も含めて場所はすべて `Borrow` の腕に届き、`BorrowOperand` の腕に届いたのは場所でない値だけでした。`BorrowOperand` の腕は変えなくて済みます。
+
+### 同じ原因のほかの形
+
+どれも今の既定で誤り、「進め方」1 で直ります。
+
+```text
+record User { name: string, visits: i64 }
+
+// コレクションの排他借用: vec_mut 5 = 5040
+export def vec_mut :: i64 -> i64 = \n ->
+    let mut v: Vec<i64> = Vec.empty()
+    for i in 0 ..< n do Vec.push i v
+    let size = (ref mut v) |> ({ let k = n * 8; \(p: ref mut Vec<i64>) -> { p[0] = k; p.length } })
+    size * 1000 + v[0]
+
+// 右辺がブロックと関数の合成: composed 5 = 1407
+export def composed :: i64 -> i64 = \n ->
+    let mut count = 1
+    let step_twice = (ref mut count) |> (({ let step = n + 1; \(c: ref mut i64) -> { deref c += step; deref c } }) >> (\x -> x * 2))
+    step_twice * 100 + count
+
+// オプショナルパイプライン: optional 5 = 7
+export def optional :: i64 -> i64 = \n ->
+    let mut count = 1
+    let _ = Maybe.Some (ref mut count) |?> ({ let step = n + 1; \(c: ref mut i64) -> { deref c += step; deref c } })
+    count
+
+// 参照の先のフィールド: pointee 5 = 11
+def visit :: ref mut User -> i64 -> unit = \r n ->
+    (ref mut (deref r).visits) |> ({ let step = n + 1; \(c: ref mut i64) -> { deref c += step } })
+export def pointee :: i64 -> i64 = \n ->
+    let mut u = User { name: String.repeat n "ab", visits: n }
+    visit (ref mut u) n
+    u.visits
+```
+
+今の既定の値は、`composed 5` が 1401、`optional 5` が 1、`pointee 5` が 5 です。`vec_mut 5` は、解放済みのメモリを読みます（AddressSanitizer の heap-use-after-free）。
+
+### 追加の受け入れ条件
+
+- [ ] 上の `mk`・`view`・`mks` のプログラムが、`-O0`・`-O1`・`-O2`・`-O3` とオプションなしで、最後の行に `6 8 44` を表示する。
+- [ ] `(ref (mk 4) |> { let k = n * 2; \(r: ref Res) -> r.id + k }) + noisy 40` が、同じ 5 通りで `work 40`、`drop 4` の順に表示する。
+- [ ] `c` と `d` を続けて書いたプログラムが、開発ビルドの `-O0` と既定のどちらでも panic せず、`n` が 1 のとき `44` と `4` になる。
+- [ ] `vec_mut 5`・`composed 5`・`optional 5`・`pointee 5` が、native と `wasm32` の `-O0`・`-O3` でコメントの値を返す。
+
+### 反例のモデル
+
+反例の核を Lean 4 で書いたモデルは [GA71-appendix-model.md](GA71-appendix-model.md) にあります。

@@ -395,3 +395,101 @@ Lean と F* の `law_never` は、早期脱出も間の文もなければ、P �
 - 脱出を含む間の文があっても、P がトラップ・発散・`return`・確保サイズの検査を持たないと示せるときに融合を残すことと、P が代入するローカルを後ろの文が読まないと示せるときに融合を残すことは、扱いません。性能の測定で必要になったときに `_perfs/` で起票します。
 - `while` の条件や `for` の対象の式の中に push を持つ builder と、`break` する C の組み合わせは、監査で実行しておらず、扱いません。
 - 融合の対象を広げることは扱いません。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。「進め方」1〜3 は、GA72 と GA77 の「進め方」と一緒に、ソースの複製に当てて試しました。以下の「試した修正」は、この複製を指します。
+
+### 「進め方」3 だけでは直らない欠陥 3 の形
+
+`count` を、`let mut b` と push のループの間で宣言する形です。
+
+```text
+def kept :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let mut count = 0
+    for x in 0 ..< n do
+        if x % 2 == 0 then
+            count = count + 1
+            Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let mut first = -1
+    for y in t do
+        if y > 3 then
+            first = y
+            break
+    first * 100 + count
+
+def main :: Array<string> -> i32 = \args ->
+    let mut b = Vec.empty()
+    let mut count = 0
+    for x in 0 ..< (50 + args.length) do
+        if x % 2 == 0 then
+            count = count + 1
+            Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let big = Array.exists (\y -> y > 5) t
+    do! IO.puts $"{kept 9} {big} {count}"
+    0
+```
+
+- 正しい出力は `405 true 25` です（`-O0`）。`-O3` の `tsuzuri run` は `403 true 25`、`-O3` の `tsuzuri build` で作った実行ファイルは `403 true 4` を出力します。2 つ目の値は、`Array.exists` が最初に見つけたところで抜けるためです（`run` は std の関数を展開しません）。
+- 「進め方」3 をそのまま当てても、出力は変わりませんでした。`count` は `body_bindings` に入るので、「P の内側のローカルの集合 `inner`」に含まれ、代入が拒否されないからです。ブロックの外からも見える `count` を、外のローカルとして数えていません。GA72 の「進め方」2 は、間の束縛と K が読むローカルだけを調べるので、後ろの文だけが読む `count` には効きません。GA72 の緩和を入れて `count` を `prefix_bindings` へ移しても、同じです。
+- 必要な条件: `has_early_exit` のとき、P が代入するローカルを `plan.tail_bindings` か `plan.result` が読むなら、`inner` に入っていても `None` を返します。「進め方」3 にこの条件を足すと、上のプログラムは、`run` と `build` のどちらも、既定・`-O0`・`-O3` で `405 true 25` になりました。`let mut b` より前で宣言する形とブロックの中で push する形は、「進め方」3 だけで直ります。
+
+### K の内側のループの範囲の端にある脱出
+
+「進め方」1 の `ForRange` の修正は、再現 1e のような間の文だけでなく、K の次の形も直します。1〜3 行目の `t` は `new [i64] (5, \i -> 100 / (4 - i))`、内側のループの本体は `s = s + y` です。
+
+| K の内側のループ | 正しい結果（`-O0`） | `-O3` の結果（HEAD） |
+| --- | --- | --- |
+| `for _j in 0 ..< (if s > 3 then return s else 1) do` | `integer division by zero` でトラップ | 25 |
+| `for _j in 0 ..< { if y > 30 then break; 1 } do` | 同じトラップ | 25 |
+| `for _j in { if y > 30 then break; 0 } ..< 1 do` | 同じトラップ | 25 |
+| `for _j in 0 ..< { if y % 2 == 1 then continue; 1 } do`（`t` は、`Vec.push_mut (x + pos * 10) (ref mut b)` の後に `pos = pos + 1` と書いたループで作る） | 66 | 36 |
+| `for _j in 0 ..< { if y == 3 then break; 1 } do`（`t` は、`Vec.push_mut 7 (ref mut b)` の後に、0〜4 を push するループで作る） | 10 | コンパイラのパニック（`src/llvm_control.rs:94:14`） |
+
+試した修正では、5 つとも正しい結果になりました。
+
+### 欠陥 1 のほかの形
+
+次の 2 つも、「進め方」1 で直ります（試した修正で確かめました）。
+
+- P が、2 つのループを囲む外側のループを `break` で抜ける形: 次の `rounds 4` は、`break` が先なので 7 のはずですが、既定・`-O1`・`-O3` では -1 です。
+- 負の長さ: `let t = new [i64] (n, \i -> i)` の後に `if n < 0 then return 0` と書いて `t` を合計する関数は、`n` が -1 のとき、確保サイズの検査でトラップするはずですが、native と wasm32 の `-O3` では 0 を返します。
+
+```text
+def rounds :: i64 -> i64 = \n ->
+    let mut total = 7
+    for _round in 0 ..< 3 do
+        let mut b = Vec.empty()
+        for x in 0 ..< n do
+            Vec.push_mut x (ref mut b)
+        if n > 3 then break
+        let t = Vec.to_array b
+        if n > 2 then return -1
+        let mut s = 0
+        for y in t do
+            s = s + y
+        total = total + s
+    total
+```
+
+### 残る融合
+
+次の融合は、試した修正の後も残りました（IR に `@tz.alloc(` も `Vec.push_mut` もない）。
+
+- K が `break` し、P が書く `pos` を後ろの文が読まない形（`pos` は `let mut b` の後で宣言する）
+- P が自分の `break` で終わり、K が `return` する形
+- K が範囲の端から `return` し、P がトラップしない形（`new [i64] (n, \i -> i * 3)`）
+
+間の文に `if n > 1000000 then return -1` があり、P がトラップしない形は、融合されなくなります。「対象外」に書かれているとおりです。
+
+欠陥 2・3 と、K の範囲の端の脱出のモデルは、[GD68-appendix-model.md](GD68-appendix-model.md) にあります（`c_return`・`d_state`・`a_exit_in_bound`）。`while` の条件や `for` の対象の式の中に push を持つ builder（「対象外」の最後から 2 つ目の項目）は、GD68 で扱います。
+
+### 追加する受け入れ条件
+
+- [ ] `count` を `let mut b` の後で宣言する上のプログラムが、`tsuzuri run` と、`tsuzuri build` で作った実行ファイルの、既定・`-O0`・`-O3` で `405 true 25` を出力する。
+- [ ] 上の表の 5 つの形が、native の `-O0`・`-O3` で、「正しい結果」の列のとおりになる。
+- [ ] `rounds 4` が、`tsuzuri run` の既定・`-O0`・`-O3` で 7 を返す。負の長さの形は、native と wasm32 の `-O0`・`-O3` でトラップする。
+- [ ] 「残る融合」の 3 つの形の IR（`tsuzuri build --emit llvm`）に、`@tz.alloc(` と `Vec.push_mut` がない（HEAD `53d32133` でもない）。

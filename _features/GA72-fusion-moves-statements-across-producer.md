@@ -435,3 +435,196 @@ let cex_k_reads_loop_assigned ()
 - 型付き AST の簡約（`src/llvm_simplify.rs`）の欠陥（[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)、[GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)、[GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)）。
 - ムーブする間の束縛を融合したループの後ろへ置いて融合を残すこと。その束縛が `K` の代入するローカルを読まないことなど、別の前提が要ります。このチケットでは融合をやめます。
 - 融合の対象を広げること。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。「進め方」1・2 は、GA73 と GA77 の「進め方」と一緒に、ソースの複製に当てて試しました。以下の「試した修正」は、この複製を指します。
+
+### 欠陥 1 のほかの形
+
+次の 8 つの関数は、どれも P の読む `v` を、間の束縛がムーブします。
+
+```text
+record Look {r} { at: ref {r} Vec<i64>, tag: i64 }
+
+def make :: i64 -> Vec<i64> = \n -> Vec.of_array (new [i64] (n, \i -> i + 1))
+def eat :: own Vec<i64> -> i64 = \v -> Vec.len (ref v)
+
+// P が読む r の持ち主は、代入のある m を通さないと分からない
+export def through_mutable :: i64 -> i64 = \n ->
+    let u = make n
+    let v = make n
+    let mut m = ref u
+    m = ref v
+    let r = m
+    let t = new [i64] (n, \i -> r[i] * 2)
+    let mut s = eat v
+    for y in t do s = s + y
+    s
+
+// 参照がレコードの中にある
+export def in_record :: i64 -> i64 = \n ->
+    let v = make n
+    let look = Look { at: ref v, tag: 1 }
+    let t = new [i64] (n, \i -> look.at[i] * 2)
+    let mut s = eat v
+    for y in t do s = s + y
+    s
+
+// 参照をクロージャが捕捉する
+export def in_closure :: i64 -> i64 = \n ->
+    let v = make n
+    let rv = ref v
+    let f = \(i: i64) -> rv[i] * 2
+    let t = new [i64] (n, \i -> f i)
+    let mut s = eat v
+    for y in t do s = s + y
+    s
+
+// 参照を `match` のパターンが束縛する
+export def in_pattern :: i64 -> i64 = \n ->
+    let v = make n
+    match Maybe.Some (ref v) with
+    | Maybe.Some r ->
+        let t = new [i64] (n, \i -> r[i] * 2)
+        let mut s = eat v
+        for y in t do s = s + y
+        s
+    | Maybe.None -> 0
+
+// 片方の枝だけがムーブする
+export def one_branch :: i64 -> i64 = \n ->
+    let v = make n
+    let r = ref v
+    let t = new [i64] (n, \i -> r[i] * 2)
+    let mut s = if n > 0 then eat v else 7
+    for y in t do s = s + y
+    s
+
+// t を読む側が作る配列の、初期化関数の捕捉がムーブする
+export def in_capture :: i64 -> i64 = \n ->
+    let v = make n
+    let r = ref v
+    let t = new [i64] (n, \i -> r[i] * 2)
+    let u = { let k = eat v; new [i64] (t.length, \i -> t[i] + k) }
+    u[0] + u[n - 1]
+
+// 間のブロックの中へムーブして捨てる
+export def into_block :: i64 -> i64 = \n ->
+    let v = make n
+    let r = ref v
+    let t = new [i64] (n, \i -> r[i] * 2)
+    let mut s = { let gone = v; Vec.len (ref gone) }
+    for y in t do s = s + y
+    s
+
+// 代入のある仮引数 r が、関数の中の v を指す
+def reassigned :: i64 -> ref Vec<i64> -> i64 = \n mut r ->
+    let v = make n
+    r = ref v
+    let t = new [i64] (n, \i -> r[i] * 2)
+    let mut s = eat v
+    for y in t do s = s + y
+    s
+
+export def through_parameter :: i64 -> i64 = \n ->
+    let u = make n
+    reassigned n (ref u)
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts $"{through_mutable 4} {in_record 4} {in_closure 4} {in_pattern 4} {one_branch 4} {in_capture 4} {into_block 4} {through_parameter 4}"
+    0
+```
+
+- 正しい出力は `24 24 24 24 24 18 24 24` です（`-O0` と `--backend fast`）。既定・`-O1`・`-O3` の `tsuzuri run` は、`one_branch` の `index out of bounds` でトラップします。関数を 1 つずつ `n = 1000` で呼ぶと、AddressSanitizer は、`one_branch` を除く 7 つで heap-use-after-free を報告します（`one_branch` は、その前にトラップします）。
+- `through_mutable` には、「進め方」1 の「持ち主を特定できません」の規則を、P が直接読むローカルだけでなく、`alias_refs` をたどって届いたローカルにも当てはめる必要があります。P が読む `r` には初期化式 `m` がありますが、`m` は `let mut` なので初期化式がなく、P が直接読むローカルだけを調べると `v` が持ち主に入りません。
+- `through_parameter` は、「進め方」1 をそのまま当てても直りません。関数の引数の参照を「持ち主が関数の外にあり、本体からムーブできない」として調べないからです。`mut` の仮引数には、関数の中の値の参照を代入できます。除くのは、代入も排他借用もされない仮引数（`fn_mutated` にないもの）だけにし、ほかの仮引数は持ち主を特定できないローカルとして扱います。
+- `in_pattern` の `r` は `match` のパターンが束縛するので、`alias_refs` に初期化式がありません。同じ規則で防げます。「参照を持つ型」は `Type::carries_loans`（`src/check.rs` の 1087 行）で調べると、参照を中に持つレコードと関数値も含まれます。P の中で宣言したローカルは、この規則から除きます。
+- `in_capture` は、「進め方」1 の `cap_bindings` の検査で防げます。
+
+この規則を入れた修正では、8 つとも `-O0`〜`-O3` で正しい値になり、AddressSanitizer の報告もなくなりました。
+
+### 残す必要がある融合
+
+次の 2 つの関数は、今も正しく融合されます。「進め方」1・2 を書いてあるとおりに当てると、値は変わりませんが、どちらも融合されなくなります。
+
+```text
+// 間の束縛が、P の読む `w` を比べるだけ: compared 2 は 3901
+export def compared :: i64 -> i64 = \n ->
+    let w = String.repeat n "ab"
+    let r = ref w
+    let t = new [i64] (n * 2, \i -> r[i] as i64)
+    let same = if w == "abab" then 1 else 0
+    let mut s = 0
+    for y in t do s = s + y
+    s * 10 + same
+
+// push のループより前に束縛した `k` を、K が読む: beside 4 は 648
+export def beside :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let k = n * 3
+    for x in 0 ..< n do Vec.push_mut (x + k) (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do s = s + y * k
+    s
+```
+
+- `compared`: 「読むだけの位置」の一覧に、比較の被演算子がありません。`moves_any` を新しく書く代わりに、`TypedExpr::consuming_use`（`src/check.rs` の 4215 行。`src/closures.rs` と `src/call_specialization.rs` が、同じ「ローカルを消費するか」の判定に使う）を持ち主ごとに呼ぶと、融合が残り、上の 8 つの関数も防げました。
+- `beside`: 「進め方」2 の緩和（`let mut b` の直後から最初の push までの、`b` を使わない束縛を `body_bindings` から外す）を、最初から入れる必要があります。`tests/fusion_law.rs` の既存のテストと `examples/`・`benchmarks/` の 57 個のプログラムは、緩和がなくても融合の数が変わらないので、「通らなくなる場合だけ」という条件ではこの融合の消失に気づけません。緩和を入れると、`beside` の `k` を間の束縛 `let m = k + 1` が読む形（今は欠陥 3 のパニックになる）も、融合されたまま正しい値になります。
+
+### 欠陥 2・3 のほかの形
+
+次の 3 つも、既定で `src/llvm/emitter_expr.rs:4300` の `no entry found for key` でパニックします（3 つ目は、std の関数を展開する `tsuzuri build` だけ）。試した修正では、緩和の有無にかかわらず正しい値になりました。
+
+- `rebuilt`: `t` を読む側が別の配列を作り、初期化関数が `k` を捕捉する形
+- `passed`: `t` を読む関数に `k` を渡す形
+- `mapped`: `Array.map` のラムダが、push のループの数えた `count` を読む形
+
+```text
+// rebuilt 4 は 324
+export def rebuilt :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let k = n * 3
+    for x in 0 ..< n do Vec.push_mut (x + k) (ref mut b)
+    let t = Vec.to_array b
+    let u = new [i64] (t.length, \i -> t[i] * k)
+    u[0] + u[3]
+
+// passed 4 は 649
+def scaled :: i64 -> ref [i64] -> i64 = \k values ->
+    let mut s = 0
+    for v in values do s = s + v * k
+    s
+
+export def passed :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let k = n * 3
+    for x in 0 ..< n do Vec.push_mut (x + k) (ref mut b)
+    let t = Vec.to_array b
+    let r = scaled k (ref t)
+    r + 1
+
+// mapped 5 は 25
+export def mapped :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let mut count = 0
+    for x in 0 ..< n do
+        count = count + 1
+        Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let u = Array.map (\y -> y * count) (ref t)
+    u[1] + u[4]
+```
+
+緩和が結果を変えないことを確かめたモデルは、[GB86-appendix-model.md](GB86-appendix-model.md) の 1 つ目のコード（`repaired`）にあります。間の束縛のムーブと脱出のモデルは、[GB18-appendix-model.md](GB18-appendix-model.md) にあります。
+
+### このチケットでは直らない近い形
+
+`lhs |> f a` の `a` を `lhs` より先に評価する誤り（`total (ref v) |> sum3 (ref t) (len v)` など）は、試した修正の後も heap-use-after-free のままでした。GB18 で直します。
+
+### 追加する受け入れ条件
+
+- [ ] 上の 8 つの関数の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O1`・`-O3`・`--backend fast` で `24 24 24 24 24 18 24 24` を出力する。`-O3` で `n = 1000` を渡して呼んでも、AddressSanitizer の報告がない。
+- [ ] `rebuilt 4` が 324、`passed 4` が 649、`mapped 5` が 25 を、`tsuzuri run` と、`tsuzuri build` で作った実行ファイルの、既定・`-O0`・`-O3` で返す。
+- [ ] `compared 2` が 3901、`beside 4` が 648 を返す。`tsuzuri build --emit llvm` の IR で、`compared` に `@tz.alloc(` がなく、`beside` に `Vec.push_mut` の呼び出しがない（どちらも HEAD `53d32133` でもない）。

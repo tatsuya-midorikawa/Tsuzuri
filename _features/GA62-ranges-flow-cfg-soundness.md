@@ -134,3 +134,76 @@ fn read_select flag ch xs =
 
 - `interval.rs` のビット演算・シフト区間演算（Lean 4・F* の網羅検証で健全性を確認済み）。
 - `ForRange` ループ境界証明（パーサ制約下で Lean 4 の網羅検証を通過済み）。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133`（`2026.12.22+stable.1`、macOS arm64）で、4 つの再現プログラムを確かめました。さらに、「進め方」1〜4 を書いてあるとおりに実装したコンパイラを作り、直らない形と、新しくできる誤りを調べました。Linux・Windows・wasm64 とリポジトリのテスト全体は実行していません。
+
+### 「進め方」2・3 の規則では直らない形
+
+`meet` は、合流する 2 つの状態のどちらでも成り立つ事実を残します。前の状態と後の状態で変数が範囲内なら、アームの途中のテスト、`try` の本体の途中、ハンドラーの途中で範囲外の値のまま抜けても、その事実が残ります。
+
+```text
+def (|Is|_|) :: i64 -> i64 -> bool = \v n -> n == v
+
+// 1 つ目のテストが一致しない: between 100000 5
+export def between :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    match k with
+    | Is (3 + { i = n; 0 }) & Is (4 + { i = 0; 0 }) -> 0
+    | _ -> xs[i]
+
+// OR パターンの左側が一致し、右側を評価しない: either 100000 1
+export def either :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    match k with
+    | 1 | Is (2 + { i = 0; 0 }) -> xs[i]
+    | _ -> 0
+
+// 本体の途中で抜ける: in_handler 100000 9223372036854775807
+export def in_handler :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    let mut seen = 0i64
+    let _ = try { i = n; let t = @checked (k + 1i64); i = 0; t } with | e -> { seen = xs[i]; e }
+    seen
+```
+
+HEAD でも、「進め方」のとおりに直した後でも、コメントの呼び出しは native の `-O0`・`-O3` と `--backend fast` で SIGSEGV、wasm32 の `-O0`・`-O3` で `memory access out of bounds` になります。ハンドラーが `{ i = n; let _ = @checked (k + 1i64); i = 0; e }` の途中で抜け、`finally` が `xs[i]` を読む形も同じです。次の規則に変えると、4 つの再現プログラムも、上のすべての形もトラップになりました。`examples/`・`benchmarks/`・`tests/fixtures/` のうちビルドできる 307 個のプログラムの `-O0` と `-O3` の LLVM IR は変わりません。
+
+- 次のアームは、ガードの後の状態から、このアームのテスト・束縛・ガードが代入する変数の `mut_locals` を消して始める（`for`・`while` の後の `Step::EndLoop` と同じ処理）。候補が 2 つ以上ある OR パターンでは、候補ごとに、その候補が代入する変数の `mut_locals` も消す。
+- `try` では、本体が代入する変数の `mut_locals` を本体の後で、ハンドラーが代入する変数の `mut_locals` を `finally` の前で消す。`try` の前の状態には戻さない。`if i >= 0 && i < xs.length then` の中の `try { i = n; @checked (k + 1i64) } with | e -> { seen = xs[i]; e }` は、本体の代入が条件の事実を消すので今は正しくトラップするが、前の状態に戻すと検査が消える。
+
+`select` の腕の `body` は `TypedExprKind::SelectWait` に入っていません（`src/check.rs` の 3710〜3738 行）。`src/select.rs` が、選ばれた腕を調べる `match` のアームに変えるので、今の `match` の走査がそのまま使われます。「進め方」4 で要るのは、手順 1 だけです。
+
+### 「進め方」1 だけを当てるとできる誤り
+
+「進め方」1 は、すべての `&&`・`||` で、左辺の条件の事実を右辺の証明に使います。そのため、今は正しくトラップする次の `first` の検査が消えました。左辺の比較は代入の前の `cap`（1000000）を読むのに、証明は代入の後の 3 を使うためです。`first 9` は配列の外の値と比べて 1 か 0 を返し、`first 100000` は native で SIGSEGV、wasm32 で `memory access out of bounds` になります。GA68 の修正も一緒に当てると、どちらもトラップに戻りました。GA68 を先に直すか、同じプルリクエストで直します。
+
+```text
+export def first :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    let mut cap = 1000000i64
+    if i < (cap >>> { cap = 3; 0 }) && i >= 0 && xs[i] > 15 then 1 else 0
+```
+
+### 添字のほかに誤る場所と、証明を失う形
+
+- `let _ = k > 0 && { i = 0; true }` の後の `let j = i` では、スライス `ref xs[j..]` の長さが -6 になります（`i` が 9 のとき）。`xs[j]` を読むラムダと、`i` を渡した内部関数の `xs[j]`（`src/ranges_entry.rs` の入口の事実）でも検査が消えます。右辺が `m = xs.length` を実行する形では、`for j in 0 ..< m` の中の `xs[j]` の検査が消えます。どれも、直すとトラップになりました。
+- 「対象外」は `for` の範囲の証明を検証済みとしていますが、GA68 の `range_start` と `range_finish` は、その証明が必要な検査を消す例です。
+- `if go && { i = 0; true } then xs[i] else 0` は、今は `@no_trap` を付けて受理されますが、直すと `E1031` になります（値は同じです）。この証明を残すなら、`&&` が真の枝と `||` が偽の枝に、右辺の後の状態を渡します。残さないなら、`docs/stability.md` の「既知の例外」に書きます。
+
+### 追加する受け入れ条件
+
+- [ ] `between`・`either`・`in_handler` と、ハンドラーの途中で抜けて `finally` が読む形が、native と wasm32 の `-O0`・`-O3` で `index out of bounds` のトラップになる。第 1 引数を `1` にすると 20 を返す。
+- [ ] `first 9` と `first 100000` がトラップし、`first 1` が 1 を返す。
+- [ ] `i` を 9 で始めて `let _ = k > 0 && { i = 0; true }` を `k` が 0 で通った後、`let j = i` に続く `ref xs[j..]`、`xs[j]` を読むラムダの呼び出し、`xs[j]` を読む内部関数に `i` を渡す呼び出しが、native と wasm32 の `-O0`・`-O3` でトラップになる。
+- [ ] 経路 1 と経路 2 の再現プログラム、`between`、`either` の関数の前に `@no_trap` を書くと、どれも `xs[…]` の位置の `E1031` になる。
+- [ ] `@no_trap` を付けた次の形が、今と同じように受理される: `if go then i = 0 else i = 2` の後の `xs[i]`、`| 1 when { i = 0; true } -> xs[i]`、`{ i = 1; true } && go` の後の `xs[i]`、`i = 1` と `go && { i = 0; true }` の後の `xs[i]`。
+
+### 反例のモデル
+
+反例の核を Lean 4 で書いたモデルは [GA62-appendix-model.md](GA62-appendix-model.md) にあります。

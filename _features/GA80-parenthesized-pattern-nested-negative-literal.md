@@ -628,3 +628,62 @@ Lean の `flat_negative_ok` と `no_negative_no_generic_ok` は、`(-1, _)`・`(
 - `-` と数値のあいだの空白で負のリテラルと減算を区別する規則（`Full -1` と `Full - 1`）は入れません。今受理される `Divisible (MAX -1)` の意味が変わる、言語の規則の変更になります。
 - `tsuzuri fmt` が、パターンと関係のない場所で `Debug.print (g (-1))` を `Debug.print (g (- 1))` に、`def (|Name|_|)` を `def (| Name | _ |)` に書き換える動作は扱いません。起票時に見つけたもので、原因は調べていません。
 - アクティブパターンの認識関数の呼び出しを直列コールバックの解析が見落とす件は [GA74](GA74-serial-callback-analysis-skips-active-pattern-steps.md)、`i128` のリテラルの `match` が `-O0` で別の節を選ぶ件は [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)、`match` の節を書き換えずに残す単純化によるコンパイラのパニックは [GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)、残りパターンを持つ OR の節に出る誤った `W1003` は [GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) で扱います。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。`( … )` を式とパターンの両方で読み、型検査が位置で選ぶ修正を、ソースの複製に当てて試しました。再現 1a〜2b、型注釈の節、対照、「修正で変えてはいけない現在の動作」のプログラムは、`-O0` で期待する結果になります。
+
+### 負のリテラル以外にも、同じ走査で拒否されるパターンがある
+
+`k` は `i64` の変数、`Divisible` は引数を 1 つ取る部分アクティブパターン、`Quot` は引数を 1 つ取って `Maybe<i64>` を返す部分アクティブパターン（`q` はペイロードの変数）、`P` は `record P { dx: i64 }` です。
+
+| 拒否されるパターン | 今の結果 |
+| --- | --- |
+| `(Divisible (k + 1), 0)`、`(Quot k q, _)`、`([-1], 0)`、`({ dx = -1 }, 0)`、`(P { dx = -1 }, 0)` | `E0002` `expected ')' after the active pattern argument` |
+| `Some (Divisible (k + 1))`、`Some (Quot k q)`、`Some ([-1])`、`Some ({ dx = -1 })` | `E1020` `expressions are only allowed as recognizer arguments; use 'when' for a guard` |
+| `Some (P { dx = -1 })` | `E1018` `unknown computation builder 'P'; define its operations in P.tc` |
+
+最後の行は、「進め方」1〜3 だけでは直りません。`P { dx = -1 }` は、式としては「ビルダー `P` のコンピュテーション式」と読めます。`src/computation.rs` の `expand_pattern`（432 行）が式としての読みを展開すると、型検査より前に `E1018` になります。両方の読みを持つ形では、式の展開に失敗したら、式としての読みだけを捨てます。この規則で、`Some (P { dx = -1 })` も受理されました。
+
+### 「対象外」の、引数の式が拒否される形も、同じ関数の誤りで、一緒に直せる
+
+走査は、演算子の表にない書き方の式を「パターン」と答えます。「対象外」の 4 つのほかに、次の引数も今は拒否されます。`twice` は `i64 -> i64` の関数、`xs` は `[i64]`、`Two` は引数にタプルを、`Near` は `Maybe<i64>` を取る部分アクティブパターンです。
+
+- `E0002`: `Divisible (twice 3)`・`(xs[0])`・`(k ** 2)`・`(k <<< 1)`・`(k |> twice)`・`(match k with | 2 -> 4 | _ -> 3)`、`Two (k + 1, 2)`・`(twice k, 9)`
+- `E1020`（`a recognizer argument must be a value expression, not a binding pattern`）: `Divisible (k | 3)`・`(k as i64)`、`Near (Some k)`・`(Some 3)`
+
+「進め方」1 は、走査が「式」と答えた括弧だけを 2 通りに読むので、これらは残ります。走査（`pattern_argument_expression`）をやめて、次の規則にすることをお勧めします。試した修正では、上の形がすべて受理され、値の合うアームが選ばれました。
+
+| 読めた方 | 大文字の名前の引数の `( … )` | それ以外の位置 |
+| --- | --- | --- |
+| 両方 | 両方の読みを持つ形 | パターン |
+| パターンだけ | パターン | パターン |
+| 式だけ | 今と同じ `PatternKind::Argument` | 今と同じ `PatternKind::Argument`（`E1020` になる） |
+| なし | 先まで読めた方の誤り | 先まで読めた方の誤り |
+
+- 式としては `(` から読みます。`(k + 1, 2)` のようなタプルも式になります。
+- 名前・リテラル・それらのタプルだけのパターン（`Some (a, b)`）は、今の `active_argument` が値へ直せるので、式としての読みを残しません。
+- 引数の中の `match` にも `( … )` のパターンを書けるので、段ごとに 2 通りに読むと、読む回数が段の数に対して指数的に増えます。`(` の位置ごとに読んだ結果を覚えます。
+- `src/parser.rs` の単体テスト `probes_carry_no_records` は、`Parser::probe` の回数を 121 回と決めています。`probe` の上で読むと回数が変わるので、期待値を直します。`probe` が記録を持ち込まないこと（`carried` が 0）の期待は変えません。
+
+試した修正では、整形の `-` の空白を式としての読みだけで決めたので、再現 2b の 36・41・51 行目が書き換わりました。「進め方」4 のとおり、パターンとしての読みも訪ねる必要があります。
+
+### 仕様の文書
+
+大文字で始まる名前の後の `( … )` は、名前が union のケースならパターン、引数を取る認識関数なら式です。この規則を、`docs/language/05-control-and-expressions.md` の「アクティブパターン」と、`tsuzuri-docs/docs/expressions/active-patterns.md` に書きます。
+
+### 後に続くチケット
+
+GC27 は、関数ガードの `guard_predicate` を、この修正の読み方と、覚えた結果を使って直します。「対象外」の、関数ガードの `| ((_x: Maybe<i64>), _) -> 1` もそのチケットで扱います。「対象外」の、`tsuzuri fmt` が式の `(-1)` を `(- 1)` に書き換える件は、GC51 で扱います。
+
+### 追加する受け入れ条件
+
+- [ ] 上の表のパターンが、`match` の節ですべて受理され、値の合う節だけが選ばれる。`Some (Some (-1))` と `Some ((-1, 1))` も同じである。
+- [ ] 「対象外」の `Divisible (twice 2)`・`Within (lo - 1, 9)`・`Sums (Maybe.Some (1, 1))`・`Divisible (1 | 2)` と、上に挙げた引数の式が受理される。
+- [ ] 今受理される `Divisible (k & -2 as i64)`・`((k + 1) as i64)`・`((k + 1) | 3)`・`(xs[(k + 1)])`、`Near (Some (k + 1))`・`(Some (-1))`・`(Some xs[(k + 1)])` と、`[i64]` を引数に取る `Has ([-1, k])`・`Has ([(k + 1), 2])` が、今と同じ値で受理される。`| Some (k + 1) -> …` は、今と同じ `E1020` になる。
+- [ ] 引数の中の `match`（`Divisible (1 * (match k with | Divisible ( … ) -> 2 | _ -> 3))`）を 20 段入れ子にしたパターンで、`Parser::probe` の回数が段の数の 2 乗以下である（`src/parser.rs` の `PROBES` を使う単体テスト）。
+- [ ] 上の「仕様の文書」の 2 つに規則があり、`node scripts/gen-docs.mjs --check` が通る。
+
+### 反例のモデル
+
+反例の核を Lean 4 で書いたモデルは [GA80-appendix-model.md](GA80-appendix-model.md) にあります。

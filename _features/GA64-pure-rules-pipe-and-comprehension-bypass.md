@@ -74,3 +74,88 @@ pure def bypass_pure_parallel :: [i64] -> [i64] = \xs -> Parallel.map (\x -> x |
 ## 対象外
 
 - `@no_alloc` / `@no_trap` などの効果属性検査（`src/effects.rs` は `Pipe`・`NewArray` を既に正しく `E1031` で拒否することを確認済み）。
+
+## 追加の調査結果（2026-12-23）
+
+HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で確かめました。修正は、ソースの複製に当てて試しました。
+
+### 「進め方」1 を文字どおりに実装すると、正しいプログラムを拒否する
+
+次のプログラムは純粋で、今は受理され、`10 [1, 4, 9] 18 [0, 2, 4] 4 16` を出力します。
+
+```text
+record Ops { run: i64 -> i64 }
+
+def square :: i64 -> i64 = \x -> x * x
+def half :: i64 -> i64 = \x -> x / 2
+def scale :: i64 -> i64 -> i64 = \k x -> k * x
+
+pure def partial :: i64 -> i64 = \n -> n |> scale 2
+pure def mapped :: ref [i64] -> [i64] = \xs -> xs |> Array.map square
+pure def composed :: i64 -> i64 = \n -> n |> (square >> half)
+pure def filled :: i64 -> [i64] = \n -> new [i64] (n, scale 2)
+pure def chosen :: i64 -> i64 = \n -> n |> (match n with | 0 -> square | _ -> half)
+pure def field :: i64 -> i64 = \n -> { let ops = Ops { run: square }; n |> ops.run }
+
+def main :: unit -> i32 = \() ->
+    let xs = [|1, 2, 3|] |> List.to_array
+    do! IO.puts $"{partial 5} {mapped (ref xs)} {composed 6} {filled 3} {chosen 9} {field 4}"
+    0
+```
+
+`pure def` を 1 つずつ残した 6 つのプログラムで、3 段階の修正を比べました。`E1029` は、どれも `it cannot be proven pure` です。
+
+| 修正 | `partial`・`mapped` | `composed`・`filled`・`chosen` | `field` |
+| --- | --- | --- | --- |
+| (a) `lhs \|> rhs` を `Call(rhs, [lhs])`、`new` の関数を引数 1 つの呼び出しとして調べる | `E1029` | `E1029` | `E1029` |
+| (b) (a) に加え、`rhs` が引数の足りない `Call(f, 先の引数)` なら `Call(f, 先の引数 ++ [lhs])` として調べる | 受理 | `E1029` | `E1029` |
+| (c) (b) に加え、`closed_callable`（`src/pure_rules.rs:335`）で、部分適用の `K::Call`、`K::Block` の束縛、`K::Match` の各アームをたどる | 受理 | 受理 | `E1029` |
+
+- (a) では、`xs |> Array.map square` という普通のパイプラインも書けなくなります。(c) を勧めます。
+- `closed_callable` は直接の呼び出しと `Array.init` も使うので、(c) の後は、今 `E1029` になる `let h = scale 2` の後の `h n`、`(square >> half) n`、`Array.init n (scale 2)` も受理されます。
+- (c) で、呼ばれる関数の書き方 24 種類を、直接の呼び出し・`|>`・`new [T] (n, f)` に渡しました。副作用のある関数は、72 個すべてが拒否されます。
+- 純粋でも (c) で拒否されるのは、フィールド、配列の要素、タプルから取り出した関数、`let mut` の変数、本体で計算してから関数を返す関数の結果（`n |> make 3`）、`let h = square >> half` の後の `h`、その場で引数を渡したラムダ（`n |> (\k -> \x -> k * x) 3`）です。直接の呼び出しは、今も同じ結果です。`field` は、フィールドの型を `pure (i64 -> i64)` に、`square` を `pure def` にすれば受理されます。
+- つまり、今受理される純粋なプログラムの一部が `E1029` になります。「承認」の行の「正当な純粋コードへの影響はなく」は成り立たないので、`docs/stability.md` の「既知の例外」に、上の形と書き換え方を書いてください。
+
+### テストに足す形
+
+次の `pure def` も、今は受理されて `Debug.print` を実行します。(c) では、すべて `E1029` です。`note` は `Debug.print` を呼ぶ通常の関数です。
+
+- `"text" |> Debug.print`（組み込み関数）
+- `m |?> note`
+- `n |> Act.act`（`Act<i64>` のインスタンスが `note` を呼ぶ）
+- `note |> apply`（`apply` は、受け取った関数を呼ぶ通常の関数。左辺の関数値も調べる必要がある）
+
+反対に、`IO.pure 1 |> IO.map (\value -> { Debug.print (ref value); () })` は、`IO` を組み立てるだけなので、`pure def` で受理されるのが正しい形です。(c) でも受理されます。
+
+### `Domain.run` では、異常終了する
+
+```text
+// tzroutine を起動してから、範囲外の要素を読んでトラップする
+def audit_row :: i64 -> i64 = \row ->
+    let cells = Array.init 512 (\i -> i * row)
+    tzroutine {
+        do! IO.puts (str cells.length)
+    }
+    cells[row + 512]
+
+def main :: unit -> i32 = \() ->
+    match Domain.run (\() -> 3i64 |> audit_row) with
+    | Ok value -> do! IO.puts $"ok {value}"
+    | Error failure -> do! IO.puts $"contained: {failure.message}"
+    Time.sleep (50 * Time.millisecond())
+    0
+```
+
+このプログラムは、`contained: index out of bounds at ./Main.tz:7:5` を出力した後、実行ファイルが SIGABRT（終了コード 134）で終わります。隔離したはずの失敗が、プログラム全体を止めます。`audit_row 3i64` と書けば、今も `E1038` です。
+
+### 「進め方」2 の照合の結果
+
+`K::Interpolated`・`K::StructuralCompare`・`K::StructuralHash`・`K::StructuralDisplay` も、要素のインスタンスを呼ぶのに調べられていません。再現と修正は GC78 にあります。(c) の複製には、この修正も入っています。
+
+### 追加の受け入れ条件
+
+- [ ] 最初のプログラムから `field` を除いたものが受理され、`10 [1, 4, 9] 18 [0, 2, 4] 4` を出力する。`field` は、`run` の型を `pure (i64 -> i64)` に、`square` を `pure def` に変えると受理される。
+- [ ] 「テストに足す形」の 4 つの `pure def` が `E1029` になり、`IO.pure 1 |> IO.map (…)` の形は受理される。
+- [ ] `Domain.run (\() -> 3i64 |> audit_row)` が、`audit_row 3i64` と書いたときと同じ `E1038` になる。
+- [ ] `docs/stability.md` の「既知の例外」に、純粋でも `E1029` になる形と書き換え方がある。
