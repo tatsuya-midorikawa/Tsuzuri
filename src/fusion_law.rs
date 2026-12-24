@@ -1802,6 +1802,9 @@ impl<'a> FusionCtx<'a> {
                 let Some(Type::Array(out_elem_ty)) = Some(&expr.ty) else {
                     return None;
                 };
+                if out_elem_ty.carries_loans(&self.types()) {
+                    return None;
+                }
                 Some(Consumer::NewArray {
                     cap_bindings: kept_caps,
                     idx_local,
@@ -2312,24 +2315,10 @@ impl<'a> FusionCtx<'a> {
                         let val_local =
                             self.fresh_local(&elem_local.name, elem_ty.clone(), false, p_span);
                         pre_bind.push((val_local.clone(), elem_body));
-                        let replacement = match &elem_local.ty {
-                            Type::Reference(_, false) => TypedExpr {
-                                kind: TypedExprKind::Borrow(
-                                    Box::new(TypedExpr {
-                                        kind: TypedExprKind::Local(val_local.id),
-                                        ty: elem_ty.clone(),
-                                        span: p_span,
-                                    }),
-                                    false,
-                                ),
-                                ty: elem_local.ty.clone(),
-                                span: p_span,
-                            },
-                            _ => TypedExpr {
-                                kind: TypedExprKind::Local(val_local.id),
-                                ty: elem_ty.clone(),
-                                span: p_span,
-                            },
+                        let replacement = TypedExpr {
+                            kind: TypedExprKind::Local(val_local.id),
+                            ty: elem_ty.clone(),
+                            span: p_span,
                         };
                         substitute_local(&mut k_body, elem_local.id, &replacement);
                         let loop_body = TypedExpr {
@@ -2715,24 +2704,10 @@ impl<'a> FusionCtx<'a> {
                 let mut k = body.clone();
                 let mut map = BTreeMap::new();
                 let mut mutated = BTreeSet::new();
-                let replacement = match &elem_local.ty {
-                    Type::Reference(_, false) => TypedExpr {
-                        kind: TypedExprKind::Borrow(
-                            Box::new(TypedExpr {
-                                kind: TypedExprKind::Local(val_local.id),
-                                ty: elem_ty.clone(),
-                                span,
-                            }),
-                            false,
-                        ),
-                        ty: elem_local.ty.clone(),
-                        span,
-                    },
-                    _ => TypedExpr {
-                        kind: TypedExprKind::Local(val_local.id),
-                        ty: elem_ty.clone(),
-                        span,
-                    },
+                let replacement = TypedExpr {
+                    kind: TypedExprKind::Local(val_local.id),
+                    ty: elem_ty.clone(),
+                    span,
                 };
                 ce_inline::remap_expr(&mut k, &mut map, self.next_local, &mut mutated);
                 substitute_local(&mut k, elem_local.id, &replacement);

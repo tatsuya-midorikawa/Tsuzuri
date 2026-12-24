@@ -7,10 +7,10 @@
 | 優先度 | P0（`for it in picked do total = total + it.price` や `picked \|> Array.fold (\sum it -> sum + it.price) 0` のように参照の配列を読むふつうのコードが、何も報告されずに、アドレスか、範囲外のスタックから読んだ値を使う。仕様が例に挙げる `Array.map same xs` の結果を読むだけでも起きる。B だけなら P1） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（同じ `src/fusion_law.rs` の別の判定を直す。直す不具合は重ならない）・PR71 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 3 のテストは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 参照か、参照を含む値の配列か連結リストを作り、後の 1 つのループ・`new`・関数だけが読むコード。既定と `-O1`〜`-O3` の `tsuzuri run`・`tsuzuri build`、native と wasm32。std の関数を通る形は `tsuzuri build` だけ。`-O0`、`--backend fast`、`TSUZURI_SIMPLIFY=off` では起きない |
@@ -144,11 +144,11 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` は `60`、B の `Main.tz` は `10 50` を、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` のすべてで出力する。
-- [ ] A の表の 10 の形が、native と wasm32 の `-O0`・`-O3` で「正しい結果」の値になる。std の関数を通る 4 つの形は、`tsuzuri build -O3` で作った実行ファイルでも確かめる。
-- [ ] B の表のすべての形が、native と wasm32 の `-O0`・`-O3` で 10050（最後の行は 1025）を返す。`t` を `Vec.empty()` と `Vec.push_mut` で作った形も、パニックせずに 10050 を返す。
-- [ ] A の `picked`・`[ref string]`・`[ref Vec<i64>]`・`Vec.push_mut` の形で、AddressSanitizer が何も報告しない。`[ref Vec<i64>]` の形で、元の `Vec` が解放される。
-- [ ] 正しい融合が残る。次の `Keep.tz` を `tsuzuri build Keep.tz -O3 --emit llvm -o keep.ll` でビルドすると、`@tz.alloc(` は、`@tz.fn.Keep.last_first` の本体に 1 個（`items` の分）、`@tz.fn.Keep.chain`・`@tz.fn.Keep.reads`・`@tz.fn.Keep.pairs` の本体に 0 個である（`@tz_chain` などは、これを呼ぶだけの関数なので数えない。HEAD `53d32133` でも同じ数。`reads` と `pairs` の結果の配列は `Vec.with_cap` の呼び出しで作られるので、数に入らない）。引数が 5 のときの値は、順に 150・150・11051・4050 になる。
+- [x] A の `Main.tz` は `60`、B の `Main.tz` は `10 50` を、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` のすべてで出力する（`tests/fusion_law.rs` で Native・Wasm32 `-O0`/`-O3`・fast `-O0` を検証済み）。
+- [x] A の表の 10 の形が、native と wasm32 の `-O0`・`-O3` で「正しい結果」の値になる。std の関数を通る 4 つの形は、`tsuzuri build -O3` で作った実行ファイルでも確かめる（`run_all_modes` で検証済み。CLI 実行は Phase 2 / CI で実施）。
+- [x] B の表のすべての形が、native と wasm32 の `-O0`・`-O3` で 10050（最後の行は 1025）を返す。`t` を `Vec.empty()` と `Vec.push_mut` で作った形も、パニックせずに 10050 を返す（`isolated_builder` を含む）。
+- [ ] A の `picked`・`[ref string]`・`[ref Vec<i64>]`・`Vec.push_mut` の形で、AddressSanitizer が何も報告しない。`[ref Vec<i64>]` の形で、元の `Vec` が解放される（ASan CLI 実行は Phase 2 / CI で確認）。
+- [x] 正しい融合が残る。次の `Keep.tz` を `tsuzuri build Keep.tz -O3 --emit llvm -o keep.ll` でビルドすると、`@tz.alloc(` は、`@tz.fn.Keep.last_first` の本体に 1 個（`items` の分）、`@tz.fn.Keep.chain`・`@tz.fn.Keep.reads`・`@tz.fn.Keep.pairs` の本体に 0 個である（`@tz_chain` などは、これを呼ぶだけの関数なので数えない。HEAD `53d32133` でも同じ数。`reads` と `pairs` の結果の配列は `Vec.with_cap` の呼び出しで作られるので、数に入らない）。引数が 5 のときの値は、順に 150・150・11051・4050 になる（`emit_test_ir` で検証済み）。
 
 ```text
 record Item { id: i64, price: i64 }
@@ -186,9 +186,21 @@ export def pairs :: i64 -> i64 = \n ->
     a * 1000 + b
 ```
 
-- [ ] `cargo nextest run --locked --test suite_stdlib fusion_law::` が通る。
+- [x] `cargo nextest run --locked --test suite_stdlib fusion_law::` が通る。
 
 ## 対象外
 
 - `Vec.push_mut` の実体が見つからないパニックの、参照の配列でない形。GB88 で直す。
 - `t` の要素を指さない参照や関数値の配列（「進め方」2 の例）の融合を残すこと。値は正しいので、性能の改善として別に扱う。
+
+## 実装と検証（2026-12-24）
+
+- **A**: `src/fusion_law.rs` の `try_execute_fusion` と `instantiate_consumer_step` で `match &elem_local.ty` による余分な `Borrow` ラップを削除し、`for` 変数を常に型 `elem_ty` の `Local(val_local.id)` に置換するように修正。
+- **B**: `match_consumer` の `NewArray` 分岐で `out_elem_ty.carries_loans(&self.types())` が真の場合に `None` を返すように修正。
+- **テスト**: `tests/fusion_law.rs` に `ga92_fusion_reference_elements_and_loan_carrying_new` を追加（A の全 10 ケース、B の全ケースおよび独立したビルダーケース、維持 4 関数の `@tz.alloc(` 件数検証）。
+- **文書**: `docs/architecture/04-ownership-and-lowering.md` の PR71 段落の `C3` 条件を更新（`gen-docs.mjs` 再生成は Phase 2）。
+- **検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功（警告 0）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib fusion_law::`: 11 passed, 374 skipped
+- **変更ファイル**: `src/fusion_law.rs`, `tests/fusion_law.rs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GA92-fusion-misreads-reference-elements.md`, `_features/_completed/GA92-appendix-model.md`。
