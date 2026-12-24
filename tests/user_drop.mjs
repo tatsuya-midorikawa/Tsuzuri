@@ -59,6 +59,11 @@ try {
     assert.equal(call("reassign"), 2n); values([1, 2]);
     assert.equal(call("consume"), 7n); values([7]);
     assert.equal(call("loop_break"), 4n); values([0, 1, 2, 3]);
+    assert.equal(call("loop_return"), 7n); values([101, 1, 2]);
+    assert.equal(call("loop_return_vec"), 7n); values([101, 1, 2]);
+    assert.equal(call("loop_return_numbers"), 7n); values([101]);
+    assert.equal(call("loop_raise", 0n), 0n); values([101, 102, 1, 2]);
+    assert.equal(call("loop_raise", 9223372036854775807n), 7n); values([101, 1, 2]);
     assert.equal(call("array"), 3n); values([1, 2, 3]);
     assert.equal(call("map_remove"), 2n);
     assert.deepEqual(log.slice(0, 2), [2n, 100n]);

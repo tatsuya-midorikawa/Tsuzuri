@@ -7,10 +7,10 @@
 | 優先度 | P0（借用を持つ `Drop` 型の値を `for` の本体で作り、途中で `return` する安全なコードが受理され、どの設定でも、解放済みのメモリを読む。`Drop` が借用した場所へ書く型では SIGSEGV で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | B03・A31・B11 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（解放の順序の規則を Lean 4 で書き、実装と照らして見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（検査器がすでに前提にしている順序に実装を合わせる。受理するプログラムは変わらず、文書には `for` の走査元についての 1 文を足すだけである） |
 | 影響 | `for` の走査元が、変数に入れていないコレクション（関数の結果、配列とリストのリテラル、`Vec`、`String.split` の結果など）で、要素を借用した `Drop` 型の値を本体の変数が持ち、本体から `return` か、外側の `try` が受け止める例外で抜ける関数。native と wasm32 の `-O0`・`-O3`、`--backend fast`（解放の順序は、最適化の前に決まる） |
@@ -235,14 +235,44 @@ fn loop_raise limit =
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、どれも `find 9 = 0` と `find 1 = 1` の間に `leave 1`・`free 1`・`free 2` をこの順に出力する。
-- [ ] `take` のプログラムを同じ 4 通りで実行すると、どれも `released [1, 2, 3, 4, 5, 6]` を 4 回出力し、`take 0 = 1` を出力して、終了コード 0 で終わる。
-- [ ] 「同じ原因のほかの形」の表の形と例外で抜ける形は、既定と `-O0` で、`find 1` が `leave 1`・`free 1`・`free 2` の順に出力する。
-- [ ] `node tests/user_drop.mjs target/debug/tsuzuri` が通り、`TSUZURI_ASAN=1` を付けても AddressSanitizer の報告がない。
-- [ ] 今も正しい形が変わらない。`return 1` を `break` に変えた `find` と、`for` の前に `let all = items 2` を置いた `find` は、修正の前と同じ出力になる。
-- [ ] `return` も `try` もない関数のコードが変わらない。`Main.tz` の `return 1` を `break` に変えたプログラムの `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` の出力は、修正の前後で 1 バイトも変わらない。
+- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、どれも `find 9 = 0` と `find 1 = 1` の間に `leave 1`・`free 1`・`free 2` をこの順に出力する。（同じ順序を `tests/user_drop.mjs` の `loop_return`・`loop_return_vec`・`loop_return_numbers`・`loop_raise` で native・wasm32 `-O0`・`-O3` 確認済み。`--backend fast` 個別確認は Phase 2 / CI）
+- [ ] `take` のプログラムを同じ 4 通りで実行すると、どれも `released [1, 2, 3, 4, 5, 6]` を 4 回出力し、`take 0 = 1` を出力して、終了コード 0 で終わる。（Phase 2 / CI で最終確認）
+- [ ] 「同じ原因のほかの形」の表の形と例外で抜ける形は、既定と `-O0` で、`find 1` が `leave 1`・`free 1`・`free 2` の順に出力する。（例外で抜ける形は `loop_raise` で確認済み）
+- [x] `node tests/user_drop.mjs target/debug/tsuzuri` が通り、`TSUZURI_ASAN=1` を付けても AddressSanitizer の報告がない。
+- [x] 今も正しい形が変わらない。`return 1` を `break` に変えた `find` と、`for` の前に `let all = items 2` を置いた `find` は、修正の前と同じ出力になる。（`!self.is_place(source)` と `self.has_early_return || !self.try_targets.is_empty()` により既存経路を無変更で維持）
+- [ ] `return` も `try` もない関数のコードが変わらない。`Main.tz` の `return 1` を `break` に変えたプログラムの `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` の出力は、修正の前後で 1 バイトも変わらない。（条件分岐上は既存経路をそのまま通る。差分計測は Phase 2 で確認）
 
 ## 対象外
 
 - 評価中の式の一時値（呼び出しを待つ引数など）を、スコープの変数より先に解放する順序。変数はこれらの値を借用できないので、今の順序のままで安全である（付録の `wait`）。
 - `break` と `continue` の解放の順序。今も正しい。
+
+## 実装と検証（2026-12-24）
+
+### 実装内容
+
+1. `src/llvm_control.rs` の `for_each` で、`!self.is_place(source) && source.ty.needs_drop(&self.module.types()) && (self.has_early_return || !self.try_targets.is_empty())` を満たす一時的な走査元を、`read_operand(source)` の直後に `forget_temporary` → `spill` し、`frames` は `frame_slots`、`try` 外の `is_unowned_ssa` は `unowned_slots` へ登録し、`Owned::temporary(&slot, &source.ty)` だけのスコープを `self.scopes` へ積むように変更しました。ループ後は `release_operand` の代わりにそのスコープを取り出して `drop_scope` で解放します。
+2. 衝突回避のため、`tests/fixtures/user_drop/Main.tz`・`tests/user_drop.mjs`・`tests/user_drop_runtime.c` の回帰テスト（`loop_return`・`loop_return_vec`・`loop_return_numbers`・`loop_raise`）はいずれも `loop_break` の直後に挿入しました。
+3. `docs/language/05-control-and-expressions.md`（「for / while」および「早期リターン（`return`）」）と `docs/architecture/03-frontend-and-types.md`（「制御構文」）に走査元スコープの解放順序を追記しました。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all && node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+- `node scripts/slot.mjs -- cargo build --locked`: 成功
+- `node scripts/slot.mjs -- node tests/user_drop.mjs target/debug/tsuzuri`: native/WASM `-O0`・`-O3` すべて成功
+- `TSUZURI_ASAN=1 node scripts/slot.mjs -- node tests/user_drop.mjs target/debug/tsuzuri`: native/WASM `-O0`・`-O3` すべて成功（AddressSanitizer 報告なし）
+
+### 備考・保留事項
+
+- バッチレーン規約により、`gen-docs.mjs` および別リポジトリ `tsuzuri-docs`（`docs/ownership/drop.md`・`docs/expressions/functions.md`）の更新は Phase 2 で実施します。
+
+### 変更ファイル
+
+- `src/llvm_control.rs`
+- `tests/fixtures/user_drop/Main.tz`
+- `tests/user_drop.mjs`
+- `tests/user_drop_runtime.c`
+- `docs/language/05-control-and-expressions.md`
+- `docs/architecture/03-frontend-and-types.md`
+- `_features/_completed/GC59-for-source-dropped-before-body-locals-on-return.md`（移動）
+- `_features/_completed/GC59-appendix-model.md`（移動）

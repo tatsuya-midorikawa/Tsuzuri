@@ -466,6 +466,23 @@ impl FunctionEmitter<'_, '_> {
 
     pub(super) fn for_each(&mut self, local: &Local, source: &TypedExpr, body: &TypedExpr) {
         let (collection, frames) = self.read_operand(source);
+        // A temporary collection that a `return` or exception can escape must live in an outer
+        // scope so body locals (which may borrow its elements for their `Drop`) drop before it
+        // (GC59).
+        let scoped_source = (!self.is_place(source)
+            && source.ty.needs_drop(&self.module.types())
+            && (self.has_early_return || !self.try_targets.is_empty()))
+        .then(|| {
+            self.forget_temporary(&collection);
+            let slot = self.spill(&source.ty, &collection);
+            if !frames.is_empty() {
+                self.frame_slots.insert(slot.clone(), frames.clone());
+            }
+            if self.is_unowned_ssa(&source.ty, &collection) && self.try_targets.is_empty() {
+                self.unowned_slots.insert(slot.clone());
+            }
+            self.scopes.push(vec![Owned::temporary(&slot, &source.ty)]);
+        });
         let word = self.string_word(&source.ty, &collection);
         let data = self.string_data(&source.ty, &collection, &word);
         let length = self.string_count(&source.ty, &word);
@@ -499,7 +516,12 @@ impl FunctionEmitter<'_, '_> {
             });
         }
         self.borrowed_locals.remove(&local.id);
-        self.release_operand(source, &collection, &frames);
+        if scoped_source.is_some() {
+            let scope = self.scopes.pop().expect("for_each source scope");
+            self.drop_scope(&scope);
+        } else {
+            self.release_operand(source, &collection, &frames);
+        }
     }
 
     /// Recognizes arms that only compare the subject, or a union subject's tag, with constants.
