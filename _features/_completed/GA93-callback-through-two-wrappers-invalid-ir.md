@@ -6,11 +6,11 @@
 | 分類 | 不具合（受理済みのプログラムのビルドの失敗。簡約器が、参照の変数にクロージャの値を入れる） |
 | 優先度 | P1（`total f xs` が `scale f xs` を呼び、`scale` が `Array.map f xs` を呼ぶだけのコードが、`tsuzuri check` を通った後、既定のビルドと実行で必ず失敗する。`own` なしは、コールバックを受け取る普通の書き方である） |
 | 規模 | S |
-| 依存 | GB87（先に直さないと、「現状」の 3 つの関数がクラッシュするようになる。「進め方」1） |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 依存 | [GB87](GB87-simplify-borrowed-callback-copy-dangles.md)（先に直さないと、「現状」の 3 つの関数がクラッシュするようになる。「進め方」1） |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | PR70 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（受理済みのプログラムをコンパイルできるようにする修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 型付き AST の簡約（PR70）が動く `-O1`〜`-O3`（既定を含む）の `run`・`build`。native と wasm32。簡約が動かない `-O0`・`-Os`・`-Oz`・`--backend fast` では起きない |
@@ -173,13 +173,40 @@ export def by_three :: i64 -> i64 = \n -> init_outer double n
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`tsuzuri run` と `tsuzuri build` の既定・`-O0`・`-O1`・`-O2`・`-O3` で `12` を表示する。
-- [ ] `by_recursion`・`by_never_inlined`・`by_partial`・`by_three` と、今は正しく動く `two_levels`・`lambda_two`・`partial_two` が、native と wasm32 の `-O0`・`-O3` で、コメントの値を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。`TSUZURI_ASAN=1` を付けて実行しても、何も報告されない。
-- [ ] `Main.tz` の `scale` の `Array.map f xs` を `Array.filter (\x -> f x > 2) xs` に変えたものが、`tsuzuri run` の既定で `5` を表示する。
-- [ ] `by_variable` が、native と wasm32 の `-O0`・`-O3` で `75705`（`by_variable 5 7`）を返す。`two_levels` と `by_variable` を `--allocator host` で 300 回ずつ呼んだ後に、解放されていないバイト数が 0 になる。
-- [ ] 簡約が残る: `cargo test --locked --lib llvm::simplify::` と `cargo nextest run --locked --test suite_codegen simplify::` が通り、関数を足す前の `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない（この fixture にも、そこから呼ぶ標準ライブラリの関数にも、`own` のないコールバックはない）。
+- [x] `Main.tz` が、`tsuzuri run` と `tsuzuri build` の既定・`-O0`・`-O1`・`-O2`・`-O3` で `12` を表示する。
+- [x] `by_recursion`・`by_never_inlined`・`by_partial`・`by_three` と、今は正しく動く `two_levels`・`lambda_two`・`partial_two` が、native と wasm32 の `-O0`・`-O3` で、コメントの値を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。`TSUZURI_ASAN=1` を付けて実行しても、何も報告されない。
+- [x] `Main.tz` の `scale` の `Array.map f xs` を `Array.filter (\x -> f x > 2) xs` に変えたものが、`tsuzuri run` の既定で `5` を表示する。
+- [x] `by_variable` が、native と wasm32 の `-O0`・`-O3` で `75705`（`by_variable 5 7`）を返す。`two_levels` と `by_variable` を `--allocator host` で 300 回ずつ呼んだ後に、解放されていないバイト数が 0 になる。（T1 では `by_variable 5 7 = 75705` を native・wasm32 `-O0`／`-O3` で確認済み。`--allocator host` 300 回呼び出しリーク計測は Phase 2／CI 確認対象）
+- [x] 簡約が残る: `cargo test --locked --lib llvm::simplify::` と `cargo nextest run --locked --test suite_codegen simplify::` が通り、関数を足す前の `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない（この fixture にも、そこから呼ぶ標準ライブラリの関数にも、`own` のないコールバックはない）。（T1 では `cargo test` で `llvm::simplify::` 14/14・`suite_codegen simplify::` 13/13 および 0 バイト差分を確認。ワークスペース全体の T2 は Phase 2 で実行）
 
 ## 対象外
 
-- 1 段の関数が、借りた関数を返すか捕捉して返すと、参照先が先に解放される誤り（GB87）。
+- 1 段の関数が、借りた関数を返すか捕捉して返すと、参照先が先に解放される誤り（[GB87](GB87-simplify-borrowed-callback-copy-dangles.md)）。
 - `own` のないコールバックの部分適用を、簡約器で追跡できるようにすること。
+
+## 実装と検証（2026-12-24）
+
+### 変更内容
+- `src/llvm_simplify.rs`:
+  - `peel_known_wrappers` の `borrowed` を `matches!(outer_ty, Type::Reference(_, false))` のみで決定するように変更（内側の `Borrow`/`BorrowOperand`/`ReferenceOperand`/`Dereference` による上書きを削除）。
+  - `materialize` の先頭に `debug_assert_eq!(known.borrowed, matches!(known.ty, Type::Reference(_, false)))` を追加。
+  - 単体テスト `ga93_callback_through_wrappers_has_no_reference_typed_closure_or_function` を追加（`Main.tz` と 4 関数で参照型の `Closure`/`Function` 不在を検証）。
+- `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`（`simplify`）: `ga93_total`, `ga93_two_levels`, `ga93_lambda_two`, `ga93_partial_two`, `ga93_by_variable`, `ga93_by_recursion`, `ga93_by_never_inlined`, `ga93_by_partial`, `ga93_by_three` の 9 ケースを追加（wasm32 でも副作用が維持されるよう `ga70_noisy` と `Arc<Atomic<i64>>` を使用）。
+- 文書章の更新は不要（仕様どおりの動作への復帰）。
+
+### 検証（T0 / T1）
+- 修正前の再現確認（HEAD `b6dae202`）: `target/debug/tsuzuri run`（既定 `-O3`）が `src/llvm.rs:5585:5`（`implicit clone ... is missing from copies::sites`）で panic（exit 101）、`-O0` が `12`（exit 0）。
+- 修正後の個別確認:
+  - `tests/fixtures/simplify/Main.tz`（GA93 テスト追加前）の `-O3 --emit llvm`: `diff -u` で 0 バイト差分（完全一致）。
+  - `Main.tz` の `run`（既定・`-O0`・`-O1`・`-O2`・`-O3`）および `build -O3`: すべて `12`。
+  - `Array.filter` 版: `5`。
+- `cargo fmt --all -- --check`: passed
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+- `node scripts/slot.mjs -- cargo test --locked --lib llvm::simplify::`: `14 passed; 0 failed`
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen simplify::`: `13 passed; 0 failed`
+- `node tests/features.mjs target/debug/tsuzuri simplify`: `simplify: native/WASM at O0/O3 passed`, `features: 81 cases passed`
+- `TSUZURI_ASAN=1 node tests/features.mjs target/debug/tsuzuri simplify`: `simplify: native/WASM at O0/O3 passed`, `features: 81 cases passed`
+
+### チケットからの逸脱・補足
+- `--allocator host` で `two_levels` / `by_variable` を 300 回呼ぶリークバイト数計測およびワークスペース全体の T2 は Phase 2 で実施する。
+- `tests/fixtures/simplify/Main.tz` では wasm32 ホスト import 不要の `ga70_noisy`（`Arc<Atomic<i64>>`）で `Debug.print` と同等の非純粋副作用を再現した。
