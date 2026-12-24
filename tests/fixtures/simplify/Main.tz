@@ -572,3 +572,52 @@ def gb85_items_of :: ref Gb85Row -> ref [i64] = \row -> ref row.items
 
 export def gb85_fused :: i64 -> i64 = \n ->
     Array.map (\x -> x + 1) (gb85_items_of (ref (gb85_load n))) |> Array.fold (\sum x -> sum + x) 0
+
+def gb87_first :: ref (i64 -> i64) -> i64 -> ref (i64 -> i64) = \action _ -> action
+def gb87_pick :: ref (i64 -> i64) -> ref (i64 -> i64) -> i64 -> ref (i64 -> i64) = \f g id -> if id > 0 then f else g
+def gb87_kept :: ref (i64 -> i64) -> i64 -> Maybe<ref (i64 -> i64)> = \f id ->
+    if id > 0 then Maybe.Some f else Maybe.None
+
+export def gb87_returned :: i64 -> i64 = \n ->
+    let m = n + 1
+    let scale = \x -> x * n + m
+    let action = gb87_first (ref scale) 0
+    (deref action) 10
+
+export def gb87_piped :: i64 -> i64 = \n ->
+    let m = n + 1
+    let scale = \x -> x * n + m
+    let action = 0 |> gb87_first (ref scale)
+    (deref action) 10
+
+export def gb87_picked :: i64 -> i64 = \n ->
+    let m = n + 1
+    let scale = \x -> x * n + m
+    let shift = \x -> x + n * m
+    let action = gb87_pick (ref scale) (ref shift) n
+    (deref action) 10
+
+export def gb87_in_union :: i64 -> i64 = \n ->
+    let m = n + 1
+    let scale = \x -> x * n + m
+    match gb87_kept (ref scale) n with
+    | Maybe.Some action -> (deref action) 10
+    | Maybe.None -> 0
+
+export def gb87_single :: i64 -> i64 = \n ->
+    let scale = \x -> x * n + 3
+    let action = gb87_first (ref scale) 0
+    (deref action) 10
+
+export def gb87_again :: i64 -> i64 = \n ->
+    let m = n + 1
+    let scale = \x -> x * n + m
+    let action = gb87_first (gb87_first (ref scale) 1) 0
+    (deref action) 10
+
+record Gb87Ops { scale: i64 -> i64 }
+export def gb87_in_record :: i64 -> i64 = \n ->
+    let m = n + 1
+    let ops = Gb87Ops { scale: \x -> x * n + m }
+    let action = gb87_first (ref ops.scale) 0
+    (deref action) 10
