@@ -1760,6 +1760,7 @@ fn scrutinee_is_stable_for_arm(
     arm: &TypedMatchArm,
     meta: &ViewMeta<'_>,
     module: &CheckedModule,
+    memo: &mut BTreeMap<usize, Option<bool>>,
     depth: usize,
 ) -> bool {
     if depth > crate::syntax::MAX_NESTING {
@@ -1770,43 +1771,47 @@ fn scrutinee_is_stable_for_arm(
     match &matched.kind {
         Static(_) => true,
         Borrow(inner, false) if !module.is_explicit_rvalue_borrow(matched, inner) => {
-            scrutinee_is_stable_for_arm(inner, arm, meta, module, depth + 1)
+            scrutinee_is_stable_for_arm(inner, arm, meta, module, memo, depth + 1)
         }
         Borrow(inner, true) | BorrowOperand(inner) | Slice { value: inner, .. } => {
-            scrutinee_is_stable_for_arm(inner, arm, meta, module, depth + 1)
+            scrutinee_is_stable_for_arm(inner, arm, meta, module, memo, depth + 1)
         }
         Tuple(elements) => {
             !matched.ty.carries_loans(&types)
                 || elements
                     .iter()
-                    .all(|e| scrutinee_is_stable_for_arm(e, arm, meta, module, depth + 1))
+                    .all(|e| scrutinee_is_stable_for_arm(e, arm, meta, module, memo, depth + 1))
         }
         Record(fields) => {
             !matched.ty.carries_loans(&types)
-                || fields
-                    .iter()
-                    .all(|(_, e)| scrutinee_is_stable_for_arm(e, arm, meta, module, depth + 1))
+                || fields.iter().all(|(_, e)| {
+                    scrutinee_is_stable_for_arm(e, arm, meta, module, memo, depth + 1)
+                })
         }
         Construct {
             payload: Some(inner),
             ..
         } => {
             !matched.ty.carries_loans(&types)
-                || scrutinee_is_stable_for_arm(inner, arm, meta, module, depth + 1)
+                || scrutinee_is_stable_for_arm(inner, arm, meta, module, memo, depth + 1)
         }
         Field(base, _) | UnionPayload { value: base, .. } | Index(base, _) | ListTail(base, _)
             if is_llvm_place(matched, module) =>
         {
-            scrutinee_is_stable_for_arm(base, arm, meta, module, depth + 1)
+            scrutinee_is_stable_for_arm(base, arm, meta, module, memo, depth + 1)
         }
         Dereference(inner) | ReferenceOperand(inner) => {
-            scrutinee_is_stable_for_arm(inner, arm, meta, module, depth + 1)
+            scrutinee_is_stable_for_arm(inner, arm, meta, module, memo, depth + 1)
         }
         Local(id) => {
-            if let Some(sources) = meta.origins.get(id) {
-                sources
-                    .iter()
-                    .all(|origin| scrutinee_is_stable_for_arm(origin, arm, meta, module, depth + 1))
+            if let Some(&cached) = memo.get(id) {
+                return cached.unwrap_or(false);
+            }
+            memo.insert(*id, None);
+            let answer = if let Some(sources) = meta.origins.get(id) {
+                sources.iter().all(|origin| {
+                    scrutinee_is_stable_for_arm(origin, arm, meta, module, memo, depth + 1)
+                })
             } else if meta.shared_ref_params.contains(id) {
                 true
             } else if meta.mut_ref_params.contains(id) {
@@ -1815,11 +1820,13 @@ fn scrutinee_is_stable_for_arm(
                 || matched.ty.carries_loans(&types)
             {
                 meta.immutable_ref_aliases.get(id).is_some_and(|origin| {
-                    scrutinee_is_stable_for_arm(origin, arm, meta, module, depth + 1)
+                    scrutinee_is_stable_for_arm(origin, arm, meta, module, memo, depth + 1)
                 })
             } else {
                 scrutinee_arm_is_read_only(arm, *id, meta, module, depth + 1)
-            }
+            };
+            memo.insert(*id, Some(answer));
+            answer
         }
         _ => !matched.ty.carries_loans(&types),
     }
@@ -1975,7 +1982,7 @@ fn collect_readonly_copy_views(
             if first_alt.bindings.is_empty() {
                 continue;
             }
-            let mut stable: BTreeMap<usize, bool> = BTreeMap::new();
+            let mut stable: BTreeMap<usize, Option<bool>> = BTreeMap::new();
             for (binding, _) in &first_alt.bindings {
                 if arm.views(binding, &types)
                     || !is_copy_view_candidate(&binding.ty, module)
@@ -1989,14 +1996,7 @@ fn collect_readonly_copy_views(
                         return false;
                     };
                     let origin = projection_origin(proj, module);
-                    match origin.kind {
-                        TypedExprKind::Local(root_id) => {
-                            *stable.entry(root_id).or_insert_with(|| {
-                                scrutinee_is_stable_for_arm(origin, arm, &meta, module, 0)
-                            })
-                        }
-                        _ => scrutinee_is_stable_for_arm(origin, arm, &meta, module, 0),
-                    }
+                    scrutinee_is_stable_for_arm(origin, arm, &meta, module, &mut stable, 0)
                 });
                 if is_stable
                     && sibling_bindings_preserve_view(

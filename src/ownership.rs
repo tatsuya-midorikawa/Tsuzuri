@@ -139,6 +139,7 @@ fn join(result: &mut Value, value: Value) {
     } else if !value.loans.is_empty() {
         result.regions = None;
     }
+    result.non_direct_share |= value.non_direct_share;
     result.absorb(&value);
 }
 
@@ -150,7 +151,7 @@ impl Place {
     }
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Value {
     loans: BTreeSet<usize>,
     /// A12: the loans of each region slot of a record with several regions; `None` lets every
@@ -167,9 +168,35 @@ struct Value {
     /// reference (`store_hidden_except`). `Checker::place` skips only `stored` loans when at
     /// least one non-`stored` loan exists, keeping `read_places` loans as dereference targets.
     stored: BTreeSet<usize>,
+    /// GD63 (D): true unless every reachable path producing this value is a direct `Rc.share` /
+    /// `Arc.share` (or `returns_direct_share` call) with a non-empty share loan. Defaults to true
+    /// so loanless fresh values (`Rc.new ...`) disqualify `direct_share_returns` across joins.
+    non_direct_share: bool,
+}
+
+impl Default for Value {
+    fn default() -> Self {
+        Self {
+            loans: BTreeSet::new(),
+            regions: None,
+            closed_result: [false; 3],
+            through: BTreeSet::new(),
+            stored: BTreeSet::new(),
+            non_direct_share: true,
+        }
+    }
 }
 
 impl Value {
+    /// Empty accumulator for joining reachable branch results (`eval_function_body`, `eval_if`,
+    /// `eval_match`, `eval_try`, and block early returns).
+    fn empty_join() -> Self {
+        Self {
+            non_direct_share: false,
+            ..Self::default()
+        }
+    }
+
     /// Adds `loans` as loans that the value holds itself.
     fn hold(&mut self, loans: impl IntoIterator<Item = usize>) {
         for loan in loans {
@@ -218,6 +245,7 @@ impl Value {
         self.loans.clear();
         self.through.clear();
         self.stored.clear();
+        self.non_direct_share = true;
     }
 }
 
@@ -1352,6 +1380,8 @@ struct Contract<'a> {
     read_by_default: &'a [bool],
     /// A39: whether this body uses edition 2027+ record-field exclusive borrow rules.
     field_borrows: bool,
+    /// GA27 / GD62: whether this body belongs to the standard library.
+    in_std: bool,
 }
 
 impl<'a> Contract<'a> {
@@ -1365,6 +1395,7 @@ impl<'a> Contract<'a> {
             captures: function.capture_count,
             read_by_default: &function.read_by_default,
             field_borrows: function.origin.field_borrows,
+            in_std: function.origin.module == crate::check::ModuleOrigin::Std,
         }
     }
 }
@@ -1624,6 +1655,7 @@ fn start_checker<'a, 'run>(
         tuple_assign_stack: Vec::new(),
         builtin_wrapper: contract.builtin_wrapper,
         field_borrows: contract.field_borrows,
+        in_std: contract.in_std,
         lends_mutable: contract.lends_mutable,
         dropped: None,
         drop_types: BTreeMap::new(),
@@ -2357,6 +2389,8 @@ struct Checker<'a, 'run> {
     builtin_wrapper: bool,
     /// A39: whether edition 2027+ record-field exclusive borrows are enabled for this body.
     field_borrows: bool,
+    /// GA27 / GD62: whether the checked body belongs to the standard library.
+    in_std: bool,
     /// Whether the body, or one that it is lifted from or that is lifted from it, lends a way to
     /// write (`lending_bodies`); the body alone is asked when the contract does not say.
     lends_mutable: Option<bool>,
@@ -2993,6 +3027,7 @@ impl<'a> Checker<'a, '_> {
                             captures: captures.len(),
                             read_by_default: &function.read_by_default,
                             field_borrows: function.origin.field_borrows,
+                            in_std: function.origin.module == crate::check::ModuleOrigin::Std,
                         },
                         &mut Vec::new(),
                         None,

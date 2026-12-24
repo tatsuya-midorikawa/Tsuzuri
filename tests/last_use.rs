@@ -852,3 +852,103 @@ def other_changed :: own [Job] -> i64 -> i64 = \jobs n ->
         }
     }
 }
+
+#[test]
+fn gd65_chained_or_pattern_copy_view_stability_is_linear() {
+    let mut source = String::from(
+        r#"
+record Spec { title: string, args: [i64] }
+record Job { spec: Spec, priority: i64 }
+
+def (|Join|_|) {r s} :: ref {r} [Job] -> ref {s} [Job] -> i64 -> Maybe<ref {r} [Job]> = \a _ _ -> Some a
+
+def (|Tail|_|) :: ref [|Job|] -> i64 -> Maybe<ref [|Job|]> = \xs _ -> Some xs
+
+def diamond :: own [Job] -> i64 = \jobs ->
+    let p0 = ref jobs
+"#,
+    );
+    let diamond_levels = 25usize;
+    for i in 0..diamond_levels {
+        let indent = "    ".repeat(i + 1);
+        source.push_str(&format!("{indent}let a{i} = p{i}\n"));
+        source.push_str(&format!("{indent}let b{i} = p{i}\n"));
+        source.push_str(&format!("{indent}match 0 with\n"));
+        source.push_str(&format!("{indent}| Join a{i} b{i} p{} ->\n", i + 1));
+    }
+    let inner = "    ".repeat(diamond_levels + 1);
+    source.push_str(&format!("{inner}let {{ spec }} = p{diamond_levels}[0]\n"));
+    source.push_str(&format!("{inner}let {{ args }} = spec\n"));
+    source.push_str(&format!("{inner}Array.sum args + jobs.length\n"));
+    for i in (0..diamond_levels).rev() {
+        let indent = "    ".repeat(i + 1);
+        source.push_str(&format!("{indent}| _ -> 0\n"));
+    }
+
+    let push_tail_or = |out: &mut String, header: &str, extra_mutation: &str| {
+        out.push_str(header);
+        let levels = 4usize;
+        for i in 0..levels {
+            let indent = "    ".repeat(i + 1);
+            let prev = format!("(ref p{i})");
+            let next = format!("(_ :: p{})", i + 1);
+            out.push_str(&format!("{indent}match 0 with\n"));
+            out.push_str(&format!(
+                "{indent}| Tail {prev} {next} | Tail {prev} {next} ->\n"
+            ));
+        }
+        let indent = "    ".repeat(levels + 1);
+        out.push_str(&format!("{indent}match p{levels} with\n"));
+        out.push_str(&format!("{indent}| head :: _ ->\n"));
+        out.push_str(&format!("{indent}    let {{ spec }} = head\n"));
+        out.push_str(&format!("{indent}    let {{ args }} = spec\n"));
+        if !extra_mutation.is_empty() {
+            out.push_str(&format!("{indent}    {extra_mutation}\n"));
+        }
+        out.push_str(&format!("{indent}    Array.sum args + p0.length\n"));
+        out.push_str(&format!("{indent}| [||] -> 0\n"));
+        for i in (0..levels).rev() {
+            let indent = "    ".repeat(i + 1);
+            out.push_str(&format!("{indent}| _ -> 0\n"));
+        }
+    };
+    push_tail_or(
+        &mut source,
+        "\ndef chained_tail_or :: own [|Job|] -> i64 = \\p0 ->\n",
+        "",
+    );
+    push_tail_or(
+        &mut source,
+        "\ndef chained_tail_or_mutated :: own [|Job|] -> own [|Job|] -> i64 = \\jobs next ->\n    let mut p0 = jobs\n",
+        "p0 = next",
+    );
+
+    let start = std::time::Instant::now();
+    let module = tsuzuri::analyze_with_edition(&source, tsuzuri::syntax::Edition::E2027)
+        .unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    let ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    assert_eq!(
+        ir,
+        llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+    );
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "diamond DAG stability took {:?}",
+        start.elapsed()
+    );
+    for (name, expected) in [
+        ("chained_tail_or", 0),
+        ("chained_tail_or_mutated", 1),
+        ("diamond", 1),
+    ] {
+        assert_eq!(
+            body(&ir, name)
+                .replace("call nonnull ptr @tz.alloc", "call ptr @tz.alloc")
+                .matches("call ptr @tz.alloc")
+                .count(),
+            expected,
+            "{name}\n{}",
+            body(&ir, name)
+        );
+    }
+}

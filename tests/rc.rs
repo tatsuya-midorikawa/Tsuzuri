@@ -9480,4 +9480,100 @@ def main :: unit -> i32 = \\() ->
             );
         }
     }
+
+    // PR #370 review round 1 regressions for GD63:
+    // (1) A helper returning `Rc.share owner` on one branch and a loanless `Rc.new ...` on
+    //     another must not earn `direct_share_returns` (non_direct_share across joins).
+    let maybe_share = "\
+record Config { ports: [i64] }
+record Log { port: unit -> i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+instance Drop<Log> {
+    fn drop log = { let other = numbers 900; do! IO.puts $\"closing port {log.port ()} {other.length}\" }
+}
+def maybe_share :: bool -> ref Rc<Config> -> Rc<Config> = \\flag owner ->
+    if flag then Rc.share owner else Rc.new (Config { ports: numbers 10 })
+def main :: unit -> i32 = \\() ->
+    let mut first = Rc.new (Config { ports: numbers 1 })
+    let mut log = Log { port: \\() -> 0 }
+    let config = Rc.new (Config { ports: numbers 80 })
+    first = maybe_share false (ref config)
+    let ports = ref (Rc.get (ref config)).ports
+    log.port = \\() -> ports[1]
+    0
+";
+    reject_e2028(
+        "gd63_maybe_share_fresh_branch",
+        maybe_share,
+        "E1013",
+        "assignment_extends_borrow",
+        d1_msg,
+    );
+
+    // (2) Binding a non-pointing reference (`let current = child (ref tree)`) and then calling
+    //     `Rc.share current` must not group the child owner with `tree`.
+    let non_pointing_share = "\
+record Node { ports: [i64], read: unit -> i64, kids: [Rc<Node>] }
+record Log { port: unit -> i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+instance Drop<Log> {
+    fn drop log = { let other = numbers 900; do! IO.puts $\"closing port {log.port ()} {other.length}\" }
+}
+def node :: i64 -> own [Rc<Node>] -> Rc<Node> = \\first kids ->
+    Rc.new (Node { ports: numbers first, read: \\() -> 0, kids: kids })
+def child :: ref Rc<Node> -> ref Rc<Node> = \\tree -> ref (Rc.get tree).kids[0]
+def main :: unit -> i32 = \\() ->
+    let mut first = node 1 []
+    let mut log = Log { port: \\() -> 0 }
+    let tree = node 80 [node 8080 []]
+    let current = child (ref tree)
+    first = Rc.share current
+    let ports = ref (Rc.get (ref tree)).ports
+    log.port = \\() -> ports[1]
+    0
+";
+    reject_e2028(
+        "gd63_non_pointing_share_local",
+        non_pointing_share,
+        "E1013",
+        "assignment_extends_borrow",
+        d1_msg,
+    );
+
+    // (3) A loop-carried `Rc` transitioning from a direct parent-block share to a non-direct
+    //     child-block share must not drop `LOAN_DIRECT_SHARE` / `non_direct_share` from LoopSummary.
+    let loop_share_transition = "\
+record Node { ports: [i64], read: unit -> i64, kids: [Rc<Node>] }
+record Log { port: unit -> i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+instance Drop<Log> {
+    fn drop log = { let other = numbers 900; do! IO.puts $\"closing port {log.port ()} {other.length}\" }
+}
+def node :: i64 -> own [Rc<Node>] -> Rc<Node> = \\first kids ->
+    Rc.new (Node { ports: numbers first, read: \\() -> 0, kids: kids })
+def child :: ref Rc<Node> -> ref Rc<Node> = \\tree -> ref (Rc.get tree).kids[0]
+def share_child :: ref Rc<Node> -> Rc<Node> = \\tree -> Rc.share (child tree)
+def pick_share :: i64 -> ref Rc<Node> -> Rc<Node> = \\steps tree ->
+    let mut cur = Rc.share tree
+    let mut i = 0
+    while i < steps do
+        cur = share_child tree
+        i = i + 1
+    cur
+def main :: unit -> i32 = \\() ->
+    let mut first = node 1 []
+    let mut log = Log { port: \\() -> 0 }
+    let tree = node 80 [node 8080 []]
+    first = pick_share 1 (ref tree)
+    let ports = ref (Rc.get (ref tree)).ports
+    log.port = \\() -> ports[1]
+    0
+";
+    reject_e2028(
+        "gd63_loop_direct_to_child_share",
+        loop_share_transition,
+        "E1013",
+        "assignment_extends_borrow",
+        d1_msg,
+    );
 }

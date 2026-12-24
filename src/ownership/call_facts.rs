@@ -3377,9 +3377,11 @@ pub(in crate::ownership) fn check_facts(
             let mut has_share = vec![false; function.parameters.len()];
             let mut has_non_share = vec![false; function.parameters.len()];
             let mut has_non_direct = vec![false; function.parameters.len()];
+            let mut non_static_roots = BTreeSet::new();
             for &loan_id in &result.loans {
                 let loan = &checker.loans[loan_id];
                 if let Some(&index) = roots.get(&loan.place.root) {
+                    non_static_roots.insert(index);
                     if loan.share && loan.place.fields.is_empty() {
                         has_share[index] = true;
                         if !checker.direct_shares.contains(&loan_id) {
@@ -3399,7 +3401,7 @@ pub(in crate::ownership) fn check_facts(
             let direct_flags: Box<[bool]> = has_share
                 .into_iter()
                 .zip(has_non_direct)
-                .map(|(s, nd)| s && !nd)
+                .map(|(s, nd)| s && !nd && !result.non_direct_share && non_static_roots.len() == 1)
                 .collect();
             (
                 flags.iter().any(|&f| f).then_some(flags),

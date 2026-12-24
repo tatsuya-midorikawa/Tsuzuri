@@ -10,7 +10,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         if self.reachable {
             self.absorb_hidden(0, &mut result, &body.ty, Some(body));
         } else {
-            result = Value::default();
+            result = Value::empty_join();
         }
         let exits = std::mem::take(&mut self.return_flow.exits);
         let mut early = Vec::with_capacity(exits.len());
@@ -878,6 +878,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 closed_result: value.closed_result,
                 through: value.through.clone(),
                 stored: value.stored.clone(),
+                non_direct_share: true,
             };
         };
         let records = &self.module.records;
@@ -932,6 +933,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 closed_result: value.closed_result,
                 through: BTreeSet::new(),
                 stored: BTreeSet::new(),
+                non_direct_share: true,
             }
         } else {
             Value {
@@ -940,6 +942,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 closed_result: value.closed_result,
                 through: BTreeSet::new(),
                 stored: BTreeSet::new(),
+                non_direct_share: true,
             }
         };
         projected.through = value
@@ -5810,6 +5813,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         closed_result,
                         through,
                         stored,
+                        non_direct_share,
                     } = value;
                     StoreArgKey {
                         expression: expression.map_or(0, |expr| std::ptr::from_ref(expr) as usize),
@@ -5835,7 +5839,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                             | u16::from(*overwritten) << 8
                             | u16::from(*locked) << 9
                             | u16::from(*approximate) << 10
-                            | u16::from(*pointing) << 11,
+                            | u16::from(*pointing) << 11
+                            | u16::from(*non_direct_share) << 12,
                     }
                 })
                 .collect(),
@@ -5903,6 +5908,17 @@ impl<'a, 'run> Checker<'a, 'run> {
         'a: 'e,
     {
         let facts: &CallFacts = self.facts;
+        // GA27 / GD62: when a standard-library specialization itself failed ownership checking,
+        // `instance_call_site` reports that std error at the user call site with a note; skip
+        // applying partial store facts at the user call site during the final diagnostic pass so
+        // the call does not also receive a duplicate partial-store error.
+        if self.stores.is_none()
+            && !self.in_std
+            && facts.failed.get(id) == Some(&true)
+            && self.module.functions[id].origin.module == crate::check::ModuleOrigin::Std
+        {
+            return;
+        }
         let Some(stores) = facts.stores.get(id) else {
             return;
         };
@@ -7383,6 +7399,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if let Some(stored) =
                     self.stored_value(expression, &place, via.is_empty(), &expression.ty, single)
                 {
+                    if single
+                        && matches!(expression.kind, E::Local(id) if id == place.root && !self.state.aliases.contains_key(&id))
+                        && via.is_empty()
+                        && place.fields.is_empty()
+                    {
+                        value.non_direct_share = stored.non_direct_share;
+                    }
                     value.absorb(&stored);
                     value.regions = stored.regions;
                 } else if self.external.contains(&place.root) {
@@ -8397,7 +8420,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if self.reachable {
                     self.absorb_hidden(mark, &mut value_result, &local.ty, Some(value));
                 } else {
-                    value_result = Value::default();
+                    value_result = Value::empty_join();
                 }
                 for (edge_state, edge_val, _) in exits {
                     self.merge_reachable(&edge_state, true);
@@ -9055,11 +9078,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                         Some(owner)
                     }
                     Some((local, owner_value)) if matches!(local.ty, Type::Reference(_, false)) => {
-                        // GD63 (D): a shared reference keeps the block alive only when it holds a
-                        // single parentless, fieldless loan on an `Rc`/`Arc` local; otherwise keep
-                        // the reference local only as a group name (ignored as an owner by
+                        // GD63 (D): a shared reference keeps the block alive only when it points
+                        // directly at a single parentless, fieldless `Rc`/`Arc` local; otherwise
+                        // keep the reference local only as a group name (ignored as an owner by
                         // `check_drop_order_of`).
-                        let direct_target = (owner_value.loans.len() == 1)
+                        let direct_target = (self.pointing_local(owner)
+                            && owner_value.loans.len() == 1)
                             .then(|| owner_value.loans.iter().next().copied())
                             .flatten()
                             .map(|loan_id| &self.loans[loan_id])
@@ -10133,6 +10157,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         };
         current.regions = region_sources.and_then(call_slots);
         self.held.push(value);
+        let mut non_direct_added = false;
         let mut deferred_contents: Vec<usize> = Vec::new();
         let compound_call_meta = self
             .module
@@ -10380,15 +10405,19 @@ impl<'a, 'run> Checker<'a, 'run> {
                 }
                 match region_sources {
                     _ if owned_call && index == 0 => {}
-                    Some(sources) => self.argument_regions(
-                        known,
-                        sources,
-                        slots,
-                        index,
-                        argument,
-                        &value,
-                        &mut current,
-                    ),
+                    Some(sources) => {
+                        non_direct_added = true;
+                        current.non_direct_share = true;
+                        self.argument_regions(
+                            known,
+                            sources,
+                            slots,
+                            index,
+                            argument,
+                            &value,
+                            &mut current,
+                        );
+                    }
                     // The reference of `OnceValue.get` points into the cell, never into what its
                     // initializer borrowed: that was checked above to stay out of the cell.
                     None if kept && index == 1 => {}
@@ -10412,6 +10441,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                         } else {
                             self.read_through(&value.loans)
                         };
+                        non_direct_added = true;
+                        current.non_direct_share = true;
                         current.hold(loans);
                     }
                     // A28: the callee's body never puts this argument in its result. The argument
@@ -10432,6 +10463,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                             && known.is_some_and(|id| self.facts.returns_direct_share(id, index))))
                             && self.points_at_share_source(argument);
                         let shares = self.share_loans_marked(&value.loans, is_direct);
+                        if is_direct && !shares.is_empty() && !non_direct_added {
+                            current.non_direct_share = false;
+                        } else {
+                            non_direct_added = true;
+                            current.non_direct_share = true;
+                        }
                         current.hold(shares);
                     }
                     // C23: `Vec.__pop_mut` (and its direct wrapper `Vec.pop_mut`) moves an owned
@@ -10439,6 +10476,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                     // stored in the vector's contents rather than borrowing the vector.
                     None if index == 0 && self.is_vec_pop_mut(callee) => {
                         let popped = self.pop_contents_value(&value);
+                        non_direct_added = true;
+                        current.non_direct_share = true;
                         current.absorb(&popped);
                     }
                     None if index == 1
@@ -10446,6 +10485,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                             == Some(crate::check::Builtin::VecPopUnchecked) =>
                     {
                         let popped = self.pop_contents_value(&value);
+                        non_direct_added = true;
+                        current.non_direct_share = true;
                         current.absorb(&popped);
                     }
                     // C23: a function proven to return only contents behind a `ref mut` parameter
@@ -10461,9 +10502,15 @@ impl<'a, 'run> Checker<'a, 'run> {
                                 )
                         }) =>
                     {
+                        non_direct_added = true;
+                        current.non_direct_share = true;
                         deferred_contents.push(index);
                     }
-                    None => current.absorb(&value),
+                    None => {
+                        non_direct_added = true;
+                        current.non_direct_share = true;
+                        current.absorb(&value);
+                    }
                 }
                 self.held.push(value);
                 // A47: activate all reserved exclusive borrows once all direct arguments have
@@ -10681,6 +10728,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 lends_mutable,
                 captures: captured,
                 field_borrows: self.field_borrows,
+                in_std: self.in_std,
                 ..Contract::default()
             },
             self.recovered,
@@ -11343,7 +11391,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                 result.closed_result = std::array::from_fn(|index| {
                     then_value.closed_result[index] && else_value.closed_result[index]
                 });
-                if self.reachable {
+                let else_reachable = self.reachable;
+                if then_reachable || else_reachable {
+                    result.non_direct_share = false;
+                }
+                if else_reachable {
                     join(&mut result, else_value);
                 }
                 self.merge_reachable(&then_state, then_reachable);
@@ -11831,6 +11883,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                         result.loans = self.share_loans_marked(&result.loans, is_direct);
                         result.through.clear();
                         result.stored.clear();
+                        result.non_direct_share =
+                            !(is_direct && !result.loans.is_empty() && callee.loans.is_empty());
                         result.absorb(&callee);
                     } else if let Some(id) = completed {
                         let piped = piped_application(right).1.len();
@@ -11843,12 +11897,15 @@ impl<'a, 'run> Checker<'a, 'run> {
                             result.loans = callee.loans;
                             result.through = callee.through;
                             result.stored = callee.stored;
+                            result.non_direct_share = callee.non_direct_share;
                         } else if self.facts.returns_share(id, piped) {
                             let is_direct = self.facts.returns_direct_share(id, piped)
                                 && self.points_at_share_source(left);
                             result.loans = self.share_loans_marked(&result.loans, is_direct);
                             result.through.clear();
                             result.stored.clear();
+                            result.non_direct_share =
+                                !(is_direct && !result.loans.is_empty() && callee.loans.is_empty());
                             result.absorb(&callee);
                         } else if self.facts.returns_contents(id, piped)
                             && matches!(
@@ -12163,6 +12220,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         self.state.generic_moves.extend(other.generic_moves.clone());
         for (id, (_, value)) in &mut self.state.locals {
             if let Some((_, other_value)) = other.locals.get(id) {
+                value.non_direct_share |= other_value.non_direct_share;
                 value.absorb(other_value);
                 if value.regions != other_value.regions {
                     value.regions = None;
