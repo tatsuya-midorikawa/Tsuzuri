@@ -136,7 +136,52 @@ impl FunctionEmitter<'_, '_> {
         );
         let desc_sym = format!("@tz.desc.seq_state.{key}");
         let apply_sym = format!("@tz.seq.apply.{key}");
+        let clone_sym = format!("@tz.seq.clone.{key}");
         let drop_sym = format!("@tz.seq.drop.{key}");
+
+        // Clone helper: allocates a new box and clones step, immutable env, and remaining state.
+        let mut clone_em = FunctionEmitter::new(
+            self.module,
+            self.function,
+            self.function_id,
+            self.builtins,
+            self.intrinsics,
+            self.globals,
+            self.specializations,
+        );
+        clone_em.current_span = self.current_span;
+        let allocation = clone_em.value(format!(
+            "call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({box_llvm}, ptr null, i32 1) to i64))"
+        ));
+        let c_step_ptr = clone_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 0"
+        ));
+        let c_step = clone_em.value(format!("load %tz.closure, ptr {c_step_ptr}"));
+        let c_step = clone_em.clone_value(step_ty, &c_step);
+        let c_step_dst = clone_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr {allocation}, i32 0, i32 0"
+        ));
+        clone_em.instruction(format!("store %tz.closure {c_step}, ptr {c_step_dst}"));
+        let c_env_ptr = clone_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 1"
+        ));
+        let c_env = clone_em.value(format!("load {env_val_llvm}, ptr {c_env_ptr}"));
+        let c_env = clone_em.clone_value(env_val_ty, &c_env);
+        let c_env_dst = clone_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr {allocation}, i32 0, i32 1"
+        ));
+        clone_em.instruction(format!("store {env_val_llvm} {c_env}, ptr {c_env_dst}"));
+        let c_state_ptr = clone_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr %env, i32 0, i32 2"
+        ));
+        let c_state = clone_em.value(format!("load {state_llvm}, ptr {c_state_ptr}"));
+        let c_state = clone_em.clone_value(state_ty, &c_state);
+        let c_state_dst = clone_em.value(format!(
+            "getelementptr inbounds {box_llvm}, ptr {allocation}, i32 0, i32 2"
+        ));
+        clone_em.instruction(format!("store {state_llvm} {c_state}, ptr {c_state_dst}"));
+        clone_em.instruction(format!("ret ptr {allocation}"));
+        extra_definitions.push_str(&clone_em.auxiliary(&format!("ptr {clone_sym}(ptr %env)")));
 
         // Drop helper: drops step, immutable env, and remaining state (for early loop exits).
         let mut drop_em = FunctionEmitter::new(
@@ -285,7 +330,7 @@ impl FunctionEmitter<'_, '_> {
             attributes,
         ));
         extra_definitions.push_str(&format!(
-            "{desc_sym} = internal unnamed_addr constant %tz.closure.desc {{ ptr {apply_sym}, ptr null, ptr {drop_sym} }}{section}\n\n"
+            "{desc_sym} = internal unnamed_addr constant %tz.closure.desc {{ ptr {apply_sym}, ptr {clone_sym}, ptr {drop_sym} }}{section}\n\n"
         ));
 
         // Allocate state box once and wrap it in `Seq { head: None, step: Some { desc, env } }`.
