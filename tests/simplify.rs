@@ -473,3 +473,52 @@ def inside_try :: i64 -> i64 = \\n ->
         "inside_try must not inline checked lambda into try:\n{inside}"
     );
 }
+
+fn count_trapping_lambdas(ir: &str) -> usize {
+    ir.match_indices("define ")
+        .filter_map(|(start, _)| {
+            let end = start + ir[start..].find("\n}\n")? + 3;
+            let body = &ir[start..end];
+            let header = body.lines().next()?;
+            (header.contains("@tz.fn.$lambda.") && body.contains("call void @llvm.trap"))
+                .then_some(())
+        })
+        .count()
+}
+
+#[test]
+fn ga91_let_rec_group_entry_facts_union_sibling_sites() {
+    let pick_source = "\
+def pick :: ref [i64] -> i64 -> i64 -> i64 = \\xs i n ->
+    let rec read = \\k -> if k == 0 then xs[i] else skip (k - 1)
+    and skip = \\k -> if k == 0 then 0 else read (k - 1)
+    if i >= 0 && i < xs.length then read n else skip n
+export def lent :: i64 -> i64 -> i64 = \\i n ->
+    let xs = [10i64, 20, 30]
+    pick (ref xs) i n
+";
+    let pick_module = analyze(pick_source).expect("pick source must analyze");
+    let pick_ir = llvm::emit_simplified(&pick_module, options()).expect("emit_simplified pick");
+    assert_eq!(
+        count_trapping_lambdas(&pick_ir),
+        1,
+        "pick must keep bounds check trap in read lambda:\n{pick_ir}"
+    );
+
+    let both_source = "\
+def both_of :: ref [i64] -> i64 -> i64 -> i64 = \\xs i n ->
+    let rec read = \\k -> if k == 0 then xs[i] else skip (k - 1)
+    and skip = \\k -> if k == 0 then xs[i] else read (k - 1)
+    if i >= 0 && i < xs.length then (if n > 3 then read n else skip n) else 7
+export def both :: i64 -> i64 -> i64 = \\i n ->
+    let xs = [10i64, 20, 30]
+    both_of (ref xs) i n
+";
+    let both_module = analyze(both_source).expect("both_of source must analyze");
+    let both_ir = llvm::emit_simplified(&both_module, options()).expect("emit_simplified both_of");
+    assert_eq!(
+        count_trapping_lambdas(&both_ir),
+        0,
+        "both_of must still prove bounds checks across sibling lambdas:\n{both_ir}"
+    );
+}
