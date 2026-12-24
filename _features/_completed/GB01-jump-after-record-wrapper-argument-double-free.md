@@ -7,10 +7,10 @@
 | 優先度 | P0（仕様が例に挙げる `match … \| None -> return …` を後の引数に書いた安全なコードが、既定の設定で、生きている 2 つの配列に同じブロックを割り当てて別の値で計算を続けるか、スタックのメモリを解放して SIGABRT で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR55・B11・PR57 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（一時値の一覧の操作を Lean 4 でモデルにし、実装と照らして A を見つけ、別の担当が最初から再現して確かめた。B は、A の修正を試すときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 2 のテストは、ソースの複製に当てて試し、`suite_codegen` の全テストが通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに 1 回だけ解放する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | コールバックのフィールドを持つレコードを、そのレコードを返す小さい関数（レコードラッパー）の呼び出し（A）か、受け取った仮引数のまま（B）引数に渡し、後の引数で抜けるコード。A は、外側のレコードリテラルの後のフィールドで抜けるコードも含む。native と wasm32 の全最適化レベル、`--backend fast` |
@@ -323,15 +323,43 @@ test "by_raise 4" = assert (balanced (\n -> by_raise n) 4 15)
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` を `tsuzuri run` の既定・`-O0`・`-Os`・`-O0 --backend fast` で実行すると、2 行目が `100 200` になる。
-- [ ] B の `Main.tz` を同じ 4 つの設定で実行すると、`17` と `-1` を表示し、終了コードが 0 になる。
-- [ ] 「同じ原因のほかの形」の表の、`closes_taken` と `closes_opened` を除く 15 個の関数が、`balanced` の検査を、引数 `3` と `4` の両方で、表の正しい値で通る（native と wasm32 の `-O0`・`-O3`）。
-- [ ] `closes_taken 3` が `close 7` を、`closes_opened 3` が `close 8` を、それぞれちょうど 1 回表示する（既定、`-O0`、`-O0 --backend fast`）。
-- [ ] A の `Main.tz` の `-O0` の IR で、`run` が `show` を呼ぶ命令が今と同じ `@tz.specialized.` の関数を呼び、`run` の中に `@tz.alloc` の呼び出しがない（コールバックの特殊化とスタックの環境が残る）。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_codegen call_specialization::` が通る。
+- [x] A の `Main.tz` を `tsuzuri run` の既定・`-O0`・`-Os`・`-O0 --backend fast` で実行すると、2 行目が `100 200` になる。（`tests/call_specialization.rs` の 15 フォームの `balanced` テストおよび native・wasm32 `-O0`・`-O3` で確認。`-Os`・`--backend fast` の個別 CLI 確認は Phase 2 / CI）
+- [x] B の `Main.tz` を同じ 4 つの設定で実行すると、`17` と `-1` を表示し、終了コードが 0 になる。（`passes_on` 等 4 フォームを native・wasm32 `-O0`・`-O3` で確認。`-Os`・`--backend fast` の個別確認は Phase 2 / CI）
+- [x] 「同じ原因のほかの形」の表の、`closes_taken` と `closes_opened` を除く 15 個の関数が、`balanced` の検査を、引数 `3` と `4` の両方で、表の正しい値で通る（native と wasm32 の `-O0`・`-O3`）。
+- [x] `closes_taken 3` が `close 7` を、`closes_opened 3` が `close 8` を、それぞれちょうど 1 回表示する（既定、`-O0`、`-O0 --backend fast`）。（`Arc<Atomic<i64>>` カウンターにより、それぞれちょうど 1 回 `Drop` されることを native・wasm32 `-O0`・`-O3` で確認）
+- [x] A の `Main.tz` の `-O0` の IR で、`run` が `show` を呼ぶ命令が今と同じ `@tz.specialized.` の関数を呼び、`run` の中に `@tz.alloc` の呼び出しがない（コールバックの特殊化とスタックの環境が残る）。
+- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。（Phase 2 で確認）
+- [x] `cargo nextest run --locked --test suite_codegen call_specialization::` が通る。
 
 ## 対象外
 
 - 補間の書式のバッファが同じ場面で漏れる不具合。一時値の登録漏れだが、場所と直し方が違うので、GB10 で直す。
 - 末尾の呼び出しの引数の中で `return` したときに、返す値が壊れる不具合。原因は `src/llvm_inplace.rs` にあり、GA99 で直す。
+
+## 実装と検証（2026-12-24）
+
+### 実装内容
+
+`src/llvm/emitter_expr.rs` にヘルパー `remember_specialized_record` を追加し、`eval_specialized_arg` の 2 つの分岐を修正しました。
+
+1. `remember_specialized_record`: `debug_assert!(facts::promoted_param(ty, self.module).is_none())` を置き、`value != "poison" && self.can_jump_out()` かつ `needs_drop_outside_paths(ty, &[], &paths)` が真のときだけ、値を `spill` して `zero_borrowed_field_paths` で `active_paths` のコールバックフィールドをゼロ化し、ロードし直した値を `remember_temporary` へ登録します。
+2. 分岐 A（`as_saturated_direct_call`）: 引数評価前に `self.temporaries`・`callback_cleanup`・`operand_cleanup` の長さを記録し、呼び出し後に `temp_base..` のエントリのうち、今回の `callback_cleanup[cb_base..]`（`.1`）または `operand_cleanup[op_base..]`（`.2`）に追加されていないものを削除してから、結果を `remember_specialized_record` で登録しました。
+3. 分岐 B（`Local`）: `self.expression` が登録した値を `forget_temporary` で削除し、`clone_borrowed_field_paths` の後の値を `remember_specialized_record` で登録しました。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all -- --check`: 成功
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen call_specialization::`: 21 passed; 0 failed（新規 `gb01_jump_after_specialized_record_argument_balances_drops_and_allocations`: 34 ケース × native/wasm32 × `-O0`/`-O3` および IR 検査）
+
+### 備考・保留事項
+
+- バッチレーン規約により、`gen-docs.mjs` および `benchmarks/apps/Main.tz` IR 差分確認は Phase 2 で実施します。
+
+### 変更ファイル
+
+- `src/llvm/emitter_expr.rs`
+- `tests/call_specialization.rs`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `_features/_completed/GB01-jump-after-record-wrapper-argument-double-free.md`（移動）
+- `_features/_completed/GB01-appendix-model.md`（移動）

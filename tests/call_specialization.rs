@@ -1352,3 +1352,223 @@ fn run_unknown f xs = my_fold_rec f 0 0 xs
         );
     }
 }
+
+#[test]
+fn gb01_jump_after_specialized_record_argument_balances_drops_and_allocations() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Report { size: i64, format: i64 -> i64 }
+record Titled { title: string, format: i64 -> i64 }
+record Wide { rows: [i64], a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64 }
+record Sheet { wide: Wide, format: i64 -> i64 }
+record Nested { report: Report, note: string }
+record Two { left: i64 -> i64, right: i64 -> i64, note: string }
+record Handle { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Handle> {
+    fn drop h =
+        let _ = Atomic.fetch_add (Arc.get (ref h.log)) h.id
+        ()
+}
+record Opened { handle: Handle, format: i64 -> i64 }
+
+def report :: own [i64] -> own (i64 -> i64) -> Report = \numbers format -> Report { size: numbers.length, format: format }
+def titled :: ref string -> own (i64 -> i64) -> Titled = \name format -> Titled { title: name + " (a long title for the heap)", format: format }
+def sheet :: own Wide -> own (i64 -> i64) -> Sheet = \wide format -> Sheet { wide: wide, format: format }
+def nested :: own Report -> own string -> Nested = \r note -> Nested { report: r, note: note + "!" }
+def shared :: own Rc<[i64]> -> own (i64 -> i64) -> Report = \cells format -> Report { size: (Rc.get (ref cells)).length, format: format }
+def taken :: own Handle -> own (i64 -> i64) -> Report = \handle format -> Report { size: handle.id, format: format }
+def opened :: i64 -> own Arc<Atomic<i64>> -> own (i64 -> i64) -> Opened = \id log format -> Opened { handle: Handle { id: id, log: log }, format: format }
+
+def show :: own Report -> i64 -> i64 = \r extra -> r.format (r.size + extra)
+def show_at :: i64 -> own Report -> i64 = \extra r -> r.format (r.size + extra)
+def show_titled :: own Titled -> i64 -> i64 = \r extra -> r.format (r.title.length + extra)
+def show_titled_at :: i64 -> own Titled -> i64 = \extra r -> r.format (r.title.length + extra)
+def show_left :: own Two -> i64 -> i64 = \r extra -> r.left (r.note.length + extra)
+def show_sheet :: own Sheet -> i64 -> i64 = \r extra -> r.format (r.wide.rows.length + extra)
+def show_nested :: own Nested -> i64 -> i64 = \r extra -> r.report.format (r.report.size + r.note.length + extra)
+def show_opened :: own Opened -> i64 -> i64 = \r extra -> r.format (r.handle.id + extra)
+def fill :: i64 -> i64 -> [i64] = \count n -> Array.create count n
+def text :: i64 -> string = \n -> "a text that is long enough for the heap " + str n
+
+def by_raise :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    match (try show (report (fill 5 0) (\x -> x + table[1])) (@checked (n % 2 * 4611686018427387904 * 2)) with | e -> e) with
+    | Ok v -> v
+    | Error _ -> -1
+def by_continue :: i64 -> i64 = \n ->
+    let mut sum = 0
+    for i in 0 ..< 2 do
+        let table = fill 2 10
+        sum = sum + show (report (fill 5 0) (\x -> x + table[1])) ({ if n % 2 == 1 then continue; i })
+    sum
+def by_break :: i64 -> i64 = \n ->
+    let mut sum = 0
+    for i in 0 ..< 2 do
+        let table = fill 2 10
+        sum = sum + show (report (fill 5 0) (\x -> x + table[1])) ({ if n % 2 == 1 then break; i })
+    sum
+def by_let_else :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    let m = if n % 2 == 1 then None else Some n
+    show (report (fill 5 0) (\x -> x + table[1])) ({ let (Some k) = m else { return -1 }; k })
+def by_pipe :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    report (fill 5 0) (\x -> x + table[1]) |> show_at ({ if n % 2 == 1 then return -1; n })
+def two_wrappers :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    show_nested (nested (report (fill 5 0) (\x -> x + table[1])) (text n)) ({ if n % 2 == 1 then return -1; n })
+def in_literal :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    show_nested (Nested { report: report (fill 5 0) (\x -> x + table[1]), note: ({ if n % 2 == 1 then return -1; text n }) }) n
+def owned_capture :: i64 -> i64 = \n ->
+    let s = text n
+    show (report (fill 5 0) (\x -> x + s.length)) ({ if n % 2 == 1 then return -1; n })
+def makes_part :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    let name = text n
+    show_titled (titled (ref name) (\x -> x + table[1])) ({ if n % 2 == 1 then return -1; n })
+def gets_wide :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    let wide = Wide { rows: fill 5 0, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7 }
+    show_sheet (sheet wide (\x -> x + table[1])) ({ if n % 2 == 1 then return -1; n })
+def share :: ref Rc<[i64]> -> i64 -> i64 = \cells n ->
+    let table = fill 2 10
+    show (shared (Rc.share cells) (\x -> x + table[1])) ({ if n % 2 == 1 then return -1; n })
+def with_rc :: i64 -> i64 = \n ->
+    let cells = Rc.new (fill 5 7)
+    let v = share (ref cells) n
+    let other = fill 5 9
+    v * 100 + (Rc.get (ref cells))[0] * 10 + other[0]
+def closes_taken :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let v = {
+        let table = fill 2 10;
+        show (taken (Handle { id: 7, log: Arc.share (ref log) }) (\x -> x + table[1])) ({ if n % 2 == 1 then return 0 - Atomic.load (Arc.get (ref log)) * 100 - 1; n })
+    }
+    v * 1000 + Atomic.load (Arc.get (ref log))
+def closes_opened :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let v = {
+        let table = fill 2 10;
+        show_opened (opened 8 (Arc.share (ref log)) (\x -> x + table[1])) ({ if n % 2 == 1 then return -1; n })
+    }
+    let count = Atomic.load (Arc.get (ref log))
+    v * 1000 + count
+def pass_on :: own Report -> i64 -> i64 = \r n -> show r ({ if n % 2 == 1 then return -1; n })
+def passes_on :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    pass_on (Report { size: 5, format: \x -> x + table[1] }) n
+def pass_raise :: own Report -> i64 -> i64 = \r n ->
+    match (try show r (@checked (n % 2 * 4611686018427387904 * 2)) with | e -> e) with
+    | Ok v -> v
+    | Error _ -> -1
+def passes_raise :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    pass_raise (Report { size: 5, format: \x -> x + table[1] }) n
+def pass_renamed :: own Titled -> i64 -> i64 = \r n ->
+    let q = r
+    q |> show_titled_at ({ if n % 2 == 1 then return -1; n })
+def passes_renamed :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    pass_renamed (Titled { title: text n, format: \x -> x + table[1] }) n
+def pass_two :: own Two -> i64 -> i64 = \r n -> show_left r ({ if n % 2 == 1 then return -1; n })
+def passes_two :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    pass_two (Two { left: \x -> x + table[1], right: \x -> x - table[1], note: text n }) n
+
+def balanced :: own (i64 -> i64) -> i64 -> i64 -> bool = \f n expected ->
+    let start = Alloc.snapshot ()
+    let value = f n
+    let spent = Alloc.since start
+    value == expected && spent.allocs == spent.frees
+
+test "by_raise 3" = assert (balanced (\n -> by_raise n) 3 (-1))
+test "by_raise 4" = assert (balanced (\n -> by_raise n) 4 15)
+test "by_continue 3" = assert (balanced (\n -> by_continue n) 3 0)
+test "by_continue 4" = assert (balanced (\n -> by_continue n) 4 31)
+test "by_break 3" = assert (balanced (\n -> by_break n) 3 0)
+test "by_break 4" = assert (balanced (\n -> by_break n) 4 31)
+test "by_let_else 3" = assert (balanced (\n -> by_let_else n) 3 (-1))
+test "by_let_else 4" = assert (balanced (\n -> by_let_else n) 4 19)
+test "by_pipe 3" = assert (balanced (\n -> by_pipe n) 3 (-1))
+test "by_pipe 4" = assert (balanced (\n -> by_pipe n) 4 19)
+test "two_wrappers 3" = assert (balanced (\n -> two_wrappers n) 3 (-1))
+test "two_wrappers 4" = assert (balanced (\n -> two_wrappers n) 4 61)
+test "in_literal 3" = assert (balanced (\n -> in_literal n) 3 (-1))
+test "in_literal 4" = assert (balanced (\n -> in_literal n) 4 60)
+test "owned_capture 3" = assert (balanced (\n -> owned_capture n) 3 (-1))
+test "owned_capture 4" = assert (balanced (\n -> owned_capture n) 4 50)
+test "makes_part 3" = assert (balanced (\n -> makes_part n) 3 (-1))
+test "makes_part 4" = assert (balanced (\n -> makes_part n) 4 83)
+test "gets_wide 3" = assert (balanced (\n -> gets_wide n) 3 (-1))
+test "gets_wide 4" = assert (balanced (\n -> gets_wide n) 4 19)
+test "with_rc 3" = assert (balanced (\n -> with_rc n) 3 (-21))
+test "with_rc 4" = assert (balanced (\n -> with_rc n) 4 1979)
+test "passes_on 3" = assert (balanced (\n -> passes_on n) 3 (-1))
+test "passes_on 4" = assert (balanced (\n -> passes_on n) 4 19)
+test "passes_raise 3" = assert (balanced (\n -> passes_raise n) 3 (-1))
+test "passes_raise 4" = assert (balanced (\n -> passes_raise n) 4 15)
+test "passes_renamed 3" = assert (balanced (\n -> passes_renamed n) 3 (-1))
+test "passes_renamed 4" = assert (balanced (\n -> passes_renamed n) 4 55)
+test "passes_two 3" = assert (balanced (\n -> passes_two n) 3 (-1))
+test "passes_two 4" = assert (balanced (\n -> passes_two n) 4 55)
+test "closes_taken 4" = assert (closes_taken 4 == 21007)
+test "closes_opened 4" = assert (closes_opened 4 == 22008)
+def closes_taken_ret :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let table = fill 2 10
+    show (taken (Handle { id: 7, log: Arc.share log }) (\x -> x + table[1])) ({ if n % 2 == 1 then return -1; n })
+def closes_opened_ret :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let table = fill 2 10
+    show_opened (opened 8 (Arc.share log) (\x -> x + table[1])) ({ if n % 2 == 1 then return -1; n })
+test "closes_taken_once_on_return" =
+    let log = Arc.new (Atomic.create 0)
+    assert (closes_taken_ret (ref log) 3 == -1)
+    assert (Atomic.load (Arc.get (ref log)) == 7)
+test "closes_opened_once_on_return" =
+    let log = Arc.new (Atomic.create 0)
+    assert (closes_opened_ret (ref log) 3 == -1)
+    assert (Atomic.load (Arc.get (ref log)) == 8)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 34, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+
+    // Verify specialization and stack-allocated closure environment remain intact in repro A.
+    let repro_a = r#"
+record Report { size: i64, format: i64 -> i64 }
+def report :: own [i64] -> own (i64 -> i64) -> Report = \numbers format -> Report { size: numbers.length, format: format }
+def show :: own Report -> i64 -> i64 = \r extra -> r.format (r.size + extra)
+def half :: i64 -> Maybe<i64> = \n -> if n % 2 == 0 then Some (n / 2) else None
+def fill :: i64 -> i64 -> [i64] = \count n -> Array.create count n
+export def run :: i64 -> i64 = \n ->
+    let table = fill 2 10
+    show (report (fill 5 0) (\x -> x + table[1])) (match half n with | Some h -> h | None -> return -1)
+"#;
+    let mod_a = analyze(repro_a).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let ir_a = llvm::emit_target(&mod_a, llvm::Entry::Library, false).unwrap();
+    let run_body = body(&ir_a, "tz.fn.Main.run");
+    assert!(run_body.contains("@tz.specialized."), "{run_body}");
+    assert!(!run_body.contains("@tz.alloc"), "{run_body}");
+}
