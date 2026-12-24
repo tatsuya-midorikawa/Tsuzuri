@@ -1141,6 +1141,11 @@ fn check_functions_precomputed_with_list_moves(
         },
     );
     if diagnostics.is_empty() {
+        debug_assert!(
+            facts.failed.iter().all(|&failed| !failed),
+            "ownership check succeeded while call facts marked a function failed: {:?}",
+            facts.failed
+        );
         Ok((constraints, consuming_list))
     } else {
         Err(diagnostics.into_vec())
@@ -1409,6 +1414,28 @@ fn check_body_with_growth<'a>(
     .map(|(required, _)| required)
 }
 
+/// Retries checking a body when an `E1012` asks to turn list-match arms into consuming arms
+/// (`Checker::retry_consuming_list`), so `check_body_with_list_moves`, `check_facts`, and
+/// `drops_stop_reads` share the same retry rule (GD62).
+fn check_with_list_moves<T>(
+    mut attempt: impl FnMut(&BTreeSet<usize>) -> (Result<T, Diagnostic>, BTreeSet<usize>),
+) -> (Result<T, Diagnostic>, BTreeSet<usize>) {
+    let mut forced = BTreeSet::new();
+    loop {
+        let (result, retry) = attempt(&forced);
+        match result {
+            Err(err) if err.code == "E1012" && !retry.is_empty() => {
+                let before = forced.len();
+                forced.extend(retry);
+                if forced.len() == before {
+                    return (Err(err), forced);
+                }
+            }
+            other => return (other, forced),
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_body_with_list_moves<'a>(
     module: &'a CheckedModule,
@@ -1437,11 +1464,19 @@ fn check_body_with_list_moves<'a>(
         growth_stats,
     );
     let rvalue_temps = collect_rvalue_borrow_locals(module, params.iter().copied(), body);
-    let mut forced_consuming = BTreeSet::new();
-    loop {
-        let saved_recovered = recovered.len();
-        let saved_copies = copies.as_deref().map(Vec::len);
-        let saved_events = events.as_deref().map(Vec::len);
+    let saved_recovered = recovered.len();
+    let saved_copies = copies.as_deref().map(Vec::len);
+    let saved_events = events.as_deref().map(Vec::len);
+    let (result, forced_consuming) = check_with_list_moves(|forced_consuming| {
+        if !forced_consuming.is_empty() {
+            recovered.truncate(saved_recovered);
+            if let (Some(copies), Some(len)) = (copies.as_deref_mut(), saved_copies) {
+                copies.truncate(len);
+            }
+            if let (Some(events), Some(len)) = (events.as_deref_mut(), saved_events) {
+                events.truncate(len);
+            }
+        }
         let mut checker = start_checker(
             module,
             params.iter().copied(),
@@ -1500,26 +1535,9 @@ fn check_body_with_list_moves<'a>(
             Ok(std::mem::take(&mut checker.copy_variables))
         })();
         let retry = std::mem::take(&mut checker.retry_consuming_list);
-        drop(checker);
-        match run {
-            Ok(required) => return Ok((required, forced_consuming)),
-            Err(err) if err.code == "E1012" && !retry.is_empty() => {
-                let before = forced_consuming.len();
-                forced_consuming.extend(retry);
-                if forced_consuming.len() == before {
-                    return Err(err);
-                }
-                recovered.truncate(saved_recovered);
-                if let (Some(copies), Some(len)) = (copies.as_deref_mut(), saved_copies) {
-                    copies.truncate(len);
-                }
-                if let (Some(events), Some(len)) = (events.as_deref_mut(), saved_events) {
-                    events.truncate(len);
-                }
-            }
-            Err(err) => return Err(err),
-        }
-    }
+        (run, retry)
+    });
+    result.map(|required| (required, forced_consuming))
 }
 
 /// A checker for `body` whose parameters hold the loans that stand for their callers' borrows.
@@ -2222,7 +2240,8 @@ fn calls_read_through(module: &CheckedModule, body: &TypedExpr) -> bool {
 /// it runs may then store what the value holds in a cell inside the value, and that cell may be in
 /// a block that the body reads through (`Rc.share (ref owner)`), whose loans miss the store. Only a
 /// body that reads something through (`calls_read_through`) is checked for it, once without the
-/// guard; a body whose check fails keeps the read-through, since the check with it fails as well.
+/// guard; retries consuming list-match arms like `check_body_with_list_moves`, and a body whose
+/// check still fails keeps the read-through, since the check with it fails as well.
 #[allow(clippy::too_many_arguments)]
 fn drops_stop_reads<'a>(
     module: &'a CheckedModule,
@@ -2244,28 +2263,36 @@ fn drops_stop_reads<'a>(
     let params: Vec<&Local> = parameters.collect();
     let mut recovered = Vec::new();
     let rvalue_temps = collect_rvalue_borrow_locals(module, params.iter().copied(), body);
-    let mut checker = start_checker(
-        module,
-        params.iter().copied(),
-        body,
-        &rvalue_temps,
-        infer,
-        facts,
-        task,
-        user_drop,
-        contract,
-        &mut recovered,
-        None,
-        None,
-    );
-    checker.growth_stats = growth_stats;
-    checker.collect_drops();
-    checker.eval_root(body).is_ok()
-        && checker.read_through_used
-        && checker
-            .dropped
-            .as_ref()
-            .is_some_and(|dropped| !dropped.is_empty())
+    let (result, _) = check_with_list_moves(|forced_consuming| {
+        recovered.clear();
+        let mut checker = start_checker(
+            module,
+            params.iter().copied(),
+            body,
+            &rvalue_temps,
+            infer,
+            facts,
+            task,
+            user_drop,
+            contract,
+            &mut recovered,
+            None,
+            None,
+        );
+        checker.forced_consuming_list = forced_consuming.clone();
+        checker.growth_stats = growth_stats;
+        checker.collect_drops();
+        let run = checker.eval_root(body).map(|_| {
+            checker.read_through_used
+                && checker
+                    .dropped
+                    .as_ref()
+                    .is_some_and(|dropped| !dropped.is_empty())
+        });
+        let retry = std::mem::take(&mut checker.retry_consuming_list);
+        (run, retry)
+    });
+    result.unwrap_or(false)
 }
 
 type TupleAssignScope = (BTreeSet<crate::check::CompoundSpanKey>, Vec<(Place, Span)>);

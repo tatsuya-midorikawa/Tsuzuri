@@ -5799,10 +5799,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             return;
         }
         if stores.top {
-            // A body that does not check is reported there.
-            if facts.failed.get(id) != Some(&true) {
-                self.apply_opaque(None, arguments, span, false, Some(named));
-            }
+            self.apply_opaque(None, arguments, span, false, Some(named));
             return;
         }
         for &(from, part, to) in &stores.stores {

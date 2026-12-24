@@ -5430,3 +5430,415 @@ fn ref_mut_temporary_arguments_report_at_the_argument() {
         );
     }
 }
+
+#[test]
+fn gd62_recursive_list_move_and_mutual_functions_keep_stored_borrows() {
+    // A. Recursive function storing a local borrow through its parameter.
+    let a = "\
+def rec deepest :: i64 -> ref string -> ref mut [ref string..] -> unit = \\depth path slot ->
+    if depth == 0 then
+        Array.write 0 path slot
+    else
+        let child = $\"{path}/child-directory\"
+        deepest (depth - 1) (ref child) slot
+
+def main :: unit -> i32 = \\() ->
+    let root = \"root\"
+    let mut slot = [ref root]
+    deepest 1 (ref root) (ref mut slot[0..])
+    do! IO.puts $\"{slot[0]}\"
+    0
+";
+    rejects_at(a, "E1013", "store_local_borrow_through_reference", (6, 9));
+
+    // B. Function with a list-match arm that moves an element.
+    let b = "\
+def pick :: own [|string|] -> ref string -> ref mut [ref string..] -> string = \\words tag slot ->
+    Array.write 0 tag slot
+    match words with
+    | first :: _ -> first
+    | [||] -> \"none\"
+
+def main :: unit -> i32 = \\() ->
+    let base = \"base\"
+    let mut slot = [ref base]
+    if slot.length == 1 then
+        let tag = String.repeat 8 (ref \"TAG-\")
+        let word = pick [|\"one\", \"two\"|] (ref tag) (ref mut slot[0..])
+        do! IO.puts word
+    let other = String.repeat 8 (ref \"1234\")
+    do! IO.puts $\"{slot[0]} {other.length}\"
+    0
+";
+    rejects_at(b, "E1013", "assignment_extends_borrow", (11, 9));
+
+    // C. Mutually recursive functions where `keep` fails transiently before `pop`'s contents fact.
+    let c = "\
+def len :: Maybe<ref string> -> i64 = \\m ->
+    match m with
+    | Some s -> s.length
+    | None -> 0
+
+def rec pop :: bool -> ref mut Vec<ref string> -> Maybe<ref string> = \\refill stack ->
+    if refill then
+        let word = \"word\"
+        let mut seen = [ref word]
+        keep (ref word) (ref mut seen[0..]) stack
+    Vec.pop_mut stack
+and keep :: ref string -> ref mut [ref string..] -> ref mut Vec<ref string> -> unit = \\name slot stack ->
+    let a = pop false stack
+    let b = pop false stack
+    if len a + len b < name.length then Array.write 0 name slot
+
+def main :: unit -> i32 = \\() ->
+    let base = \"base\"
+    let mut slot = [ref base]
+    let mut stack: Vec<ref string> = Vec.empty()
+    if slot.length == 1 then
+        let tag = String.repeat 8 (ref \"TAG-\")
+        keep (ref tag) (ref mut slot[0..]) (ref mut stack)
+    let other = String.repeat 8 (ref \"1234\")
+    do! IO.puts $\"{slot[0]} {other.length}\"
+    0
+";
+    rejects_at(c, "E1013", "assignment_extends_borrow", (22, 9));
+
+    let c_swapped = "\
+def len :: Maybe<ref string> -> i64 = \\m ->
+    match m with
+    | Some s -> s.length
+    | None -> 0
+
+def rec keep :: ref string -> ref mut [ref string..] -> ref mut Vec<ref string> -> unit = \\name slot stack ->
+    let a = pop false stack
+    let b = pop false stack
+    if len a + len b < name.length then Array.write 0 name slot
+and pop :: bool -> ref mut Vec<ref string> -> Maybe<ref string> = \\refill stack ->
+    if refill then
+        let word = \"word\"
+        let mut seen = [ref word]
+        keep (ref word) (ref mut seen[0..]) stack
+    Vec.pop_mut stack
+
+def main :: unit -> i32 = \\() ->
+    let base = \"base\"
+    let mut slot = [ref base]
+    let mut stack: Vec<ref string> = Vec.empty()
+    if slot.length == 1 then
+        let tag = String.repeat 8 (ref \"TAG-\")
+        keep (ref tag) (ref mut slot[0..]) (ref mut stack)
+    let other = String.repeat 8 (ref \"1234\")
+    do! IO.puts $\"{slot[0]} {other.length}\"
+    0
+";
+    rejects_at(c_swapped, "E1013", "assignment_extends_borrow", (22, 9));
+
+    // Other forms of the same root cause.
+    let deepest_only = "\
+def rec deepest :: i64 -> ref string -> ref mut [ref string..] -> unit = \\depth path slot ->
+    if depth == 0 then
+        Array.write 0 path slot
+    else
+        let child = $\"{path}/child-directory\"
+        deepest (depth - 1) (ref child) slot
+";
+    rejects_at(
+        deepest_only,
+        "E1013",
+        "store_local_borrow_through_reference",
+        (6, 9),
+    );
+    let after_defs = "\
+def after :: own [|string|] -> ref string -> ref mut [ref string..] -> string = \\words name slot ->
+    let word =
+        match words with
+        | first :: _ -> first
+        | [||] -> \"none\"
+    Array.write 0 name slot
+    word
+
+def tag :: i64 -> string = \\n -> String.repeat (7 + n) (ref \"TAG-\")
+def first_byte :: ref [ref string] -> i64 = \\slot ->
+    let other = String.repeat 8 (ref \"1234\")
+    slot[0][0] as i64 + other.length - 32
+";
+    let store_after = format!(
+        "{after_defs}\nexport def store_after :: i64 -> i64 = \\n ->\n    let base = \"base\"\n    let mut slot = [ref base]\n    if n > 0 then\n        let text = tag n\n        let _ = after [|\"one\", \"two\"|] (ref text) (ref mut slot[0..])\n        ()\n    first_byte (ref slot)\n"
+    );
+    rejects_at(&store_after, "E1013", "assignment_extends_borrow", (18, 9));
+
+    let own_local = format!(
+        "{after_defs}\ndef helper :: ref mut [ref string..] -> string = \\slot ->\n    let text = tag 1\n    after [|\"one\"|] (ref text) slot\n"
+    );
+    rejects_at(
+        &own_local,
+        "E1013",
+        "store_local_borrow_through_reference",
+        (16, 5),
+    );
+
+    let caller = "\
+def rec deepest :: i64 -> ref string -> ref mut [ref string..] -> unit = \\depth path slot ->
+    if depth == 0 then
+        Array.write 0 path slot
+    else
+        deepest (depth - 1) path slot
+
+def tag :: i64 -> string = \\n -> String.repeat (7 + n) (ref \"TAG-\")
+def first_byte :: ref [ref string] -> i64 = \\slot ->
+    let other = String.repeat 8 (ref \"1234\")
+    slot[0][0] as i64 + other.length - 32
+
+export def caller :: i64 -> i64 = \\n ->
+    let base = \"base\"
+    let mut slot = [ref base]
+    if n > 0 then
+        let text = tag n
+        deepest 0 (ref text) (ref mut slot[0..])
+    first_byte (ref slot)
+";
+    rejects_at(caller, "E1013", "assignment_extends_borrow", (16, 9));
+
+    let assigned = "\
+def rec deepest :: i64 -> ref string -> ref mut [ref string..] -> unit = \\depth path slot ->
+    if depth == 0 then
+        Array.write 0 path slot
+    else
+        deepest (depth - 1) path slot
+
+def tag :: i64 -> string = \\n -> String.repeat (7 + n) (ref \"TAG-\")
+def first_byte :: ref [ref string] -> i64 = \\slot ->
+    let other = String.repeat 8 (ref \"1234\")
+    slot[0][0] as i64 + other.length - 32
+
+export def assigned :: i64 -> i64 = \\n ->
+    let base = \"base\"
+    let mut text = tag n
+    let mut slot = [ref base]
+    if n > 0 then deepest 0 (ref text) (ref mut slot[0..])
+    text = \"new\"
+    first_byte (ref slot)
+";
+    rejects_at(assigned, "E1014", "borrow_conflict", (17, 5));
+
+    let walk = "\
+def rec drain :: own [|string|] -> ref string -> ref mut [ref string..] -> i64 = \\jobs name slot ->
+    match jobs with
+    | [||] ->
+        Array.write 0 name slot
+        0
+    | _ :: rest -> 1 + drain rest name slot
+
+def tag :: i64 -> string = \\n -> String.repeat (7 + n) (ref \"TAG-\")
+def first_byte :: ref [ref string] -> i64 = \\slot ->
+    let other = String.repeat 8 (ref \"1234\")
+    slot[0][0] as i64 + other.length - 32
+
+export def walk :: i64 -> i64 = \\n ->
+    let base = \"base\"
+    let mut slot = [ref base]
+    if n > 0 then
+        let text = tag n
+        let _ = drain [|\"a\", \"b\", \"c\"|] (ref text) (ref mut slot[0..])
+        ()
+    first_byte (ref slot)
+";
+    rejects_at(walk, "E1013", "assignment_extends_borrow", (17, 9));
+
+    // Variants: piped recursion, local `let rec`, `Mutex`, mutual local borrows, `[|only|]`, assign.
+    let piped = a.replace(
+        "        deepest (depth - 1) (ref child) slot",
+        "        slot |> deepest (depth - 1) (ref child)",
+    );
+    rejects_at(
+        &piped,
+        "E1013",
+        "store_local_borrow_through_reference",
+        (6, 9),
+    );
+
+    let local_let_rec = "\
+def run :: unit -> unit = \\() ->
+    let rec deepest: i64 -> ref string -> ref mut [ref string..] -> unit = \\depth path slot ->
+        if depth == 0 then
+            Array.write 0 path slot
+        else
+            let child = $\"{path}/child\"
+            deepest (depth - 1) (ref child) slot
+    let root = \"root\"
+    let mut slot = [ref root]
+    deepest 1 (ref root) (ref mut slot[0..])
+";
+    rejects_at(
+        local_let_rec,
+        "E1013",
+        "store_local_borrow_through_reference",
+        (7, 13),
+    );
+
+    let mutex_rec = "\
+def rec deepest :: i64 -> ref string -> ref Mutex<[unit -> i64]> -> unit = \\depth path m ->
+    if depth == 0 then
+        Mutex.with_lock m (\\s -> Array.write 0 (\\() -> path.length) s)
+    else
+        let child = $\"{path}/child\"
+        deepest (depth - 1) (ref child) m
+";
+    rejects_at(
+        mutex_rec,
+        "E1013",
+        "store_local_borrow_through_reference",
+        (6, 9),
+    );
+
+    let mutual_local = "\
+def rec ping :: i64 -> ref string -> ref mut [ref string..] -> unit = \\d path slot ->
+    if d == 0 then Array.write 0 path slot
+    else
+        let child = $\"{path}/p\"
+        ping (d - 1) (ref child) slot
+        pong (d - 1) (ref child) slot
+and pong :: i64 -> ref string -> ref mut [ref string..] -> unit = \\d path slot ->
+    if d == 0 then Array.write 0 path slot
+    else
+        let child = $\"{path}/q\"
+        pong (d - 1) (ref child) slot
+        ping (d - 1) (ref child) slot
+";
+    rejects_at(
+        mutual_local,
+        "E1013",
+        "store_local_borrow_through_reference",
+        (5, 9),
+    );
+
+    let single_elem = "\
+def pick :: own [|string|] -> ref string -> ref mut [ref string..] -> string = \\words tag slot ->
+    Array.write 0 tag slot
+    match words with
+    | [|only|] -> only
+    | _ -> \"none\"
+
+def run :: unit -> i64 = \\() ->
+    let base = \"base\"
+    let mut slot = [ref base]
+    if slot.length == 1 then
+        let tag = String.repeat 8 (ref \"TAG-\")
+        let _ = pick [|\"one\"|] (ref tag) (ref mut slot[0..])
+        ()
+    slot[0].length
+";
+    rejects_at(single_elem, "E1013", "assignment_extends_borrow", (11, 9));
+
+    let pick_assign = "\
+def pick :: own [|string|] -> ref string -> ref mut [ref string..] -> string = \\words tag slot ->
+    Array.write 0 tag slot
+    match words with
+    | first :: _ -> first
+    | [||] -> \"none\"
+
+def run :: unit -> i64 = \\() ->
+    let base = \"base\"
+    let mut text = String.repeat 8 (ref \"TAG-\")
+    let mut slot = [ref base]
+    let _ = pick [|\"one\"|] (ref text) (ref mut slot[0..])
+    text = \"new\"
+    slot[0].length
+";
+    rejects_at(pick_assign, "E1014", "borrow_conflict", (12, 5));
+
+    // Accepted controls: borrow source outlives `slot`, executed at -O0 and -O3.
+    let run_opt = |name: &str, opt: &str, source: &str| -> String {
+        let dir = std::env::temp_dir().join(format!(
+            "tsuzuri_gd62_{name}_{opt}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Tsuzuri.toml"),
+            "[package]\nname = \"gd62\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("Main.tz"), source).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", opt])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{name} {opt}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let ok_a = "\
+def rec deepest :: i64 -> ref string -> ref mut [ref string..] -> unit = \\depth path slot ->
+    if depth == 0 then
+        Array.write 0 path slot
+    else
+        deepest (depth - 1) path slot
+def main :: unit -> i32 = \\() ->
+    let root = \"root\"
+    let mut slot = [ref root]
+    deepest 3 (ref root) (ref mut slot[0..])
+    do! IO.puts $\"{slot[0]}\"
+    0
+";
+    let ok_b = "\
+def pick :: own [|string|] -> ref string -> ref mut [ref string..] -> string = \\words tag slot ->
+    Array.write 0 tag slot
+    match words with
+    | first :: _ -> first
+    | [||] -> \"none\"
+def main :: unit -> i32 = \\() ->
+    let base = \"base\"
+    let tag = String.repeat 8 (ref \"TAG-\")
+    let mut slot = [ref base]
+    let word = pick [|\"one\", \"two\"|] (ref tag) (ref mut slot[0..])
+    do! IO.puts word
+    let other = String.repeat 8 (ref \"1234\")
+    do! IO.puts $\"{slot[0]} {other.length}\"
+    0
+";
+    let ok_c = "\
+def len :: Maybe<ref string> -> i64 = \\m ->
+    match m with
+    | Some s -> s.length
+    | None -> 0
+def rec pop :: bool -> ref mut Vec<ref string> -> Maybe<ref string> = \\refill stack ->
+    if refill then
+        let word = \"word\"
+        let mut seen = [ref word]
+        keep (ref word) (ref mut seen[0..]) stack
+    Vec.pop_mut stack
+and keep :: ref string -> ref mut [ref string..] -> ref mut Vec<ref string> -> unit = \\name slot stack ->
+    let a = pop false stack
+    let b = pop false stack
+    if len a + len b < name.length then Array.write 0 name slot
+def main :: unit -> i32 = \\() ->
+    let base = \"base\"
+    let tag = String.repeat 8 (ref \"TAG-\")
+    let mut slot = [ref base]
+    let mut stack: Vec<ref string> = Vec.empty()
+    keep (ref tag) (ref mut slot[0..]) (ref mut stack)
+    let other = String.repeat 8 (ref \"1234\")
+    do! IO.puts $\"{slot[0]} {other.length}\"
+    0
+";
+    for (name, src, expected) in [
+        ("ok_a", ok_a, "root"),
+        ("ok_b", ok_b, "one\nTAG-TAG-TAG-TAG-TAG-TAG-TAG-TAG- 32"),
+        ("ok_c", ok_c, "TAG-TAG-TAG-TAG-TAG-TAG-TAG-TAG- 32"),
+    ] {
+        for opt in ["-O0", "-O3"] {
+            assert_eq!(run_opt(name, opt, src), expected, "{name} {opt}");
+        }
+    }
+}
