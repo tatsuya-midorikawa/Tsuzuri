@@ -153,12 +153,19 @@ fn collect_callback_slots(
     }
 }
 
+fn forwards_all_parameters(function: &crate::check::CheckedFunction) -> bool {
+    matches!(function.body.kind, TypedExprKind::DynDispatch { .. })
+}
+
 impl Specializations {
     pub fn new_with_limits(module: &CheckedModule, limits: Limits) -> Self {
         let mut eligible: Vec<BTreeSet<CallbackSlot>> = module
             .functions
             .iter()
             .map(|function| {
+                if forwards_all_parameters(function) {
+                    return BTreeSet::new();
+                }
                 let once_value_get = builtin_wrapper(function)
                     .is_some_and(|instance| instance.builtin == Builtin::OnceValueGet);
                 let result_carries_loans = function.signature.result.carries_loans(&module.types());
@@ -251,6 +258,7 @@ impl Specializations {
     pub fn can_borrow(&mut self, target: ClosureTarget, module: &CheckedModule) -> bool {
         *self.readable.entry(target).or_insert_with(|| {
             let function = &module.functions[target.function];
+            let forwards = forwards_all_parameters(function);
             !function.is_once
                 && !function.owned_captures
                 && target.bound <= function.parameters.len()
@@ -258,10 +266,11 @@ impl Specializations {
                 && function.parameters[..target.bound].iter().all(|parameter| {
                     parameter.ty.can_capture_in_env(&module.types())
                         && (!parameter.ty.needs_drop(&module.types())
-                            || function
-                                .body
-                                .consuming_use(parameter.id, &module.types())
-                                .is_none())
+                            || (!forwards
+                                && function
+                                    .body
+                                    .consuming_use(parameter.id, &module.types())
+                                    .is_none()))
                 })
         })
     }

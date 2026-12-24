@@ -369,6 +369,111 @@ export def rule_lambda_body :: i64 -> i64 = \n ->
     let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
     Shapes.Rule.lambda_body (ref rule) 3
 
+// GC55: DynDispatch forwards all parameters, so callback environments stay on the heap and
+// drop-requiring partial-application captures are not borrowed.
+record Slider { at: i64 }
+record TagBox { f: i64 -> string }
+
+instance Shapes.View<Slider> {
+    fn scale s f = f s.at
+    fn scale_mut s f = f s.at
+    fn scale_own s f = f s.at
+    fn tag s text n = $"{text}{s.at + n}"
+    fn tag_arr s xs n = Array.sum xs + s.at + n
+}
+
+instance Shapes.Host<Slider> {
+    fn tag_dyn s other n = s.at + Shapes.View.scale (ref other) (\x -> x + n)
+}
+
+def line :: i64 -> i64 -> i64 -> i64 = \a b x -> x * a + b
+
+def call_scale :: Shapes.View<'a> => ref 'a -> (i64 -> i64) -> i64 = \v f -> Shapes.View.scale v f
+
+def make_tagger :: ref (dyn Shapes.View) -> i64 -> (i64 -> string) = \view a ->
+    Shapes.View.tag view $"number {a} of the sliders: "
+
+def run_tagger :: (i64 -> string) -> i64 -> i64 = \f n -> (f n).length
+
+export def view_repro_tag :: i64 -> i64 = \a ->
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    let tags = Array.map (Shapes.View.tag (ref view) $"number {a} of the sliders: ") [1, 2]
+    if tags[0] == "number 3 of the sliders: 6" && tags[1] == "number 3 of the sliders: 7" then 1 else 0
+
+export def view_repro_scale :: i64 -> i64 = \a ->
+    let b = a + 1
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    Shapes.View.scale (ref view) (\x -> x * a + b)
+
+export def view_twice_lambda :: i64 -> i64 = \a ->
+    let b = a + 1
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    let f = \x -> x * a + b
+    Shapes.View.scale (ref view) f + Shapes.View.scale (ref view) f
+
+export def view_partial_line :: i64 -> i64 = \a ->
+    let b = a + 1
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    Shapes.View.scale (ref view) (line a b)
+
+export def view_generic_scale :: i64 -> i64 = \a ->
+    let b = a + 1
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    call_scale (ref view) (\x -> x * a + b)
+
+export def view_scale_mut :: i64 -> i64 = \a ->
+    let b = a + 1
+    let mut view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    Shapes.View.scale_mut (ref mut view) (\x -> x * a + b)
+
+export def view_scale_own :: i64 -> i64 = \a ->
+    let b = a + 1
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    Shapes.View.scale_own view (\x -> x * a + b)
+
+export def view_tag_once :: i64 -> i64 = \a ->
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    let f = Shapes.View.tag (ref view) $"number {a} of the sliders: "
+    (f 1).length
+
+export def view_tag_array :: i64 -> i64 = \a ->
+    let b = a + 1
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    let ys = Array.map (Shapes.View.tag_arr (ref view) [a, b]) [1, 2]
+    Array.sum ys
+
+export def view_tag_copy_dyn :: i64 -> i64 = \_ ->
+    let host: dyn Shapes.Host = Dyn.of (Slider { at: 5 })
+    let other: dyn (Shapes.View, Copy) = Dyn.of (Slider { at: 5 })
+    let ys = Array.map (Shapes.Host.tag_dyn (ref host) other) [1, 2]
+    Array.sum ys
+
+export def view_tag_in_array :: i64 -> i64 = \a ->
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    let fns = [Shapes.View.tag (ref view) $"number {a} of the sliders: "]
+    if fns[0] 1 == "number 3 of the sliders: 6" then 1 else 0
+
+export def view_tag_in_record :: i64 -> i64 = \a ->
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    let box = TagBox { f: Shapes.View.tag (ref view) $"number {a} of the sliders: " }
+    (box.f 1).length
+
+export def view_tag_returned :: i64 -> i64 = \a ->
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    let f = make_tagger (ref view) a
+    if f 1 == "number 3 of the sliders: 6" then 1 else 0
+
+export def view_tag_hof :: i64 -> i64 = \a ->
+    let view: dyn Shapes.View = Dyn.of (Slider { at: 5 })
+    run_tagger (Shapes.View.tag (ref view) $"number {a} of the sliders: ") 1
+
+// Combined GC56 + GC55: curried `Rule.pass` receiving a capturing lambda.
+export def rule_pass_capturing :: i64 -> i64 = \p ->
+    let k = 2
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: 20 })
+    let f = Shapes.Rule.pass (ref rule) (\n -> n * p + k)
+    f 3
+
 // native only: the exports below spawn a tzroutine, which WebAssembly runs only with --wasm-feature jspi.
 
 // A29: a tzroutine sends a Send dyn value through an unbuffered channel, and the caller receives it.
