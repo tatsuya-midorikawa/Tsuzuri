@@ -294,6 +294,14 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// loans) with `Loan::share = true`, because a share owns the heap block rather than borrowing
     /// the local or parameter itself.
     pub(in crate::ownership) fn share_loans(&mut self, loans: &BTreeSet<usize>) -> BTreeSet<usize> {
+        self.share_loans_marked(loans, false)
+    }
+
+    pub(in crate::ownership) fn share_loans_marked(
+        &mut self,
+        loans: &BTreeSet<usize>,
+        direct: bool,
+    ) -> BTreeSet<usize> {
         let mut pending: Vec<usize> = loans.iter().copied().collect();
         let mut seen = BTreeSet::new();
         while let Some(cur) = pending.pop() {
@@ -314,7 +322,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                 copy.share = true;
                 copy.parents.insert(id);
                 self.loans.push(copy);
-                self.loans.len() - 1
+                let created = self.loans.len() - 1;
+                if direct {
+                    self.direct_shares.insert(created);
+                }
+                created
             })
             .collect()
     }
@@ -865,6 +877,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 regions: None,
                 closed_result: value.closed_result,
                 through: value.through.clone(),
+                stored: value.stored.clone(),
             };
         };
         let records = &self.module.records;
@@ -918,6 +931,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 regions: Some(regions),
                 closed_result: value.closed_result,
                 through: BTreeSet::new(),
+                stored: BTreeSet::new(),
             }
         } else {
             Value {
@@ -925,10 +939,16 @@ impl<'a, 'run> Checker<'a, 'run> {
                 regions: None,
                 closed_result: value.closed_result,
                 through: BTreeSet::new(),
+                stored: BTreeSet::new(),
             }
         };
         projected.through = value
             .through
+            .intersection(&projected.loans)
+            .copied()
+            .collect();
+        projected.stored = value
+            .stored
             .intersection(&projected.loans)
             .copied()
             .collect();
@@ -1011,6 +1031,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 Value {
                     loans: stored.loans.clone(),
                     through: stored.through.clone(),
+                    stored: stored.stored.clone(),
                     ..Value::default()
                 }
             },
@@ -1277,11 +1298,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                             v.hold(slot.target.iter().copied());
                             v
                         }
-                        None => Value {
-                            loans: via.clone(),
-                            through: via.clone(),
-                            ..Value::default()
-                        },
+                        None => self.external_contents_value(place.root, via.clone()),
                     }
                 } else {
                     return Err(error(
@@ -1445,11 +1462,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                         )
                     }))
                 .then(|| self.pop_contents_value(value));
-                let (loans, through) = match &contents {
-                    Some(contents) => (contents.loans.clone(), &contents.through),
+                let (loans, through, stored) = match &contents {
+                    Some(contents) => (contents.loans.clone(), &contents.through, &contents.stored),
                     None => (
                         self.input_slot_loans(slots, index, slot, argument, value),
                         &value.through,
+                        &value.stored,
                     ),
                 };
                 if let Some(slots) = current.regions.as_mut() {
@@ -1458,12 +1476,21 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if self.checking_contents {
                     for loan in loans {
                         let as_contents = from_contents || through.contains(&loan);
+                        let as_stored = !from_contents && stored.contains(&loan);
                         if current.loans.insert(loan) {
                             if as_contents {
                                 current.through.insert(loan);
                             }
-                        } else if !as_contents {
-                            current.through.remove(&loan);
+                            if as_stored {
+                                current.stored.insert(loan);
+                            }
+                        } else {
+                            if !as_contents {
+                                current.through.remove(&loan);
+                            }
+                            if !as_stored {
+                                current.stored.remove(&loan);
+                            }
                         }
                     }
                 } else if let Some(contents) = &contents {
@@ -2462,14 +2489,16 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let holder_via = std::mem::replace(&mut self.last_read_via, outer_via);
                 let value = value?;
                 let mut places = Vec::new();
-                // A34 (`loopplace`): loans in `value.through` represent borrows stored into cells
-                // reached through a reference (not targets the reference itself points at). When
-                // the reference has direct pointer loans, skip `through` loans so dereferencing in
-                // a loop cannot nest fields onto stored cell loans without bound.
+                // A34 (`loopplace`) / GD63 (A): only loans in `value.stored` represent borrows
+                // stored into cells reached through a reference (`store_hidden_except`), not
+                // targets the reference itself points at (including `read_places` loans in
+                // `value.through`). Skip `stored` loans when at least one non-`stored` loan exists;
+                // keep `last_deref_all_through` driven by `value.through`.
                 let has_direct = value.loans.iter().any(|id| !value.through.contains(id));
                 self.last_deref_all_through = !value.loans.is_empty() && !has_direct;
+                let has_non_stored = value.loans.iter().any(|id| !value.stored.contains(id));
                 for id in &value.loans {
-                    if has_direct && value.through.contains(id) {
+                    if has_non_stored && value.stored.contains(id) {
                         continue;
                     }
                     let loan = &self.loans[*id];
@@ -3494,9 +3523,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             return;
         };
         let ty = local.ty.clone();
-        let before = (owner.loans.len(), owner.through.len());
+        let before = (owner.loans.len(), owner.through.len(), owner.stored.len());
         owner.absorb(kept);
-        if before != (owner.loans.len(), owner.through.len()) {
+        if before != (owner.loans.len(), owner.through.len(), owner.stored.len()) {
             self.store_changes += 1;
         }
         if !keep_regions {
@@ -3678,6 +3707,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             });
             let kept = &through_exclusive.loans;
             through_exclusive.through.retain(|id| kept.contains(id));
+            through_exclusive.stored.retain(|id| kept.contains(id));
         }
         for (root, exclusive) in reached {
             let mut kept = if exclusive {
@@ -3696,6 +3726,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     .retain(|id| !(loans[*id].share && loans[*id].place.root == root));
                 let held = &kept.loans;
                 kept.through.retain(|id| held.contains(id));
+                kept.stored.retain(|id| held.contains(id));
             }
             let keep_regions = region_free_target.get(&root).copied().unwrap_or(false);
             self.absorb_owner_with_regions(root, &kept, keep_regions);
@@ -3849,7 +3880,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if self.loans[loan].share
                     && let Some(held) = self.owner_held(source)
                 {
-                    pending.extend(held);
+                    pending.extend(held.into_iter().map(|(loan, through, _)| (loan, through)));
                     self.export_block(source, ExportTarget::External(root));
                     continue;
                 }
@@ -3881,13 +3912,19 @@ impl<'a, 'run> Checker<'a, 'run> {
             closed_result: value.closed_result,
             ..Value::default()
         };
-        let mut pending: Vec<(usize, bool)> = value
+        let mut pending: Vec<(usize, bool, bool)> = value
             .loans
             .iter()
-            .map(|loan| (*loan, value.through.contains(loan)))
+            .map(|loan| {
+                (
+                    *loan,
+                    value.through.contains(loan),
+                    value.stored.contains(loan),
+                )
+            })
             .collect();
         let mut seen = BTreeSet::new();
-        while let Some((loan, through)) = pending.pop() {
+        while let Some((loan, through, stored)) = pending.pop() {
             if !seen.insert(loan) {
                 continue;
             }
@@ -3896,7 +3933,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 && let Some(held) = self.owner_held(root)
                 && !held
                     .iter()
-                    .any(|(held, _)| self.writable_external(self.loans[*held].place.root))
+                    .any(|(held, _, _)| self.writable_external(self.loans[*held].place.root))
             {
                 pending.extend(held);
                 continue;
@@ -3904,6 +3941,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             expanded.loans.insert(loan);
             if through {
                 expanded.through.insert(loan);
+            }
+            if stored {
+                expanded.stored.insert(loan);
             }
         }
         expanded
@@ -3920,14 +3960,21 @@ impl<'a, 'run> Checker<'a, 'run> {
     }
 
     /// A31: the loans that the local owner `root` holds, each with whether it holds it only as
-    /// what it read through a reference parameter (`Value::through`).
-    pub(in crate::ownership) fn owner_held(&self, root: usize) -> Option<Vec<(usize, bool)>> {
+    /// what it read through a reference parameter (`Value::through`) or stored in a cell behind
+    /// one (`Value::stored`).
+    pub(in crate::ownership) fn owner_held(&self, root: usize) -> Option<Vec<(usize, bool, bool)>> {
         let (_, owner) = self.state.locals.get(&root)?;
         Some(
             owner
                 .loans
                 .iter()
-                .map(|held| (*held, owner.through.contains(held)))
+                .map(|held| {
+                    (
+                        *held,
+                        owner.through.contains(held),
+                        owner.stored.contains(held),
+                    )
+                })
                 .collect(),
         )
     }
@@ -4078,14 +4125,20 @@ impl<'a, 'run> Checker<'a, 'run> {
             closed_result: stored.closed_result,
             ..Value::default()
         };
-        let mut pending: Vec<(usize, bool)> = stored
+        let mut pending: Vec<(usize, bool, bool)> = stored
             .loans
             .iter()
-            .map(|loan| (*loan, stored.through.contains(loan)))
+            .map(|loan| {
+                (
+                    *loan,
+                    stored.through.contains(loan),
+                    stored.stored.contains(loan),
+                )
+            })
             .collect();
         let mut seen = BTreeSet::new();
         let mut owners = Vec::new();
-        while let Some((loan, through)) = pending.pop() {
+        while let Some((loan, through, stored_flag)) = pending.pop() {
             if !seen.insert(loan) {
                 continue;
             }
@@ -4102,6 +4155,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             expanded.loans.insert(loan);
             if through {
                 expanded.through.insert(loan);
+            }
+            if stored_flag {
+                expanded.stored.insert(loan);
             }
         }
         // What a block owner exports depends on its type only: one walk per type, so that a chain
@@ -4258,6 +4314,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         let kept = Value {
             loans: stored.loans.clone(),
             through: stored.through.clone(),
+            stored: stored.stored.clone(),
             ..Value::default()
         };
         if !self
@@ -4280,6 +4337,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             });
             let held = &outside.loans;
             outside.through.retain(|loan| held.contains(loan));
+            outside.stored.retain(|loan| held.contains(loan));
             outside
         };
         let ids: Vec<usize> = self.state.locals.keys().copied().collect();
@@ -4289,12 +4347,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                 continue;
             }
             if self.parameter_roots.contains_key(&(usize::MAX - id)) {
-                // A34 (`loopplace`): for a reference parameter, loans absorbed from a hidden sink
-                // live inside the target's cells (`through`), never as pointer targets of the
-                // reference itself.
+                // A34 (`loopplace`) / GD63 (A): for a reference parameter, loans absorbed from a
+                // hidden sink live inside the target's cells (`through` and `stored`), never as
+                // pointer targets of the reference itself.
                 if matches!(local.ty, Type::Reference(..)) {
                     let mut marked = outside.clone();
                     marked.through.extend(outside.loans.iter().copied());
+                    marked.stored.extend(outside.loans.iter().copied());
                     self.absorb_owner(id, &marked);
                 } else {
                     self.absorb_owner(id, &outside);
@@ -4304,12 +4363,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                 // A local bound to a value that cannot share the environment (`let base =
                 // seven`, a lambda that captured a `ref string`, handlers that `Array.map` made)
                 // keeps nothing of it.
-                // A34 (`loopplace`): a reference local (including an annotated lambda parameter
-                // bound from a hidden parameter) cannot be repointed by a hidden sink store; the
-                // absorbed loans live only in the target's cells (`through`).
+                // A34 (`loopplace`) / GD63 (A): a reference local (including an annotated lambda
+                // parameter bound from a hidden parameter) cannot be repointed by a hidden sink
+                // store; the absorbed loans live only in the target's cells (`through` and
+                // `stored`).
                 if matches!(local.ty, Type::Reference(..)) {
                     let mut marked = kept.clone();
                     marked.through.extend(kept.loans.iter().copied());
+                    marked.stored.extend(kept.loans.iter().copied());
                     self.absorb_owner(id, &marked);
                 } else {
                     self.absorb_owner(id, &kept);
@@ -4413,9 +4474,34 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
+    /// GD63 (C): the value read from the target of an external parameter `root`: its `via` loans
+    /// marked `through`, plus any loans that this body wrote into `root` (`State::kept`) held
+    /// directly (not `through`) so a later `deref p = ...` still conflicts with a live copy.
+    pub(in crate::ownership) fn external_contents_value(
+        &self,
+        root: usize,
+        via: BTreeSet<usize>,
+    ) -> Value {
+        let mut value = Value {
+            loans: via.clone(),
+            through: via,
+            ..Value::default()
+        };
+        let kept: Vec<usize> = self
+            .state
+            .kept
+            .iter()
+            .copied()
+            .filter(|&loan| self.loans[loan].place.root == root)
+            .collect();
+        value.hold(kept);
+        value
+    }
+
     /// A31: the value of the borrows inside the targets of the references `references`: what a
     /// local owner holds, the target loans of a parameter's slot with a named target region, and a
-    /// parameter's own loan as what it reads through (`Value::through`).
+    /// parameter's own loan as what it reads through (`Value::through`) plus any `State::kept`
+    /// loans of that parameter root (GD63).
     pub(in crate::ownership) fn contents_value(&self, references: &Value) -> Value {
         let mut value = Value::default();
         for &id in &references.loans {
@@ -4424,6 +4510,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 value.absorb(&Value {
                     loans: owner.loans.clone(),
                     through: owner.through.clone(),
+                    stored: owner.stored.clone(),
                     ..Value::default()
                 });
             } else if let Some(slot) = self
@@ -4433,11 +4520,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             {
                 value.hold(slot.target.iter().copied());
             } else {
-                value.absorb(&Value {
-                    loans: BTreeSet::from([id]),
-                    through: BTreeSet::from([id]),
-                    ..Value::default()
-                });
+                value.absorb(&self.external_contents_value(place.root, BTreeSet::from([id])));
             }
         }
         value
@@ -4479,6 +4562,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 value.absorb(&Value {
                     loans: owner.loans.clone(),
                     through: owner.through.clone(),
+                    stored: owner.stored.clone(),
                     ..Value::default()
                 });
             } else if let Some(slot) = self
@@ -4512,11 +4596,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if root_loans.is_empty() {
                     root_loans.insert(id);
                 }
-                value.absorb(&Value {
-                    loans: root_loans.clone(),
-                    through: root_loans,
-                    ..Value::default()
-                });
+                value.absorb(&self.external_contents_value(root, root_loans));
             }
         }
         value
@@ -4527,6 +4607,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             Part::Value => Value {
                 loans: value.loans.clone(),
                 through: value.through.clone(),
+                stored: value.stored.clone(),
                 ..Value::default()
             },
             Part::Contents => self.contents_value(value),
@@ -4878,6 +4959,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             if value.through.contains(&loan) {
                 copied.through.insert(held);
             }
+            if value.stored.contains(&loan) {
+                copied.stored.insert(held);
+            }
         }
         copied
     }
@@ -4921,6 +5005,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                     for &held in &value.through {
                         piece.loans.insert(held);
                         piece.through.insert(held);
+                        if value.stored.contains(&held) {
+                            piece.stored.insert(held);
+                        }
                     }
                     piece
                 })
@@ -5071,6 +5158,23 @@ impl<'a, 'run> Checker<'a, 'run> {
                 .loans
                 .iter()
                 .all(|loan| !value.through.contains(loan) && bound.contains(loan))
+    }
+
+    /// GD63 (D): whether `argument` directly points at the owner of an `Rc`/`Arc` block for
+    /// `note_block_share` / `direct_share_returns`. Call lowering turns `r` into `ref (deref r)`,
+    /// which `exact_place` compares against the unwrapped type, so unwrap that form before calling
+    /// `points_at`.
+    pub(in crate::ownership) fn points_at_share_source(&self, argument: &TypedExpr) -> bool {
+        let mut expr = argument;
+        while let E::Cast(inner) | E::BorrowOperand(inner) = &expr.kind {
+            expr = inner;
+        }
+        if let E::Borrow(inner, false) = &expr.kind
+            && let E::Dereference(target) = &inner.kind
+        {
+            expr = target;
+        }
+        self.points_at(expr)
     }
 
     /// A31: whether the value of `expression` is a reference that points at the place of one of
@@ -5233,6 +5337,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         };
         for &loan in &value.loans {
             let through = value.through.contains(&loan);
+            let stored = value.stored.contains(&loan);
             let plain = points
                 && !through
                 && (exclusive || !self.loans[loan].mutable)
@@ -5258,6 +5363,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 copied.loans.insert(held);
                 if through {
                     copied.through.insert(held);
+                }
+                if stored {
+                    copied.stored.insert(held);
                 }
                 continue;
             }
@@ -5549,6 +5657,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         };
         for &loan in &value.loans {
             let through = value.through.contains(&loan);
+            let stored = value.stored.contains(&loan);
             let plain = !through
                 && self.loans[loan].view.is_none()
                 && !self.loans[loan].share
@@ -5620,6 +5729,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if through {
                     copied.through.insert(held);
                 }
+                if stored {
+                    copied.stored.insert(held);
+                }
             }
         }
         copied
@@ -5658,6 +5770,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             if value.through.contains(&loan) {
                 copied.through.insert(copy);
             }
+            if value.stored.contains(&loan) {
+                copied.stored.insert(copy);
+            }
         }
         copied
     }
@@ -5694,11 +5809,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                         regions,
                         closed_result,
                         through,
+                        stored,
                     } = value;
                     StoreArgKey {
                         expression: expression.map_or(0, |expr| std::ptr::from_ref(expr) as usize),
                         loans: loans.iter().copied().collect(),
                         through: through.iter().copied().collect(),
+                        stored: stored.iter().copied().collect(),
                         regions: regions.clone(),
                         closed_result: *closed_result,
                         reference: reference.as_ref().map(|set| set.iter().copied().collect()),
@@ -6834,6 +6951,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             let mut beyond = handed[at].clone();
             beyond.loans.retain(|loan| !value.loans.contains(loan));
             beyond.through.retain(|loan| !value.loans.contains(loan));
+            beyond.stored.retain(|loan| !value.loans.contains(loan));
             into.absorb(&beyond);
             self.apply_store_within(&into, &value, span, local_only);
             // The code may keep a borrow of a part of what the reference points at in that value
@@ -7265,12 +7383,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                         .filter(|slot| !slot.target.is_empty())
                     {
                         Some(slot) => value.hold(slot.target.iter().copied()),
-                        // A31: the reference's loans stand for what its target holds.
-                        None => value.absorb(&Value {
-                            loans: via.clone(),
-                            through: via.clone(),
-                            ..Value::default()
-                        }),
+                        // A31 / GD63 (C): the reference's loans stand for what its target holds,
+                        // plus any loans that this body wrote into the parameter root (`kept`).
+                        None => {
+                            value.absorb(&self.external_contents_value(place.root, via.clone()))
+                        }
                     }
                 } else {
                     return Err(error(
@@ -7614,6 +7731,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         let kept = Value {
             loans: stored.loans.clone(),
             through: stored.through.clone(),
+            stored: stored.stored.clone(),
             ..Value::default()
         };
         self.store_hidden(&kept, span);
@@ -8738,7 +8856,18 @@ impl<'a, 'run> Checker<'a, 'run> {
                                         .map(|(&owner, _)| owner)
                                         .chain(std::iter::once(group_id))
                                         .filter(|&owner| {
-                                            !self
+                                            self.state.locals.get(&owner).is_some_and(
+                                                |(local, _)| {
+                                                    matches!(
+                                                        local.ty,
+                                                        Type::Shared(
+                                                            _,
+                                                            crate::check::SharedKind::Rc
+                                                                | crate::check::SharedKind::Arc
+                                                        )
+                                                    )
+                                                },
+                                            ) && !self
                                                 .state
                                                 .moved
                                                 .keys()
@@ -8867,6 +8996,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             for loan in &own {
                 value.loans.remove(loan);
                 value.through.remove(loan);
+                value.stored.remove(loan);
             }
         }
         Ok(Some(saved))
@@ -8891,7 +9021,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             self.builtin_called(callee),
             Some(crate::check::Builtin::RcShare | crate::check::Builtin::ArcShare)
         ) || direct_callee(callee)
-            .is_some_and(|fn_id| self.facts.returns_share(fn_id, 0));
+            .is_some_and(|fn_id| self.facts.returns_direct_share(fn_id, 0));
         let owner = if is_share {
             let mut arg = argument;
             while let E::Borrow(inner, false)
@@ -8902,7 +9032,48 @@ impl<'a, 'run> Checker<'a, 'run> {
                 arg = inner;
             }
             match arg.kind {
-                E::Local(owner) if self.state.locals.contains_key(&owner) => Some(owner),
+                E::Local(owner) => match self.state.locals.get(&owner) {
+                    Some((local, _))
+                        if matches!(
+                            local.ty,
+                            Type::Shared(
+                                _,
+                                crate::check::SharedKind::Rc | crate::check::SharedKind::Arc
+                            )
+                        ) =>
+                    {
+                        Some(owner)
+                    }
+                    Some((local, owner_value)) if matches!(local.ty, Type::Reference(_, false)) => {
+                        // GD63 (D): a shared reference keeps the block alive only when it holds a
+                        // single parentless, fieldless loan on an `Rc`/`Arc` local; otherwise keep
+                        // the reference local only as a group name (ignored as an owner by
+                        // `check_drop_order_of`).
+                        let direct_target = (owner_value.loans.len() == 1)
+                            .then(|| owner_value.loans.iter().next().copied())
+                            .flatten()
+                            .map(|loan_id| &self.loans[loan_id])
+                            .filter(|loan| {
+                                loan.parents.is_empty()
+                                    && loan.place.fields.is_empty()
+                                    && self.state.locals.get(&loan.place.root).is_some_and(
+                                        |(target, _)| {
+                                            matches!(
+                                                target.ty,
+                                                Type::Shared(
+                                                    _,
+                                                    crate::check::SharedKind::Rc
+                                                        | crate::check::SharedKind::Arc
+                                                )
+                                            )
+                                        },
+                                    )
+                            })
+                            .map(|loan| loan.place.root);
+                        Some(direct_target.unwrap_or(owner))
+                    }
+                    _ => None,
+                },
                 _ => None,
             }
         } else {
@@ -9089,6 +9260,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             for loan in &own {
                 value.loans.remove(loan);
                 value.through.remove(loan);
+                value.stored.remove(loan);
             }
         }
         Ok(Some(saved))
@@ -9422,6 +9594,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if let Some((_, owner)) = self.state.locals.get_mut(&id) {
                     owner.loans = expanded.loans;
                     owner.through = expanded.through;
+                    owner.stored = expanded.stored;
                     owner.regions = None;
                 }
                 for source in sources {
@@ -10242,7 +10415,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                         || (boundary.is_some_and(|b| index < b)
                             && known.is_some_and(|id| self.facts.returns_share(id, index))) =>
                     {
-                        let shares = self.share_loans(&value.loans);
+                        let is_direct = (matches!(
+                            self.builtin_called(callee),
+                            Some(crate::check::Builtin::RcShare | crate::check::Builtin::ArcShare)
+                        ) || (boundary.is_some_and(|b| index < b)
+                            && known.is_some_and(|id| self.facts.returns_direct_share(id, index))))
+                            && self.points_at_share_source(argument);
+                        let shares = self.share_loans_marked(&value.loans, is_direct);
                         current.hold(shares);
                     }
                     // C23: `Vec.__pop_mut` (and its direct wrapper `Vec.pop_mut`) moves an owned
@@ -11631,11 +11810,17 @@ impl<'a, 'run> Checker<'a, 'run> {
                         if !matches!(left.kind, E::BorrowOperand(_)) {
                             result.loans = self.read_through(&result.loans);
                             result.through.clear();
+                            result.stored.clear();
                         }
                         result.absorb(&callee);
                     } else if self.reads_through(right) {
-                        result.loans = self.share_loans(&result.loans);
+                        let is_direct = matches!(
+                            self.builtin_called(right),
+                            Some(crate::check::Builtin::RcShare | crate::check::Builtin::ArcShare)
+                        ) && self.points_at_share_source(left);
+                        result.loans = self.share_loans_marked(&result.loans, is_direct);
                         result.through.clear();
+                        result.stored.clear();
                         result.absorb(&callee);
                     } else if let Some(id) = completed {
                         let piped = piped_application(right).1.len();
@@ -11647,9 +11832,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                         } else if self.facts.temporary(id, piped) {
                             result.loans = callee.loans;
                             result.through = callee.through;
+                            result.stored = callee.stored;
                         } else if self.facts.returns_share(id, piped) {
-                            result.loans = self.share_loans(&result.loans);
+                            let is_direct = self.facts.returns_direct_share(id, piped)
+                                && self.points_at_share_source(left);
+                            result.loans = self.share_loans_marked(&result.loans, is_direct);
                             result.through.clear();
+                            result.stored.clear();
                             result.absorb(&callee);
                         } else if self.facts.returns_contents(id, piped)
                             && matches!(

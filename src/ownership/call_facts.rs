@@ -260,6 +260,10 @@ pub(in crate::ownership) struct CallFacts {
     /// A34 (`shareparam`): by function and parameter index, whether a complete call returns only
     /// a `Loan::share` of that parameter's block (`fn dup r = Rc.share r`).
     pub(in crate::ownership) share_returns: Vec<Option<Box<[bool]>>>,
+    /// GD63 (D): by function and parameter index, whether a complete call returns only a direct
+    /// `Loan::share` of that parameter's own `Rc`/`Arc` block (`Checker::direct_shares`), not of a
+    /// nested block reached through the parameter.
+    pub(in crate::ownership) direct_share_returns: Vec<Option<Box<[bool]>>>,
     /// A37: by function and parameter index, whether a complete call returns loans from a shared
     /// reference parameter only as contents read through its target (`Part::Contents`).
     pub(in crate::ownership) contents_returns: Vec<Option<Box<[bool]>>>,
@@ -285,6 +289,15 @@ impl CallFacts {
     /// block owner (`Loan::share`).
     pub(in crate::ownership) fn returns_share(&self, function: usize, index: usize) -> bool {
         self.share_returns
+            .get(function)
+            .and_then(Option::as_deref)
+            .is_some_and(|shares| shares.get(index) == Some(&true))
+    }
+
+    /// GD63 (D): whether parameter `index` reaches `function`'s result only as a direct share of
+    /// that parameter's own `Rc`/`Arc` block (`Checker::direct_shares`).
+    pub(in crate::ownership) fn returns_direct_share(&self, function: usize, index: usize) -> bool {
+        self.direct_share_returns
             .get(function)
             .and_then(Option::as_deref)
             .is_some_and(|shares| shares.get(index) == Some(&true))
@@ -365,6 +378,7 @@ pub(in crate::ownership) fn call_facts_with_growth(
         self_borrow_paths: joint.self_borrow_paths,
         self_borrow_any: joint.self_borrow_any,
         share_returns: joint.share_returns,
+        direct_share_returns: joint.direct_share_returns,
         contents_returns: joint.contents_returns,
         serial_callbacks: joint.serial_callbacks,
         seq_state: uses_seq_state(module),
@@ -980,6 +994,7 @@ pub(in crate::ownership) struct JointFacts {
     pub(in crate::ownership) self_borrow_paths: BTreeMap<Type, BTreeSet<Vec<usize>>>,
     pub(in crate::ownership) self_borrow_any: bool,
     pub(in crate::ownership) share_returns: Vec<Option<Box<[bool]>>>,
+    pub(in crate::ownership) direct_share_returns: Vec<Option<Box<[bool]>>>,
     pub(in crate::ownership) contents_returns: Vec<Option<Box<[bool]>>>,
     pub(in crate::ownership) serial_callbacks: Vec<BTreeSet<usize>>,
 }
@@ -1438,6 +1453,7 @@ pub(in crate::ownership) fn joint_facts(
         self_borrow_paths: BTreeMap::new(),
         self_borrow_any: false,
         share_returns: vec![None; count],
+        direct_share_returns: vec![None; count],
         contents_returns: vec![None; count],
         serial_callbacks: compute_serial_callbacks(module),
         seq_state: uses_seq_state(module),
@@ -1627,6 +1643,7 @@ pub(in crate::ownership) fn joint_facts(
                 for id in unsettled {
                     facts.retained[id] = None;
                     facts.share_returns[id] = None;
+                    facts.direct_share_returns[id] = None;
                     facts.contents_returns[id] = None;
                     if candidates.may_store[id] {
                         facts.stores[id] = StoreFacts::top();
@@ -1668,10 +1685,12 @@ pub(in crate::ownership) fn joint_facts(
                     changed = true;
                 }
             }
-            if let Some(shares) = outcome.share_returns
-                && facts.share_returns[id].as_deref() != Some(shares.as_ref())
-            {
-                facts.share_returns[id] = Some(shares);
+            if facts.share_returns[id] != outcome.share_returns {
+                facts.share_returns[id] = outcome.share_returns;
+                changed = true;
+            }
+            if facts.direct_share_returns[id] != outcome.direct_share_returns {
+                facts.direct_share_returns[id] = outcome.direct_share_returns;
                 changed = true;
             }
             if contents_targets.contains(&id)
@@ -1850,6 +1869,7 @@ pub(in crate::ownership) fn joint_facts(
         self_borrow_paths: facts.self_borrow_paths,
         self_borrow_any: facts.self_borrow_any,
         share_returns: facts.share_returns,
+        direct_share_returns: facts.direct_share_returns,
         contents_returns: facts.contents_returns,
         serial_callbacks: facts.serial_callbacks,
     }
@@ -3200,6 +3220,8 @@ pub(in crate::ownership) struct FactsOutcome {
     pub(in crate::ownership) retained: Option<Box<[bool]>>,
     /// A34 (`shareparam`): parameters that reach the result exclusively via `Loan::share`.
     pub(in crate::ownership) share_returns: Option<Box<[bool]>>,
+    /// GD63 (D): parameters whose own `Rc`/`Arc` block is directly returned as a `Loan::share`.
+    pub(in crate::ownership) direct_share_returns: Option<Box<[bool]>>,
     /// A37: parameters that reach the result only as contents read through their reference target.
     pub(in crate::ownership) contents_returns: Option<Box<[bool]>>,
     pub(in crate::ownership) stores: StoreFacts,
@@ -3245,6 +3267,7 @@ pub(in crate::ownership) fn check_facts(
         return FactsOutcome {
             retained: None,
             share_returns: None,
+            direct_share_returns: None,
             contents_returns: None,
             stores: StoreFacts::default(),
             revoke: false,
@@ -3307,6 +3330,7 @@ pub(in crate::ownership) fn check_facts(
                     Ok(FactsOutcome {
                         retained: None,
                         share_returns: None,
+                        direct_share_returns: None,
                         contents_returns: None,
                         stores: found,
                         revoke: revocable,
@@ -3328,9 +3352,10 @@ pub(in crate::ownership) fn check_facts(
             .enumerate()
             .map(|(index, parameter)| (usize::MAX - parameter.id, index))
             .collect();
-        // A34 (`shareparam`): identify parameters whose loans appear in the returned `Rc`/`Arc` value
-        // exclusively as `Loan::share` (e.g. `fn dup r = Rc.share r`).
-        let share_returns = if !infer
+        // A34 (`shareparam`) and GD63 (D): identify parameters whose loans appear in the returned
+        // `Rc`/`Arc` value exclusively as `Loan::share` (and directly from the parameter's own
+        // block in `direct_share_returns`).
+        let (share_returns, direct_share_returns) = if !infer
             && matches!(
                 function.signature.result,
                 Type::Shared(
@@ -3345,24 +3370,37 @@ pub(in crate::ownership) fn check_facts(
             }) {
             let mut has_share = vec![false; function.parameters.len()];
             let mut has_non_share = vec![false; function.parameters.len()];
+            let mut has_non_direct = vec![false; function.parameters.len()];
             for &loan_id in &result.loans {
                 let loan = &checker.loans[loan_id];
                 if let Some(&index) = roots.get(&loan.place.root) {
                     if loan.share && loan.place.fields.is_empty() {
                         has_share[index] = true;
+                        if !checker.direct_shares.contains(&loan_id) {
+                            has_non_direct[index] = true;
+                        }
                     } else {
                         has_non_share[index] = true;
+                        has_non_direct[index] = true;
                     }
                 }
             }
             let flags: Box<[bool]> = has_share
-                .into_iter()
-                .zip(has_non_share)
-                .map(|(s, ns)| s && !ns)
+                .iter()
+                .zip(&has_non_share)
+                .map(|(s, ns)| *s && !*ns)
                 .collect();
-            flags.iter().any(|&f| f).then_some(flags)
+            let direct_flags: Box<[bool]> = has_share
+                .into_iter()
+                .zip(has_non_direct)
+                .map(|(s, nd)| s && !nd)
+                .collect();
+            (
+                flags.iter().any(|&f| f).then_some(flags),
+                direct_flags.iter().any(|&f| f).then_some(direct_flags),
+            )
         } else {
-            None
+            (None, None)
         };
         let contents_returns = if contents
             && result.loans.iter().all(|loan| {
@@ -3446,6 +3484,7 @@ pub(in crate::ownership) fn check_facts(
                 Ok(FactsOutcome {
                     retained: None,
                     share_returns,
+                    direct_share_returns,
                     contents_returns,
                     stores: found,
                     revoke,
@@ -3462,6 +3501,7 @@ pub(in crate::ownership) fn check_facts(
                 Ok(FactsOutcome {
                     retained: None,
                     share_returns,
+                    direct_share_returns,
                     contents_returns,
                     stores: found,
                     revoke,
@@ -3495,6 +3535,7 @@ pub(in crate::ownership) fn check_facts(
             Ok(FactsOutcome {
                 retained: Some(retained.into_boxed_slice()),
                 share_returns,
+                direct_share_returns,
                 contents_returns,
                 stores: found,
                 revoke,
@@ -3506,6 +3547,7 @@ pub(in crate::ownership) fn check_facts(
     outcome.unwrap_or(FactsOutcome {
         retained: None,
         share_returns: None,
+        direct_share_returns: None,
         contents_returns: None,
         stores: last_stores,
         revoke: revocable,

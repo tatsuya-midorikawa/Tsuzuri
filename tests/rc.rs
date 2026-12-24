@@ -9191,3 +9191,293 @@ def main :: Array<string> -> i32 = \\args ->
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gd63_share_returns_and_block_owners_stay_sound() {
+    let reject_e2028 = |name: &str, source: &str, code: &str, kind: &str, fragment: &str| {
+        let error = analyze_with_edition(source, Edition::E2028)
+            .err()
+            .unwrap_or_else(|| panic!("{name} accepted:\n{source}"));
+        assert_eq!(
+            (error.code, error.kind),
+            (code, Some(kind)),
+            "{name}\n{source}\n{}",
+            error.message
+        );
+        assert!(
+            error.message.contains(fragment),
+            "{name}\n{source}\n{}",
+            error.message
+        );
+    };
+
+    // B: mutually recursive `forward`/`route` in both declaration orders, `Arc`, and `let` binding.
+    let b = "\
+record Hub { on: Mutex<[unit -> i64]> }
+def fire :: ref Rc<Hub> -> i64 = \\hub -> Mutex.with_lock (ref (Rc.get hub).on) (\\on -> on[0] ())
+def rec forward :: ref Rc<Hub> -> i64 -> Rc<Hub> = \\hub depth ->
+    if depth > 3 then route hub 0 else Rc.new (Hub { on: Mutex.create [\\() -> 1 + fire hub] })
+and route :: ref Rc<Hub> -> i64 -> Rc<Hub> = \\hub depth ->
+    if depth == 0 then Rc.share hub else forward hub depth
+def attach :: ref mut [Rc<Hub>..] -> unit = \\hubs ->
+    let inner = Rc.new (Hub { on: Mutex.create [\\() -> 40] })
+    Array.write 0 (route (ref inner) 1) hubs
+def main :: unit -> i32 = \\() ->
+    let mut hubs = [Rc.new (Hub { on: Mutex.create [\\() -> 0] })]
+    attach (ref mut hubs[0..])
+    do! IO.puts $\"{fire (ref hubs[0])}\"
+    0
+";
+    let b_swapped = "\
+record Hub { on: Mutex<[unit -> i64]> }
+def fire :: ref Rc<Hub> -> i64 = \\hub -> Mutex.with_lock (ref (Rc.get hub).on) (\\on -> on[0] ())
+def rec route :: ref Rc<Hub> -> i64 -> Rc<Hub> = \\hub depth ->
+    if depth == 0 then Rc.share hub else forward hub depth
+and forward :: ref Rc<Hub> -> i64 -> Rc<Hub> = \\hub depth ->
+    if depth > 3 then route hub 0 else Rc.new (Hub { on: Mutex.create [\\() -> 1 + fire hub] })
+def attach :: ref mut [Rc<Hub>..] -> unit = \\hubs ->
+    let inner = Rc.new (Hub { on: Mutex.create [\\() -> 40] })
+    Array.write 0 (route (ref inner) 1) hubs
+def main :: unit -> i32 = \\() ->
+    let mut hubs = [Rc.new (Hub { on: Mutex.create [\\() -> 0] })]
+    attach (ref mut hubs[0..])
+    do! IO.puts $\"{fire (ref hubs[0])}\"
+    0
+";
+    let b_arc = b.replace("Rc<", "Arc<").replace("Rc.", "Arc.");
+    let b_let = b.replace(
+        "    if depth == 0 then Rc.share hub else forward hub depth",
+        "    let out = if depth == 0 then Rc.share hub else forward hub depth\n    out",
+    );
+    for (name, src) in [
+        ("b", b),
+        ("b_swapped", b_swapped),
+        ("b_arc", b_arc.as_str()),
+        ("b_let", b_let.as_str()),
+    ] {
+        reject_e2028(
+            name,
+            src,
+            "E1013",
+            "store_local_borrow_through_reference",
+            "cannot store a borrow of a local value through a reference parameter",
+        );
+    }
+
+    // D1: references are not block-sustaining owners.
+    let d1 = "\
+record Config { ports: [i64] }
+record Log { port: unit -> i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+instance Drop<Log> {
+    fn drop log = { let other = numbers 900; do! IO.puts $\"closing port {log.port ()} {other.length}\" }
+}
+def main :: unit -> i32 = \\() ->
+    let config = Rc.new (Config { ports: numbers 80 })
+    let current = ref config
+    let mut log = Log { port: \\() -> 0 }
+    let shared = Rc.share current
+    let ports = ref (Rc.get (ref shared)).ports
+    log.port = \\() -> ports[1]
+    let _moved = config
+    0
+";
+    let d1_msg = "'log' keeps a borrow of a value that is dropped before it";
+    for (name, src) in [
+        ("d1", d1.to_owned()),
+        ("d1_arc", d1.replace("Rc", "Arc")),
+        (
+            "d1_pipe",
+            d1.replace("Rc.share current", "current |> Rc.share"),
+        ),
+        (
+            "d1_reassign",
+            d1.replace(
+                "    let config = Rc.new (Config { ports: numbers 80 })",
+                "    let mut config = Rc.new (Config { ports: numbers 80 })",
+            )
+            .replace(
+                "    let _moved = config",
+                "    config = Rc.new (Config { ports: numbers 10 })",
+            ),
+        ),
+        (
+            "d1_mut_ref_reassigned",
+            "\
+record Config { ports: [i64] }
+record Log { port: unit -> i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+instance Drop<Log> {
+    fn drop log = { let other = numbers 900; do! IO.puts $\"closing port {log.port ()} {other.length}\" }
+}
+def main :: unit -> i32 = \\() ->
+    let first = Rc.new (Config { ports: numbers 1 })
+    let mut current = ref first
+    let mut log = Log { port: \\() -> 0 }
+    let config = Rc.new (Config { ports: numbers 80 })
+    current = ref config
+    let shared = Rc.share current
+    let ports = ref (Rc.get (ref shared)).ports
+    log.port = \\() -> ports[1]
+    let _moved = config
+    0
+"
+            .to_owned(),
+        ),
+        (
+            "d1_ref_mut_replace",
+            "\
+record Config { ports: [i64] }
+record Log { port: unit -> i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+instance Drop<Log> {
+    fn drop log = { let other = numbers 900; do! IO.puts $\"closing port {log.port ()} {other.length}\" }
+}
+def main :: unit -> i32 = \\() ->
+    let mut config = Rc.new (Config { ports: numbers 80 })
+    let current = ref mut config
+    let mut log = Log { port: \\() -> 0 }
+    let shared = Rc.share (ref (deref current))
+    let ports = ref (Rc.get (ref shared)).ports
+    log.port = \\() -> ports[1]
+    deref current = Rc.new (Config { ports: numbers 10 })
+    0
+"
+            .to_owned(),
+        ),
+        (
+            "d1_reborrow_from_ref_mut",
+            "\
+record Config { ports: [i64] }
+record Log { port: unit -> i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+instance Drop<Log> {
+    fn drop log = { let other = numbers 900; do! IO.puts $\"closing port {log.port ()} {other.length}\" }
+}
+def main :: unit -> i32 = \\() ->
+    let mut config = Rc.new (Config { ports: numbers 80 })
+    let writer = ref mut config
+    let current = ref (deref writer)
+    let mut log = Log { port: \\() -> 0 }
+    let shared = Rc.share current
+    let ports = ref (Rc.get (ref shared)).ports
+    log.port = \\() -> ports[1]
+    deref writer = Rc.new (Config { ports: numbers 10 })
+    0
+"
+            .to_owned(),
+        ),
+    ] {
+        reject_e2028(name, &src, "E1013", "assignment_extends_borrow", d1_msg);
+    }
+
+    // D2: a helper returning a share of a child block does not share the parent block.
+    let d2 = "\
+record Node { ports: [i64], read: unit -> i64, kids: [Rc<Node>] }
+record Log { port: unit -> i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+instance Drop<Log> {
+    fn drop log = { let other = numbers 900; do! IO.puts $\"closing port {log.port ()} {other.length}\" }
+}
+def node :: i64 -> own [Rc<Node>] -> Rc<Node> = \\first kids ->
+    Rc.new (Node { ports: numbers first, read: \\() -> 0, kids: kids })
+def child :: ref Rc<Node> -> ref Rc<Node> = \\tree -> ref (Rc.get tree).kids[0]
+def share_child :: ref Rc<Node> -> Rc<Node> = \\tree -> Rc.share (child tree)
+def main :: unit -> i32 = \\() ->
+    let mut first = node 1 []
+    let mut log = Log { port: \\() -> 0 }
+    let tree = node 80 [node 8080 []]
+    first = share_child (ref tree)
+    let ports = ref (Rc.get (ref tree)).ports
+    log.port = \\() -> ports[1]
+    0
+";
+    for (name, src) in [
+        ("d2", d2.to_owned()),
+        (
+            "d2_let",
+            d2.replace(
+                "def share_child :: ref Rc<Node> -> Rc<Node> = \\tree -> Rc.share (child tree)",
+                "def share_child :: ref Rc<Node> -> Rc<Node> = \\tree ->\n    let c = child tree\n    let out = Rc.share c\n    out",
+            ),
+        ),
+        (
+            "d2_dup",
+            d2.replace(
+                "def share_child :: ref Rc<Node> -> Rc<Node> = \\tree -> Rc.share (child tree)",
+                "def dup :: ref Rc<Node> -> Rc<Node> = \\n -> Rc.share n\ndef share_child :: ref Rc<Node> -> Rc<Node> = \\tree -> dup (child tree)",
+            ),
+        ),
+        (
+            "d2_pipe",
+            d2.replace("share_child (ref tree)", "(ref tree) |> share_child"),
+        ),
+    ] {
+        reject_e2028(name, &src, "E1013", "assignment_extends_borrow", d1_msg);
+    }
+
+    // Accepted controls for D1, D2, and `serve` at -O0 and -O3.
+    let run_opt = |name: &str, opt: &str, source: &str| -> String {
+        let dir = std::env::temp_dir().join(format!(
+            "tsuzuri_gd63_rc_{name}_{opt}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Tsuzuri.toml"),
+            "[package]\nname = \"gd63-rc\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("Main.tz"), source).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", opt])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{name} {opt}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let d1_ok = d1.replace("    let _moved = config\n", "");
+    let d2_ok = d2.replace("Rc.share (child tree)", "Rc.share tree");
+    let serve_ok = "\
+record Config { ports: [i64] }
+record Log { port: unit -> i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+instance Drop<Log> {
+    fn drop log = { let other = numbers 900; do! IO.puts $\"closing port {log.port ()} {other.length}\" }
+}
+def serve :: ref Rc<Config> -> i32 = \\owner ->
+    let _kept = Rc.share owner
+    let mut log = Log { port: \\() -> 0 }
+    let shared = Rc.share owner
+    let ports = ref (Rc.get (ref shared)).ports
+    log.port = \\() -> ports[1]
+    0
+def main :: unit -> i32 = \\() ->
+    let config = Rc.new (Config { ports: numbers 80 })
+    serve (ref config)
+";
+    for (name, src) in [
+        ("d1_ok", d1_ok.as_str()),
+        ("d2_ok", d2_ok.as_str()),
+        ("serve_ok", serve_ok),
+    ] {
+        for opt in ["-O0", "-O3"] {
+            assert_eq!(
+                run_opt(name, opt, src),
+                "closing port 81 20",
+                "{name} {opt}"
+            );
+        }
+    }
+}

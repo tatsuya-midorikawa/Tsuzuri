@@ -9,14 +9,16 @@ type LoanKey = (Place, bool, u8);
 
 /// A31: the flags of a `LoanKey`. The loan stands for a share of a block (`Loan::share`), belongs
 /// to a pattern view (`Loan::view`), is held only as what the value read through a reference
-/// parameter (`Value::through`, by the value that holds it), or is in `Checker::exact_loans`,
-/// `Checker::ordered_loans` or `Checker::holding_loans`.
+/// parameter (`Value::through`, by the value that holds it), is stored into a cell behind a
+/// reference (`Value::stored`, GD63), or is in `Checker::exact_loans`, `Checker::ordered_loans` or
+/// `Checker::holding_loans`.
 const LOAN_SHARE: u8 = 1;
 const LOAN_VIEW: u8 = 2;
 const LOAN_THROUGH: u8 = 4;
 const LOAN_EXACT: u8 = 8;
 const LOAN_ORDERED: u8 = 16;
 const LOAN_HOLDING: u8 = 32;
+const LOAN_STORED: u8 = 64;
 
 /// A31: the stops of `Checker::check_loop` before its limit of `MAX_NESTING` + 1 iterations. Each
 /// iteration checks the condition and the body again (with the loops and the checks inside them)
@@ -817,8 +819,8 @@ impl<'a> Checker<'a, '_> {
     }
 
     /// The `LoanKey` of `loan`, held as what the holder read through a reference parameter when
-    /// `through`.
-    fn loan_key(&self, loan: usize, through: bool) -> LoanKey {
+    /// `through`, and stored into a cell behind a reference when `stored`.
+    fn loan_key(&self, loan: usize, through: bool, stored: bool) -> LoanKey {
         let held = &self.loans[loan];
         let mut flags = 0;
         for (set, flag) in [
@@ -828,6 +830,7 @@ impl<'a> Checker<'a, '_> {
             (self.exact_loans.contains(&loan), LOAN_EXACT),
             (self.ordered_loans.contains(&loan), LOAN_ORDERED),
             (self.holding_loans.contains(&loan), LOAN_HOLDING),
+            (stored, LOAN_STORED),
         ] {
             if set {
                 flags |= flag;
@@ -862,7 +865,8 @@ impl<'a> Checker<'a, '_> {
                 .iter()
                 .map(|loan| {
                     let through = value.is_some_and(|value| value.through.contains(loan));
-                    self.loan_key(*loan, through)
+                    let stored = value.is_some_and(|value| value.stored.contains(loan));
+                    self.loan_key(*loan, through, stored)
                 })
                 .collect()
         };
