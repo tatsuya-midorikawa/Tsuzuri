@@ -1876,6 +1876,343 @@ fn a_condition_that_assigns_the_position_keeps_every_check() {
     }
 }
 
+#[test]
+fn assignments_inside_an_operand_do_not_prove_earlier_reads() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "index_band",
+            r"export def shape :: i64 -> i64
+fn shape start =
+    let values = [10, 20, 30]
+    let mut x = start
+    values[x &&& { x = 0; -1 }]
+",
+            "values[x &&& { x = 0; -1 }]",
+        ),
+        (
+            "index_shift",
+            r"export def shape :: i64 -> i64
+fn shape start =
+    let values = [10, 20, 30]
+    let mut x = start
+    values[x >>> { x = 0; 0 }]
+",
+            "values[x >>> { x = 0; 0 }]",
+        ),
+        (
+            "index_div",
+            r"export def shape :: i64 -> i64
+fn shape start =
+    let values = [10, 20, 30]
+    let mut x = start
+    values[x / { x = 0; 1 }]
+",
+            "values[x / { x = 0; 1 }]",
+        ),
+        (
+            "let_guard",
+            r"export def shape :: i64 -> i64
+fn shape start =
+    let values = [10, 20, 30]
+    let mut x = start
+    let j = x &&& { x = 0; -1 }
+    values[j]
+",
+            "values[j]",
+        ),
+        (
+            "assigned_state",
+            r"export def shape :: i64 -> i64
+fn shape start =
+    let values = [10, 20, 30]
+    let mut y = start
+    let mut m = 0
+    m = y &&& { y = 0; -1 }
+    values[m]
+",
+            "values[m]",
+        ),
+        (
+            "condition_bound",
+            r"export def shape :: i64 -> i64 -> i64
+fn shape start limit =
+    let values = [10, 20, 30]
+    let mut m = start
+    let mut y = limit
+    if m >= 0 && m < (y >>> { y = 0; 0 }) then values[m] else -1
+",
+            "values[m]",
+        ),
+        (
+            "nested_condition",
+            r"export def shape :: i64 -> i64 -> i64
+fn shape start limit =
+    let values = [10, 20, 30]
+    let mut m = start
+    let mut y = limit
+    if m >= 0 then (if m < (y >>> { y = 0; 0 }) then values[m] else -1) else -1
+",
+            "values[m]",
+        ),
+        (
+            "range_finish",
+            r"export def shape :: i64 -> i64
+fn shape limit =
+    let values = [10, 20, 30]
+    let mut y = limit
+    let mut total = 0
+    for i in 0 ..< (y >>> { y = 0; 0 }) do
+        total = total + values[i]
+    total
+",
+            "values[i]",
+        ),
+        (
+            "range_start",
+            r"export def shape :: i64 -> i64
+fn shape first =
+    let values = [10, 20, 30]
+    let mut x = first
+    let mut total = 0
+    for i in x ..< ({ x = 0; 3 }) do
+        total = total + values[i]
+    total
+",
+            "values[i]",
+        ),
+        (
+            "vec_at",
+            r"export def shape :: i64 -> i64
+fn shape start =
+    let v = Vec.of_array [10, 20, 30]
+    let mut x = start
+    deref (Vec.at (x &&& { x = 0; -1 }) (ref v))
+",
+            "(Vec.at (x &&& { x = 0; -1 }) (ref v))",
+        ),
+        (
+            "self_tail",
+            r"@inline(never)
+def opaque :: i64 -> i64
+fn opaque x = x
+def rec walk :: i64 -> i64 -> ref [i64] -> i64
+fn rec walk p acc xs =
+    if acc > 3 then (if p < xs.length then xs[p] else -1)
+    else
+        let mut x = opaque (-5)
+        walk x ({ x = 0; acc + 10 }) xs
+export def shape :: i64 -> i64
+fn shape seed =
+    let values = [10, 20, 30]
+    walk 0 seed (ref values)
+",
+            "xs[p]",
+        ),
+        (
+            "write_band",
+            r"export def shape :: i64 -> i64
+fn shape start =
+    let mut values = [10, 20, 30]
+    let mut x = start
+    values[x &&& { x = 0; -1 }] = 99
+    values[0] + values[1] + values[2]
+",
+            "values[x &&& { x = 0; -1 }]",
+        ),
+        (
+            "branch",
+            r"export def shape :: i64 -> i64
+fn shape n =
+    let xs = [10, 20, 30]
+    let mut i = 1
+    xs[if i >= 0 && i < xs.length then (({ i = n; -1 }) & i) else 0]
+",
+            "xs[if i >= 0 && i < xs.length then (({ i = n; -1 }) & i) else 0]",
+        ),
+        (
+            "other_branch",
+            r"export def shape :: i64 -> i64
+fn shape n =
+    let xs = [10, 20, 30]
+    let mut i = 1
+    xs[if i < 0 || i >= xs.length then 0 else (({ i = n; -1 }) & i)]
+",
+            "xs[if i < 0 || i >= xs.length then 0 else (({ i = n; -1 }) & i)]",
+        ),
+        (
+            "condition",
+            r"export def shape :: i64 -> i64
+fn shape n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let mut cap = 1000000
+    if i >= 0 && i < cap && { cap = xs.length; true } then xs[i] else 7
+",
+            "xs[i]",
+        ),
+        (
+            "down",
+            r"export def shape :: i64 -> i64
+fn shape n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let mut total = 0
+    for k in i .. -1 ..= { i = 0; 0 } do total = total + xs[k]
+    total
+",
+            "xs[k]",
+        ),
+        (
+            "assert_cond",
+            r"export def shape :: i64 -> i64
+fn shape n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let mut cap = 1000000
+    assert (i >= 0 && i < cap && { cap = xs.length; true })
+    xs[i]
+",
+            "xs[i]",
+        ),
+        (
+            "guard_cond",
+            r"export def shape :: i64 -> i64
+fn shape n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let mut cap = 1000000
+    match n with
+    | _ when i >= 0 && i < cap && { cap = xs.length; true } -> xs[i]
+    | _ -> 7
+",
+            "xs[i]",
+        ),
+        (
+            "or_else_cond",
+            r"export def shape :: i64 -> i64
+fn shape n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let mut cap = 1000000
+    if i < 0 || i >= cap || { cap = xs.length; false } then 7 else xs[i]
+",
+            "xs[i]",
+        ),
+        (
+            "text_band",
+            r#"export def shape :: i64 -> i64
+fn shape n =
+    let text = "abc"
+    let mut i = n
+    text[i & { i = 0; -1 }] as i64
+"#,
+            "text[i & { i = 0; -1 }]",
+        ),
+        (
+            "entry_band",
+            r"def inner :: ref [i64] -> i64 -> i64
+fn inner xs j = xs[j]
+export def shape :: i64 -> i64
+fn shape n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let k = i & { i = 0; -1 }
+    inner (ref xs) k
+",
+            "xs[j]",
+        ),
+        (
+            "first",
+            r"export def shape :: i64 -> i64
+fn shape n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let mut cap = 1000000
+    if i < (cap >>> { cap = 3; 0 }) && i >= 0 && xs[i] > 15 then 1 else 0
+",
+            "xs[i]",
+        ),
+    ];
+    for &(name, source, read) in cases {
+        let sites = sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028));
+        assert!(sites.iter().any(|site| site == read), "{name}: {sites:?}");
+    }
+
+    let band_ir = emitted(cases[0].1, false, Some(Edition::E2028)).ir;
+    assert!(band_ir.contains("icmp ult"), "{band_ir}");
+    assert!(band_ir.contains("call void @llvm.trap()"), "{band_ir}");
+
+    let after_stmt = r"export def shape :: i64 -> i64
+fn shape start =
+    let values = [10, 20, 30]
+    let mut x = start
+    x = 0
+    values[x &&& -1]
+";
+    let after_ir = emitted(after_stmt, false, Some(Edition::E2028)).ir;
+    assert!(!after_ir.contains("icmp ult"), "{after_ir}");
+
+    let rejected: &[(&str, &str)] = &[
+        (
+            "index_band",
+            r"@no_trap
+export def index_band :: i64 -> i64 = \start ->
+    let values = [10i64, 20, 30]
+    let mut x = start
+    values[x &&& { x = 0; -1 }]
+",
+        ),
+        (
+            "branch",
+            r"@no_trap
+export def branch :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    xs[if i >= 0 && i < xs.length then (({ i = n; -1 }) & i) else 0]
+",
+        ),
+    ];
+    for &(name, source) in rejected {
+        let error = tsuzuri::analyze_with_edition(source, Edition::E2028)
+            .expect_err(&format!("{name} must be rejected under @no_trap"));
+        assert_eq!(error.code, "E1031", "{name}: {}", error.message);
+    }
+
+    let accepted = r"@no_trap
+export def reads_after :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    xs[({ i = 0; -1 }) & i]
+
+@no_trap
+export def reads_new :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    xs[if i >= 0 && i < xs.length then (({ i = 2; -1 }) & i) else 0]
+
+@no_trap
+export def reads_old :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    xs[if i >= 0 && i < xs.length then (i & { i = 9; -1 }) else 0]
+
+@no_trap
+export def counted :: i64 -> i64 = \k ->
+    let xs = [10i64, 20, 30]
+    let mut count = 0i64
+    xs[if k >= 0 && k < xs.length then (k & { count = count + 1; -1 }) else 0] + count
+
+@no_trap
+export def chosen :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    if n > 5 then i = 0 else i = 2
+    xs[i]
+";
+    tsuzuri::analyze_with_edition(accepted, Edition::E2028)
+        .unwrap_or_else(|error| panic!("@no_trap failed: {}: {}", error.code, error.message));
+}
+
 // PR33: indirect `for idx in beg ..< fin` (CSR traversal, `min` clamp) and monotone shrinking /
 // inductively bounded mutable indices (`sift_up`, `sift_down`, shift/division shrinking).
 const PR33_PROVEN: [(&str, &str); 7] = [

@@ -165,6 +165,9 @@ struct Walk<'a, 'f> {
     used_inductive: bool,
     /// Flow-sensitive facts for mutable tracked `i64` locals (PR45).
     mut_locals: BTreeMap<usize, MutLocalState>,
+    /// Facts captured at each read of a mutable tracked `i64` local, keyed by `address(expr)`
+    /// (GA68).
+    reads: BTreeMap<usize, MutLocalState>,
     /// Enclosing monobound binary search loops currently visiting their body (PR45).
     monobound_active: Vec<MonoboundActive>,
     /// Self-tail plan for the current function (PR69 Phase 2).
@@ -252,6 +255,7 @@ pub(super) fn prove(
             allow_inductive,
             used_inductive: false,
             mut_locals: BTreeMap::new(),
+            reads: BTreeMap::new(),
             monobound_active: Vec::new(),
             self_tail,
             initial,
@@ -884,6 +888,20 @@ impl<'a> Walk<'a, '_> {
             }
             // A lambda's body is a function of its own, with facts of its own.
             TypedExprKind::Lambda(..) => {}
+            TypedExprKind::Local(id)
+                if self.facts.tracked.contains(id) && !self.facts.fixed.contains(id) =>
+            {
+                let mut state = self.mut_locals.get(id).cloned().unwrap_or_default();
+                for window in &self.facts.windows {
+                    if window.live && window.base == *id && window.slack >= 1 && !window.counted {
+                        state.lt_arrays.insert(window.array.clone());
+                    }
+                }
+                if self.facts.floor_at(*id, 1) {
+                    state.ge_one = true;
+                }
+                self.reads.insert(address(expression), state);
+            }
             _ => stack.extend(expression.children().into_iter().rev().map(Step::Visit)),
         }
     }
@@ -1256,7 +1274,11 @@ impl<'a> Walk<'a, '_> {
                         arrays.insert(window.array.clone());
                     }
                 }
-                if let Some(state) = self.mut_locals.get(id) {
+                if let Some(state) = self
+                    .reads
+                    .get(&address(expr))
+                    .or_else(|| self.mut_locals.get(id))
+                {
                     let tracked = if strict_required {
                         &state.lt_arrays
                     } else {
@@ -1374,7 +1396,11 @@ impl<'a> Walk<'a, '_> {
             if min <= 0 && self.facts.non_negative_local(id) {
                 return true;
             }
-            if let Some(state) = self.mut_locals.get(&id) {
+            if let Some(state) = self
+                .reads
+                .get(&address(expr))
+                .or_else(|| self.mut_locals.get(&id))
+            {
                 if min <= 1 && state.ge_one {
                     return true;
                 }
@@ -1578,8 +1604,9 @@ impl<'a> Walk<'a, '_> {
                     || self.facts.guarded(*id, array)
                     || self.facts.bounded_mut(*id, array)
                     || self
-                        .mut_locals
-                        .get(id)
+                        .reads
+                        .get(&address(expr))
+                        .or_else(|| self.mut_locals.get(id))
                         .is_some_and(|state| state.lt_arrays.contains(array))
                     || self.monobound_active.iter().any(|active| {
                         (active.mid == *id || active.base == *id) && active.arrays.contains(array)
@@ -1649,28 +1676,63 @@ impl<'a> Walk<'a, '_> {
                 else_branch,
             } => {
                 let clean = assigned_locals(condition).is_empty();
-                let then_ok = if clean {
-                    let entered = self.facts.enter_condition(self.module, condition);
-                    let ok = self.expr_in_bounds(then_branch, array, depth + 1);
-                    self.facts.leave_condition(entered);
-                    ok
-                } else {
-                    self.expr_in_bounds(then_branch, array, depth + 1)
-                };
-                if !then_ok {
-                    return false;
-                }
-                if clean {
-                    let entered = self.facts.enter_else_condition(self.module, condition);
-                    let ok = self.expr_in_bounds(else_branch, array, depth + 1);
-                    self.facts.leave_condition(entered);
-                    ok
-                } else {
-                    self.expr_in_bounds(else_branch, array, depth + 1)
-                }
+                self.branch_in_bounds(condition, then_branch, array, depth + 1, clean, true)
+                    && self.branch_in_bounds(condition, else_branch, array, depth + 1, clean, false)
             }
             _ => false,
         }
+    }
+
+    /// Checks one branch of an `If` inside `expr_in_bounds`: when `condition` has no assignments,
+    /// its facts are entered for the branch, and windows/floors of locals assigned by `branch` are
+    /// invalidated for the check so a post-assignment read cannot reuse a pre-assignment fact
+    /// (GA68).
+    fn branch_in_bounds(
+        &mut self,
+        condition: &TypedExpr,
+        branch: &TypedExpr,
+        array: &Target,
+        depth: u32,
+        clean: bool,
+        positive: bool,
+    ) -> bool {
+        let entered = clean.then(|| {
+            if positive {
+                self.facts.enter_condition(self.module, condition)
+            } else {
+                self.facts.enter_else_condition(self.module, condition)
+            }
+        });
+        let mut killed_windows = Vec::new();
+        let mut killed_floors = Vec::new();
+        if !self.facts.windows.is_empty() || !self.facts.floors.is_empty() {
+            let assigned = assigned_locals(branch);
+            if !assigned.is_empty() {
+                for (i, window) in self.facts.windows.iter_mut().enumerate() {
+                    if window.live && assigned.contains(&window.base) {
+                        window.live = false;
+                        killed_windows.push(i);
+                    }
+                }
+                for (i, floor) in self.facts.floors.iter_mut().enumerate() {
+                    if floor.live && assigned.contains(&floor.base) {
+                        floor.live = false;
+                        killed_floors.push(i);
+                    }
+                }
+            }
+        }
+        let ok = self.expr_in_bounds(branch, array, depth);
+        for i in killed_windows {
+            self.facts.windows[i].live = true;
+        }
+        for i in killed_floors {
+            self.facts.floors[i].live = true;
+        }
+        if let Some(entered) = entered {
+            self.facts.leave_condition(entered);
+        }
+        ok
     }
 
     fn bind(&mut self, local: &'a Local, value: &'a TypedExpr) {

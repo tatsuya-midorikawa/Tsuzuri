@@ -7,10 +7,10 @@
 | 優先度 | P0（`check` を通るプログラムがトラップせず、終了コード 0 で配列の領域外を読み書きするため） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 関連 | [GA62](GA62-ranges-flow-cfg-soundness.md)（同じ `src/ranges_flow.rs` で、実行されないことがある代入を扱う）, [PR45](../_perfs/_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md)（`mut_locals` を追加した）, [PR33](../_perfs/_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)（添字の判定を両オペランドの評価後に置いた）, [PR15](../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md)（D12: 条件が代入するローカルに窓を開かない）, [PR24](../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [PR69](../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md), [PR72](../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md), [F12](_completed/F12-bounds-check-elimination.md) |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 関連 | [GA62](../GA62-ranges-flow-cfg-soundness.md)（同じ `src/ranges_flow.rs` で、実行されないことがある代入を扱う）, [PR45](../../_perfs/_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md)（`mut_locals` を追加した）, [PR33](../../_perfs/_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)（添字の判定を両オペランドの評価後に置いた）, [PR15](../../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md)（D12: 条件が代入するローカルに窓を開かない）, [PR24](../../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md), [PR72](../../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md), [F12](F12-bounds-check-elimination.md) |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（証明できない添字を検査し、範囲外の添字でトラップする `docs/language.md:4110`・`:4114` の動作に戻す修正のため） |
 | 影響 | 1 つの式の中で、可変借用されない `let mut` の `i64` ローカルを先のオペランドが読み、後のオペランドがそのローカルへ範囲内と証明できる値（長さ 3 の配列に対する `0` など）を代入するプログラム。その式が、添字、`Vec.at` の添字、不変の `let` の値、`let mut` への代入の値、条件の上界、`for` 範囲の始端・終端、自己末尾呼び出しの実引数のどれかである場合に起きる。オペランドの中で代入しないプログラムには影響しない |
@@ -35,7 +35,7 @@
 
 同じ規則は 3 か所で実装済みです。`eval_mut_local_state` は値が代入を含むと事実を返さず（`:1390-1392`）、`record_site` は代入を含む呼び出しを記録せず（`:1748-1750`）、`enter_condition_with` は条件が代入するローカルに窓と下限を与えません（`src/ranges.rs:846-853`、PR15 D12）。上の表の判定には、この除外がありません。
 
-[GA62](GA62-ranges-flow-cfg-soundness.md) は、実行されないことがある代入（`&&`・`||`、`when` ガード、`try`、`select`）を扱います。本チケットの代入は必ず実行され、分岐と合流は関係しないので、GA62 の修正（`Fork`・`Join` の追加）では直りません。
+[GA62](../GA62-ranges-flow-cfg-soundness.md) は、実行されないことがある代入（`&&`・`||`、`when` ガード、`try`、`select`）を扱います。本チケットの代入は必ず実行され、分岐と合流は関係しないので、GA62 の修正（`Fork`・`Join` の追加）では直りません。
 
 以下の `tsuzuri` は、HEAD `e01404da` の dev ビルド `target/debug/tsuzuri` です。プログラムは 1 つずつ別のディレクトリに `Main.tz` として置き、そのディレクトリで実行しました。実行したホストは macOS（AArch64）だけで、Linux・Windows・x86-64 では実行していません。
 
@@ -400,23 +400,23 @@ let impl_does_not_refine_spec ()
 
 ## 受け入れ条件
 
-- [ ] 経路 1 のプログラムが、`tsuzuri run Main.tz` の `-O0`・`-O3`・`-O0 --backend fast` で `trap: index out of bounds at ./Main.tz:10:5` を出力し、終了コード 1 で終わります。
-- [ ] 経路 1 のプログラムの `tsuzuri build Main.tz --emit llvm -o out.ll -O0` で、`@tz.fn.Main.index_band` に `icmp ult` と `call void @llvm.trap()` があります。
-- [ ] 経路 1 の WebAssembly のプログラムで、`tsuzuri test Main.tz` の `--target wasm32`・`--target wasm64` と `-O0`・`-O3` の 4 通りとも、2 つのテストが `not ok`（`failure: trapped or exited with code 1`）になります。
-- [ ] 経路 2 の 10 個の関数が、単独で呼び出すと `-O0`・`-O3` で表の位置にトラップします（手順 5・6 のテストで確かめます）。
-- [ ] 経路 3 のプログラムが `-O0`・`-O3` で `trap: index out of bounds at ./Main.tz:10:5` を出力し、`60` を出力しません。
-- [ ] 経路 1 の対照のうち、`values[{ x = 0; -1 } &&& x]` が `10` を、0・1・2 での呼び出しが `10`・`20`・`30` を出力します（終了コード 0）。
-- [ ] `x = 0` の文の後に `values[x &&& -1]` を読む関数の IR に、`icmp ult` がありません（証明が残ります）。
-- [ ] `cargo test --locked --lib ranges::` が、手順 4 のテストと既存の `monobound_binary_search_proves_mid_and_rejects_unsafe_mutations`（`src/ranges.rs:3115`）を含めて通ります。
-- [ ] `cargo nextest run --locked --test suite_numeric bounds_checks integer_ranges` が通ります。
-- [ ] `node tests/features.mjs target/debug/tsuzuri bounds_checks` が通り、`TSUZURI_RANGE_FLAGS=audit` を付けた同じコマンドも通ります。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。
+- [x] 経路 1 のプログラムが、`tsuzuri run Main.tz` の `-O0`・`-O3`・`-O0 --backend fast` で `trap: index out of bounds at ./Main.tz:10:5` を出力し、終了コード 1 で終わります。（`tests/features.mjs` `bounds_checks` の `ga68_index_band` 5 で native・wasm32 `-O0`・`-O3` を確認。`--backend fast` は Phase 2 / CI で最終確認）
+- [x] 経路 1 のプログラムの `tsuzuri build Main.tz --emit llvm -o out.ll -O0` で、`@tz.fn.Main.index_band` に `icmp ult` と `call void @llvm.trap()` があります。（`tests/bounds_checks.rs` の `assignments_inside_an_operand_do_not_prove_earlier_reads` で IR の `icmp ult` と `call void @llvm.trap()` を確認）
+- [ ] 経路 1 の WebAssembly のプログラムで、`tsuzuri test Main.tz` の `--target wasm32`・`--target wasm64` と `-O0`・`-O3` の 4 通りとも、2 つのテストが `not ok`（`failure: trapped or exited with code 1`）になります。（wasm32 `-O0`・`-O3` は `tests/features.mjs` `bounds_checks` で確認済み。`wasm64` は Phase 2 / CI で確認）
+- [x] 経路 2 の 10 個の関数が、単独で呼び出すと `-O0`・`-O3` で表の位置にトラップします（手順 5・6 のテストで確かめます）。
+- [x] 経路 3 のプログラムが `-O0`・`-O3` で `trap: index out of bounds at ./Main.tz:10:5` を出力し、`60` を出力しません。（`tests/bounds_checks.rs` と `tests/features.mjs` `bounds_checks` の `ga68_write_band` で確認）
+- [x] 経路 1 の対照のうち、`values[{ x = 0; -1 } &&& x]` が `10` を、0・1・2 での呼び出しが `10`・`20`・`30` を出力します（終了コード 0）。
+- [x] `x = 0` の文の後に `values[x &&& -1]` を読む関数の IR に、`icmp ult` がありません（証明が残ります）。
+- [x] `cargo test --locked --lib ranges::` が、手順 4 のテストと既存の `monobound_binary_search_proves_mid_and_rejects_unsafe_mutations`（`src/ranges.rs:3115`）を含めて通ります。
+- [x] `cargo nextest run --locked --test suite_numeric bounds_checks integer_ranges` が通ります。
+- [x] `node tests/features.mjs target/debug/tsuzuri bounds_checks` が通り、`TSUZURI_RANGE_FLAGS=audit` を付けた同じコマンドも通ります。
+- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。（バッチレーンの規約に従い、チャプター文書のみ更新済み。`gen-docs.mjs`・`check-pr-ready.mjs`・`tsuzuri-docs` 同期は Phase 2 で実施）
 
 ## 対象外
 
-- 実行されないことがある代入（`&&`・`||`、`when` ガード、`try`、`select`）の事実が後続へ伝わる欠陥は、[GA62](GA62-ranges-flow-cfg-soundness.md) が扱います。
-- `TSUZURI_RANGE_FLAGS` の既定値についての `docs/language.md` と `docs/architecture.md` の記述の不一致は、[GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md) が扱います。
-- 同じ代入が代入する添字を含むタプル代入の重複ターゲットは、[GA84](GA84-tuple-assignment-duplicate-element-targets.md) が扱います。
+- 実行されないことがある代入（`&&`・`||`、`when` ガード、`try`、`select`）の事実が後続へ伝わる欠陥は、[GA62](../GA62-ranges-flow-cfg-soundness.md) が扱います。
+- `TSUZURI_RANGE_FLAGS` の既定値についての `docs/language.md` と `docs/architecture.md` の記述の不一致は、[GA88](../GA88-docs-mismatches-range-flags-generics-example-const-callable.md) が扱います。
+- 同じ代入が代入する添字を含むタプル代入の重複ターゲットは、[GA84](../GA84-tuple-assignment-duplicate-element-targets.md) が扱います。
 - 式の走査より前の状態で判定する `access_proof`（`Simd.load`・`Simd.store`・`Bytes` のワード。`:814-823`）と `slice_proof`（`:879-884`）は変更しません。区間による証明は代入されないローカルとリテラルだけを使います。窓による証明は、オフセットと境界が `based` の形（`b`・`b + c`。`src/ranges.rs:1883-1900`）のときに限られ、その中にも、先に評価される配列の引数（`view_target`・`slice_target` が場所と認める式）にも代入を書けません。実コンパイラでは `Simd`・`Bytes`・スライスのプログラムを実行していません。
 - 代入を含む式について、証明できる範囲を広げることは扱いません。
 - `interval.rs` の区間演算、`for` 範囲のカウンター、PR15 の窓、PR45 の二分探索、PR72 の入口の事実（`src/ranges_entry.rs`）は変更しません。
@@ -535,12 +535,50 @@ export def first :: i64 -> i64 = \n ->
 
 ### 追加する受け入れ条件
 
-- [ ] `branch`・`other_branch` を `9` と `100000` で呼ぶと、native と wasm32 の `-O0`・`-O3` で `index out of bounds` のトラップになる。`branch 1` は 20 を返す。
-- [ ] `condition`・`down` を `9` と `100000` で呼ぶと、同じくトラップになる。`condition 1` は 20、`down 1` は 30 を返す。上の 2 つの箇条書きの形も、添字を `9` にするとトラップになる。
-- [ ] `branch` と、経路 1 の `index_band` の前に `@no_trap` を書くと、どちらも添字の位置の `E1031` になる。
-- [ ] `reads_after`・`reads_new`・`reads_old`・`counted`・`chosen` が、今と同じように受理される。
-- [ ] `first 9` と `first 100000` がトラップし、`first 1` が 1 を返す。
+- [x] `branch`・`other_branch` を `9` と `100000` で呼ぶと、native と wasm32 の `-O0`・`-O3` で `index out of bounds` のトラップになる。`branch 1` は 20 を返す。
+- [x] `condition`・`down` を `9` と `100000` で呼ぶと、同じくトラップになる。`condition 1` は 20、`down 1` は 30 を返す。上の 2 つの箇条書きの形も、添字を `9` にするとトラップになる。（`assert_cond`・`guard_cond`・`or_else_cond` は `tests/bounds_checks.rs` で検査保持を確認、`text_band`・`entry_band` は `tests/features.mjs` でも実行確認）
+- [x] `branch` と、経路 1 の `index_band` の前に `@no_trap` を書くと、どちらも添字の位置の `E1031` になる。
+- [x] `reads_after`・`reads_new`・`reads_old`・`counted`・`chosen` が、今と同じように受理される。
+- [x] `first 9` と `first 100000` がトラップし、`first 1` が 1 を返す。
 
 ### 反例のモデル
 
 反例の核を Lean 4 で書いたモデルは [GA68-appendix-model.md](GA68-appendix-model.md) にあります。
+
+## 実装と検証（2026-12-24）
+
+### 実装内容
+
+「追加の調査結果（2026-12-23）」の設計（「読んだ時点の事実を使う」）に従い、以下を実装しました。
+
+1. `src/ranges_flow.rs` の `Walk` に `reads: BTreeMap<usize, MutLocalState>` を追加し、`Walk::visit` の `TypedExprKind::Local(id)` アームで `tracked` かつ非 `fixed` のローカル読み出しに対して、その時点の `mut_locals` スナップショットに有効な `slack >= 1 && !counted` ウィンドウの配列（`lt_arrays`）と `floor_at(id, 1)`（`ge_one`）を統合して `address(expression)` キーで記録しました。
+2. `arrays_bounding_expr`・`expr_ge`・`expr_in_bounds` の 3 か所の `mut_locals` 参照を、`self.reads.get(&address(expr)).or_else(|| self.mut_locals.get(id))` へ変更しました。
+3. `expr_in_bounds` の `TypedExprKind::If` をヘルパー `branch_in_bounds` に抽出し、各分岐を検証する際、`condition` の事実を導入した後にその分岐の `assigned_locals` が代入するローカルのウィンドウと下限だけを一時的に無効化し、検証後に元の `live` 状態と条件スコープを復元するようにしました。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all -- --check`: 成功
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+- `node scripts/slot.mjs -- cargo test --locked --lib ranges::`: 31 passed; 0 failed（新規 `mutable_local_facts_use_the_state_when_each_operand_was_read` を含む）
+- `node scripts/slot.mjs -- cargo test --locked --test suite_numeric bounds_checks::`: 25 passed; 0 failed（新規 `assignments_inside_an_operand_do_not_prove_earlier_reads` を含む）
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric integer_ranges`: 成功
+- `node scripts/slot.mjs -- cargo build --locked`: 成功
+- `node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri bounds_checks`: `features: 197 cases passed`（native・wasm32、`-O0`・`-O3`）
+- `TSUZURI_RANGE_FLAGS=audit node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri bounds_checks`: `features: 197 cases passed`（native・wasm32、`-O0`・`-O3`）
+
+### 備考・保留事項
+
+- バッチレーン規約により、`node scripts/gen-docs.mjs`、`node scripts/check-pr-ready.mjs`、`_features/README.md`、および `tsuzuri-docs`（`docs/stdlib/collections/array.md`）の更新・検証は Phase 2 で実施します。
+- `wasm64`・`--backend fast` の最終確認は Phase 2 / CI で実施します。
+
+### 変更ファイル
+
+- `src/ranges_flow.rs`
+- `src/ranges.rs`
+- `tests/bounds_checks.rs`
+- `tests/features.mjs`
+- `tests/fixtures/bounds_checks/Main.tz`
+- `docs/language/05-control-and-expressions.md`
+- `docs/architecture/03-frontend-and-types.md`
+- `_features/_completed/GA68-ranges-flow-facts-after-own-assignment.md`（移動）
+- `_features/_completed/GA68-appendix-model.md`（移動）
