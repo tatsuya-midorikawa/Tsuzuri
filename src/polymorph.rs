@@ -4765,6 +4765,12 @@ fn captures(
     walk(body, &mut |expression| {
         match &expression.kind {
             TypedExprKind::Function(FunctionRef::Builtin(instance))
+                if instance.builtin == Builtin::SeqState =>
+            {
+                result.push(("Capture", instance.types[0].clone(), expression.span));
+                result.push(("Capture", instance.types[1].clone(), expression.span));
+            }
+            TypedExprKind::Function(FunctionRef::Builtin(instance))
                 if instance.builtin == Builtin::OwnedCall
                     && matches!(instance.types.get(1), Some(Type::Function(..)))
                     && !bound_owned_calls.contains(&expression.span) =>
