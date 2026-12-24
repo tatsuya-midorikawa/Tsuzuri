@@ -2376,12 +2376,12 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 
 ### D-75 性能を優先した決定の承認（GC34 など 72 件）
 
-- **経緯**: 2026-12-24、Lean 4 と F* のモデルで見つけた欠陥のチケット（再編成後の [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md)〜[PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) の子チケット。承認時は旧 `PW12`〜`PW15` の子チケットと GA82・GA83）のうち、承認が要るとした 72 件を、利用者の指示で承認した（HEAD `f9bf9498`）。指示は、[GC34](GC34-operator-result-drops-operand-borrows.md) は下の 3 点を加えた案で進めること、ほかのチケットは速度とメモリ効率を最優先とし、それに反する推奨案は、性能を下げずに直す案に替えることである。各チケットの「決定事項」の既定案が、承認した内容である。
+- **経緯**: 2026-12-24、Lean 4 と F* のモデルで見つけた欠陥のチケット（再編成後の [PW12](../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md)〜[PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) の子チケット。承認時は旧 `PW12`〜`PW15` の子チケットと GA82・GA83）のうち、承認が要るとした 72 件を、利用者の指示で承認した（HEAD `f9bf9498`）。指示は、[GC34](GC34-operator-result-drops-operand-borrows.md) は下の 3 点を加えた案で進めること、ほかのチケットは速度とメモリ効率を最優先とし、それに反する推奨案は、性能を下げずに直す案に替えることである。各チケットの「決定事項」の既定案が、承認した内容である。
 - **方針（2026-12-24 確定）**:
   1. 欠陥の修正は、今正しく動くプログラムの命令数・使用メモリ・確保の回数・コードの大きさを増やさない形を既定案にする。検査を足すときは、コンパイル時に消す、ループの外へ出す、失敗したときだけ通る経路に置く、の順に検討する。
   2. 正しい結果に必要で避けられない費用は、対象になる形と測定値をチケットに書く。
   3. 実装で方針 1 を守れないと分かったときは、既定案のまま進めず、測定値を添えて利用者に確認する。CI に性能の合否の基準は足さない。
-  4. 承認が不要なチケットの実装にも、同じ方針を使う。[GB18](GB18-fusion-pipe-argument-order-and-nested-drops.md) の B（型で判定して、正しい融合まで止める案）は取り下げ、GC35 の「進め方」5 で直す。[GB89](GB89-fusion-loses-negative-length-and-heap-limit-traps.md) が止める融合は GD14 が戻すので、GD14 を GB89 の直後に実装する。GB36（トラップしない呼び出し 1 回で約 525 → 586 命令）、GB51（約 406 → 545 命令）、GC55（`dyn` の呼び出しごとの確保 1 回）は、実装の前に費用を減らす形を探す。
+  4. 承認が不要なチケットの実装にも、同じ方針を使う。[GB18](_completed/GB18-fusion-pipe-argument-order-and-nested-drops.md) の B（型で判定して、正しい融合まで止める案）は取り下げ、GC35 の「進め方」5 で直す。[GB89](GB89-fusion-loses-negative-length-and-heap-limit-traps.md) が止める融合は GD14 が戻すので、GD14 を GB89 の直後に実装する。GB36（トラップしない呼び出し 1 回で約 525 → 586 命令）、GB51（約 406 → 545 命令）、GC55（`dyn` の呼び出しごとの確保 1 回）は、実装の前に費用を減らす形を探す。
 - **GC34 に加えた 3 点**: (a) 「結果はオペランドの中身だけ」と示す証明を、フィールド・タプル・ブロック・`if`・算術だけの本体まで広げ、`Parser` などの今の使い方を受理し続ける。(b) `E1013`・`E1014` のヘルプに、受理される書き換えを出す。(c) 演算子を `own` の `def` で書く形を仕様に載せ、ループ・`return`・`Array.fold` での使い方をテストする。
 - **既定案を替えたチケット**（数は「今 → 新しい案」。特に書かないものは macOS arm64、`-O3` の試作の測定値。以前の案の値をかっこに書いた）:
 

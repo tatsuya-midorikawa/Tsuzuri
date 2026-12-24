@@ -2,7 +2,7 @@
 
 ループの中の文だけの小さい言語で、書いたとおりの実行（`apart`）と、push の場所に K を置いた後の実行（`joined`）を定義します。
 融合を認める条件は、今の規則（`now`）、GA63 の「進め方」2 だけを足した規則（`ga63`）、GD68 と GA73 の不具合を防ぐ条件も足した規則（`fixed`）の 3 つです。
-[GA63](GA63-fusion-law-soundness.md) を直した後も、次の 4 つに当たるプログラムで融合が認められ、後ろから見える結果が変わります: K の内側のループの範囲の端にある `return`（`a_exit_in_bound`。GA73 の「進め方」1）、GD68 の見出しの push（`b_push_in_header`）、GA73 の欠陥 2（`c_return`）、欠陥 3（`d_state`）。`b_push_in_header` の結果 `noLoop` は、コンパイラのパニックに当たります。
+[GA63](_completed/GA63-fusion-law-soundness.md) を直した後も、次の 4 つに当たるプログラムで融合が認められ、後ろから見える結果が変わります: K の内側のループの範囲の端にある `return`（`a_exit_in_bound`。GA73 の「進め方」1）、GD68 の見出しの push（`b_push_in_header`）、GA73 の欠陥 2（`c_return`）、欠陥 3（`d_state`）。`b_push_in_header` の結果 `noLoop` は、コンパイラのパニックに当たります。
 P が 316 通り、K が 13 通り、後ろの文が 2 通りの 8,216 個を列挙すると、結果が変わるのは、今の規則で 536 個、GA63 の規則だけで 504 個、`fixed` で 0 個です。
 GD68 の表の、パターンの引数にある push は、このモデルに含みません。
 Lean 4.37.1 で検査を通ります。`sorry` と `native_decide` は使っていません。

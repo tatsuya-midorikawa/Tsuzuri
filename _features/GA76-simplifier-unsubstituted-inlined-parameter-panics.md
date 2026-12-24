@@ -521,10 +521,10 @@ Lean 4 の上限 32 の定理と列挙の定理は `native_decide` を使いま�
 
 ## 対象外
 
-- 簡約パスが、貸した一時値の解放時点と解放順を変える欠陥（[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)）。過剰適用のパイプで起きる別の文の panic（`polymorphism is resolved before LLVM`）は GA70 が扱います。
-- `place |> { let ..; f }` が、借用した場所のコピーを貸す欠陥（[GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)）。
-- ストリーム融合（`src/fusion_law.rs`）が、束縛より前でローカルを読む文を作り、同じ文の panic（`src/llvm/emitter_expr.rs:4300:36`）になる欠陥（[GA72](GA72-fusion-moves-statements-across-producer.md) の欠陥 3）と、融合のほかの欠陥（[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
-- `tsuzuri test` の `-O1`・`-O3` で再現しない理由の調査。[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の手順 8 が扱います。
+- 簡約パスが、貸した一時値の解放時点と解放順を変える欠陥（[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)）。過剰適用のパイプで起きる別の文の panic（`polymorphism is resolved before LLVM`）は GA70 が扱います。
+- `place |> { let ..; f }` が、借用した場所のコピーを貸す欠陥（[GA71](_completed/GA71-simplifier-pipe-block-copies-borrowed-place.md)）。
+- ストリーム融合（`src/fusion_law.rs`）が、束縛より前でローカルを読む文を作り、同じ文の panic（`src/llvm/emitter_expr.rs:4300:36`）になる欠陥（[GA72](_completed/GA72-fusion-moves-statements-across-producer.md) の欠陥 3）と、融合のほかの欠陥（[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
+- `tsuzuri test` の `-O1`・`-O3` で再現しない理由の調査。[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の手順 8 が扱います。
 - `MAX_DEPTH` とノード予算の値の変更、規則 G が書き換える腕の形を増やす最適化。本チケットは、置き換えの漏れだけを直します。
 - `emit_place`（`src/llvm/emitter_expr.rs:4300`）を、登録のないローカルで診断を出す処理に変える変更。
 

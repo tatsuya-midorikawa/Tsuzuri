@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [GA63](GA63-fusion-law-soundness.md)（同じファイルの別の漏れ。欠陥 2 は別の原因のパニック）・GA72（欠陥 3 も別の原因のパニック）・PR71・PR70・A29 |
+| 関連 | [GA63](_completed/GA63-fusion-law-soundness.md)（同じファイルの別の漏れ。欠陥 2 は別の原因のパニック）・GA72（欠陥 3 も別の原因のパニック）・PR71・PR70・A29 |
 | 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
@@ -150,6 +150,6 @@ def main :: unit -> i32 = \() ->
 
 ## 対象外
 
-- 消費側の `continue` が、ループのないビルダーに置かれて起きる `loop context checked before lowering` のパニック。[GA63](GA63-fusion-law-soundness.md) の欠陥 2 で扱う。
+- 消費側の `continue` が、ループのないビルダーに置かれて起きる `loop context checked before lowering` のパニック。[GA63](_completed/GA63-fusion-law-soundness.md) の欠陥 2 で扱う。
 - 融合で、展開した関数やブロックの変数の解放が遅れること。GB86 で扱う。
 - 同じ文言「no entry found for key」のパニックのうち、ビルダーを並べて書いたブロックの変数が消えるもの。原因が別なので、GA72 の欠陥 3 で扱う。

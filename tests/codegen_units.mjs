@@ -229,7 +229,7 @@ process.exitCode = result.status ?? 1;
 }
 
 const run = (program, line) => {
-  const res = execute(program, [], { input: `${line}\n` });
+  const res = execute(program, [], line === undefined ? {} : { input: `${line}\n` });
   return { ...res, stdout: res.stdout.replaceAll("\r\n", "\n") };
 };
 // Apple's linker writes a different UUID and signature into every executable, a single module included; every other byte is compared.

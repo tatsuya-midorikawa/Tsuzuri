@@ -398,7 +398,7 @@ let cex_region_assign_store_of_temporary ()
 ## 対象外
 
 - 明示的な `ref <rvalue>` を呼び出しへ直接渡したときの一時値の寿命と解放の順序（OWN-034 は文の終わりに逆順、実装は呼び出しが戻った直後に作った順）と、分解する `let` が `ref <rvalue>` の借用を受理する欠陥: [GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)。
-- `-O1` から `-O3` のインライン展開と Simplify が、貸した一時値を `let` へ移して読み出しの前に解放する欠陥: [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)。`place |> { let ..; f }` が借用した場所の複製を貸す欠陥: [GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)。
+- `-O1` から `-O3` のインライン展開と Simplify が、貸した一時値を `let` へ移して読み出しの前に解放する欠陥: [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)。`place |> { let ..; f }` が借用した場所の複製を貸す欠陥: [GA71](_completed/GA71-simplifier-pipe-block-copies-borrowed-place.md)。
 - 書き込みの事実で扱う格納（`Vec.push_mut`・`Array.write` と、それらを呼ぶ関数）。一時値への参照の格納は既に `E1013` です。
 - 書き込み契約の関数の本体や型を調べて、参照そのものを格納しない関数へ渡した一時値を受理する改良。
 

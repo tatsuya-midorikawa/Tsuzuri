@@ -324,7 +324,7 @@ Lean と F* の `trap_presence_preserved` は、`i64` の範囲のどの長さ�
 
 ## 対象外
 
-- 融合の前提の漏れ（文の並べ替え、`return`・`break`・`continue`、`t.length` の置き換え）は、[GA72](GA72-fusion-moves-statements-across-producer.md)、[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)、[GA63](GA63-fusion-law-soundness.md) で扱います。この 3 件も `src/fusion_law.rs` を変えるので、マージの順に合わせて行番号を読み替えます。
+- 融合の前提の漏れ（文の並べ替え、`return`・`break`・`continue`、`t.length` の置き換え）は、[GA72](_completed/GA72-fusion-moves-statements-across-producer.md)、[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)、[GA63](_completed/GA63-fusion-law-soundness.md) で扱います。この 3 件も `src/fusion_law.rs` を変えるので、マージの順に合わせて行番号を読み替えます。
 - `runtime_kind` が関数名でトラップを分類する方式そのものは変えません。`$wasm.__heap_fits` 以外の builtin のヘルパーで、シンボルに入る型名が `runtime_kind` の部分文字列に一致する場合は、この監査で調べていません。見つけたときは別のチケットで起票します。
 - std のパイプライン（`Array.init`、`Array.sum` など）は、実行した範囲（`tsuzuri run` と、`Domain.run` を使うプログラムの `tsuzuri build`）では融合されず、種別の違いを確認していません。受け入れ条件には含めません。融合される場合も同じヘルパーを通るので、「進め方」1 の修正の対象に含まれます。
 - `--allocator host` の WebAssembly と、WebAssembly での `Vec.with_cap n` の builder は実行しておらず、受け入れ条件に含めません。同じコードを通るので、「進め方」1・2 の修正の対象には含まれます。

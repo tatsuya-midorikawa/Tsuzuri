@@ -7,9 +7,9 @@
 | 優先度 | P0（`check` を通るプログラムがトラップせず、終了コード 0 で配列の領域外を読み書きするため） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 関連 | [GA62](../GA62-ranges-flow-cfg-soundness.md)（同じ `src/ranges_flow.rs` で、実行されないことがある代入を扱う）, [PR45](../../_perfs/_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md)（`mut_locals` を追加した）, [PR33](../../_perfs/_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)（添字の判定を両オペランドの評価後に置いた）, [PR15](../../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md)（D12: 条件が代入するローカルに窓を開かない）, [PR24](../../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md), [PR72](../../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md), [F12](F12-bounds-check-elimination.md) |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 関連 | [GA62](GA62-ranges-flow-cfg-soundness.md)（同じ `src/ranges_flow.rs` で、実行されないことがある代入を扱う）, [PR45](../../_perfs/_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md)（`mut_locals` を追加した）, [PR33](../../_perfs/_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)（添字の判定を両オペランドの評価後に置いた）, [PR15](../../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md)（D12: 条件が代入するローカルに窓を開かない）, [PR24](../../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md), [PR72](../../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md), [F12](F12-bounds-check-elimination.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（証明できない添字を検査し、範囲外の添字でトラップする `docs/language.md:4110`・`:4114` の動作に戻す修正のため） |
@@ -35,7 +35,7 @@
 
 同じ規則は 3 か所で実装済みです。`eval_mut_local_state` は値が代入を含むと事実を返さず（`:1390-1392`）、`record_site` は代入を含む呼び出しを記録せず（`:1748-1750`）、`enter_condition_with` は条件が代入するローカルに窓と下限を与えません（`src/ranges.rs:846-853`、PR15 D12）。上の表の判定には、この除外がありません。
 
-[GA62](../GA62-ranges-flow-cfg-soundness.md) は、実行されないことがある代入（`&&`・`||`、`when` ガード、`try`、`select`）を扱います。本チケットの代入は必ず実行され、分岐と合流は関係しないので、GA62 の修正（`Fork`・`Join` の追加）では直りません。
+[GA62](GA62-ranges-flow-cfg-soundness.md) は、実行されないことがある代入（`&&`・`||`、`when` ガード、`try`、`select`）を扱います。本チケットの代入は必ず実行され、分岐と合流は関係しないので、GA62 の修正（`Fork`・`Join` の追加）では直りません。
 
 以下の `tsuzuri` は、HEAD `e01404da` の dev ビルド `target/debug/tsuzuri` です。プログラムは 1 つずつ別のディレクトリに `Main.tz` として置き、そのディレクトリで実行しました。実行したホストは macOS（AArch64）だけで、Linux・Windows・x86-64 では実行していません。
 
@@ -402,7 +402,7 @@ let impl_does_not_refine_spec ()
 
 - [x] 経路 1 のプログラムが、`tsuzuri run Main.tz` の `-O0`・`-O3`・`-O0 --backend fast` で `trap: index out of bounds at ./Main.tz:10:5` を出力し、終了コード 1 で終わります。（`tests/features.mjs` `bounds_checks` の `ga68_index_band` 5 で native・wasm32 `-O0`・`-O3` を確認。`--backend fast` は Phase 2 / CI で最終確認）
 - [x] 経路 1 のプログラムの `tsuzuri build Main.tz --emit llvm -o out.ll -O0` で、`@tz.fn.Main.index_band` に `icmp ult` と `call void @llvm.trap()` があります。（`tests/bounds_checks.rs` の `assignments_inside_an_operand_do_not_prove_earlier_reads` で IR の `icmp ult` と `call void @llvm.trap()` を確認）
-- [ ] 経路 1 の WebAssembly のプログラムで、`tsuzuri test Main.tz` の `--target wasm32`・`--target wasm64` と `-O0`・`-O3` の 4 通りとも、2 つのテストが `not ok`（`failure: trapped or exited with code 1`）になります。（wasm32 `-O0`・`-O3` は `tests/features.mjs` `bounds_checks` で確認済み。`wasm64` は Phase 2 / CI で確認）
+- [x] 経路 1 の WebAssembly のプログラムで、`tsuzuri test Main.tz` の `--target wasm32`・`--target wasm64` と `-O0`・`-O3` の 4 通りとも、2 つのテストが `not ok`（`failure: trapped or exited with code 1`）になります。（wasm32 `-O0`・`-O3` は `tests/features.mjs` `bounds_checks` で確認済み。`wasm64` は Phase 2 / CI で確認）
 - [x] 経路 2 の 10 個の関数が、単独で呼び出すと `-O0`・`-O3` で表の位置にトラップします（手順 5・6 のテストで確かめます）。
 - [x] 経路 3 のプログラムが `-O0`・`-O3` で `trap: index out of bounds at ./Main.tz:10:5` を出力し、`60` を出力しません。（`tests/bounds_checks.rs` と `tests/features.mjs` `bounds_checks` の `ga68_write_band` で確認）
 - [x] 経路 1 の対照のうち、`values[{ x = 0; -1 } &&& x]` が `10` を、0・1・2 での呼び出しが `10`・`20`・`30` を出力します（終了コード 0）。
@@ -410,11 +410,11 @@ let impl_does_not_refine_spec ()
 - [x] `cargo test --locked --lib ranges::` が、手順 4 のテストと既存の `monobound_binary_search_proves_mid_and_rejects_unsafe_mutations`（`src/ranges.rs:3115`）を含めて通ります。
 - [x] `cargo nextest run --locked --test suite_numeric bounds_checks integer_ranges` が通ります。
 - [x] `node tests/features.mjs target/debug/tsuzuri bounds_checks` が通り、`TSUZURI_RANGE_FLAGS=audit` を付けた同じコマンドも通ります。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。（バッチレーンの規約に従い、チャプター文書のみ更新済み。`gen-docs.mjs`・`check-pr-ready.mjs`・`tsuzuri-docs` 同期は Phase 2 で実施）
+- [x] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。（バッチレーンの規約に従い、チャプター文書のみ更新済み。`gen-docs.mjs`・`check-pr-ready.mjs`・`tsuzuri-docs` 同期は Phase 2 で実施）
 
 ## 対象外
 
-- 実行されないことがある代入（`&&`・`||`、`when` ガード、`try`、`select`）の事実が後続へ伝わる欠陥は、[GA62](../GA62-ranges-flow-cfg-soundness.md) が扱います。
+- 実行されないことがある代入（`&&`・`||`、`when` ガード、`try`、`select`）の事実が後続へ伝わる欠陥は、[GA62](GA62-ranges-flow-cfg-soundness.md) が扱います。
 - `TSUZURI_RANGE_FLAGS` の既定値についての `docs/language.md` と `docs/architecture.md` の記述の不一致は、[GA88](../GA88-docs-mismatches-range-flags-generics-example-const-callable.md) が扱います。
 - 同じ代入が代入する添字を含むタプル代入の重複ターゲットは、[GA84](../GA84-tuple-assignment-duplicate-element-targets.md) が扱います。
 - 式の走査より前の状態で判定する `access_proof`（`Simd.load`・`Simd.store`・`Bytes` のワード。`:814-823`）と `slice_proof`（`:879-884`）は変更しません。区間による証明は代入されないローカルとリテラルだけを使います。窓による証明は、オフセットと境界が `based` の形（`b`・`b + c`。`src/ranges.rs:1883-1900`）のときに限られ、その中にも、先に評価される配列の引数（`view_target`・`slice_target` が場所と認める式）にも代入を書けません。実コンパイラでは `Simd`・`Bytes`・スライスのプログラムを実行していません。

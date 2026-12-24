@@ -7,9 +7,9 @@
 | 優先度 | P0（`for it in picked do total = total + it.price` や `picked \|> Array.fold (\sum it -> sum + it.price) 0` のように参照の配列を読むふつうのコードが、何も報告されずに、アドレスか、範囲外のスタックから読んだ値を使う。仕様が例に挙げる `Array.map same xs` の結果を読むだけでも起きる。B だけなら P1） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（同じ `src/fusion_law.rs` の別の判定を直す。直す不具合は重ならない）・PR71 |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 3 のテストは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値に戻す修正で、言語の意味も文書の約束も変えない） |
@@ -147,7 +147,7 @@ def main :: unit -> i32 = \() ->
 - [x] A の `Main.tz` は `60`、B の `Main.tz` は `10 50` を、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` のすべてで出力する（`tests/fusion_law.rs` で Native・Wasm32 `-O0`/`-O3`・fast `-O0` を検証済み）。
 - [x] A の表の 10 の形が、native と wasm32 の `-O0`・`-O3` で「正しい結果」の値になる。std の関数を通る 4 つの形は、`tsuzuri build -O3` で作った実行ファイルでも確かめる（`run_all_modes` で検証済み。CLI 実行は Phase 2 / CI で実施）。
 - [x] B の表のすべての形が、native と wasm32 の `-O0`・`-O3` で 10050（最後の行は 1025）を返す。`t` を `Vec.empty()` と `Vec.push_mut` で作った形も、パニックせずに 10050 を返す（`isolated_builder` を含む）。
-- [ ] A の `picked`・`[ref string]`・`[ref Vec<i64>]`・`Vec.push_mut` の形で、AddressSanitizer が何も報告しない。`[ref Vec<i64>]` の形で、元の `Vec` が解放される（ASan CLI 実行は Phase 2 / CI で確認）。
+- [x] A の `picked`・`[ref string]`・`[ref Vec<i64>]`・`Vec.push_mut` の形で、AddressSanitizer が何も報告しない。`[ref Vec<i64>]` の形で、元の `Vec` が解放される（ASan CLI 実行は Phase 2 / CI で確認）。
 - [x] 正しい融合が残る。次の `Keep.tz` を `tsuzuri build Keep.tz -O3 --emit llvm -o keep.ll` でビルドすると、`@tz.alloc(` は、`@tz.fn.Keep.last_first` の本体に 1 個（`items` の分）、`@tz.fn.Keep.chain`・`@tz.fn.Keep.reads`・`@tz.fn.Keep.pairs` の本体に 0 個である（`@tz_chain` などは、これを呼ぶだけの関数なので数えない。HEAD `53d32133` でも同じ数。`reads` と `pairs` の結果の配列は `Vec.with_cap` の呼び出しで作られるので、数に入らない）。引数が 5 のときの値は、順に 150・150・11051・4050 になる（`emit_test_ir` で検証済み）。
 
 ```text

@@ -6,9 +6,9 @@
 | 分類 | 不具合（所有権検査が、仕様が `E1013` と定めるプログラムを受理する）と、文書どうしの矛盾（`let ... else` の扱い、呼び出しへ直接渡した `ref <rvalue>` の解放時点と順序） |
 | 優先度 | P3（受理されたプログラムは一時値をブロックの終わりまで保持し、参照をブロックの外へ出す形は `E1013` になるので、`-O0` と `TSUZURI_SIMPLIFY=off` ではメモリ安全で、影響が仕様と実装の食い違いと、同じ束縛の 2 つの書き方で検査の結果が分かれることに限られるため） |
 | 規模 | M |
-| 依存 | –（案 A・案 C に決まったので、[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の修正を待たずに実装できます） |
+| 依存 | –（案 A・案 C に決まったので、[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の修正を待たずに実装できます） |
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <rvalue>` の一時スロットと OWN-034 を追加したチケット。決定 D1 が呼び出しの一時値の経路を残した）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解する `let` を 1 アームの `match` へ下げたチケット）, [B15](_completed/B15-let-else-diverging-guard-binding.md)（`let ... else` を 2 アームの `match` へ下げたチケット）, [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)（`-O1`〜`-O3` で `let ... else` と単一ケース union の対象の一時値を本体より先に解放する欠陥）, [GA69](GA69-region-contract-stores-borrow-of-temporary.md)（呼び出しの一時値への参照を格納する関数を検査が受理する欠陥） |
+| 関連 | [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <rvalue>` の一時スロットと OWN-034 を追加したチケット。決定 D1 が呼び出しの一時値の経路を残した）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解する `let` を 1 アームの `match` へ下げたチケット）, [B15](_completed/B15-let-else-diverging-guard-binding.md)（`let ... else` を 2 アームの `match` へ下げたチケット）, [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)（`-O1`〜`-O3` で `let ... else` と単一ケース union の対象の一時値を本体より先に解放する欠陥）, [GA69](GA69-region-contract-stores-borrow-of-temporary.md)（呼び出しの一時値への参照を格納する関数を検査が受理する欠陥） |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -154,7 +154,7 @@ $ TSUZURI_SIMPLIFY=off tsuzuri run Main.tz -O3     # 同上（-O0 --backend fast
 $ tsuzuri run Main.tz -O1                          # new 100 / drop 100 / next statement / use 0 / trap: index out of bounds at ./Main.tz:9:69（終了コード 1。-O2、-O3、オプションなしも同じ）
 ```
 
-期待する結果は、13 行目の `let` での `E1013` です。`-O1`〜`-O3` で一時値が `use` より前に解放されるのは、簡約パスの規則 G が既知コンストラクタのペイロードを `let` 束縛へ移すためで、[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 2 が扱います。
+期待する結果は、13 行目の `let` での `E1013` です。`-O1`〜`-O3` で一時値が `use` より前に解放されるのは、簡約パスの規則 G が既知コンストラクタのペイロードを `let` 束縛へ移すためで、[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 2 が扱います。
 
 発生する形と発生しない形は次のとおりです。各行は、再現 1a の `record T`・`Drop`・`mk`・`peek`（使う行では `id_ref`・`Pair`）の宣言の後に `def f :: i64 -> i64 = \n -> { <let>; do! IO.puts "next statement"; <式> }` と書き、`main` から `f 100` を呼んだプログラムです（最上位の形を除く）。
 
@@ -238,7 +238,7 @@ new 300 / drop 300 / next statement / use 0 / trap: index out of bounds at ./Mai
 
 どちらの文も例外を書いていないので、`let ... else` の正しい動作は文書から決まりません。関連する観測は次のとおりです。
 
-- 3 の関数（起票時）は、パターン変数が借用を持たなくても、`-O0` では一時値の `Drop` を次の文より後に実行します。再現 2 から `let_else` と `by_match` の定義と呼び出しを消したプログラムは、`-O0` と `TSUZURI_SIMPLIFY=off` の `-O3` で `new 320 / use 320 / next statement / drop 320 / res 643`、`-O1`・`-O2`・`-O3` で `new 320 / use 320 / drop 320 / next statement / res 643` を出力しました。`-O1`〜`-O3` で時点が変わるのは、[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 2 と同じ書き換えによります。
+- 3 の関数（起票時）は、パターン変数が借用を持たなくても、`-O0` では一時値の `Drop` を次の文より後に実行します。再現 2 から `let_else` と `by_match` の定義と呼び出しを消したプログラムは、`-O0` と `TSUZURI_SIMPLIFY=off` の `-O3` で `new 320 / use 320 / next statement / drop 320 / res 643`、`-O1`・`-O2`・`-O3` で `new 320 / use 320 / drop 320 / next statement / res 643` を出力しました。`-O1`〜`-O3` で時点が変わるのは、[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 2 と同じ書き換えによります。
 - `-O1`〜`-O3` で `let_else` が解放後の一時値を読むのも、GA70 の経路 2 です。`by_match` も同じ経路の対象です。再現 2 から `let_else` の定義と呼び出しを消したプログラムは、`-O1`・`-O2`・`-O3`・オプションなしで `new 310 / drop 310 / next statement / use 0 / trap: index out of bounds at ./Main.tz:9:69`（終了コード 1）になります（チケットのレビュー時に同じコンパイラで実行）。
 - 内側のブロックの末尾式で参照を外へ出す形（`{ let Maybe.Some r = Maybe.Some (ref (mk n)) else return 0; r }` を外側の `let` へ束縛）は、`let` のキーワードの位置で `E1013` です（検証者）。
 - `while` の本体で `let Maybe.Some r = pick i (ref (mk (n + i))) else { i = i + 1; continue }` と書き、同じ反復の中で `peek r` を呼ぶ形は受理され、`-O0`・`-O3` とも `new 100 / after let-else / use 100 / drop 100 / new 101 / drop 101 / new 102 / after let-else / use 102 / drop 102 / res 410` でした（検証者）。
@@ -366,7 +366,7 @@ sum 90 / drop 0
 | パイプラインの左辺に書いた明示的な借用（`ref (mk 14) \|> peek`） | 文の終わり | I |
 
 - 組み込み関数と型クラスのメソッドへ渡す形は、ソースの読み取りだけで、実行していません。
-- H の形で呼び出し先がインライン展開されると、`-O1`〜`-O3` で一時値が本体より先に解放されます。これは [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 1 が扱います。再現 3b は、`@inline(never)` を付けてこの欠陥を避けています。再現 3b から 2 つの `@inline(never)` の行を消すと、`-O1`・`-O2`・`-O3`・オプションなしで H の出力が `new 13 / drop 13 / say 3` に、最後の行が `sum 77 / drop 0` に変わります（チケットのレビュー時に実行。`-O0` と `TSUZURI_SIMPLIFY=off` の `-O3` は変わりません）。
+- H の形で呼び出し先がインライン展開されると、`-O1`〜`-O3` で一時値が本体より先に解放されます。これは [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の経路 1 が扱います。再現 3b は、`@inline(never)` を付けてこの欠陥を避けています。再現 3b から 2 つの `@inline(never)` の行を消すと、`-O1`・`-O2`・`-O3`・オプションなしで H の出力が `new 13 / drop 13 / say 3` に、最後の行が `sum 77 / drop 0` に変わります（チケットのレビュー時に実行。`-O0` と `TSUZURI_SIMPLIFY=off` の `-O3` は変わりません）。
 - 一時値が 1 個でも、OWN-034 の文との違いは観測できます。F は `say 1` より前に `drop 11` を出力し、OWN-034 の文に従うと `new 11 / say 1 / drop 11` です。
 
 文書は、次の 3 通りに分かれています。
@@ -565,7 +565,7 @@ let cex_lifetime_two_calls ()
 
 ## 対象外
 
-- `-O1`〜`-O3` で、簡約パスが `let ... else`・`if let`・`match` の既知コンストラクタのペイロードや呼び出しの引数を `let` 束縛へ移し、一時値を本体より先に解放する欠陥: [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)。本チケットは、検査が何を受理するかと、`-O0` での解放の時点を扱います。
+- `-O1`〜`-O3` で、簡約パスが `let ... else`・`if let`・`match` の既知コンストラクタのペイロードや呼び出しの引数を `let` 束縛へ移し、一時値を本体より先に解放する欠陥: [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)。本チケットは、検査が何を受理するかと、`-O0` での解放の時点を扱います。
 - 書き込み契約の関数が、呼び出しの一時値への参照を別の引数の先へ格納し、呼び出し元が解放後に読む欠陥: [GA69](GA69-region-contract-stores-borrow-of-temporary.md)。呼び出しの一時値が呼び出しの直後に解放される動作は、本チケットの案 C では変えません。
 - 明示的な `match`・`if let`・`while let`、`for` のパターン、ラムダ式の仮引数のパターンの対象にある一時スロットの寿命。アームの終わりまで生かす今の動作（`tests/borrow_syntax.rs:566-568`）を変えません。
 - パイプラインの左辺に書いた `ref expr`（`ref e |> f`）と、同じ呼び出し `f (ref e)` の解放の時点をそろえる変更。本チケットは、今の動作を文書に書くところまでを扱います。

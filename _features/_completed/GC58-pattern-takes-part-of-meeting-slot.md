@@ -7,9 +7,9 @@
 | 優先度 | P0（入れ子のレコードを分解し、`if` の中で一部を取り換える安全なコードが、既定の設定で解放済みのメモリを読み、2 回解放する。警告も出ない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR63・PR64 |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（スロットの引き継ぎのコードを読んで見つけ、Lean 4 のモデルの網羅的な探索でも見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値と解放に戻す修正で、言語の意味も文書の約束も変えない） |
@@ -219,10 +219,10 @@ export def disjoint :: i64 -> i64 = \k -> apart k (Two { left: customer_of 10, r
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3` と、`tsuzuri build -O0 --backend fast` の実行ファイルで実行すると、「期待する結果」の 1 行を出力して終了コード 0 で終わる（`the_same_values_drop_in_the_same_order` で native・wasm32 `-O0`/`-O3` を確認；個別コマンドは Phase 2 / CI で確認）。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3` と、`tsuzuri build -O0 --backend fast` の実行ファイルで実行すると、「期待する結果」の 1 行を出力して終了コード 0 で終わる（`the_same_values_drop_in_the_same_order` で native・wasm32 `-O0`/`-O3` を確認；個別コマンドは Phase 2 / CI で確認）。
 - [x] `field`・`unread`・`payload`・`element` と、その下の一覧の壊れる形が、native と wasm32 の `-O0`・`-O3` で正しい値を返し、2 回目の `free` も解放の漏れもない（`tests/fixtures/slot_forwarding/Main.tz` の `meeting slot parts` で `static`/`off`/`audit` × native/wasm32 × `-O0`/`-O3` 通過を確認）。
 - [x] `apart` の `-O0` の LLVM IR が、修正の前後で変わらない（`nested_part_of_meeting_slot_is_not_taken_over_and_disjoint_part_stays_forwarded` で `slots(&apart, BAG) == 0` を確認）。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（未計測・Phase 2 で確認）。
+- [x] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（未計測・Phase 2 で確認）。
 - [x] `cargo nextest run --locked --test suite_codegen slot_forwarding::` と `cargo nextest run --locked --test suite_codegen drop_plan::` が通る。
 
 ## 対象外

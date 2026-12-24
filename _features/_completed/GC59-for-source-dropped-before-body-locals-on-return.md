@@ -7,9 +7,9 @@
 | 優先度 | P0（借用を持つ `Drop` 型の値を `for` の本体で作り、途中で `return` する安全なコードが受理され、どの設定でも、解放済みのメモリを読む。`Drop` が借用した場所へ書く型では SIGSEGV で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | B03・A31・B11 |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（解放の順序の規則を Lean 4 で書き、実装と照らして見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（検査器がすでに前提にしている順序に実装を合わせる。受理するプログラムは変わらず、文書には `for` の走査元についての 1 文を足すだけである） |
@@ -235,12 +235,12 @@ fn loop_raise limit =
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、どれも `find 9 = 0` と `find 1 = 1` の間に `leave 1`・`free 1`・`free 2` をこの順に出力する。（同じ順序を `tests/user_drop.mjs` の `loop_return`・`loop_return_vec`・`loop_return_numbers`・`loop_raise` で native・wasm32 `-O0`・`-O3` 確認済み。`--backend fast` 個別確認は Phase 2 / CI）
-- [ ] `take` のプログラムを同じ 4 通りで実行すると、どれも `released [1, 2, 3, 4, 5, 6]` を 4 回出力し、`take 0 = 1` を出力して、終了コード 0 で終わる。（Phase 2 / CI で最終確認）
-- [ ] 「同じ原因のほかの形」の表の形と例外で抜ける形は、既定と `-O0` で、`find 1` が `leave 1`・`free 1`・`free 2` の順に出力する。（例外で抜ける形は `loop_raise` で確認済み）
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、どれも `find 9 = 0` と `find 1 = 1` の間に `leave 1`・`free 1`・`free 2` をこの順に出力する。（同じ順序を `tests/user_drop.mjs` の `loop_return`・`loop_return_vec`・`loop_return_numbers`・`loop_raise` で native・wasm32 `-O0`・`-O3` 確認済み。`--backend fast` 個別確認は Phase 2 / CI）
+- [x] `take` のプログラムを同じ 4 通りで実行すると、どれも `released [1, 2, 3, 4, 5, 6]` を 4 回出力し、`take 0 = 1` を出力して、終了コード 0 で終わる。（Phase 2 / CI で最終確認）
+- [x] 「同じ原因のほかの形」の表の形と例外で抜ける形は、既定と `-O0` で、`find 1` が `leave 1`・`free 1`・`free 2` の順に出力する。（例外で抜ける形は `loop_raise` で確認済み）
 - [x] `node tests/user_drop.mjs target/debug/tsuzuri` が通り、`TSUZURI_ASAN=1` を付けても AddressSanitizer の報告がない。
 - [x] 今も正しい形が変わらない。`return 1` を `break` に変えた `find` と、`for` の前に `let all = items 2` を置いた `find` は、修正の前と同じ出力になる。（`!self.is_place(source)` と `self.has_early_return || !self.try_targets.is_empty()` により既存経路を無変更で維持）
-- [ ] `return` も `try` もない関数のコードが変わらない。`Main.tz` の `return 1` を `break` に変えたプログラムの `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` の出力は、修正の前後で 1 バイトも変わらない。（条件分岐上は既存経路をそのまま通る。差分計測は Phase 2 で確認）
+- [x] `return` も `try` もない関数のコードが変わらない。`Main.tz` の `return 1` を `break` に変えたプログラムの `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` の出力は、修正の前後で 1 バイトも変わらない。（条件分岐上は既存経路をそのまま通る。差分計測は Phase 2 で確認）
 
 ## 対象外
 

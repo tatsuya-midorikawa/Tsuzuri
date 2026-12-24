@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | GA77（残した検査のトラップの種類を `allocation size overflow` に直す。直す前は、ここの受け入れ条件の種類が `numeric runtime trap` になる） |
 | 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [GA63](GA63-fusion-law-soundness.md)（同じファイルの別の漏れ。直す不具合は重ならない）・GA72・GA73・PR71・PR70・PR52・F11・A20 |
+| 関連 | [GA63](_completed/GA63-fusion-law-soundness.md)（同じファイルの別の漏れ。直す不具合は重ならない）・GA72・GA73・PR71・PR70・PR52・F11・A20 |
 | 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
@@ -208,7 +208,7 @@ def main :: unit -> i32 = \() ->
    - 検査が、K から呼ばれる、展開されない関数の中にある組（P が無音でも、呼び出し先の検査は外せない）
 
    1・2 を、GA77 の不具合を防ぐ修正と一緒にソースの複製に当て、`benchmarks/`・`examples/`・`std/`・`tests/fixtures/` のプログラム 230 個のうち、既定の `--emit llvm` の出力に検査が残る 22 個を、修正の前後で比べました。`@tz.alloc(` の数が変わるのは、`Linalg.tensordot` が呼ぶ `tensordot_generic` だけです。`fa_ext` を作るときの添字の検査より先に、`fb_ext` の長さが調べられていた組で、次元の数だけの要素を持つ配列を 1 つ多く確保します。ほかの 21 個は、20 個で命令の順だけが変わり、1 個で出力が同じです。`tests/effects_trap.rs` などの `effects_` のテスト 95 個と、`tests/fusion_law.rs` のテスト 7 個（手順 6 の回帰テストを含む）も通りました。回帰テストは、修正の前の `-O3` で失敗します。
-5. `src/fusion_law.rs` は、[GA63](GA63-fusion-law-soundness.md) と、融合のほかの不具合のチケット（GA90・GA92・GB18・GD68・GB86・GC26・GB88）も変えます。`src/effects.rs` の同じ表は、GB90 も変えます。1 つずつマージします。GA63 の欠陥 1 の修正が個数を `$fuse_n` に束縛しても、1 の免除は不変の変数の束縛をたどるので、判定は変わりません。GA73 は、間の文が途中で抜けるときに融合をやめるので、2 の表は、残りの組に当てます。
+5. `src/fusion_law.rs` は、[GA63](_completed/GA63-fusion-law-soundness.md) と、融合のほかの不具合のチケット（GA90・GA92・GB18・GD68・GB86・GC26・GB88）も変えます。`src/effects.rs` の同じ表は、GB90 も変えます。1 つずつマージします。GA63 の欠陥 1 の修正が個数を `$fuse_n` に束縛しても、1 の免除は不変の変数の束縛をたどるので、判定は変わりません。GA73 は、間の文が途中で抜けるときに融合をやめるので、2 の表は、残りの組に当てます。
 6. 回帰テストを足します。
    - `tests/fusion_law.rs`: プログラム 1、プログラム 2、`row_sum` の形、連結リストの形、`cap_two (-1) 3`、`push_first (-1) 0` を `Domain.run` で呼び、`Failure.kind` を順に 4、1、4、4、1、4 と比べる（`run_native_modes`）。`tsuzuri test` は、オーバーフローを数えるために融合を実行しないので（`src/llvm.rs` の 3005 行）、`.tz` のテストでは見つからない。既存の `fusion_law_round1_soundness_and_trap_preservation` は、失敗したことだけを確かめ、種類を比べていない。「進め方」1 の空のレコードのプログラムは、`-O3` だけで実行する（`-O0` では、2^62 回のループが終わらない）。
    - `tests/features.mjs` の suite `fusion_traps` と `tests/fixtures/fusion_traps/Main.tz`（新規）: `cases` に `first_empty 3`（2）と `seek 1000000 5`（1）、`traps` に `first_empty 4` とプログラム 2 の関数（種類も書く）、`wasmTraps` に `seek 2500000 5` を入れる。

@@ -37,7 +37,7 @@
 
 - `main` の最新の `ci.yml` が成功していること。
 - 着手する子チケットの再現プログラムが、その時点のコンパイラでも再現すること。先行する修正ですでに解消していた場合は、解消したコミットと回帰テストを子チケットに記録して閉じること。
-- 別 Wave にある前提チケット（GC97 は [PW12](PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) の [GD80](../_features/GD80-ensures-index-check-removed-after-early-return.md)）を先に `main` へ着地させてから、該当する子チケットに着手すること。
+- 別 Wave にある前提チケット（GC97 は [PW12](_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) の [GD80](../_features/_completed/GD80-ensures-index-check-removed-after-early-return.md)）を先に `main` へ着地させてから、該当する子チケットに着手すること。
 - 先行する優先度の Wave（`PW12`〜`PW13`）と同じファイルを変更するチケットは、先行 Wave 側の該当チケットが `main` にマージされた後に着手すること。
 
 ### 停止条件

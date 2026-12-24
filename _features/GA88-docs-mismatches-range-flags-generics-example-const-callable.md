@@ -370,7 +370,7 @@ let witness_const_eval_4 ()
 
 ## 対象外
 
-- `RangeFlags::DEFAULT` と、フラグを付ける規則の変更。既定を `proven` にしたのは [PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定で、既定のモードが書くフラグの健全性は「形式モデルでの反例」に書いたとおり証明されています。範囲の事実による境界検査の省略の欠陥は [GA62](GA62-ranges-flow-cfg-soundness.md) と [GA68](GA68-ranges-flow-facts-after-own-assignment.md) が扱います。
+- `RangeFlags::DEFAULT` と、フラグを付ける規則の変更。既定を `proven` にしたのは [PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定で、既定のモードが書くフラグの健全性は「形式モデルでの反例」に書いたとおり証明されています。範囲の事実による境界検査の省略の欠陥は [GA62](_completed/GA62-ranges-flow-cfg-soundness.md) と [GA68](_completed/GA68-ranges-flow-facts-after-own-assignment.md) が扱います。
 - `Int.checked_lcm` の `i128`・`i128u` が `--backend fast` で `E2002` になる問題（[GA87](GA87-checked-lcm-i128-fast-backend-e2002.md)）。
 - サフィックスのない数値リテラルの型が記述順で決まる問題（[GA82](GA82-unsuffixed-literal-group-typing-order.md)）。
 - `ref <rvalue>` の一時値の寿命と OWN-034 の文の食い違い（[GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)）。このチケットが扱う一時値の規則は、`docs/language.md:2805` の部分適用の例の書き方だけです。

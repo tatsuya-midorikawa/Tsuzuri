@@ -4206,6 +4206,7 @@ fn inherits_trap_span(func: &CheckedFunction) -> bool {
         )
 }
 
+// GB31: if fusion is later extended inside `try` bodies, it must also check `TypedExprKind::Checked` like `llvm_ce_inline::raises`.
 fn body_blocks_expansion(expr: &TypedExpr) -> bool {
     matches!(
         expr.kind,
