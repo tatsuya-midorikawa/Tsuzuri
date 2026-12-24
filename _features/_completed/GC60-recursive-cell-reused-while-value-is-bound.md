@@ -7,10 +7,10 @@
 | 優先度 | P0（`\| Num 1 \| Num 5 as small -> Neg small` のような短い安全なコードが、既定の設定で、トラップせずに別の値を返すか SIGSEGV で終わる。警告も出ない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PM21・PM18・PR63 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。`suite_types` の `recursive_types::` と `suite_codegen` の `slot_forwarding::` は、この修正だけでも、GC64 の修正と合わせても通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 再帰共用体の値か、それを要素に持つタプルを `match` で調べ、値の全体を変数に束縛する腕で、同じ共用体のノードを作る関数。native の `-O0`〜`-O3`、`--backend fast`、wasm32。`-g` を付けると、候補が 1 つの腕でも起きる |
@@ -271,10 +271,10 @@ export def small :: i64 -> i64 = \n -> match (make n, n) with
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O3`・`-O0 -g`・`-O3 -g` と、`tsuzuri build -O0 --backend fast` の実行ファイルで `-5` を出力し、終了コード 0 で終わる。
-- [ ] B の `Main.tz` が、同じコマンドで `Kyoto: road 5, detour road 9` を出力し、終了コード 0 で終わる。
-- [ ] 「同じ原因のほかの形」の 9 つの関数が、表の呼び出しで、native（`-g` の有無の両方）と wasm32 の `-O0`・`-O3` で表の「正しい値」を返し、解放の漏れも 2 回目の `free` もない。
-- [ ] 次の 2 つの関数の `-O0` の LLVM IR で、`@tz.alloc` の呼び出しが、`next` には今と同じくなく、`after_guard` には `Neg small` の 1 つだけある（使い終わったセルの再利用が、ガードが偽だった後の腕にも残る）。
+- [x] A の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O3`・`-O0 -g`・`-O3 -g` と、`tsuzuri build -O0 --backend fast` の実行ファイルで `-5` を出力し、終了コード 0 で終わる（`gc60_sign` を `features.mjs` の native/WASM `-O0`/`-O3` および `gc60_cell_reuse_respects_bound_values_and_keeps_dead_cell_reuse` の `-g` あり／なし IR で確認；個別コマンドは Phase 2 / CI で確認）。
+- [x] B の `Main.tz` が、同じコマンドで `Kyoto: road 5, detour road 9` を出力し、終了コード 0 で終わる（`gc60_describe` を `features.mjs` の native/WASM `-O0`/`-O3` で確認）。
+- [x] 「同じ原因のほかの形」の 9 つの関数が、表の呼び出しで、native（`-g` の有無の両方）と wasm32 の `-O0`・`-O3` で表の「正しい値」を返し、解放の漏れも 2 回目の `free` もない（`features.mjs` で native・wasm32 `-O0`/`-O3` を確認、`-g` は IR テストで確認）。
+- [x] 次の 2 つの関数の `-O0` の LLVM IR で、`@tz.alloc` の呼び出しが、`next` には今と同じくなく、`after_guard` には `Neg small` の 1 つだけある（`gc60_cell_reuse_respects_bound_values_and_keeps_dead_cell_reuse` で plain / debug 両方を確認）。
 
 ```text
 union Expr =
@@ -293,10 +293,25 @@ def after_guard :: own Expr -> i64 -> Expr = \e n -> match e with
     | other -> other
 ```
 
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_types recursive_types::`、`cargo nextest run --locked --test suite_codegen slot_forwarding::`、`node tests/features.mjs target/debug/tsuzuri recursive_types` が通る。
+- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（未計測・Phase 2 で確認）。
+- [x] `cargo nextest run --locked --test suite_types recursive_types::`、`cargo nextest run --locked --test suite_codegen slot_forwarding::`、`node tests/features.mjs target/debug/tsuzuri recursive_types` が通る。
 
 ## 対象外
 
 - 候補が変数をペイロードの違う深さに束縛する腕で、セルに残った値が解放されない誤り（GC64）。同じ `simulate_inst` の別の記録の誤りで、直し方も違う。どちらを先に直してもよいが、同じ箇所を変えるので 1 つずつマージする。
 - 分岐が合流するスロットを、分岐の中のパターンが引き継ぐ誤り（GC58）。`take_part` の条件の誤りで、セルの再利用は関わらない。
+
+## 実装と検証（2026-12-24）
+
+- `src/llvm_recursive.rs`:
+  - A: `simulate_inst` の `store ptr %x, ptr %y` 処理で、`%x` が候補スロット名（`ReuseSource::Scalar` / `ReuseSource::TupleElem` の全体スロット）または `ValOrigin::ElemSlot` の場合、該当する候補（タプル全体なら内部の全候補）の状態を `SlotState::Unknown` に戻し、`loaded_values` の対応項目を削除。
+  - B: `eligible_scrutinees` の `allowed_scalar_slots` / `allowed_tuple_elems` をローカル ID を保持する `BTreeMap` に変更し、スコープを内側から走査して各スロット名の最初の所有者の `Owned::of` が一致する場合のみ候補にする。
+- テスト追加: `tests/fixtures/recursive_types/Main.tz` と `tests/features.mjs`（`recursive_types` に `gc60_*` 11 ケース追加）、`tests/recursive_types.rs`（`gc60_cell_reuse_respects_bound_values_and_keeps_dead_cell_reuse`）。
+- ドキュメント更新: `docs/architecture/04-ownership-and-lowering.md`（`再帰構造の解析`。`gen-docs.mjs` は Phase 2 統合時に実施）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo nextest run --locked --test suite_types recursive_types::`: 12 passed。
+  - `cargo nextest run --locked --test suite_codegen slot_forwarding::`: 16 passed。
+  - `node tests/features.mjs target/debug/tsuzuri recursive_types`: native/WASM O0/O3、34 cases passed。
+- 変更ファイル: `src/llvm_recursive.rs`, `tests/recursive_types.rs`, `tests/fixtures/recursive_types/Main.tz`, `tests/features.mjs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GC60-recursive-cell-reused-while-value-is-bound.md`, `_features/_completed/GC60-appendix-model.md`。

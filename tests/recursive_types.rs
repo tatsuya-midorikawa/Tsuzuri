@@ -1207,3 +1207,67 @@ test "non-copy payloads, wildcards, guards, live scrutinees, and conditional bra
         }
     }
 }
+
+#[test]
+fn gc60_cell_reuse_respects_bound_values_and_keeps_dead_cell_reuse() {
+    use tsuzuri::trap::TrapSource;
+    let source = "\
+union Expr =
+    | Num of i64
+    | Neg of Expr
+    | Add of Expr * Expr
+
+def sign :: own Expr -> Expr = \\e -> match e with
+    | Num 1 | Num 5 as small -> Neg small
+    | other -> other
+
+def negate :: own Expr -> Expr = \\e -> match e with
+    | Num 0 -> Num 0
+    | Neg inner -> inner
+    | Add (a, b) -> Add (a, b)
+    | Num _ as atom -> Neg atom
+
+def next :: own Expr -> Expr = \\e -> match e with
+    | Num n -> Num (n + 1)
+    | Neg a -> Neg a
+    | Add (a, b) -> Add (b, a)
+
+def after_guard :: own Expr -> i64 -> Expr = \\e n -> match e with
+    | Num 1 | Num 5 as small when n > 9 -> Neg small
+    | Num n -> Num (n + 1)
+    | other -> other
+";
+    let module = analyze(source).unwrap();
+    let sources = [TrapSource {
+        path: "Main.tz",
+        text: source,
+    }];
+    let options = tsuzuri::llvm::EmitOptions {
+        entry: tsuzuri::llvm::Entry::Library,
+        wasm: false,
+        wasm_simd128: false,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: tsuzuri::llvm::Allocator::System,
+        f16: tsuzuri::llvm::F16Path::Soft,
+    };
+    let plain = tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Library, false).unwrap();
+    let debug = tsuzuri::llvm::emit_with_debug_info(&module, options, &sources, false, false)
+        .unwrap()
+        .ir;
+    for (mode, ir) in [("plain", &plain), ("debug", &debug)] {
+        for (name, expected_allocs) in [("sign", 1), ("negate", 1), ("after_guard", 1), ("next", 0)]
+        {
+            let needle = format!("@tz.fn.Main.{name}(");
+            let start = ir
+                .find(&needle)
+                .unwrap_or_else(|| panic!("{mode} {needle}"));
+            let body = ir[start..].split("\n}\n").next().unwrap();
+            let count = body.matches("@tz.alloc(").count();
+            assert_eq!(
+                count, expected_allocs,
+                "{mode} {name} expected {expected_allocs} @tz.alloc calls:\n{body}"
+            );
+        }
+    }
+}
