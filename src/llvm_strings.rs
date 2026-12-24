@@ -938,6 +938,43 @@ fn latin1_integer_parsers(integer: &str) -> Result<String, Diagnostic> {
     Ok(copies)
 }
 
+/// The runtime call that replaces the body of a standard library function in the compact form.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CompactBody {
+    Slice,
+    Join,
+}
+
+/// The standard library function whose body the compact form replaces with a runtime call that
+/// builds a new string (`compact_body`). The effect rule counts such a function as allocating in
+/// both forms, so that it does not depend on `TSUZURI_STRINGS`.
+pub(crate) fn compact_replacement(function: &CheckedFunction) -> Option<CompactBody> {
+    if function.origin.module != ModuleOrigin::Std || function.module != "String" {
+        return None;
+    }
+    let signature = &function.signature;
+    match (signature.parameters.as_slice(), function.name.as_str()) {
+        ([first, last, Type::Reference(text, false)], "slice")
+            if **text == Type::String && *first == Type::I64 && *last == Type::I64 =>
+        {
+            Some(CompactBody::Slice)
+        }
+        (
+            [
+                Type::Reference(separator, false),
+                Type::Reference(parts, false),
+            ],
+            "join",
+        ) if **separator == Type::String
+            && matches!(parts.as_ref(), Type::Array(element) if **element == Type::String)
+            && signature.result == Type::String =>
+        {
+            Some(CompactBody::Join)
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1259,42 +1296,5 @@ mod tests {
             "define internal i1 @f.utf16(ptr %p) {\nentry:\n  ret i1 true\n}\nlayer\n"
         );
         assert_eq!(layered(ir, &[], &["f"], &["layer\n"]).unwrap(), "layer\n");
-    }
-}
-
-/// The runtime call that replaces the body of a standard library function in the compact form.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum CompactBody {
-    Slice,
-    Join,
-}
-
-/// The standard library function whose body the compact form replaces with a runtime call that
-/// builds a new string (`compact_body`). The effect rule counts such a function as allocating in
-/// both forms, so that it does not depend on `TSUZURI_STRINGS`.
-pub(crate) fn compact_replacement(function: &CheckedFunction) -> Option<CompactBody> {
-    if function.origin.module != ModuleOrigin::Std || function.module != "String" {
-        return None;
-    }
-    let signature = &function.signature;
-    match (signature.parameters.as_slice(), function.name.as_str()) {
-        ([first, last, Type::Reference(text, false)], "slice")
-            if **text == Type::String && *first == Type::I64 && *last == Type::I64 =>
-        {
-            Some(CompactBody::Slice)
-        }
-        (
-            [
-                Type::Reference(separator, false),
-                Type::Reference(parts, false),
-            ],
-            "join",
-        ) if **separator == Type::String
-            && matches!(parts.as_ref(), Type::Array(element) if **element == Type::String)
-            && signature.result == Type::String =>
-        {
-            Some(CompactBody::Join)
-        }
-        _ => None,
     }
 }
