@@ -1249,6 +1249,7 @@ impl<'a> Checker<'a, '_> {
                         self.pattern_locals.insert(local.id);
                         // As `TypedMatchArm::views`, which code generation follows.
                         if arm.borrowed.contains(&local.id)
+                            && !self.forced_consuming_list.contains(&local.id)
                             && (!self.is_copy(&local.ty) || local.hides_narrowed())
                             && !local.ty.carries_loans(&self.module.types())
                         {
@@ -1257,6 +1258,17 @@ impl<'a> Checker<'a, '_> {
                             if let Some(arm_ids) = &eligible_list_arm {
                                 for loan_id in loan_start..self.loans.len() {
                                     self.list_view_loans.insert(loan_id, arm_ids.clone());
+                                }
+                            } else if !local.hides_narrowed() {
+                                for loan_id in loan_start..self.loans.len() {
+                                    let loan = &self.loans[loan_id];
+                                    if loan.parents.is_empty()
+                                        && !loan.place.through_drop
+                                        && !loan.place.fields.contains(&ELEMENT)
+                                        && !self.external.contains(&loan.place.root)
+                                    {
+                                        self.list_view_loans.insert(loan_id, vec![local.id]);
+                                    }
                                 }
                             }
                             continue;

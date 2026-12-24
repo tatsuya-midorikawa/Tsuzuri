@@ -7279,8 +7279,18 @@ impl<'a, 'run> Checker<'a, 'run> {
     }
 
     pub(in crate::ownership) fn note_list_view_move(&mut self, via: &BTreeSet<usize>) {
-        if let Some(arm_ids) = via.iter().find_map(|id| self.list_view_loans.get(id)) {
-            self.retry_consuming_list.extend(arm_ids.iter().copied());
+        let mut stack: Vec<usize> = via.iter().copied().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(arm_ids) = self.list_view_loans.get(&id) {
+                self.retry_consuming_list.extend(arm_ids.iter().copied());
+            }
+            if let Some(loan) = self.loans.get(id) {
+                stack.extend(loan.parents.iter().copied());
+            }
         }
     }
 

@@ -88,3 +88,49 @@ fn (|Checked|_|) number = { assert (number != 0); Some () }
 
 export def active_trap :: i64
 fn active_trap = match 0 with | Checked -> 1 | _ -> 0
+
+// GD65 B: recognizer results carrying loans must trace back to their borrowed arguments.
+record Entry { name: string, ports: [i64] }
+
+def entry :: i64 -> Entry = \n ->
+    Entry { name: "web", ports: new [i64] (n, \i -> i + 1) }
+
+def row :: ref [Entry] -> i64 -> Maybe<ref Entry> = \table key ->
+    if key >= 0 && key < table.length then Some (ref table[key]) else None
+
+def (|Row|_|) :: ref [Entry] -> i64 -> Maybe<ref Entry> = \table key -> row table key
+
+def (|First|) :: ref [Entry] -> i64 -> ref Entry = \table _ -> ref table[0]
+
+def count :: own [Entry] -> i64 = \table -> table.length
+
+export def active_row_replaced :: i64 -> i64 = \n ->
+    let mut table = [entry n, entry 2]
+    match 0 with
+    | Row (ref table) ({ ports }) ->
+        table = [entry 1]
+        Array.sum ports
+    | _ -> -1
+
+export def active_row_element :: i64 -> i64 = \n ->
+    let mut table = [entry n, entry 2]
+    match 0 with
+    | Row (ref table) ({ ports }) ->
+        table[0] = entry 1
+        Array.sum ports
+    | _ -> -1
+
+export def active_first_replaced :: i64 -> i64 = \n ->
+    let mut table = [entry n, entry 2]
+    match n with
+    | First (ref table) ({ ports }) ->
+        table = [entry 1]
+        Array.sum ports
+
+export def active_row_moved :: i64 -> i64 = \n ->
+    let table = [entry n, entry 2]
+    match 0 with
+    | Row (ref table) ({ ports }) ->
+        let k = count table
+        Array.sum ports + k - 2
+    | _ -> -1

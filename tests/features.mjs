@@ -2428,6 +2428,8 @@ const suites = {
       ["active_repeated_case", [0], 0n], ["active_repeated_case", [1], 5n],
       ["active_multi_owned", [0n], 0n], ["active_multi_owned", [64n], 320n], ["active_multi_owned", [10000n], 50000n],
       ["active_order", [], 3231n], ["active_conservative", [], 2n], ["active_borrowed", [], 8n],
+      ["active_row_replaced", [3n], 6n], ["active_row_element", [3n], 6n],
+      ["active_first_replaced", [3n], 6n], ["active_row_moved", [3n], 6n],
     ],
     traps: [["active_trap", []]],
   },
@@ -3047,6 +3049,13 @@ const suites = {
           ["stash_slice", [n], n * 100n + 9n],
           ["compound_assign_move", [n], (n + 50n) + (n + 2n) * 10n],
         ]),
+        ["moved", [3n], 6n],
+        ["replaced", [3n], 6n],
+        ["first_column", [4n], 60n],
+        ["work_list", [5n], 15n],
+        ["map_value", [5n], 15n],
+        ["iterated", [5n], 15n],
+        ["large", [5n], 25n],
       ];
     })(),
     inspect(ir) {
