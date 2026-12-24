@@ -6562,10 +6562,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let previous = std::mem::replace(&mut self.preserve_borrowed_fields, true);
                 let value = self.expression(expression);
                 self.preserve_borrowed_fields = previous;
-                if uncovered.is_empty() {
-                    return value;
-                }
-                return self.clone_borrowed_field_paths(&expression.ty, &value, &uncovered);
+                self.forget_temporary(&value);
+                let value = if uncovered.is_empty() {
+                    value
+                } else {
+                    self.clone_borrowed_field_paths(&expression.ty, &value, &uncovered)
+                };
+                self.remember_specialized_record(&expression.ty, &value, active_paths);
+                return value;
             }
             return self.expression(expression);
         }
@@ -6626,6 +6630,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let symbol = format!("@tz.fn.{}", self.globals.function_name(sat.function));
                 let mut values = vec![String::new(); signature.parameters.len()];
                 let mut owned_args = self.begin_owned_call_args();
+                let temp_base = self.temporaries.len();
+                let cb_base = callback_cleanup.len();
+                let op_base = operand_cleanup.len();
                 for (step, &param_index) in sat.eval_order.iter().enumerate() {
                     let arg = sat.arguments[param_index];
                     if let Some(sub) = sub_by_param.get(&param_index) {
@@ -6716,10 +6723,51 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.disarm_owned_call_args(&owned_args);
                 let result = self.emit_fastcc_call(sat.function, 0, &symbol, &values, None);
                 self.end_owned_call_args(&owned_args);
+                // Drop temporaries consumed by the wrapper call while keeping entries owned by
+                // `callback_cleanup` or `operand_cleanup` for `finish_direct_call` (GB01).
+                if self.temporaries.len() > temp_base {
+                    let keep_cb = &callback_cleanup[cb_base..];
+                    let keep_op = &operand_cleanup[op_base..];
+                    let mut idx = temp_base;
+                    while idx < self.temporaries.len() {
+                        let held = &self.temporaries[idx].1;
+                        let kept = keep_cb.iter().any(|(_, v, _)| v == held)
+                            || keep_op.iter().any(|(_, _, v, _)| v == held);
+                        if kept {
+                            idx += 1;
+                        } else {
+                            self.temporaries.remove(idx);
+                        }
+                    }
+                }
+                self.remember_specialized_record(&expression.ty, &result, active_paths);
                 return result;
             }
         }
         self.expression(expression)
+    }
+
+    /// Registers a specialized record argument in `self.temporaries` with its caller-owned
+    /// `active_paths` callback fields zeroed so a jump out of a later argument drops only the
+    /// fields that this value owns (GB01).
+    fn remember_specialized_record(
+        &mut self,
+        ty: &Type,
+        value: &str,
+        active_paths: &[(Vec<usize>, ClosureTarget)],
+    ) {
+        debug_assert!(facts::promoted_param(ty, self.module).is_none());
+        if value == "poison" || !self.can_jump_out() {
+            return;
+        }
+        let paths: Vec<Vec<usize>> = active_paths.iter().map(|(path, _)| path.clone()).collect();
+        if !self.needs_drop_outside_paths(ty, &[], &paths) {
+            return;
+        }
+        let slot = self.spill(ty, value);
+        self.zero_borrowed_field_paths(&slot, ty, &paths);
+        let reloaded = self.value(format!("load {}, ptr {slot}", self.ty(ty)));
+        self.remember_temporary(ty, &reloaded, &[]);
     }
 
     fn borrowed_call_ordered(
