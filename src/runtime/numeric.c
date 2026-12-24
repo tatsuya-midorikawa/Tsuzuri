@@ -4221,7 +4221,7 @@ static void tz_rat_reduce_big(tzrt_big *num, tzrt_big *den) {
 __attribute__((visibility("hidden")))
 int tz_rat_parse(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
                  const char *input, u64 length, int bits) {
-    if (!length || length > 1024) return 0;
+    if (!length || length > 4096) return 0;
     u128 max_mag = (bits == 128 ? ((u128)1 << 127) : ((u128)1 << 63)) - 1;
     u64 slash = length;
     for (u64 i = 0; i < length; ++i) {
@@ -4298,7 +4298,7 @@ int tz_rat_parse(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
         return 1;
     }
     long long net = exp - frac_digits;
-    if (net > 45 || net < -1100) return 0;
+    if (net > 45 || net < -(total_digits + 38)) return 0;
     tzrt_big den = small(1);
     if (net > 0) power(&num, 10, (int)net);
     else if (net < 0) power(&den, 10, (int)(-net));

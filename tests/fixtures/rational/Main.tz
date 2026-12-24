@@ -194,6 +194,78 @@ fn trap_rat_div_zero = Rational.num (1r64 / 0r64)
 export def trap_rat_overflow :: i64
 fn trap_rat_overflow = Rational.num (9223372036854775807r64 + 1r64)
 
+// GD66: rational parsing accepts up to 4096 ASCII code units without overflowing its buffer.
+export def parse_limit_suite :: own i64 -> i64
+fn parse_limit_suite extra =
+    let half_str = \n -> "0.5" + String.repeat (n + extra) "0"
+    let s1024 = half_str 1021
+    let s1025 = half_str 1022
+    let s1103 = half_str 1100
+    let s4096 = half_str 4093
+    let s4097 = half_str 4094
+    let r64_1024: Maybe<r64> = Parse.parse (ref s1024)
+    let r64_1025: Maybe<r64> = Parse.parse (ref s1025)
+    let r64_1103: Maybe<r64> = Parse.parse (ref s1103)
+    let r64_4096: Maybe<r64> = Parse.parse (ref s4096)
+    let r64_4097: Maybe<r64> = Parse.parse (ref s4097)
+    let r128_1024: Maybe<r128> = Parse.parse (ref s1024)
+    let r128_1025: Maybe<r128> = Parse.parse (ref s1025)
+    let r128_1103: Maybe<r128> = Parse.parse (ref s1103)
+    let r128_4096: Maybe<r128> = Parse.parse (ref s4096)
+    let r128_4097: Maybe<r128> = Parse.parse (ref s4097)
+    let half64_ok =
+        r64_1024 == Some (1r64 / 2r64)
+            && r64_1025 == Some (1r64 / 2r64)
+            && r64_1103 == Some (1r64 / 2r64)
+            && r64_4096 == Some (1r64 / 2r64)
+            && Maybe.is_none (ref r64_4097)
+    let half128_ok =
+        r128_1024 == Some (1r128 / 2r128)
+            && r128_1025 == Some (1r128 / 2r128)
+            && r128_1103 == Some (1r128 / 2r128)
+            && r128_4096 == Some (1r128 / 2r128)
+            && Maybe.is_none (ref r128_4097)
+    let z1025 = String.repeat (1025 + extra) "7"
+    let z1503 = String.repeat (1503 + extra) "7"
+    let z4096 = String.repeat (4096 + extra) "7"
+    let z_r64_a: Maybe<r64> = Parse.parse (ref z1025)
+    let z_r64_b: Maybe<r64> = Parse.parse (ref z1503)
+    let z_r64_c: Maybe<r64> = Parse.parse (ref z4096)
+    let z_r128_a: Maybe<r128> = Parse.parse (ref z1025)
+    let z_r128_b: Maybe<r128> = Parse.parse (ref z1503)
+    let z_r128_c: Maybe<r128> = Parse.parse (ref z4096)
+    let lead_third = String.repeat (4093 + extra) "0" + "1/3"
+    let t64: Maybe<r64> = Parse.parse (ref lead_third)
+    let t128: Maybe<r128> = Parse.parse (ref lead_third)
+    let a1100 = String.repeat (1100 + extra) "a"
+    let a4096 = String.repeat (4096 + extra) "a"
+    let u1101 = String.repeat (1100 + extra) "7" + "あ"
+    let u4096 = String.repeat (4095 + extra) "7" + "あ"
+    let bad_64_a: Maybe<r64> = Parse.parse (ref a1100)
+    let bad_64_b: Maybe<r64> = Parse.parse (ref a4096)
+    let bad_64_c: Maybe<r64> = Parse.parse (ref u1101)
+    let bad_64_d: Maybe<r64> = Parse.parse (ref u4096)
+    let bad_128_a: Maybe<r128> = Parse.parse (ref a1100)
+    let bad_128_b: Maybe<r128> = Parse.parse (ref a4096)
+    let bad_128_c: Maybe<r128> = Parse.parse (ref u1101)
+    let bad_128_d: Maybe<r128> = Parse.parse (ref u4096)
+    let edge_ok: Maybe<r128> = Parse.parse (ref (if extra == 0 then "625e-41" else "0"))
+    let edge_64: Maybe<r64> = Parse.parse (ref (if extra == 0 then "625e-41" else "x"))
+    let edge_too_small: Maybe<r128> = Parse.parse (ref (if extra == 0 then "625e-42" else "x"))
+    let expected_edge = 1r128 / (160000000000000000000000000000000000000i128 as r128)
+    let others_ok =
+        Maybe.is_none (ref z_r64_a) && Maybe.is_none (ref z_r64_b) && Maybe.is_none (ref z_r64_c)
+            && Maybe.is_none (ref z_r128_a) && Maybe.is_none (ref z_r128_b) && Maybe.is_none (ref z_r128_c)
+            && t64 == Some (1r64 / 3r64) && t128 == Some (1r128 / 3r128)
+            && Maybe.is_none (ref bad_64_a) && Maybe.is_none (ref bad_64_b)
+            && Maybe.is_none (ref bad_64_c) && Maybe.is_none (ref bad_64_d)
+            && Maybe.is_none (ref bad_128_a) && Maybe.is_none (ref bad_128_b)
+            && Maybe.is_none (ref bad_128_c) && Maybe.is_none (ref bad_128_d)
+            && edge_ok == Some expected_edge
+            && Maybe.is_none (ref edge_64)
+            && Maybe.is_none (ref edge_too_small)
+    if half64_ok && half128_ok && others_ok then 42 else 0
+
 def main :: unit -> i32 = \() ->
     let ok = H5 == 137r64 / 60r64
         && check_lazy_reduction_determinism ()
@@ -201,4 +273,5 @@ def main :: unit -> i32 = \() ->
         && check_knuth_prereduction_and_symmetric_bounds ()
         && check_r128_and_checked_exceptions ()
         && check_casts_rounding_oei_format_parse_json ()
+        && parse_limit_suite 0i64 == 42i64
     if ok then 0i32 else 1i32

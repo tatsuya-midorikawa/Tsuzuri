@@ -5449,6 +5449,7 @@ const suites = {
       ["knuth_and_bounds_suite", [], 42n],
       ["r128_and_checked_suite", [], 128n],
       ["casts_and_std_suite", [], 42n],
+      ["parse_limit_suite", [0n], 42n],
     ],
     traps: [["trap_rat_div_zero", []], ["trap_rat_overflow", []]],
     inspect(ir) {
