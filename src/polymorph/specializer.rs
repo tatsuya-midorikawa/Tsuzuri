@@ -2949,7 +2949,7 @@ fn instantiate_body(
                 TypedExprKind::TypeFunction(..) => has_type_function = true,
                 TypedExprKind::Lambda(..) => needs_captures = true,
                 TypedExprKind::Function(FunctionRef::Builtin(instance))
-                    if instance.builtin == Builtin::OwnedCall =>
+                    if matches!(instance.builtin, Builtin::OwnedCall | Builtin::SeqState) =>
                 {
                     needs_captures = true;
                 }

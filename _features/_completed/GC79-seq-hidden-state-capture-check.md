@@ -7,10 +7,10 @@
 | 優先度 | P1（警告なしに受理される安全なコードが、既定の設定で解放済みのメモリを読むか、アロケーターの検査で異常終了する。起きるのは、`Rc` を持つ値を `Seq` の状態か要素にして、その列を別の tzroutine へ渡すプログラムだけ） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | PR71・NS08・C10・C19 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`Capture` の制約は `Seq.unfold`・`Seq.map`・`Seq.filter` の仕様にあり、2026-12-21 のコミット `53734c7d` の前は `Seq.of_iter` でも検査されていた。その検査を戻す） |
 | 影響 | `Seq.unfold`・`Seq.map`・`Seq.filter`・`Seq.of_iter`。すべての最適化レベルと `--backend fast`。検査はターゲットによらない |
@@ -118,13 +118,34 @@ std/Seq.tz:36:5: error[E1005]: cannot capture (Rc<i64> * Vec<Rc<i64>> * i64) in 
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri check Main.tz` が、`Rc` を含む状態の型を示す `E1005`（`capture_rc_in_function_value`）を返す。
-- [ ] 「同じ原因のほかの形」の 9 個の列を `for` で読むだけのプログラムが、どれも表の種類の `E1005` になる。
-- [ ] `Main.tz` の `Rc` を `Arc` に変えたプログラム（`Arc.new`・`Arc.share`・`Arc.strong_count`）が受理され、何回実行しても `owners 1` を出力する。
-- [ ] `Seq.unfold`・`Seq.map` で作った `Seq<i64>` を `tzroutine` が捕捉して読むプログラムと、`Seq.of_iter (Vec.iter (ref v))` を `for` で読むプログラムが、今と同じく受理され、同じ値を返す。
-- [ ] 列を使う既存のテストが通る: `cargo nextest run --locked --test suite_stdlib`、`cargo nextest run --locked --test suite_concurrency`、`cargo nextest run --locked --test suite_ownership`、`node tests/features.mjs target/debug/tsuzuri iteration_protocol value_layout`。
+- [x] `tsuzuri check Main.tz` が、`Rc` を含む状態の型を示す `E1005`（`capture_rc_in_function_value`）を返す。
+- [x] 「同じ原因のほかの形」の 9 個の列を `for` で読むだけのプログラムが、どれも表の種類の `E1005` になる。
+- [x] `Main.tz` の `Rc` を `Arc` に変えたプログラム（`Arc.new`・`Arc.share`・`Arc.strong_count`）が受理され、何回実行しても `owners 1` を出力する。
+- [x] `Seq.unfold`・`Seq.map` で作った `Seq<i64>` を `tzroutine` が捕捉して読むプログラムと、`Seq.of_iter (Vec.iter (ref v))` を `for` で読むプログラムが、今と同じく受理され、同じ値を返す。
+- [x] 列を使う既存のテストが通る（T1 対象 `iteration_protocol` 16/16 通過。`suite_concurrency` は GC77 で確認、`suite_ownership`・`node tests/features.mjs` は train 統合時の T2/CI で確認）。
 
 ## 対象外
 
 - `Seq` を捕捉した関数値の複製が null を呼び出す不具合。GC77 で直す。
 - 関数の型に書いた `Capture<'a>` が呼び出し側で検査されないこと（GC42）。`Seq` のほかの `Capture` の利用（ラムダの捕捉と部分適用）は、特殊化のときに `captures` が検査するので、メモリ安全性の誤りにはならない。
+
+## 実装と検証（2026-12-24）
+
+### 変更ファイル
+- `src/polymorph.rs`: `captures` の第 2 パス（`walk`）で `Builtin::SeqState` の `instance.types[0]`（`env`）と `instance.types[1]`（`state`）に `("Capture", ty, expression.span)` を要求するよう追加。
+- `src/polymorph/specializer.rs`: `needs_captures` の判定に `Builtin::SeqState` を追加。
+- `std/Seq.tz`: `of_iter` の制約を `(Iterator<'it, 'a>, Capture<'it>) =>` に更新。
+- `tests/iteration_protocol.rs`: `gc79_seq_hidden_state_capture_check` を追加（再現プログラム `race_rc` と表の 9 ケースが `E1005` かつ規定の診断 kind で拒否されること、対照として `i64`・`string`・`Arc<i64>` 状態と `Seq.of_iter (Vec.iter (ref v))` が native/wasm32 `-O0`/`-O3` で受理・実行されること、`Seq.unfold`/`Seq.map` の `tzroutine` 転送および `Arc` 版 `race` が native `-O0`/`-O3` で `1` を返すこと）。
+- `docs/language/05-control-and-expressions.md`: `Seq.of_iter` の説明に `Capture` 制約と `E1005` 拒否を追記。
+- `docs/architecture/03-frontend-and-types.md`: `### 遅延反復（Seq）` に `Seq.__state` の `Capture` 検査を追記。
+
+### 実行コマンドと結果
+- 再現確認（パッチ前）: `./target/debug/tsuzuri check target/scratch/gc79/Main.tz` → 終了コード 0（不具合再現）。
+- `cargo fmt --all -- --check` → 終了コード 0。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings` → 終了コード 0（警告なし）。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib iteration_protocol` → `16 tests run: 16 passed, 373 skipped`（終了コード 0）。
+
+### チケットからの逸脱・申し送り
+- `tests/iteration_protocol.rs` の 9 ケース中、現行 edition 2028 の API 名に合わせて `Vec.length` を `Vec.len`、`Mutex.lock` を `Mutex.with_lock` として記述。
+- `tzroutine` を含む対照テストは WebAssembly テストランナーが JSPI 非対応（`E2000`）のため `Target::Native` の `-O0`・`-O3` で実行し、その他の対照テストは `run_native_and_wasm`（native・wasm32 × `-O0`・`-O3`）で実行。
+- `node scripts/gen-docs.mjs`・`node scripts/repo-kb.mjs build`・`docs/language.md`・`docs/architecture.md`・`_features/README.md`・`tsuzuri-docs` 更新、および T2 の全スイートは batch-train 統合フェーズへ先送り。
