@@ -62,6 +62,7 @@ pub(super) fn run(module: &CheckedModule, options: simplify::Options) -> Cow<'_,
             effects: &mut effects,
             options,
             next_local: next_id,
+            fn_params: func.parameters.iter().map(|p| p.id).collect(),
             fn_mutated: call_specialization::mutated_locals(func),
         };
         let mut body = func.body.clone();
@@ -100,6 +101,7 @@ struct FusionCtx<'a> {
     effects: &'a mut Option<FusionEffects>,
     options: simplify::Options,
     next_local: &'a mut usize,
+    fn_params: BTreeSet<usize>,
     fn_mutated: BTreeSet<usize>,
 }
 
@@ -628,10 +630,11 @@ impl<'a> FusionCtx<'a> {
             }
 
             // Match either a self-contained P1/P2 expression or a flat P1 builder ending at `p_idx`.
+            let pulled_outer: Vec<(Local, TypedExpr)>;
             let (outer_prefix, producer, flat_b_id) =
                 if let Some(p) = self.match_producer(p_init, &elem_ty, &local_aliases) {
                     (&bindings[..p_idx], p, None)
-                } else if let Some((b_idx, b_id, p)) =
+                } else if let Some((b_idx, pulled, b_id, p)) =
                     self.match_flat_p1(&bindings[..p_idx], p_init, &elem_ty)
                 {
                     let used_after = bindings[p_idx + 1..]
@@ -641,7 +644,14 @@ impl<'a> FusionCtx<'a> {
                     if used_after {
                         continue;
                     }
-                    (&bindings[..b_idx], p, Some(b_id))
+                    if pulled.is_empty() {
+                        (&bindings[..b_idx], p, Some(b_id))
+                    } else {
+                        let mut prefix = bindings[..b_idx].to_vec();
+                        prefix.extend(pulled);
+                        pulled_outer = prefix;
+                        (pulled_outer.as_slice(), p, Some(b_id))
+                    }
                 } else {
                     continue;
                 };
@@ -1229,7 +1239,7 @@ impl<'a> FusionCtx<'a> {
         preceding: &[(Local, TypedExpr)],
         finish_expr: &TypedExpr,
         elem_ty: &Type,
-    ) -> Option<(usize, usize, Producer)> {
+    ) -> Option<(usize, Vec<Binding>, usize, Producer)> {
         if preceding.is_empty() {
             return None;
         }
@@ -1253,7 +1263,26 @@ impl<'a> FusionCtx<'a> {
         if cap.as_ref().is_some_and(|c| expr_mentions_local(c, b_id)) {
             return None;
         }
-        let body_bindings = preceding[b_idx + 1..].to_vec();
+        let mut body_bindings = preceding[b_idx + 1..].to_vec();
+        if body_bindings.is_empty() {
+            return None;
+        }
+        let mut pulled_prefix = Vec::new();
+        if !bounded {
+            let mut split = 0usize;
+            for (_, e) in &body_bindings {
+                if expr_mentions_local(e, b_id)
+                    || contains_builder_push(e, self.module)
+                    || is_wasm_heap_fits_call(e, self.module)
+                {
+                    break;
+                }
+                split += 1;
+            }
+            if split > 0 {
+                pulled_prefix = body_bindings.drain(..split).collect();
+            }
+        }
         if body_bindings.is_empty() {
             return None;
         }
@@ -1294,6 +1323,7 @@ impl<'a> FusionCtx<'a> {
 
         Some((
             b_idx,
+            pulled_prefix,
             b_id,
             Producer::Builder {
                 prefix_bindings,
@@ -1858,6 +1888,68 @@ impl<'a> FusionCtx<'a> {
         {
             return None;
         }
+        // E6 (ownership): between_bindings and C3 cap_bindings must not consume any owned local
+        // read by P (directly or through aliases). When P reads a loan-carrying local that is not
+        // declared inside P, has no initializer in `alias_refs`, and is not an unmutated function
+        // parameter, its owner is unknown so every `needs_drop` local is treated as an owner.
+        let types = self.types();
+        let mut p_local_types = BTreeMap::new();
+        producer.collect_local_types(&mut p_local_types);
+        let p_inner = producer.declared_locals();
+        let mut visited_p = BTreeSet::new();
+        let mut queue: Vec<usize> = p_reads.iter().copied().collect();
+        let mut owners = BTreeSet::new();
+        let mut unknown_owners = false;
+        while let Some(id) = queue.pop() {
+            if !visited_p.insert(id) {
+                continue;
+            }
+            if let Some(ty) = p_local_types.get(&id) {
+                if ty.needs_drop(&types) {
+                    owners.insert(id);
+                }
+                if let Some(init) = alias_refs.get(&id) {
+                    collect_local_types(init, &mut p_local_types);
+                    let mut next = BTreeSet::new();
+                    collect_locals(init, &mut next);
+                    for n_id in next {
+                        if !visited_p.contains(&n_id) {
+                            queue.push(n_id);
+                        }
+                    }
+                } else if ty.carries_loans(&types)
+                    && !p_inner.contains(&id)
+                    && !(self.fn_params.contains(&id) && !self.fn_mutated.contains(&id))
+                {
+                    unknown_owners = true;
+                }
+            }
+        }
+        let consumes_p_owner = |e: &TypedExpr| -> bool {
+            if unknown_owners {
+                let mut e_types = BTreeMap::new();
+                collect_local_types(e, &mut e_types);
+                e_types
+                    .iter()
+                    .any(|(&id, ty)| ty.needs_drop(&types) && e.consuming_use(id, &types).is_some())
+            } else {
+                owners
+                    .iter()
+                    .any(|&id| e.consuming_use(id, &types).is_some())
+            }
+        };
+        if plan
+            .between_bindings
+            .iter()
+            .any(|(_, e)| consumes_p_owner(e))
+        {
+            return None;
+        }
+        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer
+            && cap_bindings.iter().any(|(_, e)| consumes_p_owner(e))
+        {
+            return None;
+        }
         // E6 (reverse): P's body must not write through `ref mut` (outside its own builder) or
         // assign any local read by `between_bindings`, `cap_bindings`, or `K`.
         let mut c_reads = BTreeSet::new();
@@ -1869,6 +1961,11 @@ impl<'a> FusionCtx<'a> {
             for (_, e) in cap_bindings {
                 collect_locals(e, &mut c_reads);
             }
+        }
+        if let Producer::Builder { body_bindings, .. } = &producer
+            && body_bindings.iter().any(|(l, _)| c_reads.contains(&l.id))
+        {
+            return None;
         }
         if producer.writes_to_any_or_ref_mut(&c_reads) {
             return None;
@@ -2742,6 +2839,65 @@ impl Producer {
         out
     }
 
+    fn collect_local_types(&self, out: &mut BTreeMap<usize, Type>) {
+        match self {
+            Producer::Builder {
+                prefix_bindings,
+                cap,
+                body_bindings,
+                ..
+            } => {
+                for (_, e) in prefix_bindings {
+                    collect_local_types(e, out);
+                }
+                if let Some(c) = cap {
+                    collect_local_types(c, out);
+                }
+                for (_, e) in body_bindings {
+                    collect_local_types(e, out);
+                }
+            }
+            Producer::Comprehension {
+                prefix_bindings,
+                count,
+                elem_body,
+                ..
+            } => {
+                for (_, e) in prefix_bindings {
+                    collect_local_types(e, out);
+                }
+                collect_local_types(count, out);
+                collect_local_types(elem_body, out);
+            }
+        }
+    }
+
+    fn declared_locals(&self) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        match self {
+            Producer::Builder {
+                builder_id,
+                body_bindings,
+                ..
+            } => {
+                out.insert(*builder_id);
+                for (l, e) in body_bindings {
+                    out.insert(l.id);
+                    collect_inner_decls(e, &mut out);
+                }
+            }
+            Producer::Comprehension {
+                idx_local,
+                elem_body,
+                ..
+            } => {
+                out.insert(idx_local.id);
+                collect_inner_decls(elem_body, &mut out);
+            }
+        }
+        out
+    }
+
     fn writes_to_any_or_ref_mut(&self, reads: &BTreeSet<usize>) -> bool {
         match self {
             Producer::Builder {
@@ -3420,19 +3576,40 @@ fn collect_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
     }
 }
 
+fn collect_local_types(expr: &TypedExpr, out: &mut BTreeMap<usize, Type>) {
+    if let TypedExprKind::Local(id) = expr.kind {
+        out.entry(id).or_insert_with(|| expr.ty.clone());
+    }
+    for child in expr.children() {
+        collect_local_types(child, out);
+    }
+}
+
+fn place_root_id(mut place: &TypedExpr) -> Option<usize> {
+    loop {
+        match &place.kind {
+            TypedExprKind::Local(id) => return Some(*id),
+            TypedExprKind::Field(inner, _)
+            | TypedExprKind::Index(inner, _)
+            | TypedExprKind::Dereference(inner) => place = inner,
+            _ => return None,
+        }
+    }
+}
+
 fn collect_mutated(expr: &TypedExpr) -> BTreeSet<usize> {
     let mut out = BTreeSet::new();
     fn visit(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
         match &expr.kind {
             TypedExprKind::Assign(place, val) => {
-                if let TypedExprKind::Local(id) = place.kind {
+                if let Some(id) = place_root_id(place) {
                     out.insert(id);
                 }
                 visit(place, out);
                 visit(val, out);
             }
             TypedExprKind::Borrow(inner, true) => {
-                if let TypedExprKind::Local(id) = inner.kind {
+                if let Some(id) = place_root_id(inner) {
                     out.insert(id);
                 }
                 visit(inner, out);
