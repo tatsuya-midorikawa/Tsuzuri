@@ -1572,3 +1572,105 @@ export def run :: i64 -> i64 = \n ->
     assert!(run_body.contains("@tz.specialized."), "{run_body}");
     assert!(!run_body.contains("@tz.alloc"), "{run_body}");
 }
+
+#[test]
+fn gc55_dyn_dispatch_keeps_callback_env_on_heap_and_clones_captures() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let views_tt = r#"class View<'a> {
+    def scale :: ref 'a -> (i64 -> i64) -> i64
+    def tag :: ref 'a -> own string -> i64 -> string
+}
+"#;
+    let repro_main = r#"record Slider { at: i64 }
+
+instance Views.View<Slider> {
+    fn scale s f = f s.at
+    fn tag s text n = $"{text}{s.at + n}"
+}
+
+def main :: Array<string> -> i32 = \args ->
+    let a = args.length + 3
+    let b = args.length + 4
+    let view: dyn Views.View = Dyn.of (Slider { at: 5 })
+    let tags = Array.map (Views.View.tag (ref view) $"number {a} of the sliders: ") [1, 2]
+    do! IO.puts $"{tags[0]} / {tags[1]}"
+    do! IO.puts (Views.View.scale (ref view) (\x -> x * a + b))
+    0
+"#;
+    let repro_mod = tsuzuri::analyze_modules(&[("Views.tt", views_tt), ("Main.tz", repro_main)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let ir = llvm::emit_target(&repro_mod, llvm::Entry::Console, false).unwrap();
+    let main_body = body(&ir, "tz.fn.Main.main");
+    assert!(
+        !main_body.contains("alloca { i64, i64 }"),
+        "callback env for dyn method must not be stack-allocated:\n{main_body}"
+    );
+    assert!(
+        main_body.contains(
+            "@tz.alloc(i64 ptrtoint (ptr getelementptr ({ i64, i64 }, ptr null, i32 1) to i64))"
+        ),
+        "callback env for dyn method must be heap-allocated:\n{main_body}"
+    );
+
+    // Record holding a callback field passed by value to a dyn method, storing a callback into
+    // a mutable slice, and balanced alloc/free checks.
+    let style_src = r#"class View<'a> {
+    def scale :: ref 'a -> (i64 -> i64) -> i64
+    def tag :: ref 'a -> own string -> i64 -> string
+    def with_style :: ref 'a -> own Style -> i64
+    def store_cb :: ref 'a -> (i64 -> i64) -> ref mut [(i64 -> i64)..] -> unit
+}
+record Style { width: i64, f: i64 -> i64 }
+record Slider { at: i64 }
+instance View<Slider> {
+    fn scale s f = f s.at
+    fn tag s text n = $"{text}{s.at + n}"
+    fn with_style s style = style.width + style.f s.at
+    fn store_cb _s f slots = Array.write 0 f slots
+}
+test "gc55 style and partial tag" =
+    let before = Alloc.snapshot ()
+    let ok = {
+        let a = 3;
+        let b = 4;
+        let view: dyn View = Dyn.of (Slider { at: 5 });
+        let tags = Array.map (View.tag (ref view) $"number {a} of the sliders: ") [1, 2];
+        let scaled = View.scale (ref view) (\x -> x * a + b);
+        let styled = View.with_style (ref view) (Style { width: 0, f: \x -> x * a + b });
+        let mut slots: [i64 -> i64] = [\x -> x];
+        View.store_cb (ref view) (\x -> x * a + b) (ref mut slots[0..]);
+        let stored = slots[0] 5;
+        tags[0] == "number 3 of the sliders: 6"
+            && tags[1] == "number 3 of the sliders: 7"
+            && scaled == 19
+            && styled == 19
+            && stored == 19
+    }
+    let delta = Alloc.since before
+    assert ok
+    assert (delta.allocs == delta.frees)
+"#;
+    let style_mod = analyze(style_src).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let style_ir = llvm::emit_target(&style_mod, llvm::Entry::Library, false).unwrap();
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &style_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}\n{style_ir}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
