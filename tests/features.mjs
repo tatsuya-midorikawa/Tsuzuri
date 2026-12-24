@@ -4751,6 +4751,20 @@ const suites = {
       })),
       // PR15 D12: a condition that moves `pos` opens no window; the reads that stay in range give their values.
       ...conditionCases.filter(([, , expected]) => typeof expected === "bigint"),
+      // GA68: valid reads use read-time facts; in-bounds inputs still succeed.
+      ["ga68_index_band", [0n], 10n], ["ga68_index_band", [1n], 20n], ["ga68_index_band", [2n], 30n],
+      ["ga68_index_shift", [1n], 20n], ["ga68_index_div", [2n], 30n],
+      ["ga68_let_guard", [1n], 20n], ["ga68_assigned_state", [2n], 30n],
+      ["ga68_condition_bound", [1n, 3n], 20n], ["ga68_nested_condition", [1n, 3n], 20n],
+      ["ga68_range_finish", [3n], 60n], ["ga68_range_start", [1n], 50n],
+      ["ga68_vec_at", [2n], 30n], ["ga68_write_band", [1n], 139n],
+      ["ga68_branch", [1n], 20n], ["ga68_other_branch", [1n], 20n],
+      ["ga68_condition", [1n], 20n], ["ga68_down", [1n], 30n],
+      ["ga68_first", [1n], 1n],
+      ["ga68_reads_after", [5n], 10n], ["ga68_reads_new", [1n], 30n], ["ga68_reads_new", [5n], 10n],
+      ["ga68_reads_old", [1n], 20n], ["ga68_counted", [1n], 21n],
+      ["ga68_chosen", [9n], 10n], ["ga68_chosen", [1n], 30n],
+      ["ga68_text_band", [1n], 98n], ["ga68_entry_band", [2n], 30n],
     ],
     traps: [
       ["replaced", [2n]], ["other", [1n]], ["past_end", [0n]], ["past_end", [3n]], ["literal_past", [0n]],
@@ -4768,6 +4782,18 @@ const suites = {
       // PR15 D12: every read past the end traps, in each of the four kinds and each form (the review's programs too).
       ...conditionCases.filter(([, , expected]) => expected === "trap").map(([name, values]) => [name, values]),
       ...conditionCases.filter(([, , expected]) => expected === "assert").map(([name, values]) => [name, values, "assertion failed"]),
+      // GA68: reads before an assignment inside the same expression must trap when out of bounds.
+      ["ga68_index_band", [5n]], ["ga68_index_shift", [5n]], ["ga68_index_div", [5n]],
+      ["ga68_let_guard", [5n]], ["ga68_assigned_state", [5n]],
+      ["ga68_condition_bound", [5n, 9n]], ["ga68_nested_condition", [5n, 9n]],
+      ["ga68_range_finish", [6n]], ["ga68_range_start", [-2n]],
+      ["ga68_vec_at", [5n]], ["ga68_self_tail", [0n]], ["ga68_write_band", [3n]],
+      ["ga68_branch", [9n]], ["ga68_branch", [100000n]],
+      ["ga68_other_branch", [9n]], ["ga68_other_branch", [100000n]],
+      ["ga68_condition", [9n]], ["ga68_condition", [100000n]],
+      ["ga68_down", [9n]], ["ga68_down", [100000n]],
+      ["ga68_first", [9n]], ["ga68_first", [100000n]],
+      ["ga68_text_band", [9n]], ["ga68_entry_band", [9n]],
     ],
     trapKind: "index out of bounds",
     // Range proofs remove checks and add no facts beside PR09's length facts; overflow flags (PR02) are written only in

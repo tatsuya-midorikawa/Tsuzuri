@@ -2318,6 +2318,78 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mutable_local_facts_use_the_state_when_each_operand_was_read() {
+        let source = "def index_band :: i64 -> i64\n\
+            fn index_band start =\n    let values = [10, 20, 30]\n    let mut x = start\n    values[x &&& { x = 0; -1 }]\n\
+            def index_shift :: i64 -> i64\n\
+            fn index_shift start =\n    let values = [10, 20, 30]\n    let mut x = start\n    values[x >>> { x = 0; 0 }]\n\
+            def index_div :: i64 -> i64\n\
+            fn index_div start =\n    let values = [10, 20, 30]\n    let mut x = start\n    values[x / { x = 0; 1 }]\n\
+            def let_guard :: i64 -> i64\n\
+            fn let_guard start =\n    let values = [10, 20, 30]\n    let mut x = start\n    let j = x &&& { x = 0; -1 }\n    values[j]\n\
+            def assigned_state :: i64 -> i64\n\
+            fn assigned_state start =\n    let values = [10, 20, 30]\n    let mut y = start\n    let mut m = 0\n    m = y &&& { y = 0; -1 }\n    values[m]\n\
+            def condition_bound :: i64 -> i64 -> i64\n\
+            fn condition_bound start limit =\n    let values = [10, 20, 30]\n    let mut m = start\n    let mut y = limit\n    if m >= 0 && m < (y >>> { y = 0; 0 }) then values[m] else -1\n\
+            def nested_condition :: i64 -> i64 -> i64\n\
+            fn nested_condition start limit =\n    let values = [10, 20, 30]\n    let mut m = start\n    let mut y = limit\n    if m >= 0 then (if m < (y >>> { y = 0; 0 }) then values[m] else -1) else -1\n\
+            def range_finish :: i64 -> i64\n\
+            fn range_finish limit =\n    let values = [10, 20, 30]\n    let mut y = limit\n    let mut total = 0\n    for i in 0 ..< (y >>> { y = 0; 0 }) do\n        total = total + values[i]\n    total\n\
+            def range_start :: i64 -> i64\n\
+            fn range_start first =\n    let values = [10, 20, 30]\n    let mut x = first\n    let mut total = 0\n    for i in x ..< ({ x = 0; 3 }) do\n        total = total + values[i]\n    total\n\
+            def branch :: i64 -> i64\n\
+            fn branch n =\n    let xs = [10, 20, 30]\n    let mut i = 1\n    xs[if i >= 0 && i < xs.length then (({ i = n; -1 }) &&& i) else 0]\n\
+            def other_branch :: i64 -> i64\n\
+            fn other_branch n =\n    let xs = [10, 20, 30]\n    let mut i = 1\n    xs[if i < 0 || i >= xs.length then 0 else (({ i = n; -1 }) &&& i)]\n\
+            def condition :: i64 -> i64\n\
+            fn condition n =\n    let xs = [10, 20, 30]\n    let mut i = n\n    let mut cap = 1000000\n    if i >= 0 && i < cap && { cap = xs.length; true } then xs[i] else 7\n\
+            def down :: i64 -> i64\n\
+            fn down n =\n    let xs = [10, 20, 30]\n    let mut i = n\n    let mut total = 0\n    for k in i .. -1 ..= { i = 0; 0 } do total = total + xs[k]\n    total\n\
+            def first :: i64 -> i64\n\
+            fn first n =\n    let xs = [10, 20, 30]\n    let mut i = n\n    let mut cap = 1000000\n    if i < (cap >>> { cap = 3; 0 }) && i >= 0 && xs[i] > 15 then 1 else 0\n\
+            def after_stmt :: i64 -> i64\n\
+            fn after_stmt start =\n    let values = [10, 20, 30]\n    let mut x = start\n    x = 0\n    values[x &&& -1]\n\
+            def reads_after :: i64 -> i64\n\
+            fn reads_after n =\n    let xs = [10, 20, 30]\n    let mut i = n\n    xs[({ i = 0; -1 }) &&& i]\n\
+            def reads_new :: i64 -> i64\n\
+            fn reads_new n =\n    let xs = [10, 20, 30]\n    let mut i = n\n    xs[if i >= 0 && i < xs.length then (({ i = 2; -1 }) &&& i) else 0]\n\
+            def reads_old :: i64 -> i64\n\
+            fn reads_old n =\n    let xs = [10, 20, 30]\n    let mut i = n\n    xs[if i >= 0 && i < xs.length then (i &&& { i = 9; -1 }) else 0]\n\
+            def counted :: i64 -> i64\n\
+            fn counted k =\n    let xs = [10, 20, 30]\n    let mut count = 0\n    xs[if k >= 0 && k < xs.length then (k &&& { count = count + 1; -1 }) else 0] + count\n\
+            def chosen :: i64 -> i64\n\
+            fn chosen n =\n    let xs = [10, 20, 30]\n    let mut i = n\n    if n > 5 then i = 0 else i = 2\n    xs[i]\n\
+            def if_sub :: i64 -> i64\n\
+            fn if_sub start =\n    let values = [10, 20, 30]\n    let mut x = start\n    if x >= 100 then values[{ x = x - 100; x }] else -1";
+        expect_verdicts(
+            source,
+            &[
+                ("index_band", &[false]),
+                ("index_shift", &[false]),
+                ("index_div", &[false]),
+                ("let_guard", &[false]),
+                ("assigned_state", &[false]),
+                ("condition_bound", &[false]),
+                ("nested_condition", &[false]),
+                ("range_finish", &[false]),
+                ("range_start", &[false]),
+                ("branch", &[false]),
+                ("other_branch", &[false]),
+                ("condition", &[false]),
+                ("down", &[false]),
+                ("first", &[false]),
+                ("after_stmt", &[true]),
+                ("reads_after", &[true]),
+                ("reads_new", &[true]),
+                ("reads_old", &[true]),
+                ("counted", &[true]),
+                ("chosen", &[true]),
+                ("if_sub", &[false]),
+            ],
+        );
+    }
+
     /// `walk`, and the facts of the `else` branch too, as the effect summary applies them (A20).
     fn walk_else(
         module: &CheckedModule,

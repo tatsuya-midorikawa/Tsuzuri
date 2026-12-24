@@ -415,3 +415,179 @@ fn program_counter_write count =
     while i < xs.length do
         if i < xs.length && { i = i + 1; true } then xs[i] = 77 else ()
     xs.length
+
+// GA68: mutable local facts use the state at the point each operand was read.
+export def ga68_index_band :: own i64 -> i64
+fn ga68_index_band start =
+    let values = [10, 20, 30]
+    let mut x = start
+    values[x &&& { x = 0; -1 }]
+
+export def ga68_index_shift :: own i64 -> i64
+fn ga68_index_shift start =
+    let values = [10, 20, 30]
+    let mut x = start
+    values[x >>> { x = 0; 0 }]
+
+export def ga68_index_div :: own i64 -> i64
+fn ga68_index_div start =
+    let values = [10, 20, 30]
+    let mut x = start
+    values[x / { x = 0; 1 }]
+
+export def ga68_let_guard :: own i64 -> i64
+fn ga68_let_guard start =
+    let values = [10, 20, 30]
+    let mut x = start
+    let j = x &&& { x = 0; -1 }
+    values[j]
+
+export def ga68_assigned_state :: own i64 -> i64
+fn ga68_assigned_state start =
+    let values = [10, 20, 30]
+    let mut y = start
+    let mut m = 0
+    m = y &&& { y = 0; -1 }
+    values[m]
+
+export def ga68_condition_bound :: own i64 -> own i64 -> i64
+fn ga68_condition_bound start limit =
+    let values = [10, 20, 30]
+    let mut m = start
+    let mut y = limit
+    if m >= 0 && m < (y >>> { y = 0; 0 }) then values[m] else -1
+
+export def ga68_nested_condition :: own i64 -> own i64 -> i64
+fn ga68_nested_condition start limit =
+    let values = [10, 20, 30]
+    let mut m = start
+    let mut y = limit
+    if m >= 0 then (if m < (y >>> { y = 0; 0 }) then values[m] else -1) else -1
+
+export def ga68_range_finish :: own i64 -> i64
+fn ga68_range_finish limit =
+    let values = [10, 20, 30]
+    let mut y = limit
+    let mut total = 0
+    for i in 0 ..< (y >>> { y = 0; 0 }) do
+        total = total + values[i]
+    total
+
+export def ga68_range_start :: own i64 -> i64
+fn ga68_range_start first =
+    let values = [10, 20, 30]
+    let mut x = first
+    let mut total = 0
+    for i in x ..< ({ x = 0; 3 }) do
+        total = total + values[i]
+    total
+
+export def ga68_vec_at :: own i64 -> i64
+fn ga68_vec_at start =
+    let v = Vec.of_array [10, 20, 30]
+    let mut x = start
+    deref (Vec.at (x &&& { x = 0; -1 }) (ref v))
+
+@inline(never)
+def ga68_opaque :: i64 -> i64
+fn ga68_opaque x = x
+
+def rec ga68_walk :: i64 -> i64 -> ref [i64] -> i64
+fn rec ga68_walk p acc xs =
+    if acc > 3 then (if p < xs.length then xs[p] else -1)
+    else
+        let mut x = ga68_opaque (-5)
+        ga68_walk x ({ x = 0; acc + 10 }) xs
+
+export def ga68_self_tail :: own i64 -> i64
+fn ga68_self_tail seed =
+    let values = [10, 20, 30]
+    ga68_walk 0 seed (ref values)
+
+export def ga68_write_band :: own i64 -> i64
+fn ga68_write_band start =
+    let mut values = [10, 20, 30]
+    let mut x = start
+    values[x &&& { x = 0; -1 }] = 99
+    values[0] + values[1] + values[2]
+
+export def ga68_branch :: own i64 -> i64
+fn ga68_branch n =
+    let xs = [10, 20, 30]
+    let mut i = 1
+    xs[if i >= 0 && i < xs.length then (({ i = n; -1 }) & i) else 0]
+
+export def ga68_other_branch :: own i64 -> i64
+fn ga68_other_branch n =
+    let xs = [10, 20, 30]
+    let mut i = 1
+    xs[if i < 0 || i >= xs.length then 0 else (({ i = n; -1 }) & i)]
+
+export def ga68_condition :: own i64 -> i64
+fn ga68_condition n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let mut cap = 1000000
+    if i >= 0 && i < cap && { cap = xs.length; true } then xs[i] else 7
+
+export def ga68_down :: own i64 -> i64
+fn ga68_down n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let mut total = 0
+    for k in i .. -1 ..= { i = 0; 0 } do total = total + xs[k]
+    total
+
+export def ga68_first :: own i64 -> i64
+fn ga68_first n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let mut cap = 1000000
+    if i < (cap >>> { cap = 3; 0 }) && i >= 0 && xs[i] > 15 then 1 else 0
+
+export def ga68_reads_after :: own i64 -> i64
+fn ga68_reads_after n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    xs[({ i = 0; -1 }) & i]
+
+export def ga68_reads_new :: own i64 -> i64
+fn ga68_reads_new n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    xs[if i >= 0 && i < xs.length then (({ i = 2; -1 }) & i) else 0]
+
+export def ga68_reads_old :: own i64 -> i64
+fn ga68_reads_old n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    xs[if i >= 0 && i < xs.length then (i & { i = 9; -1 }) else 0]
+
+export def ga68_counted :: own i64 -> i64
+fn ga68_counted k =
+    let xs = [10, 20, 30]
+    let mut count = 0
+    xs[if k >= 0 && k < xs.length then (k & { count = count + 1; -1 }) else 0] + count
+
+export def ga68_chosen :: own i64 -> i64
+fn ga68_chosen n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    if n > 5 then i = 0 else i = 2
+    xs[i]
+
+export def ga68_text_band :: own i64 -> i64
+fn ga68_text_band n =
+    let text = "abc"
+    let mut i = n
+    text[i & { i = 0; -1 }] as i64
+
+def ga68_inner :: ref [i64] -> i64 -> i64
+fn ga68_inner xs j = xs[j]
+
+export def ga68_entry_band :: own i64 -> i64
+fn ga68_entry_band n =
+    let xs = [10, 20, 30]
+    let mut i = n
+    let k = i & { i = 0; -1 }
+    ga68_inner (ref xs) k
