@@ -251,6 +251,7 @@ struct FnState {
     /// The flag is set to `true` if the local appears in a value position with non-empty `bound`.
     pending_mat: BTreeMap<usize, (Known, bool)>,
     in_match_scrutinee: bool,
+    caught: bool,
     depth: usize,
     added_nodes: usize,
     max_added_nodes: usize,
@@ -271,6 +272,7 @@ impl FnState {
             env_subst: BTreeMap::new(),
             pending_mat: BTreeMap::new(),
             in_match_scrutinee: false,
+            caught: false,
             depth: 0,
             added_nodes: 0,
             max_added_nodes: base_nodes.saturating_mul(4).max(MIN_ADDED_NODES_BUDGET),
@@ -885,6 +887,29 @@ impl<'a> Simplifier<'a> {
             }
             TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) => {
                 self.rewrite_pipe(*lhs, *rhs, expr.ty, expr.span, in_scrutinee, state)
+            }
+            TypedExprKind::Try(mut handled) => {
+                let outer = state.caught;
+                state.depth += 1;
+                state.caught = true;
+                handled.body = self.rewrite(handled.body, state);
+                state.caught = if handled.finally.is_some() {
+                    true
+                } else {
+                    outer
+                };
+                handled.handler = self.rewrite(handled.handler, state);
+                if let Some(finally) = handled.finally.take() {
+                    state.caught = outer;
+                    handled.finally = Some(self.rewrite(finally, state));
+                }
+                state.depth -= 1;
+                state.caught = outer;
+                TypedExpr {
+                    kind: TypedExprKind::Try(handled),
+                    ty: expr.ty,
+                    span: expr.span,
+                }
             }
             _ => {
                 let mut rebuilt = TypedExpr {
@@ -3001,7 +3026,10 @@ impl<'a> Simplifier<'a> {
         in_scrutinee: bool,
         state: &mut FnState,
     ) -> bool {
-        if state.budget_exhausted || state.depth_limit_reached() {
+        if state.budget_exhausted
+            || state.depth_limit_reached()
+            || (state.caught && ce_inline::raises(&func.body))
+        {
             return false;
         }
         // Trigger (1): callee is a `$lambda`.

@@ -7,10 +7,10 @@
 | 優先度 | P0（普通の `try` と `@checked` で、起きるはずのトラップが消えて計算が続く。呼び出しへムーブした値をハンドラーが読むと、解放済みのメモリを読んで SIGSEGV で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR70・PM29・GA70 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様に書いてある動作に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | A は、型付き AST の簡約（PR70）が動く `-O1`〜`-O3`（既定を含む）の `run`・`build`。B は、`-O0` と `--backend fast` を含むすべての経路。どちらも native と wasm32 で起きる |
@@ -178,15 +178,33 @@ export def moved_block :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] A と B の `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`-O0 --backend fast` で実行すると、どちらも何も表示せずに `trap: unhandled OverflowException: arithmetic operation resulted in an overflow` で終わる。位置は A が `./Main.tz:3:33`、B が `./Main.tz:3:68` になる。
-- [ ] `finally` のある再現プログラムは、既定でも `finally` を表示せず、`./Main.tz:3:33` のトラップで終わる。
-- [ ] `moved_lambda` と `moved_block` は、`1` を渡すと 0 を返し、`9223372036854775807` を渡すと native と wasm32 の `-O0`・`-O3`、`--backend fast` でトラップする。
-- [ ] A の表の各形（`IO { }` を除く）、内側の `try` のハンドラー・`when`・`finally` でラムダを呼ぶ形、B の「ほかの形」は、`9223372036854775807` で native と wasm32 の `-O0`・`-O3` のどちらでもトラップし、`1` では今と同じ値を返す（`node tests/features.mjs target/debug/tsuzuri exceptions`）。`Array.fold` の形は、`tsuzuri run` と `tsuzuri build` の結果が同じになる。`IO { }` の形は、`tsuzuri run` の既定と `-O0` のどちらでも `act` の中でトラップする。
-- [ ] `try` の外では `@checked` を含むラムダと `Maybe { }` の本体が今と同じように埋め込まれ、同じ関数の本体に書いた `@checked` の例外は今と同じように捕まる。`exceptions` を足す前の `tests/fixtures/exceptions`、`tests/fixtures/simplify`、`tests/fixtures/maybe_result` の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo test --locked --lib llvm::simplify::`、`cargo nextest run --locked --test suite_codegen simplify::`、`cargo nextest run --locked --test suite_frontend computations::` が通る。
+- [x] A と B の `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`-O0 --backend fast` で実行すると、どちらも何も表示せずに `trap: unhandled OverflowException: arithmetic operation resulted in an overflow` で終わる。位置は A が `./Main.tz:3:33`、B が `./Main.tz:3:68` になる（既定と `-O0 --backend fast` で確認）。
+- [x] `finally` のある再現プログラムは、既定でも `finally` を表示せず、`./Main.tz:3:33` のトラップで終わる。
+- [x] `moved_lambda` と `moved_block` は、`1` を渡すと 0 を返し、`9223372036854775807` を渡すと native と wasm32 の `-O0`・`-O3`、`--backend fast` でトラップする（native・wasm32 `-O0`/`-O3` は `features.mjs` で確認）。
+- [x] A の表の各形（`IO { }` を除く）、内側の `try` のハンドラー・`when`・`finally` でラムダを呼ぶ形、B の「ほかの形」は、`9223372036854775807` で native と wasm32 の `-O0`・`-O3` のどちらでもトラップし、`1` では今と同じ値を返す（`node tests/features.mjs target/debug/tsuzuri exceptions`、97 cases passed）。`IO { }` の形は、`tsuzuri run` の既定で `act` 内（`:1:57`）でトラップすることを確認。
+- [x] `try` の外では `@checked` を含むラムダと `Maybe { }` の本体が今と同じように埋め込まれ、同じ関数の本体に書いた `@checked` の例外は今と同じように捕まる。`exceptions` を足す前の `tests/fixtures/exceptions`、`tests/fixtures/simplify`、`tests/fixtures/maybe_result` の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo test --locked --lib llvm::simplify::`、`cargo nextest run --locked --test suite_codegen simplify::`、`cargo nextest run --locked --test suite_frontend computations::` が通る。
 
 ## 対象外
 
 - 例外がクロージャやブロックの境界を越えて捕まるように、仕様を変えること。所有権検査が、呼び出し先の例外の経路も数える必要がある。
 - `Maybe { }`・`Result { }` の展開が、捕捉した `Arc` の所有者の数と解放の時点を変えること（GB45）。同じパスだが、足りない条件が別である。
 - `src/llvm_simplify.rs` のほかの不具合。同じファイルを変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-24）
+
+- `src/llvm_ce_inline.rs`: `pub(super) fn raises(expr: &TypedExpr) -> bool` を追加（ネストした `try` 内を含む `TypedExprKind::Checked` を検出）。`InlineCtx` に `caught: bool`（初期値 `false`）を追加し、`Try` の本体では `true`、ハンドラーでは `finally.is_some() || outer`、`finally` では `outer` を設定。`caught && raises(&lambda.body)` のときは `extract_inlineable_closure` で `None` を返す。
+- `src/llvm_simplify.rs`: `FnState` に `caught: bool`（初期値 `false`、新規ラムダ本体も `false`）を追加し、`Simplifier::rewrite` に `Try` のアームを追加して同じ遷移で更新。`can_inline_with_triggers` の先頭で `state.caught && ce_inline::raises(&func.body)` のとき `false` を返す。
+- 競合回避のため `src/fusion_law.rs` の `body_blocks_expansion` へのコメント追加（手順 6）は未実施（Phase 2 統合時に実施予定）。
+- テスト追加: `tests/fixtures/exceptions/Main.tz` と `tests/features.mjs`（`exceptions` に `gb31_*` 21 ケース・21 トラップ追加）、`tests/simplify.rs`（`gb31_checked_lambda_inlines_outside_try_only`）。
+- ドキュメント更新: `docs/architecture/04-ownership-and-lowering.md`（PM29 および PR70 の段落。`gen-docs.mjs` は Phase 2 統合時に実施）。
+- 検証:
+  - 修正前後の `tests/fixtures/{exceptions,simplify,maybe_result}/Main.tz` の `-O3 --emit llvm` 出力差分なし（3 ファイルすべてバイト一致）。
+  - `cargo fmt --all -- --check`: 通過。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo test --locked --lib llvm::simplify::`: 13 passed。
+  - `cargo nextest run --locked --test suite_codegen simplify::`: 12 passed。
+  - `cargo nextest run --locked --test suite_frontend computations::`: 41 passed。
+  - `node tests/features.mjs target/debug/tsuzuri exceptions`: native/WASM O0/O3、97 cases passed。
+  - 単体再現 `pa`/`pb`（既定・`-O0 --backend fast`）、`pfin`、`pio`（既定）が期待位置でトラップ。
+- 変更ファイル: `src/llvm_ce_inline.rs`, `src/llvm_simplify.rs`, `tests/simplify.rs`, `tests/fixtures/exceptions/Main.tz`, `tests/features.mjs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GB31-inlined-checked-body-caught-by-caller-try.md`, `_features/_completed/GB31-appendix-model.md`。

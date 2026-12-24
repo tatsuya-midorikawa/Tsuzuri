@@ -120,6 +120,7 @@ pub(super) fn inline_std_sync_ces(module: &CheckedModule) -> Cow<'_, CheckedModu
             caller_mutated: &mut mutated,
             inlined_lambdas: &mut inlined_lambdas,
             in_ce: false,
+            caught: false,
             depth: 0,
         };
         func.body = ctx.rewrite(body);
@@ -133,6 +134,7 @@ struct InlineCtx<'a> {
     caller_mutated: &'a mut BTreeSet<usize>,
     inlined_lambdas: &'a mut BTreeSet<usize>,
     in_ce: bool,
+    caught: bool,
     depth: usize,
 }
 
@@ -200,6 +202,7 @@ impl<'a> InlineCtx<'a> {
             || lambda.parameters.len() != captures.len() + arity
             || expr_contains_return(&lambda.body)
             || expr_mentions_function(&lambda.body, lambda_id)
+            || (self.caught && raises(&lambda.body))
         {
             return None;
         }
@@ -970,6 +973,27 @@ impl<'a> InlineCtx<'a> {
                 span,
             };
         }
+        if let TypedExprKind::Try(mut handled) = expr.kind {
+            let outer = self.caught;
+            self.caught = true;
+            handled.body = self.rewrite(handled.body);
+            self.caught = if handled.finally.is_some() {
+                true
+            } else {
+                outer
+            };
+            handled.handler = self.rewrite(handled.handler);
+            if let Some(finally) = handled.finally.take() {
+                self.caught = outer;
+                handled.finally = Some(self.rewrite(finally));
+            }
+            self.caught = outer;
+            return TypedExpr {
+                kind: TypedExprKind::Try(handled),
+                ty,
+                span,
+            };
+        }
         let mut expr = TypedExpr {
             kind: expr.kind,
             ty,
@@ -1208,6 +1232,13 @@ fn collect_mutated_locals(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
 pub(super) fn expr_contains_return(expr: &TypedExpr) -> bool {
     matches!(expr.kind, TypedExprKind::Return(_))
         || expr.children().into_iter().any(expr_contains_return)
+}
+
+/// Whether `expr` contains a `@checked` operation whose exception could reach an enclosing `try`
+/// if inlined across a lambda or function boundary (including inside a nested `try` whose handler
+/// might rethrow).
+pub(super) fn raises(expr: &TypedExpr) -> bool {
+    matches!(expr.kind, TypedExprKind::Checked(_)) || expr.children().into_iter().any(raises)
 }
 
 fn expr_mentions_function(expr: &TypedExpr, target: usize) -> bool {
