@@ -565,3 +565,172 @@ test "borrowed owned temporaries passed to fused producer are freed" =
     );
     run_all_modes(source);
 }
+
+#[test]
+fn ga63_fusion_soundness_mut_len_and_continue() {
+    let source = r#"
+@inline(never)
+def bug1_mut_len :: i64 -> i64 = \init ->
+    let mut n = init
+    let t = new [i64](n, \i -> i * 2)
+    let mut sum = 0
+    for x in t do
+        sum = sum + x
+    n = 999
+    sum + t.length
+
+@inline(never)
+def grown :: i64 -> i64 = \first ->
+    let mut size = first
+    let mut total = 0
+    while size <= 4 do
+        let buf = new [i64](size, \i -> i)
+        let mut s = 0
+        for x in buf do
+            s = s + x
+        size = size * 2
+        total = total + s + buf.length
+    total
+
+def bump :: ref mut i64 -> unit = \r -> deref r = deref r + 95
+
+@inline(never)
+def indexed :: i64 -> i64 = \k ->
+    let mut n = k
+    let t = new [i64](n, \i -> i + 1)
+    let mut s = 0
+    for i in 0 ..< t.length do
+        s = s + t[i]
+    bump (ref mut n)
+    s + t.length
+
+@inline(never)
+def bug2_ice :: i64 -> i64 = \flag ->
+    let t = {
+        let mut b = Vec.empty();
+        Vec.push_mut flag (ref mut b);
+        Vec.push_mut 10 (ref mut b);
+        Vec.to_array b
+    }
+    let mut total = 0
+    for x in t do
+        if x == 0 then continue
+        total = total + x
+    total
+
+@inline(never)
+def bug2_hijack :: i64 -> i64 = \flag ->
+    let mut total = 0
+    for _outer in 0 ..< 3 do
+        let t = {
+            let mut b = Vec.empty();
+            Vec.push_mut flag (ref mut b);
+            Vec.push_mut 10 (ref mut b);
+            Vec.to_array b
+        }
+        let mut inner = 0
+        for x in t do
+            if x == 0 then continue
+            inner = inner + x
+        total = total + inner + 100
+    total
+
+@inline(never)
+def bug3_if_loop :: bool -> i64 -> i64 = \flag limit ->
+    let mut skipped = 0
+    let t = {
+        let mut b = Vec.empty();
+        if flag then
+            for i in 0 ..< limit do
+                Vec.push_mut i (ref mut b)
+                skipped = skipped + 1;
+        Vec.to_array b
+    }
+    let mut sum = 0
+    for x in t do
+        if x == 0 then continue
+        sum = sum + x
+    sum * 100 + skipped
+
+@inline(never)
+def bug3_match_loop :: i64 -> i64 -> i64 = \tag limit ->
+    let mut skipped = 0
+    let t = {
+        let mut b = Vec.empty();
+        match tag with
+        | 0 -> ()
+        | _ ->
+            for i in 0 ..< limit do
+                Vec.push_mut i (ref mut b)
+                skipped = skipped + 1;
+        Vec.to_array b
+    }
+    let mut sum = 0
+    for x in t do
+        if x == 0 then continue
+        sum = sum + x
+    sum * 100 + skipped
+
+@inline(never)
+def bug3_block_loop :: i64 -> i64 = \limit ->
+    let mut skipped = 0
+    let t = {
+        let mut b = Vec.empty();
+        {
+            for i in 0 ..< limit do
+                Vec.push_mut i (ref mut b)
+                skipped = skipped + 1
+        };
+        Vec.to_array b
+    }
+    let mut sum = 0
+    for x in t do
+        if x == 0 then continue
+        sum = sum + x
+    sum * 100 + skipped
+
+@inline(never)
+def scan_continue :: i64 -> i64 = \extra ->
+    let xs = new [i64](5 + extra, \i -> i + 1)
+    let sums = xs |> Array.scan (\a x -> a + x) 0
+    let mut s = 0
+    for y in sums do
+        if y % 2 == 1 then continue
+        s = s + y
+    s
+
+@inline(never)
+def tail_in_if :: i64 -> i64 -> i64 = \n on ->
+    let mut b = Vec.empty()
+    if on > 0 then
+        for x in 0 ..< n do
+            Vec.push_mut (x * 3) (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        if y % 2 == 1 then continue
+        s = s + y
+    s
+
+test "GA63 fusion soundness for mutable length and builder continue" =
+    Test.equal (ref 25i64) (ref (bug1_mut_len 5))
+    Test.equal (ref 13i64) (ref (grown 2))
+    Test.equal (ref 20i64) (ref (indexed 5))
+    Test.equal (ref 10i64) (ref (bug2_ice 0))
+    Test.equal (ref 330i64) (ref (bug2_hijack 0))
+    Test.equal (ref 604i64) (ref (bug3_if_loop true 4))
+    Test.equal (ref 604i64) (ref (bug3_match_loop 1 4))
+    Test.equal (ref 604i64) (ref (bug3_block_loop 4))
+    Test.equal (ref 16i64) (ref (scan_continue 0))
+    Test.equal (ref 18i64) (ref (tail_in_if 5 1))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in ["bug1_mut_len", "grown", "indexed", "tail_in_if"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc("),
+            "{name} must stay fused without @tz.alloc(:\n{body}"
+        );
+    }
+    run_all_modes(source);
+}

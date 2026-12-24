@@ -2049,7 +2049,7 @@ impl<'a> FusionCtx<'a> {
         // For P2, replace any other `t.length` references in between/tail/result with `n`.
         let n_expr_for_replace = match &producer {
             Producer::Comprehension { count, .. } => {
-                if is_simple_atom(count) {
+                if is_simple_atom(count, &self.fn_mutated) {
                     Some(count.clone())
                 } else {
                     None
@@ -2069,7 +2069,7 @@ impl<'a> FusionCtx<'a> {
                 span: p_span,
             } => {
                 out_bindings.extend(prefix_bindings);
-                let n_local = if is_simple_atom(&count) {
+                let n_local = if is_simple_atom(&count, &self.fn_mutated) {
                     None
                 } else {
                     let l = self.fresh_local("$fuse_n", Type::I64, false, p_span);
@@ -3058,21 +3058,65 @@ fn contains_push_in_nested_loop(expr: &TypedExpr, nested: bool, module: &Checked
 }
 
 fn builder_allows_continue(body_bindings: &[(Local, TypedExpr)], module: &CheckedModule) -> bool {
-    // Every push inside a loop body must be at tail position so `continue` cannot skip code after
-    // the emitted consumer step.
-    for (_, e) in body_bindings {
-        if let Some(loop_body) = match &e.kind {
-            TypedExprKind::ForEach(fe) => Some(&*fe.body),
-            TypedExprKind::ForRange(fr) => Some(&*fr.body),
-            TypedExprKind::While { body, .. } => Some(&**body),
-            _ => None,
-        } {
-            if !pushes_only_at_tail(loop_body, module) {
-                return false;
-            }
-        }
+    // Every push must sit in tail position of a builder-owned loop body whose header has no push,
+    // so `continue` cannot leave the loop or skip code after the emitted consumer step.
+    body_bindings
+        .iter()
+        .all(|(_, e)| expr_allows_continue(e, module))
+}
+
+fn expr_allows_continue(expr: &TypedExpr, module: &CheckedModule) -> bool {
+    if !contains_builder_push(expr, module) {
+        return true;
     }
-    true
+    match &expr.kind {
+        TypedExprKind::ForEach(fe) => {
+            !contains_builder_push(&fe.source, module) && pushes_only_at_tail(&fe.body, module)
+        }
+        TypedExprKind::ForRange(fr) => {
+            !contains_builder_push(&fr.start, module)
+                && !contains_builder_push(&fr.step, module)
+                && !contains_builder_push(&fr.finish, module)
+                && pushes_only_at_tail(&fr.body, module)
+        }
+        TypedExprKind::While { condition, body } => {
+            !contains_builder_push(condition, module) && pushes_only_at_tail(body, module)
+        }
+        TypedExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            !contains_builder_push(condition, module)
+                && expr_allows_continue(then_branch, module)
+                && expr_allows_continue(else_branch, module)
+        }
+        TypedExprKind::Match(m) => {
+            !contains_builder_push(&m.value, module)
+                && m.arms.iter().all(|arm| {
+                    arm.alternatives.iter().all(|alt| {
+                        alt.steps
+                            .iter()
+                            .all(|step| !contains_builder_push(step.expression(), module))
+                            && alt
+                                .bindings
+                                .iter()
+                                .all(|(_, v)| !contains_builder_push(v, module))
+                    }) && arm
+                        .guard
+                        .as_ref()
+                        .is_none_or(|g| !contains_builder_push(g, module))
+                        && expr_allows_continue(&arm.body, module)
+                })
+        }
+        TypedExprKind::Block { bindings, result } => {
+            bindings
+                .iter()
+                .all(|(_, e)| expr_allows_continue(e, module))
+                && expr_allows_continue(result, module)
+        }
+        _ => false,
+    }
 }
 
 fn pushes_only_at_tail(expr: &TypedExpr, module: &CheckedModule) -> bool {
@@ -3190,8 +3234,12 @@ fn is_int_lit(expr: &TypedExpr, expected: u128) -> bool {
     matches!(peel_shared_ref(expr).kind, TypedExprKind::Int(v) if v == expected)
 }
 
-fn is_simple_atom(expr: &TypedExpr) -> bool {
-    matches!(expr.kind, TypedExprKind::Int(_) | TypedExprKind::Local(_))
+fn is_simple_atom(expr: &TypedExpr, fn_mutated: &BTreeSet<usize>) -> bool {
+    match expr.kind {
+        TypedExprKind::Int(_) => true,
+        TypedExprKind::Local(id) => !fn_mutated.contains(&id),
+        _ => false,
+    }
 }
 
 fn is_trivial_local_or_shared_ref(expr: &TypedExpr, fn_mutated: &BTreeSet<usize>) -> bool {
