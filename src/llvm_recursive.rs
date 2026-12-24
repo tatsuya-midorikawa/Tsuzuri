@@ -1921,8 +1921,8 @@ impl FunctionEmitter<'_, '_> {
         );
 
         let types = self.module.types();
-        let mut allowed_scalar_slots: BTreeSet<String> = BTreeSet::new();
-        let mut allowed_tuple_elems: BTreeSet<(String, usize)> = BTreeSet::new();
+        let mut allowed_scalar_slots: BTreeMap<String, usize> = BTreeMap::new();
+        let mut allowed_tuple_elems: BTreeMap<(String, usize), usize> = BTreeMap::new();
 
         for (m, match_depth) in matches {
             let mut pattern_subject_uses = 0usize;
@@ -2014,7 +2014,7 @@ impl FunctionEmitter<'_, '_> {
                         .iter()
                         .any(|a| a.starts_with(&format!("{slot} = alloca ptr")))
                     {
-                        allowed_scalar_slots.insert(slot.clone());
+                        allowed_scalar_slots.insert(slot.clone(), id);
                     }
                 } else if let Type::Tuple(elems) = &m.local.ty
                     && layout_bound(&m.local.ty, self.module, false).0 <= MAX_TUPLE_BYTES
@@ -2025,7 +2025,7 @@ impl FunctionEmitter<'_, '_> {
                 {
                     for (idx, elem_ty) in elems.iter().enumerate() {
                         if codegen_identity(elem_ty) == *target_identity {
-                            allowed_tuple_elems.insert((slot.clone(), idx));
+                            allowed_tuple_elems.insert((slot.clone(), idx), id);
                         }
                     }
                 }
@@ -2049,7 +2049,7 @@ impl FunctionEmitter<'_, '_> {
                         .iter()
                         .any(|a| a.starts_with(&format!("{slot} = alloca ptr")))
                 {
-                    allowed_scalar_slots.insert(slot.clone());
+                    allowed_scalar_slots.insert(slot.clone(), owner_id);
                 }
             }
         }
@@ -2058,13 +2058,22 @@ impl FunctionEmitter<'_, '_> {
             return Vec::new();
         }
 
+        let mut seen_slots: BTreeSet<String> = BTreeSet::new();
         let mut sources = Vec::new();
         for (scope_idx, scope) in self.scopes.iter().enumerate().rev() {
             for Owned {
-                slot, ty: slot_ty, ..
+                slot,
+                ty: slot_ty,
+                of,
+                ..
             } in scope.iter().rev()
             {
-                if allowed_scalar_slots.contains(slot)
+                if !seen_slots.insert(slot.clone()) {
+                    continue;
+                }
+                let owner_id = of.as_ref().map(|(id, _)| *id);
+                if let Some(&expected_id) = allowed_scalar_slots.get(slot)
+                    && owner_id == Some(expected_id)
                     && codegen_identity(slot_ty) == *target_identity
                 {
                     sources.push(ReuseSource::Scalar {
@@ -2074,8 +2083,9 @@ impl FunctionEmitter<'_, '_> {
                 } else if let Type::Tuple(elems) = slot_ty {
                     let tuple_ty = self.ty(slot_ty);
                     for (elem, elem_ty) in elems.iter().enumerate().rev() {
-                        if codegen_identity(elem_ty) == *target_identity
-                            && allowed_tuple_elems.contains(&(slot.clone(), elem))
+                        if let Some(owner) = owner_id
+                            && codegen_identity(elem_ty) == *target_identity
+                            && allowed_tuple_elems.get(&(slot.clone(), elem)) == Some(&owner)
                         {
                             sources.push(ReuseSource::TupleElem {
                                 slot: slot.clone(),
@@ -3031,7 +3041,29 @@ fn simulate_inst(
             return;
         }
         if let Some(src_ptr) = val_part.strip_prefix("ptr ") {
-            if let Some(origin @ ValOrigin::PayloadPath(..)) = val_origins.get(src_ptr.trim()) {
+            let src_ptr = src_ptr.trim();
+            let mut cleared = false;
+            for (c_idx, src) in candidates.iter().enumerate() {
+                let matches_slot = match src {
+                    ReuseSource::Scalar { slot, .. } | ReuseSource::TupleElem { slot, .. } => {
+                        slot == src_ptr
+                    }
+                };
+                if matches_slot
+                    || matches!(val_origins.get(src_ptr), Some(ValOrigin::ElemSlot(idx)) if *idx == c_idx)
+                {
+                    state[c_idx] = SlotState::Unknown;
+                    loaded_values.retain(|_, (owner, _)| *owner != c_idx);
+                    cleared = true;
+                }
+            }
+            if cleared {
+                if ptr_forwards.contains_key(dst_ptr) {
+                    ptr_forwards.insert(dst_ptr.to_owned(), None);
+                }
+                return;
+            }
+            if let Some(origin @ ValOrigin::PayloadPath(..)) = val_origins.get(src_ptr) {
                 let origin = origin.clone();
                 ptr_forwards
                     .entry(dst_ptr.to_owned())

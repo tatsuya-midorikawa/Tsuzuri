@@ -154,3 +154,105 @@ fn alternative_cleanup =
     match tree with
     | Node (Leaf, value, _) | Node (_, value, Leaf) -> value
     | _ -> 0
+
+union Gc60Expr =
+    | Gc60Num of i64
+    | Gc60Neg of Gc60Expr
+    | Gc60Add of Gc60Expr * Gc60Expr
+
+union Gc60Route =
+    | Gc60End
+    | Gc60Road of i64
+    | Gc60Via of Gc60Route
+
+record Gc60Place { name: string, x: i64, y: i64 }
+
+def rec gc60_code :: ref Gc60Expr -> i64 = \e -> match e with
+    | Gc60Num n -> n * 10 + 1
+    | Gc60Neg a -> gc60_code a * 100 + 3
+    | Gc60Add (a, b) -> gc60_code a * 100 + gc60_code b * 7 + 4
+
+@inline(never)
+def gc60_make :: i64 -> Gc60Expr = \n -> if n >= 0 then Gc60Num n else Gc60Neg (Gc60Num (0 - n))
+@inline(never)
+def gc60_find :: i64 -> (Gc60Expr * Gc60Place) = \n -> (gc60_make n, Gc60Place { name: "a", x: n, y: n })
+@inline(never)
+def gc60_find_route :: i64 -> (Gc60Route * Gc60Place) = \n -> (Gc60Road n, Gc60Place { name: "Kyoto", x: n, y: n })
+
+@inline(never)
+def gc60_sign_fn :: own Gc60Expr -> Gc60Expr = \e -> match e with
+    | Gc60Num 1 | Gc60Num 5 as small -> Gc60Neg small
+    | other -> other
+
+export def gc60_sign :: i64 -> i64 = \n -> gc60_code (ref (gc60_sign_fn (gc60_make n)))
+
+export def gc60_describe :: i64 -> i64 = \n -> match gc60_find_route n with
+    | (Gc60Road _, _) as found ->
+        let detour = Gc60Road 9
+        match found with
+        | (route, place) ->
+            let r = match route with | Gc60Road k -> k | _ -> -1
+            let d = match detour with | Gc60Road k -> k | _ -> -1
+            place.x * 100 + r * 10 + d
+    | _ -> 0
+
+@inline(never)
+def gc60_twice :: own Gc60Expr -> Gc60Expr = \e -> match e with
+    | Gc60Num 1 | Gc60Num 5 as small -> Gc60Add (Gc60Num 8, small)
+    | other -> other
+export def gc60_operand :: i64 -> i64 = \n -> gc60_code (ref (gc60_twice (gc60_make n)))
+
+@inline(never)
+def gc60_marked :: own Gc60Expr -> i64 -> Gc60Expr = \e n -> match e with
+    | Gc60Num 1 | Gc60Num 5 as small when n > 0 -> Gc60Neg small
+    | other -> other
+export def gc60_guarded :: i64 -> i64 = \n -> gc60_code (ref (gc60_marked (gc60_make n) n))
+
+export def gc60_pair :: i64 -> i64 = \n -> match (gc60_make n, n) with
+    | (Gc60Num 1, _) | (Gc60Num 5, _) as found ->
+        let nine = Gc60Num 9
+        match found with
+        | (e, k) -> gc60_code (ref e) * 1000 + gc60_code (ref nine) + k
+    | _ -> 0
+
+export def gc60_element :: i64 -> i64 = \n -> match (gc60_make n, n) with
+    | (Gc60Num _ as e, 5) | (Gc60Num _ as e, 7) -> gc60_code (ref (Gc60Neg e))
+    | _ -> 1
+
+@inline(never)
+def gc60_nested :: own Gc60Expr -> Gc60Expr = \e -> match e with
+    | Gc60Neg (Gc60Num 5 as x) | (Gc60Neg (Gc60Num 1) as x) -> Gc60Add (Gc60Num 8, x)
+    | other -> other
+export def gc60_mixed :: i64 -> i64 = \n -> gc60_code (ref (gc60_nested (Gc60Neg (Gc60Num n))))
+
+@inline(never)
+def gc60_negate :: own Gc60Expr -> Gc60Expr = \e -> match e with
+    | Gc60Num 0 -> Gc60Num 0
+    | Gc60Neg inner -> inner
+    | Gc60Add (a, b) -> Gc60Add (a, b)
+    | Gc60Num _ as atom -> Gc60Neg atom
+export def gc60_single :: i64 -> i64 = \n -> gc60_code (ref (gc60_negate (gc60_make n)))
+
+export def gc60_later :: i64 -> i64 = \n -> match gc60_find n with
+    | (Gc60Num 0, _) -> 0
+    | found ->
+        let next = match ref found with
+            | (Gc60Num k, _) -> Gc60Num (k + 1)
+            | _ -> Gc60Num 0
+        match found with
+        | (e, place) -> gc60_code (ref e) * 1000 + gc60_code (ref next) + place.x
+
+def gc60_total :: own (Gc60Expr * Gc60Place) -> i64 = \t -> match t with
+    | (e, place) -> gc60_code (ref e) + place.x
+export def gc60_handed :: i64 -> i64 = \n -> match gc60_find n with
+    | (Gc60Num _, _) as found ->
+        let nine = Gc60Num 9
+        gc60_total found * 1000 + gc60_code (ref nine)
+    | _ -> 0
+
+export def gc60_small :: i64 -> i64 = \n -> match (gc60_make n, n) with
+    | (Gc60Num _, _) as found ->
+        let nine = Gc60Num 9
+        match found with
+        | (e, k) -> gc60_code (ref e) * 1000 + gc60_code (ref nine) + k
+    | _ -> 0
