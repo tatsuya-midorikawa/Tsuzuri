@@ -3353,6 +3353,9 @@ pub struct DynLayout {
     /// (`ref 'a` or `ref mut 'a`) rather than by value (`own 'a`), matching `dyn_dispatch`'s
     /// calling convention even when the stored concrete type is itself a reference (PM19).
     pub by_reference: Vec<bool>,
+    /// The number of parameters declared by each method slot's class declaration, matching
+    /// `dyn_dispatch` even when an instance binds fewer parameters by name (GC56).
+    pub parameter_counts: Vec<usize>,
     /// The vtable keys that values of this key are upcast to without being stored again, in
     /// the order of the vtable's upcast table (Phase 2).
     pub upcasts: Vec<DynType>,

@@ -1844,3 +1844,82 @@ def main :: Array<string> -> i32 = \args ->
             .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
     assert!(llvm::emit(&named_mod, llvm::Entry::Console).is_ok());
 }
+
+#[test]
+fn gc56_dyn_slot_adapter_matches_class_parameter_count() {
+    let rules_tt = r#"class Rule<'a> {
+    def price :: ref 'a -> i64 -> i64
+}
+"#;
+    let main_tz = r#"record Discount { percent: i64 }
+
+instance Rules.Rule<Discount> {
+    fn price rule =
+        let rest = 100 - rule.percent
+        \amount -> amount * rest / 100
+}
+
+def main :: Array<string> -> i32 = \args ->
+    let discount = Discount { percent: 20 + args.length }
+    let rule: dyn Rules.Rule = Dyn.of (Discount { percent: 20 + args.length })
+    do! IO.puts (Rules.Rule.price (ref discount) 500)
+    do! IO.puts (Rules.Rule.price (ref rule) 500)
+    0
+"#;
+    let module = tsuzuri::analyze_modules(&[("Rules.tt", rules_tt), ("Main.tz", main_tz)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Console, wasm).unwrap();
+        let adapter_line = ir
+            .lines()
+            .find(|line| {
+                line.starts_with("define internal ")
+                    && line.contains("@\"tz.dyn.slot.Main.$instance.")
+                    && line.contains(".price\"(")
+            })
+            .unwrap_or_else(|| panic!("missing price slot adapter (wasm={wasm}):\n{ir}"));
+        assert!(
+            adapter_line.contains(" i64 @\"tz.dyn.slot.Main.$instance.")
+                && adapter_line.contains(".price\"(ptr %data, i64 %a1)"),
+            "wasm={wasm}: {adapter_line}"
+        );
+    }
+
+    // Type-alias function result (`type Step = i64 -> i64`) keeps parameter count 1, not flattened 2.
+    let alias_src = r#"type Step = i64 -> i64
+class StepRule<'a> {
+    def step :: ref 'a -> Step
+}
+record Factor { rate: i64 }
+instance StepRule<Factor> {
+    fn step rule =
+        let k = rule.rate
+        \n -> n * k
+}
+test "rule_step alias" =
+    let rule: dyn StepRule = Dyn.of (Factor { rate: 20 })
+    let f = StepRule.step (ref rule)
+    assert (f 3 == 60)
+"#;
+    let alias_mod = analyze(alias_src).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &alias_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+}
