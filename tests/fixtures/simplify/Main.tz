@@ -361,3 +361,136 @@ fn ga70_parse_match _ =
     match Bytes.parse_i64 (Utf8String.as_bytes (ref (Utf8String.of_str "1234567"))) with
     | Some v -> v
     | None -> -1
+
+record PipeBag { label: string, count: i64 }
+
+def pipe_bump_param :: i64 -> ref mut i64 -> unit = \n r ->
+    r |> { let j = n * 2; \(q: ref mut i64) -> deref q = deref q + j }
+
+export def pipe_block_ref_mut_local :: i64 -> i64
+fn pipe_block_ref_mut_local n =
+    let mut z = n
+    ref mut z |> { let j = n * 2; \(r: ref mut i64) -> deref r = deref r + j }
+    z
+
+export def pipe_block_ref_mut_field :: i64 -> i64
+fn pipe_block_ref_mut_field n =
+    let mut bag = PipeBag { label: "x", count: n }
+    ref mut bag.count |> { let j = n * 2; \(r: ref mut i64) -> deref r = deref r + j }
+    bag.count
+
+export def pipe_block_ref_mut_element :: i64 -> i64
+fn pipe_block_ref_mut_element n =
+    let mut xs = [n, n + 1, n + 2]
+    ref mut xs[1] |> { let j = n * 2; \(r: ref mut i64) -> deref r = deref r + j }
+    xs[1]
+
+export def pipe_block_ref_mut_string :: i64 -> i64
+fn pipe_block_ref_mut_string n =
+    let mut s = String.repeat (n + 5) "ab"
+    ref mut s |> { let j = n * 2; \(r: ref mut string) -> deref r = String.repeat j "c" }
+    String.len s
+
+export def pipe_block_ref_mut_param :: i64 -> i64
+fn pipe_block_ref_mut_param n =
+    let mut z = n
+    pipe_bump_param n (ref mut z)
+    z
+
+export def pipe_block_implicit_ref_mut :: i64 -> i64
+fn pipe_block_implicit_ref_mut n =
+    let mut z = n
+    z |> { let j = n * 2; \(r: ref mut i64) -> deref r = deref r + j }
+    z
+
+export def pipe_block_shared_field :: i64 -> i64
+fn pipe_block_shared_field n =
+    let bag = PipeBag { label: String.repeat (n + 20) "ab", count: n }
+    let a = ref bag.label |> { let j = n * 2; \(r: ref string) -> String.len r + j }
+    let other = String.repeat (n + 20) "XY"
+    let same = if bag.label == String.repeat (n + 20) "ab" then 1 else 0
+    a * 1000 + same * 100 + String.len other
+
+export def pipe_block_implicit_shared_field :: i64 -> i64
+fn pipe_block_implicit_shared_field n =
+    let bag = PipeBag { label: String.repeat (n + 20) "ab", count: n }
+    let a = bag.label |> { let j = n * 2; \(r: ref string) -> String.len r + j }
+    let other = String.repeat (n + 20) "XY"
+    let same = if bag.label == String.repeat (n + 20) "ab" then 1 else 0
+    a * 1000 + same * 100 + String.len other
+
+export def pipe_block_owned_local :: i64 -> i64
+fn pipe_block_owned_local n =
+    let mut t = String.repeat (n + 20) "ab"
+    let a = t |> { let j = n * 2; \(r: ref string) -> String.len r + j }
+    t = t + "?"
+    a * 1000 + String.len t
+
+export def pipe_block_shared_element :: i64 -> i64
+fn pipe_block_shared_element n =
+    let xs = [String.repeat (n + 20) "ab", String.repeat (n + 30) "cd"]
+    let a = ref xs[1] |> { let j = n * 2; \(r: ref string) -> String.len r + j }
+    a * 1000 + String.len xs[1]
+
+export def pipe_block_index_order :: i64 -> i64
+fn pipe_block_index_order n =
+    let mut log = 0
+    let mut xs = [n, n + 1, n + 2]
+    ref mut xs[stamp (ref mut log) 1] |> { let j = stamp (ref mut log) 2; \(r: ref mut i64) -> deref r = deref r + j }
+    log * 1000 + xs[1]
+
+export def pipe_block_sound_shapes :: i64 -> i64
+fn pipe_block_sound_shapes n =
+    let mut log = 0
+    let s = String.repeat (n + 20) "ab"
+    let a = 7 |> { let j = n * 2; \(v: i64) -> v + j }
+    let b = n |> { let j = n * 2; \(v: i64) -> v + j }
+    let c = ref s |> { let j = n * 2; \(r: ref string) -> String.len r + j }
+    let d = s |> { let j = n * 2; \(r: ref string) -> String.len r + j }
+    let e = String.repeat (n + 21) "ab" |> { let j = n * 2; \(r: ref string) -> String.len r + j }
+    let f = ref (String.repeat (n + 22) "ab") |> { let j = n * 2; \(r: ref string) -> String.len r + j }
+    let g = String.repeat (n + 23) "ab" |> { let j = n * 2; \(r: string) -> String.len r + j }
+    let h = stamp (ref mut log) 1 |> { let j = stamp (ref mut log) 2; \(v: i64) -> v + j }
+    a + b + c + d + e + f + g + h * 1000 + log * 10000 + String.len s
+
+record Ga71User { name: string, visits: i64 }
+
+def ga71_visit :: ref mut Ga71User -> i64 -> unit = \r n ->
+    (ref mut (deref r).visits) |> ({ let step = n + 1; \(c: ref mut i64) -> { deref c += step } })
+
+export def ga71_vec_mut :: i64 -> i64 = \n ->
+    let mut v: Vec<i64> = Vec.empty()
+    for i in 0 ..< n do Vec.push i v
+    let size = (ref mut v) |> ({ let k = n * 8; \(p: ref mut Vec<i64>) -> { p[0] = k; p.length } })
+    size * 1000 + v[0]
+
+export def ga71_composed :: i64 -> i64 = \n ->
+    let mut count = 1
+    let step_twice = (ref mut count) |> (({ let step = n + 1; \(c: ref mut i64) -> { deref c += step; deref c } }) >> (\x -> x * 2))
+    step_twice * 100 + count
+
+export def ga71_optional :: i64 -> i64 = \n ->
+    let mut count = 1
+    let _ = Maybe.Some (ref mut count) |?> ({ let step = n + 1; \(c: ref mut i64) -> { deref c += step; deref c } })
+    count
+
+export def ga71_pointee :: i64 -> i64 = \n ->
+    let mut u = Ga71User { name: String.repeat n "ab", visits: n }
+    ga71_visit (ref mut u) n
+    u.visits
+
+export def ga71_reborrow_cd :: i64 -> i64 = \n ->
+    let c = ref (ga70_mks n) |> { let k = n * 2; \(r: ref string) -> String.len r + k }
+    let d = ref [n, n + 1] |> { let k = n * 2; \(r: ref [i64]) -> r[1] + k }
+    c * 100 + d
+
+export def ga71_reborrow_order :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let log_ref = ref log
+    let mk = \id -> Ga70Drop { id, log: Arc.share log_ref }
+    let view = \(r: ref Ga70Drop) -> r
+    let a = ref (mk 4) |> { let k = n * 2; \(r: ref Ga70Drop) -> r.id + k }
+    let b = view (ref (mk 6)) |> { let k = n * 2; \(r: ref Ga70Drop) -> r.id + k }
+    let c = (ref (mk 8) |> { let k = n * 2; \(r: ref Ga70Drop) -> r.id + k }) + ga70_noisy log_ref 9 40
+    let order = Atomic.load (Arc.get log_ref)
+    order * 10000 + a * 1000 + b * 100 + c

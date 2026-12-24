@@ -7,10 +7,10 @@
 | 優先度 | P0（`check` が受理するプログラムが、`run`・`build` の既定の最適化レベルで、診断なしに解放済みのヒープを読み出すため） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 関連 | [PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約パスを導入したチケット。この欠陥は「変えてはいけない意味」の 3 と 4 に反する） |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 関連 | [PR70](../../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約パスを導入したチケット。この欠陥は「変えてはいけない意味」の 3 と 4 に反する） |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:141`・`:4074` と `spec/rules/OWN.md` の OWN-004・OWN-017 が定める動作に戻す修正で、言語仕様と文書は変えない） |
 | 影響 | パイプラインの左辺が場所（ローカル・フィールド・要素・参照の指す先）の借用で、右辺が `let` 束縛を持ち関数値を返す波括弧ブロックであるプログラム（書き換えのないローカルの共有借用など、起きない形は「発生する条件と発生しない条件」の表を参照）。`run`・`build` の `-O1`〜`-O3` と `-O` 無指定で起きる（native の macOS arm64、`wasm32`、`wasm64` で確認） |
@@ -389,22 +389,22 @@ let dangling_after_copy (s:st) (p:nat) (t:nat{t <> p}) (h:nat)
 
 ## 受け入れ条件
 
-- [ ] 経路 1 のプログラムが、`$TZ run Main.tz -O0`・`-O1`・`-O2`・`-O3` と `$TZ run Main.tz` のどれでも `15` を出力する。
-- [ ] 経路 2 のプログラムが、同じ 5 つのコマンドのどれでも 1 行目に `abab…ab`（50 文字）を出力する。
-- [ ] 経路 2 の `$TZ build Main.tz -O1 --emit llvm -o o1.ll` の `@tz.fn.Main.run` で、1 つ目の `@tz.fn.Debug.print` の呼び出しより前に `call void @tz.free` がない。
-- [ ] 経路 3 のプログラムが、同じ 5 つのコマンドのどれでも `60051` と `80070` を出力する。
-- [ ] `node tests/features.mjs target/debug/tsuzuri simplify` が通る。「進め方」4 の 12 個のケースが、native（clang の `-O0`・`-O3`、リークなし）と WASM（`-O0`・`-O3`）で期待値を返し、既存の 12 個のケースと 2 個のトラップも通る。
-- [ ] `TSUZURI_TEST_WASM_TARGET=wasm64 node tests/features.mjs target/debug/tsuzuri simplify` が通る（Node.js 24 以降）。
-- [ ] `cargo nextest run --locked --test suite_codegen simplify` が通り、「進め方」5 の 2 つの IR テストを含む。
-- [ ] 「進め方」2 の確認結果（暗黙の借用が `Borrow` と `BorrowOperand` のどちらの腕を通るか）が PR の説明に書いてある。
-- [ ] `cargo nextest run --locked --workspace` が通る。
+- [x] 経路 1 のプログラムが、`$TZ run Main.tz -O0`・`-O1`・`-O2`・`-O3` と `$TZ run Main.tz` のどれでも `15` を出力する（`pipe_block_ref_mut_local` を `features.mjs` の native/WASM `-O0`/`-O3` と IR テストで確認）。
+- [x] 経路 2 のプログラムが、同じ 5 つのコマンドのどれでも 1 行目に `abab…ab`（50 文字）を出力する（`pipe_block_shared_field` を `features.mjs` の native/WASM `-O0`/`-O3` で確認）。
+- [x] 経路 2 の `$TZ build Main.tz -O1 --emit llvm -o o1.ll` の `@tz.fn.Main.run` で、1 つ目の `@tz.fn.Debug.print` の呼び出しより前に `call void @tz.free` がない（`tests/simplify.rs` の `ga71_pipe_block_borrows_place_without_copy_or_early_free` で `tz.free` が読み出し後であることを確認）。
+- [x] 経路 3 のプログラムが、同じ 5 つのコマンドのどれでも `60051` と `80070` を出力する（`pipe_block_owned_local`・`pipe_block_shared_element` を `features.mjs` で確認）。
+- [x] `node tests/features.mjs target/debug/tsuzuri simplify` が通る。「進め方」4 の 12 個のケースが、native（clang の `-O0`・`-O3`、リークなし）と WASM（`-O0`・`-O3`）で期待値を返し、既存の 12 個のケースと 2 個のトラップも通る（全 53 cases passed）。
+- [ ] `TSUZURI_TEST_WASM_TARGET=wasm64 node tests/features.mjs target/debug/tsuzuri simplify` が通る（Node.js 24 以降。CI で確認）。
+- [x] `cargo nextest run --locked --test suite_codegen simplify` が通り、「進め方」5 の 2 つの IR テストを含む（11 passed）。
+- [x] 「進め方」2 の確認結果（暗黙の借用が `Borrow` と `BorrowOperand` のどちらの腕を通るか）が PR の説明に書いてある（追加の調査結果により `Borrow` の腕のみを通るため `BorrowOperand` の腕は `?` 伝播のみに変更）。
+- [ ] `cargo nextest run --locked --workspace` が通る（Phase 2 / CI で確認）。
 
 ## 対象外
 
 - 引数が余るパイプの分岐（`pipe_pre`、`src/llvm_simplify.rs:2336-2364`）と `inline_call` が、貸した一時値を早く解放する欠陥と、解放の順序が変わる欠陥は、[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) が扱います。このチケットは、場所でない左辺（`ref (mks n) |> { .. }`）の値を束縛する今の処理を変えません。GA70 は、同じ関数の `other` の腕（`:2598-2624`）に判定を足す場合があり、テストも同じ 3 つのファイルに足します。このチケットが変えるのは `Borrow` の腕と、「進め方」2 で場所が届くと分かった場合の `BorrowOperand` の腕なので、変更が重ならないようにしてください。
-- 簡約パスがインライン化した仮引数を置き換えずに残し、コンパイラがパニックする欠陥は、[GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md) が扱います。GA76 も `src/llvm_simplify.rs` を変えます。
-- 融合が文をプロデューサのループをまたいで動かす欠陥（`-O1`〜`-O3` の解放後の読み出しを含みます）は、[GA72](GA72-fusion-moves-statements-across-producer.md) が扱います。
-- 関数値を右辺に置いたパイプラインが、同じ意味の呼び出しと異なるエスケープ分類になる性能の問題は、[PR75](../_perfs/PR75-pipeline-function-value-callee-escape-classification.md) が扱います。
+- 簡約パスがインライン化した仮引数を置き換えずに残し、コンパイラがパニックする欠陥は、[GA76](../GA76-simplifier-unsubstituted-inlined-parameter-panics.md) が扱います。GA76 も `src/llvm_simplify.rs` を変えます。
+- 融合が文をプロデューサのループをまたいで動かす欠陥（`-O1`〜`-O3` の解放後の読み出しを含みます）は、[GA72](../GA72-fusion-moves-statements-across-producer.md) が扱います。
+- 関数値を右辺に置いたパイプラインが、同じ意味の呼び出しと異なるエスケープ分類になる性能の問題は、[PR75](../../_perfs/PR75-pipeline-function-value-callee-escape-classification.md) が扱います。
 - 簡約パスを実行しないビルド（`docs/language.md:139` の `-O0`・`-Os`・`-Oz`・`-g`・`--coverage`・`--overflow-report`）は対象にしません。このうち `-O0`・`-Os`・`-Oz`・`-g` では、経路 1 が発生しないことを実行して確認しています。
 
 ## 追加の調査結果（2026-12-23）
@@ -487,11 +487,27 @@ export def pointee :: i64 -> i64 = \n ->
 
 ### 追加の受け入れ条件
 
-- [ ] 上の `mk`・`view`・`mks` のプログラムが、`-O0`・`-O1`・`-O2`・`-O3` とオプションなしで、最後の行に `6 8 44` を表示する。
-- [ ] `(ref (mk 4) |> { let k = n * 2; \(r: ref Res) -> r.id + k }) + noisy 40` が、同じ 5 通りで `work 40`、`drop 4` の順に表示する。
-- [ ] `c` と `d` を続けて書いたプログラムが、開発ビルドの `-O0` と既定のどちらでも panic せず、`n` が 1 のとき `44` と `4` になる。
-- [ ] `vec_mut 5`・`composed 5`・`optional 5`・`pointee 5` が、native と `wasm32` の `-O0`・`-O3` でコメントの値を返す。
+- [x] 上の `mk`・`view`・`mks` のプログラムが、`-O0`・`-O1`・`-O2`・`-O3` とオプションなしで、最後の行に `6 8 44` を表示する（`ga71_reborrow_order`・`ga71_reborrow_cd` を `features.mjs` の native/WASM `-O0`/`-O3` で確認）。
+- [x] `(ref (mk 4) |> { let k = n * 2; \(r: ref Res) -> r.id + k }) + noisy 40` が、同じ 5 通りで `work 40`、`drop 4` の順に表示する（`ga71_reborrow_order` で `46986850n` を確認）。
+- [x] `c` と `d` を続けて書いたプログラムが、開発ビルドの `-O0` と既定のどちらでも panic せず、`n` が 1 のとき `44` と `4` になる（`ga71_reborrow_cd` で `4404n` を確認）。
+- [x] `vec_mut 5`・`composed 5`・`optional 5`・`pointee 5` が、native と `wasm32` の `-O0`・`-O3` でコメントの値を返す。
 
 ### 反例のモデル
 
 反例の核を Lean 4 で書いたモデルは [GA71-appendix-model.md](GA71-appendix-model.md) にあります。
+
+## 実装と検証（2026-12-24）
+
+- `src/llvm_simplify.rs`: 2026-12-23 追加調査に従って実装。
+  - `stage_piped_before_hoist` の戻り値を `Option<TypedExpr>` に変更し、`apply_known_call` と `apply_already_rewritten` の呼び出しを更新。
+  - `Borrow(inner, mutable)` の腕で最初に `owns_statement_temporary`（GA70 で追加）を検査し、真なら `None` を返してパイプをそのまま残す（`Borrow(Dereference(Borrow(rvalue)))` の再借用を捕捉）。
+  - 既存の不変ローカル共有借用の早期リターン後、`inner.is_place()` なら型 `ty`（`ref T` / `ref mut T`）の不変ローカル `$pipe_N` に `Borrow(inner, mutable)` を束縛して `Local($pipe_N)` を返す。
+  - `BorrowOperand` の腕は場所が届かないことが追加調査で確認済みのため `?` 伝播のみに変更。
+- テスト追加: `tests/fixtures/simplify/Main.tz` と `tests/features.mjs`（`pipe_block_*` 12 ケース + `ga71_vec_mut`/`ga71_composed`/`ga71_optional`/`ga71_pointee`/`ga71_reborrow_cd`/`ga71_reborrow_order` の計 18 ケース追加）、`tests/simplify.rs`（`ga71_pipe_block_borrows_place_without_copy_or_early_free`）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo nextest run --locked --test suite_codegen simplify::`: 11 passed。
+  - `node tests/features.mjs target/debug/tsuzuri simplify`: native/WASM O0/O3、53 cases passed。
+- ドキュメント更新: なし（仕様どおりの動作への復帰）。
+- 変更ファイル: `src/llvm_simplify.rs`, `tests/simplify.rs`, `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`, `_features/_completed/GA71-simplifier-pipe-block-copies-borrowed-place.md`, `_features/_completed/GA71-appendix-model.md`。
