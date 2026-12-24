@@ -1248,3 +1248,33 @@ test "GA72 fusion rejects moved owners and flat builder locals" =
     }
     run_all_modes(source);
 }
+
+#[test]
+fn gb18_pipe_argument_order_keeps_fusion() {
+    let source = r#"
+def below :: i64 -> ref [i64] -> [i64] = \limit xs ->
+    let mut b = Vec.empty()
+    for x in xs do
+        if x < limit then Vec.push_mut x (ref mut b)
+    Vec.to_array b
+
+@inline(never)
+def piped :: ref [i64] -> i64 -> i64 = \xs k ->
+    let t = xs |> below (k * 2)
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s
+
+test "GB18 pipe with pure partial argument stays fused" =
+    let xs = [5, 6, 7]
+    Test.equal (ref 5i64) (ref (piped (ref xs) 3))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    let body = fn_body(&ir, "piped");
+    assert!(
+        !body.contains("@tz.alloc("),
+        "piped must stay fused without @tz.alloc(:\n{body}"
+    );
+    run_all_modes(source);
+}

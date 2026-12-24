@@ -5465,6 +5465,20 @@ const suites = {
       assert.doesNotMatch(ir, /@tsuzuri_mutex_wait_ok|@tsuzuri_task_parallel/);
     },
   },
+  fusion_order: {
+    cases: [
+      ["pipe_order", [10n], 39n],
+      ["filter_order", [2n], 3n],
+      ["weighted", [1n], 6n],
+      ["owned", [4n], 4016n],
+      ["owned", [1000n], 2000000n],
+    ],
+    traps: [
+      ["trap_return", [0n], "index out of bounds"],
+      ["trap_div", [0n], "index out of bounds"],
+    ],
+    trapKind: "index out of bounds",
+  },
 };
 
 const stringSamples = ["", "hello hello", "l", "a\0b", "\u{1f600}", "\ue000", " \tAbC\r\n", "\ud800", "\ude00", "aa"];
