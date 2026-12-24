@@ -449,6 +449,7 @@ fn same_ownership_shape(
         && a.callback_contracts == b.callback_contracts
         && a.region_slots == b.region_slots
         && a.origin.index_method == b.origin.index_method
+        && a.origin.arithmetic_method == b.origin.arithmetic_method
         && a.capture_count == b.capture_count
         && a.is_once == b.is_once
         && a.owned_captures == b.owned_captures

@@ -1403,6 +1403,7 @@ pub(in crate::ownership) fn joint_facts(
                 .origin
                 .index_method
                 .is_some_and(crate::check::IndexMethodKind::is_view)
+                || (result_may_carry && function.origin.arithmetic_method)
                 || (result_may_carry
                     && function.parameters.iter().any(|parameter| {
                         matches!(
@@ -4148,11 +4149,109 @@ pub(in crate::ownership) fn lending_bodies(module: &CheckedModule, infer: bool) 
     };
     close_marks(&mut facts, &related);
     close_marks(&mut reads, &related);
+    // GC34 (D1): a non-closure function whose body performs no call and lends no cell cannot run
+    // any lambda it constructs before returning, so `reads` need not suppress `returns_contents`.
+    if !drops_store {
+        let mut closure_targets = BTreeSet::new();
+        for function in &module.functions {
+            let mut stack = vec![&function.body];
+            while let Some(expr) = stack.pop() {
+                if let E::Closure(cid, _) = &expr.kind {
+                    closure_targets.insert(*cid);
+                }
+                expr.try_for_each_child(&mut |child| {
+                    stack.push(child);
+                    Ok(())
+                })
+                .expect("collecting closure targets cannot fail");
+            }
+        }
+        for (id, function) in module.functions.iter().enumerate() {
+            if !cells[id]
+                && !closure_targets.contains(&id)
+                && body_has_no_calls(&function.body, infer)
+            {
+                reads[id] = false;
+            }
+        }
+    }
     Lending {
         facts,
         reads,
         opaque: direct,
         drops_store,
+    }
+}
+
+fn is_scalar_or_bool(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Integer(..)
+            | Type::Binary(_)
+            | Type::Decimal(_)
+            | Type::FixedPoint(..)
+            | Type::Rational(_)
+            | Type::Bool
+            | Type::Char
+            | Type::Utf8Char
+    )
+}
+
+fn body_has_no_calls(expr: &TypedExpr, infer: bool) -> bool {
+    match &expr.kind {
+        E::Local(_)
+        | E::Int(_)
+        | E::Float(_)
+        | E::Rational(_)
+        | E::Bool(_)
+        | E::Unit
+        | E::String(_)
+        | E::ByteString(_) => true,
+        E::Field(inner, _)
+        | E::Dereference(inner)
+        | E::ReferenceOperand(inner)
+        | E::Borrow(inner, _)
+        | E::BorrowOperand(inner)
+        | E::Cast(inner) => body_has_no_calls(inner, infer),
+        E::Lambda(lam) => !infer || body_has_no_calls(&lam.body, infer),
+        E::Closure(_, captures) | E::Tuple(captures) => {
+            captures.iter().all(|c| body_has_no_calls(c, infer))
+        }
+        E::Record(fields) => fields
+            .iter()
+            .all(|(_, value)| body_has_no_calls(value, infer)),
+        E::Block { bindings, result } => {
+            bindings
+                .iter()
+                .all(|(_, value)| body_has_no_calls(value, infer))
+                && body_has_no_calls(result, infer)
+        }
+        E::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            body_has_no_calls(condition, infer)
+                && body_has_no_calls(then_branch, infer)
+                && body_has_no_calls(else_branch, infer)
+        }
+        E::Unary(op, value) => {
+            matches!(
+                op,
+                crate::syntax::UnaryOp::Negate
+                    | crate::syntax::UnaryOp::Not
+                    | crate::syntax::UnaryOp::BitNot
+            ) && is_scalar_or_bool(&value.ty)
+                && body_has_no_calls(value, infer)
+        }
+        E::Binary(op, left, right) => {
+            !matches!(op, BinaryOp::Pipe)
+                && is_scalar_or_bool(&left.ty)
+                && is_scalar_or_bool(&right.ty)
+                && body_has_no_calls(left, infer)
+                && body_has_no_calls(right, infer)
+        }
+        _ => false,
     }
 }
 

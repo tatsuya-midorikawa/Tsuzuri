@@ -60,6 +60,18 @@ impl Classes {
             })
     }
 
+    /// GC34: whether `function` is a method of a non-derived built-in arithmetic operator instance
+    /// (`Add`, `Sub`, `Mul`, `Div`, `Rem`, `Pow`, or `Neg`), which receives borrowed operands.
+    pub(in crate::check) fn arithmetic_method(&self, function: usize) -> bool {
+        self.instances.iter().any(|inst| {
+            let class = &self.declarations[inst.class];
+            class.builtin
+                && borrowed_arithmetic_class(&class.name)
+                && !inst.derived
+                && inst.methods.iter().any(|(method, _)| *method == function)
+        })
+    }
+
     pub(in crate::check) fn instance_views(&self) -> Vec<InstanceView<'_>> {
         let mut views: Vec<InstanceView<'_>> = self
             .instances
