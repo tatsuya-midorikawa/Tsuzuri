@@ -759,6 +759,93 @@ mod retention_tests {
         assert!(abstract_facts.stores.iter().all(StoreFacts::is_empty));
     }
 
+    #[test]
+    fn dyn_slot_store_facts_follow_only_the_methods_vtable_slot() {
+        let source = r#"
+class Keeper<'a> {
+    def keep :: ref 'a -> ref string -> ref mut [ref string..] -> unit
+}
+class Reader<'a> {
+    def read :: ref 'a -> ref string -> ref mut [ref string..] -> unit
+}
+record Slot { at: i64 }
+record Nothing { at: i64 }
+instance Keeper<Slot> { fn keep k name table = Array.write k.at name table }
+instance Reader<Nothing> { fn read _k _name _table = () }
+def main :: unit -> i32 = \() ->
+    let base = "base"
+    let mut table = [ref base]
+    let keeper: dyn Keeper = Dyn.of (Slot { at: 0 })
+    Keeper.keep (ref keeper) (ref base) (ref mut table[0..])
+    let reader: dyn Reader = Dyn.of (Nothing { at: 0 })
+    Reader.read (ref reader) (ref base) (ref mut table[0..])
+    0
+"#;
+        let module = crate::analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        let facts = call_facts(&module, false);
+        let dispatch_of = |name: &str| {
+            module
+                .functions
+                .iter()
+                .position(|function| {
+                    matches!(function.body.kind, E::DynDispatch { .. })
+                        && function.name.ends_with(&format!(".{name}"))
+                })
+                .unwrap_or_else(|| panic!("missing DynDispatch for {name}"))
+        };
+        let keep = dispatch_of("keep");
+        let read = dispatch_of("read");
+        assert!(!facts.stores[keep].top);
+        assert_eq!(
+            facts.stores[keep].stores,
+            BTreeSet::from([(1, Part::Value, 2)])
+        );
+        assert!(!facts.stores[read].top);
+        assert!(facts.stores[read].is_empty());
+
+        let curried = r#"
+class Keeper<'a> {
+    def keep :: ref 'a -> ref string -> ref mut [ref string..] -> i64 -> unit
+}
+class Reader<'a> {
+    def read :: ref 'a -> ref string -> ref mut [ref string..] -> i64 -> unit
+}
+record Slot { at: i64 }
+record Nothing { at: i64 }
+instance Keeper<Slot> {
+    fn keep k name table =
+        Array.write k.at name table
+        \_level -> ()
+}
+instance Reader<Nothing> { fn read _k _name _table _level = () }
+def main :: unit -> i32 = \() ->
+    let base = "base"
+    let mut table = [ref base]
+    let mut other = [ref base]
+    let keeper: dyn Keeper = Dyn.of (Slot { at: 0 })
+    Keeper.keep (ref keeper) (ref base) (ref mut table[0..]) 1
+    let reader: dyn Reader = Dyn.of (Nothing { at: 0 })
+    Reader.read (ref reader) (ref base) (ref mut other[0..]) 1
+    0
+"#;
+        let curried_mod =
+            crate::analyze(curried).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        let curried_facts = call_facts(&curried_mod, false);
+        let curried_dispatch_of = |name: &str| {
+            curried_mod
+                .functions
+                .iter()
+                .position(|function| {
+                    matches!(function.body.kind, E::DynDispatch { .. })
+                        && function.name.ends_with(&format!(".{name}"))
+                })
+                .unwrap_or_else(|| panic!("missing DynDispatch for {name}"))
+        };
+        assert!(curried_facts.stores[curried_dispatch_of("keep")].top);
+        assert!(!curried_facts.stores[curried_dispatch_of("read")].top);
+        assert!(curried_facts.stores[curried_dispatch_of("read")].is_empty());
+    }
+
     /// A31, review round 4 (findings 2, 5 and 6): the provenance scan looks at each expression
     /// once, so a chain of calls that pass their argument on costs one look per call, not twice
     /// as many at each level; the facts settle through the callers, so a chain of functions

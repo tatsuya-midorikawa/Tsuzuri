@@ -1713,3 +1713,134 @@ fn run n =
         );
     }
 }
+
+#[test]
+fn gc61_dyn_slot_store_facts_match_vtable_slot() {
+    let keepers_tt = r#"class Keeper<'a> {
+    def keep :: ref 'a -> ref string -> ref mut [ref string..] -> i64 -> unit
+}
+"#;
+    let repro_main = r#"record Slot { at: i64 }
+record Nothing { at: i64 }
+
+instance Keepers.Keeper<Slot> {
+    fn keep k name table =
+        Array.write k.at name table
+        \_level -> ()
+}
+
+instance Keepers.Keeper<Nothing> { fn keep _k _name _table _level = () }
+
+def main :: Array<string> -> i32 = \args ->
+    let base = "base"
+    let mut table = [ref base]
+    let keepers: [dyn Keepers.Keeper] = [Dyn.of (Slot { at: 0 }), Dyn.of (Nothing { at: 0 })]
+    if args.length == 0 then
+        let name = String.repeat 10 (ref "name")
+        Keepers.Keeper.keep (ref keepers[0]) (ref name) (ref mut table[0..]) 1
+    let noise = String.repeat 10 (ref "WXYZ")
+    do! IO.puts $"[{table[0]}] [{noise}]"
+    0
+"#;
+    let err = tsuzuri::analyze_modules(&[("Keepers.tt", keepers_tt), ("Main.tz", repro_main)])
+        .expect_err("curried dyn method storing a short-lived borrow must fail");
+    assert_eq!(err.code, "E1013", "{}", err.message);
+
+    // Same bug when the unrelated 4-arg method belongs to a different class (`Shape`).
+    let shape_tt = r#"class Shape<'a> {
+    def grow :: ref 'a -> i64 -> i64 -> i64 -> i64
+}
+"#;
+    let shape_main = r#"record Slot { at: i64 }
+record Box { v: i64 }
+
+instance Keepers.Keeper<Slot> {
+    fn keep k name table =
+        Array.write k.at name table
+        \_level -> ()
+}
+
+instance Shapes.Shape<Box> { fn grow b x y z = b.v + x + y + z }
+
+def main :: Array<string> -> i32 = \args ->
+    let base = "base"
+    let mut table = [ref base]
+    let keeper: dyn Keepers.Keeper = Dyn.of (Slot { at: 0 })
+    let shape: dyn Shapes.Shape = Dyn.of (Box { v: 1 })
+    let _ = Shapes.Shape.grow (ref shape) 1 2 3
+    if args.length == 0 then
+        let name = String.repeat 10 (ref "name")
+        Keepers.Keeper.keep (ref keeper) (ref name) (ref mut table[0..]) 1
+    let noise = String.repeat 10 (ref "WXYZ")
+    do! IO.puts $"[{table[0]}] [{noise}]"
+    0
+"#;
+    let err = tsuzuri::analyze_modules(&[
+        ("Keepers.tt", keepers_tt),
+        ("Shapes.tt", shape_tt),
+        ("Main.tz", shape_main),
+    ])
+    .expect_err("unrelated class method with same arity must not mask Keeper.keep");
+    assert_eq!(err.code, "E1013", "{}", err.message);
+
+    // Reverse bug: Reader.read never stores anything, so Keeper.keep sharing its arity must not reject it.
+    let readers_tt = r#"class Reader<'a> {
+    def read :: ref 'a -> ref string -> ref mut [ref string..] -> unit
+}
+"#;
+    let keep3_tt = r#"class Keeper<'a> {
+    def keep :: ref 'a -> ref string -> ref mut [ref string..] -> unit
+}
+"#;
+    let reverse_main = r#"record Slot { at: i64 }
+record Nothing { at: i64 }
+
+instance Keepers.Keeper<Slot> { fn keep k name table = Array.write k.at name table }
+instance Readers.Reader<Nothing> { fn read _k _name _table = () }
+
+def main :: Array<string> -> i32 = \args ->
+    let base = "base"
+    let mut table = [ref base]
+    let keeper: dyn Keepers.Keeper = Dyn.of (Slot { at: 0 })
+    Keepers.Keeper.keep (ref keeper) (ref base) (ref mut table[0..])
+    let reader: dyn Readers.Reader = Dyn.of (Nothing { at: 0 })
+    if args.length == 0 then
+        let name = String.repeat 10 (ref "name")
+        Readers.Reader.read (ref reader) (ref name) (ref mut table[0..])
+    do! IO.puts $"[{table[0]}]"
+    0
+"#;
+    let reverse_mod = tsuzuri::analyze_modules(&[
+        ("Readers.tt", readers_tt),
+        ("Keepers.tt", keep3_tt),
+        ("Main.tz", reverse_main),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(llvm::emit(&reverse_mod, llvm::Entry::Console).is_ok());
+
+    // AC3: naming all parameters and declaring `name` before `table` remains accepted.
+    let named_main = r#"record Slot { at: i64 }
+record Nothing { at: i64 }
+
+instance Keepers.Keeper<Slot> {
+    fn keep k name table _level = Array.write k.at name table
+}
+
+instance Keepers.Keeper<Nothing> { fn keep _k _name _table _level = () }
+
+def main :: Array<string> -> i32 = \args ->
+    let base = "base"
+    let name = String.repeat 10 (ref "name")
+    let mut table = [ref base]
+    let keepers: [dyn Keepers.Keeper] = [Dyn.of (Slot { at: 0 }), Dyn.of (Nothing { at: 0 })]
+    if args.length == 0 then
+        Keepers.Keeper.keep (ref keepers[0]) (ref name) (ref mut table[0..]) 1
+    let noise = String.repeat 10 (ref "WXYZ")
+    do! IO.puts $"[{table[0]}] [{noise}]"
+    0
+"#;
+    let named_mod =
+        tsuzuri::analyze_modules(&[("Keepers.tt", keepers_tt), ("Main.tz", named_main)])
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(llvm::emit(&named_mod, llvm::Entry::Console).is_ok());
+}
