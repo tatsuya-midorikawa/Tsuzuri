@@ -310,7 +310,7 @@ fn the_same_values_drop_in_the_same_order() {
                     .unwrap();
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 assert!(
-                    output.status.success() && stdout.contains("8 passed; 0 failed"),
+                    output.status.success() && stdout.contains("9 passed; 0 failed"),
                     "{mode} {target} {level}\n{stdout}\n{}",
                     String::from_utf8_lossy(&output.stderr)
                 );
@@ -345,4 +345,12 @@ fn the_fixture_keeps_its_aggregates_in_slots() {
     // The parameter of `fresh` gets a new value in every round, so it has no slot for all of them.
     assert_eq!(merges(DropPlanMode::Static), ["fresh"]);
     assert!(merges(DropPlanMode::Off).len() > 10);
+}
+
+#[test]
+fn unreachable_branch_does_not_share_its_slot() {
+    let [kept, _] = both(
+        "def f :: i64 -> own Bag -> i64 = \\n x ->\n    let c = if n == 2 then { return 0; x } else make n\n    sink c",
+    );
+    assert_eq!(slots(&kept, BAG), 2, "{kept}");
 }
