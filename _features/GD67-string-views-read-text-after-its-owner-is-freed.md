@@ -7,9 +7,9 @@
 | 優先度 | P0（`Map.at` で借りた名前から見出しを作り、その名前を `Map.remove` で消してから見出しを比べるような安全なコードが、既定の設定で解放済みのメモリを読む。トラップせずに、等しい文字列の `==` が `false` になり、`for` が語を飛ばす） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR44・PR43 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。`suite_stdlib` の `strings::` のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに文字列と配列を作る修正で、言語の意味も文書の約束も変えない） |

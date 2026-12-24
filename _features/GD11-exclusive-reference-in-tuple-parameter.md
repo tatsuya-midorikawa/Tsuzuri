@@ -7,9 +7,9 @@
 | 優先度 | P3（安全なコードが拒否されるが、レコードを単独の引数にするか、取り出した `c` を別の関数へ渡せば避けられる） |
 | 規模 | S |
 | 依存 | GD48（先にマージする。理由は「進め方」1）、GB14（同じく「進め方」3） |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A13・A46 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`own` のタプルの引数にも排他の印を付け、成分を通した書き込みを受理する |

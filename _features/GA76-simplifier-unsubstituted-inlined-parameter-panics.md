@@ -7,7 +7,9 @@
 | 優先度 | P1（`check` を通るプログラムが、オプションなしの `tsuzuri run`・`tsuzuri build` でコンパイラの panic になり、panic の文からは原因の行も回避方法も分からない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約パスと規則 G・H を追加したチケット）, [M21](_completed/M21-extern-view-temporary-record-panic.md)・[W01](_completed/W01-callback-extern-temporary-string.md)（`check` を通るプログラムが `build`・`run` で失敗する不具合を P1 にした前例） |
+| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:141` の「評価順序、トラップの種類と順序、解放の回数と順序、診断、終了コードは変わりません。」と `docs/architecture.md:1828` の「上限超過時は当該関数の書き換えをその時点で停止し、エラーにしません。」のとおりの動作に戻す修正。言語仕様と文書は変えない） |

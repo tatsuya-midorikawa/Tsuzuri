@@ -7,9 +7,9 @@
 | 優先度 | P2（仕様が「任意型」「`Copy` 型」と書く API が、関数や参照の要素で使えない。`tsuzuri check` のエラーになり、所有値を消費する版などの別の関数で書ける） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | GA27・A28・A31・C18・C22・C23・PR45 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（std の関数と要素の型の組み合わせを順に検査して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜7 の修正は、ソースの複製に当てて試した。リポジトリのテストは、関係するものだけを実行した） |
 | 承認 | 不要（公開する型と結果を変えず、仕様が認める要素の型を受理するだけである） |

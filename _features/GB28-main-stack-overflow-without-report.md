@@ -7,9 +7,9 @@
 | 優先度 | P3（溢れたプログラムは必ず止まり、メモリは壊れない。失われるのは、直接実行したときの報告の 1 行だけである。1 段で約 200 KiB を超える frame が要る） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | E14・TZ02・A45 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（スタックのモデルを確かめる実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。3 は試していない。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束する報告を出す。言語の意味は変えない） |

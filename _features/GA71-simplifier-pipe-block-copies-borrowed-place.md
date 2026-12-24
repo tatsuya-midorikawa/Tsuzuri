@@ -7,7 +7,9 @@
 | 優先度 | P0（`check` が受理するプログラムが、`run`・`build` の既定の最適化レベルで、診断なしに解放済みのヒープを読み出すため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約パスを導入したチケット。この欠陥は「変えてはいけない意味」の 3 と 4 に反する） |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:141`・`:4074` と `spec/rules/OWN.md` の OWN-004・OWN-017 が定める動作に戻す修正で、言語仕様と文書は変えない） |

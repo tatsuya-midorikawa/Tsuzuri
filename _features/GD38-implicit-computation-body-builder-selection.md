@@ -7,9 +7,9 @@
 | 優先度 | P1（`IO<unit>` を返す普通の関数が、値を作った時点で入出力を実行する。利用者のビルダーでは計算の値も変わる。どちらも警告は出ない。ビルダー名を書けば正しく動き、メモリは壊さないので、P0 にはしない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | B05・B11・W31・W38・W43・W45・W46 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A と C は Lean 4 のモデルと実行の比較で、B と D はその前後の手書きのプログラムで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の A〜D の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（ビルダー名を省略した本体の規則を、`match` のアームと `if` の枝にも使う）と D2（`IO` 以外のビルダーの型を返す関数の、制御文の中の `do! IO…` は、今の動作を残して文書に書く） |

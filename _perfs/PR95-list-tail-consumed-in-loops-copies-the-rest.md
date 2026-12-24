@@ -7,9 +7,9 @@
 | 優先度 | P2（リストを先頭から処理する普通のループが、80,000 要素でユーザー時間 0.93 秒かかる。`List.tail` で書いた同じループは 0.01 秒未満で終わる。結果の値は正しく、`List.tail`・再帰・`for … in` で避けられる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | PR68・PR56・A17・A25 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（リストを分解する書き方ごとにメモリ確保の回数を数えて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりに複製をなくす修正で、結果の値は変わらない。`W1006` が減り、`@no_copy` を付けて受理される関数が増える） |

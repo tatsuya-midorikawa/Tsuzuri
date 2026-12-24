@@ -7,9 +7,9 @@
 | 優先度 | P3（位置のあるエラーを返す手書きの `Decode` と、入力の 2 つ目の誤りが重なったときだけ起きる。入力は拒否される） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | D08・D29 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（標準ライブラリの直列化のコードを読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が約束する `Json.deserialize` との互換に合わせる修正） |

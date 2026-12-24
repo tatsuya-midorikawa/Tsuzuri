@@ -7,7 +7,9 @@
 | 優先度 | P3（欠陥 1〜3 は、指数が `i32` か `i64` の限界に達するリテラルだけで起き、欠陥 4 は `0byte` の 1 つの綴りだけで、`0uy` と書けば避けられるため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [D15](_completed/D15-fixed-point-decimal-primitives.md)（`fixed_point_literal` を追加したチケット）, [D16](_completed/D16-rational-primitives.md)（`rational_literal` を追加したチケット）, [NL04](_completed/NL04-sbyte-byte-ubyte-short-suffix-priority.md)（`0xFFbyte` の字句解析と整形を直したチケット。`0byte` は対象に入っていない）, [GD58](GD58-bigint-wide-literals-type-alias-and-patterns.md)（2^128 以上の整数リテラルを `rational_literal`・`fixed_point_literal` に渡すチケット。指数のない文字列を渡すだけで、指数の変換は変えないので、どちらを先に直してもよい） |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:6086`・`:6111`・`:6122`・`:6167` と `NUM-036` が定める動作に合わせる修正で、言語仕様は変えない） |

@@ -7,9 +7,9 @@
 | 優先度 | P0（借用を持つ `Drop` 型の値を `for` の本体で作り、途中で `return` する安全なコードが受理され、どの設定でも、解放済みのメモリを読む。`Drop` が借用した場所へ書く型では SIGSEGV で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | B03・A31・B11 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（解放の順序の規則を Lean 4 で書き、実装と照らして見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（検査器がすでに前提にしている順序に実装を合わせる。受理するプログラムは変わらず、文書には `for` の走査元についての 1 文を足すだけである） |

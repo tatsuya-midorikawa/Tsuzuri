@@ -7,7 +7,9 @@
 | 優先度 | P0（安全性の契約に反する。実行時にトラップせず、ヒープ領域外を読み書きする） |
 | 規模 | M |
 | 依存 | [PW07](../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [F12](_completed/F12-bounds-check-elimination.md), [PR15](../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md), [PR69](../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md), [PR72](../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md) |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D1_IntervalAndRanges.lean`・`D1_RangesFlowCFG.fst` で発見し、HEAD `bcec3845` のコンパイラで全 4 経路の境界検査誤除去とヒープ領域外読み出しを実証済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（メモリ安全性の欠陥修正。正しい境界検査を復元する） |

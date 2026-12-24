@@ -7,9 +7,9 @@
 | 優先度 | P2（コンパイラが勧める置き換えで、動いていたプログラムがトラップするようになる。起きるのは有理数の上限の近くだけで、両方が値を返せば値は同じ） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | F15・D16 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。2026-12-24 に、既定案を書き直した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。仕様の約束を狭め、`--report parallel` は、有理数でも途中のトラップの注意を付けて提案を続ける。並列の計算は変わらない |

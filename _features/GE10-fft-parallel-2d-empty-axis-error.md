@@ -7,7 +7,9 @@
 | 優先度 | P3（最後の 2 軸がどちらも空の入力に限られ、違うのはエラー値の軸番号だけで、どちらの軸も実際に空である） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | [NC09](_completed/NC09-fft-and-polynomial.md)（直列版と並列版を追加した）, [GD52](GD52-fft-real-transforms-empty-axes.md)（実数の変換の 0 除算と、`c2r`・`h2r` が `EmptyAxis` の代わりに返す `InvalidLength (-2)` を直す）, [GD55](GD55-fft-huge-plan-length-and-real-transform-overflow.md)（計画の長さの無限ループと、実数の変換のオーバーフローを直す） |
+| 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（並列版の結果が直列版と同じだとする文書とテストに合わせる修正。直列版の値、受理するプログラム、公開する型は変えない） |

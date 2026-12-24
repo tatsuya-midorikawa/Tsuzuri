@@ -7,9 +7,9 @@
 | 優先度 | P2（1 つのディレクトリに 2 種類の生成モジュールを置くと、片方が消える。消えるのは作り直せるファイルだけだが、確認の後に利用者が書き足した `@trusted` も失う） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | W27・M07・E11 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（生成器の出力の後処理を仕様の文と比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（許可リストから外れたファイルだけを消すという文書の約束に合わせる） |

@@ -7,7 +7,9 @@
 | 優先度 | P3（受理されたプログラムは一時値をブロックの終わりまで保持し、参照をブロックの外へ出す形は `E1013` になるので、`-O0` と `TSUZURI_SIMPLIFY=off` ではメモリ安全で、影響が仕様と実装の食い違いと、同じ束縛の 2 つの書き方で検査の結果が分かれることに限られるため） |
 | 規模 | M |
 | 依存 | –（案 A・案 C に決まったので、[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の修正を待たずに実装できます） |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <rvalue>` の一時スロットと OWN-034 を追加したチケット。決定 D1 が呼び出しの一時値の経路を残した）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解する `let` を 1 アームの `match` へ下げたチケット）, [B15](_completed/B15-let-else-diverging-guard-binding.md)（`let ... else` を 2 アームの `match` へ下げたチケット）, [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)（`-O1`〜`-O3` で `let ... else` と単一ケース union の対象の一時値を本体より先に解放する欠陥）, [GA69](GA69-region-contract-stores-borrow-of-temporary.md)（呼び出しの一時値への参照を格納する関数を検査が受理する欠陥） |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-75）: 案 A と案 C。パターンを持つ `let` の文は、`let ... else` を含めて初期化式までとし、一時値の借用を持ち越すと `E1013` にする。呼び出しへ直接渡した `ref <rvalue>` は、今の解放の時点と順序を文書に書く |

@@ -7,9 +7,9 @@
 | 優先度 | P3（整形の結果は正しい。長い 1 行を持つのは、生成した表のようなファイルだけである） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW27](PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G05 |
-| 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW27](PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（大きさを変えた 77 種類のソースの実行時間を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（整形の結果を変えない） |

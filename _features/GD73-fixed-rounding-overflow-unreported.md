@@ -7,9 +7,9 @@
 | 優先度 | P2（トラップも報告もなく誤った値を返すが、正しい結果が型の範囲を超えるときだけ。小数の桁数が多い型では範囲が狭く、`fix64<18>` の `Fixed.ceil` は 9 より大きいすべての値で誤る） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | D15・A23 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。範囲を超えた 6 つの丸めの関数は、今と同じく値を折り返し、`@checked` とオーバーフローの報告だけが検出する。検査を付けない呼び出しのコードは変わらない |

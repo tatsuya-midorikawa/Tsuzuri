@@ -7,9 +7,9 @@
 | 優先度 | P3（文書だけの誤り。`kind` を直接読むホストは影響を受けない。式で `site` を解読するホストは、違う理由を表示する） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | B10・NS01・D16・E14 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（`--trap-mode return` のモデルを作るために仕様と実装を照合して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2・4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書を実装に合わせる修正） |

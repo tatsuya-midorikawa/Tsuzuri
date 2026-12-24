@@ -7,9 +7,9 @@
 | 優先度 | P1（複数の tzroutine から外部プログラムを動かす普通のコードが、診断なしにシグナルで終わる。下の `head` を 40 個動かす例では、40 回のうち 4〜7 回） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | E08・E27・G98 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A は Lean 4 のモデルの網羅的な探索で、B はソースを読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。3 つの再現プログラムが直り、`tests/os.mjs` と `os_api::` のテスト（`tests/os_runtime.c` を含む）が通った。Linux の分岐は、macOS でコンパイルして C のハーネスで動かしただけで、Linux では実行していない。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書のとおりに動かす修正で、言語の意味も文書の約束も変えない） |

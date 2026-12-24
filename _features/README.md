@@ -2259,7 +2259,7 @@ Wave 6（親 [PW06](../_perfs/_completed/PW06-wave6-ownership-lowering-static-dr
 
 ## 追加チケット（2026-12-23。Lean 4・F* による形式モデル検証で見つけた欠陥：GA62〜GA67）
 
-コンパイラ主要 8 領域（数値区間・範囲フロー、契約証明器、コンパイル時評価、所有権・解放計画、網羅性・共用体レイアウト、簡約・ストリーム融合、型システム、純粋性・隔離・並行）を Lean 4（4.37.1）および F*（2026.12.20 + Z3）でモデル化して反例を作り、`bcec3845` のコンパイラで再現を確認した不具合 6 件を起票しました。モデルのファイルはリポジトリに含めていません。性能の問題 1 件は [_perfs/README.md](../_perfs/README.md) の [PR74](../_perfs/PR74-drop-plan-short-circuit-self-tail.md) に起票しました。
+コンパイラ主要 8 領域（数値区間・範囲フロー、契約証明器、コンパイル時評価、所有権・解放計画、網羅性・共用体レイアウト、簡約・ストリーム融合、型システム、純粋性・隔離・並行）を Lean 4（4.37.1）および F*（2026.12.20 + Z3）でモデル化して反例を作り、`bcec3845` のコンパイラで再現を確認した不具合 6 件を起票しました。モデルのファイルはリポジトリに含めていません。性能の問題 1 件は [_perfs/README.md](../_perfs/README.md) の [PR74](../_perfs/PR74-drop-plan-short-circuit-self-tail.md) に起票しました。2026-12-24 に、後続の形式モデル検証チケットと統合して優先度×機能領域ごとの Wave 12〜28（[PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md)〜[PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md)）へ編成しました（各チケットの「親」欄および [_perfs/README.md](../_perfs/README.md) を参照）。
 
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |
@@ -2272,7 +2272,7 @@ Wave 6（親 [PW06](../_perfs/_completed/PW06-wave6-ownership-lowering-static-dr
 
 ## 追加チケット（2026-12-23。Lean 4・F* による形式モデル検証の 2 回目で見つけた欠陥：GA68〜GA88）
 
-GA62〜GA67 の検証を 12 領域（所有権のムーブ、所有権の借用、範囲の事実、範囲フローのその他の規則、型推論、`match` のコンパイル、コンパイル時評価、整数演算、簡約パス、ストリーム融合、クロージャと末尾呼び出し、解放のコード生成）に分けてやり直しました。領域ごとに Lean 4（4.37.1）と F*（2026.12.20 + Z3）のモデルを別々に作り、反例を `e01404da` のコンパイラで実行して、再現したものだけを起票しました。モデルのファイルはリポジトリに含めていません。同じ検証で、GA62〜GA67 と [PR74](../_perfs/PR74-drop-plan-short-circuit-self-tail.md) の記述の誤り（行番号、再現の条件、コンパイルできない再現コード）を直しました。性能の問題 1 件は [_perfs/README.md](../_perfs/README.md) の [PR75](../_perfs/PR75-pipeline-function-value-callee-escape-classification.md) に起票しました。
+GA62〜GA67 の検証を 12 領域（所有権のムーブ、所有権の借用、範囲の事実、範囲フローのその他の規則、型推論、`match` のコンパイル、コンパイル時評価、整数演算、簡約パス、ストリーム融合、クロージャと末尾呼び出し、解放のコード生成）に分けてやり直しました。領域ごとに Lean 4（4.37.1）と F*（2026.12.20 + Z3）のモデルを別々に作り、反例を `e01404da` のコンパイラで実行して、再現したものだけを起票しました。モデルのファイルはリポジトリに含めていません。同じ検証で、GA62〜GA67 と [PR74](../_perfs/PR74-drop-plan-short-circuit-self-tail.md) の記述の誤り（行番号、再現の条件、コンパイルできない再現コード）を直しました。性能の問題 1 件は [_perfs/README.md](../_perfs/README.md) の [PR75](../_perfs/PR75-pipeline-function-value-callee-escape-classification.md) に起票しました。2026-12-24 に、優先度×機能領域ごとの Wave 12〜28（[PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md)〜[PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md)）へ編成しました。
 
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |
@@ -2300,7 +2300,7 @@ GA62〜GA67 の検証を 12 領域（所有権のムーブ、所有権の借用�
 
 ## 追加チケット（2026-12-23。Lean 4 と F* のモデルを使った 71 領域の調査で見つけた欠陥：GA89〜GA99・GB01〜GB10・GB14〜GB99・GC01〜GC99・GD01〜GD79）
 
-コンパイラ・ランタイム・標準ライブラリ・ツールを 71 の領域に分け、領域ごとに規則を Lean 4 または F* でモデル化して、範囲を限ったすべての入力で反例を探しました。見つけた反例は、別の担当が HEAD `53d32133` のコンパイラで最初から再現し、チケットは、さらに別の担当がレビューしました。親チケットは、優先度ごとの [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md)（P0）・[PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md)（P1）・[PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md)（P2）・[PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md)（P3） です。性能の 24 件（PB53・PB54・PR76〜PR97）は [_perfs/README.md](../_perfs/README.md) にあります。調べた範囲と、調べていない範囲は [PW12-appendix-coverage.md](../_perfs/PW12-appendix-coverage.md) に書きました。承認が要る決定は、GA82・GA83 と性能の 4 件を含む 72 件のすべてを、2026-12-24 に、性能を優先する案に直したうえで承認しました（[GUIDE](GUIDE.md) の D-75）。上の表の GA62・GA63・GA64・GA65・GA66・GA67・GA68・GA69・GA70・GA71・GA72・GA73・GA75・GA76・GA78・GA79・GA80・GA81・GA83・GA85・GA86 と同じ原因の欠陥は、新しいチケットにせず、既存のチケットの「追加の調査結果」に書き足しました。GA62〜GA88 と PR74・PR75 は別に行った 2 回の形式モデル検証のチケットで、重なる範囲はすべて突き合わせてあります。
+コンパイラ・ランタイム・標準ライブラリ・ツールを 71 の領域に分け、領域ごとに規則を Lean 4 または F* でモデル化して、範囲を限ったすべての入力で反例を探しました。見つけた反例は、別の担当が HEAD `53d32133` のコンパイラで最初から再現し、チケットは、さらに別の担当がレビューしました。2026-12-24 に、他の 3 回の形式モデル検証チケット（`GA62`〜`GA88`・`GD80`〜`GE11`・`PR74`〜`PR75`）と合わせた全未着手 `todo` 369 件を、優先度×機能領域ごとの Wave 12〜28（P0: [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md)・[PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md)、P1: [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md)〜[PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md)、P2: [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md)〜[PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md)、P3: [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md)〜[PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md)。一覧は [_perfs/README.md](../_perfs/README.md)）へ再編成しました。性能の 24 件（PB53・PB54・PR76〜PR97）は [_perfs/README.md](../_perfs/README.md) にあります。調べた範囲と、調べていない範囲は [PW12-appendix-coverage.md](../_perfs/PW12-appendix-coverage.md) に書きました。承認が要る決定は、GA82・GA83 と性能の 4 件を含む 72 件のすべてを、2026-12-24 に、性能を優先する案に直したうえで承認しました（[GUIDE](GUIDE.md) の D-75）。上の表の GA62・GA63・GA64・GA65・GA66・GA67・GA68・GA69・GA70・GA71・GA72・GA73・GA75・GA76・GA78・GA79・GA80・GA81・GA83・GA85・GA86 と同じ原因の欠陥は、新しいチケットにせず、既存のチケットの「追加の調査結果」に書き足しました。GA62〜GA88 と PR74・PR75 は別に行った 2 回の形式モデル検証のチケットで、重なる範囲はすべて突き合わせてあります。
 
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |
@@ -2596,7 +2596,7 @@ GA68〜GA88 の検証の続きです。型と名前の解決、構文解析と�
 
 検証の途中で GA89〜GD79 が `main` に入ったので、残った 135 件の反例を未完了のチケットの本文・進め方・受け入れ条件と照合しました。87 件はすでに起票されていたため、起票していません。残りの 48 件は、別の担当がもう 1 回照合しました。同じ原因のチケットがあり、その計画のままでは直らない 7 件は、[GA80](GA80-parenthesized-pattern-nested-negative-literal.md)・[GC07](GC07-language-reference-contradictions.md)・[GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)・[GC65](GC65-random-binomial-small-p-and-btpe-acceptance.md)・[GD38](GD38-implicit-computation-body-builder-selection.md)・[GD56](GD56-header-callback-types-panic.md) に「追加の調査結果（2026-12-24）」として書き足しました。`Linalg.lu_solve` に範囲外のピボットを渡す 1 件は、動作を定める文書がないため、起票していません。どのチケットも扱っていない残りの 40 件を、次の 31 件にまとめています。
 
-承認が要るとした 10 件は、2026-12-24 に利用者が承認しました（[GUIDE.md](GUIDE.md) の D-76・D-77）。GD84・GD96・GE03 は、性能を下げない案に替えてから承認しています。
+承認が要るとした 10 件は、2026-12-24 に利用者が承認しました（[GUIDE.md](GUIDE.md) の D-76・D-77）。GD84・GD96・GE03 は、性能を下げない案に替えてから承認しています。31 件はすべて優先度×機能領域ごとの Wave 12〜28（[PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md)〜[PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md)）へ編成済みです。
 
 | チケット | 種別 | 概要 | 承認 |
 | --- | --- | --- | --- |

@@ -7,7 +7,9 @@
 | 優先度 | P2（レコードのフィールドを更新する基本的な文が拒否されるが、誤ったプログラムは受理されず、書き換えで回避できる） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md)（組み込みの複合代入と右辺のガードを追加したチケット）, [A38](_completed/A38-index-evaluation-order.md)（D9: `let mut` の参照へのガード）, [A39](_completed/A39-field-exclusive-borrow.md)（フィールド単位の排他借用）, [C24](_completed/C24-arena-inplace-cyclic-and-place-indexing.md)（`place_has_deref_or_index` の条件を追加したチケット）, [GA05](_completed/GA05-optional-pipe-payload-place-rejects-compound-assign-and-postfix-at.md)（`$.label += "x"` の拒否を直したチケット） |
+| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:2829`・`:4072-4073` と `spec/rules` の OWN-033・EVL-022 に書かれた動作へ合わせる修正。`docs/language.md:2827` の「`p = p op e` と同じ意味に下がり」は `string` のフィールドで単純代入と結果が分かれるので、複合代入が対象をムーブしないことを同じ PR で書き足す。`let mut` の参照をルートにする形は仕様の判断が要るので対象外にした） |

@@ -7,7 +7,9 @@
 | 優先度 | P2（意味が同じ `f x` と `x \|> f` が別の性能経路を選び、`-O3` でも、文字列の経路は user 時間が 14〜16 % 長く、分岐で選んだクロージャの捕捉環境は呼び出しごとに 1 回ヒープに確保されるため。経路 3（`@no_alloc` の検査が、確保する関数を受理する）は起票時に見つけたもので、検証者の優先度の判断には入っていない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | [PM06](_completed/PM06-allocation-elimination.md)（`staying_locals` の規則を定めた）, [PR27](_completed/PR27-higher-order-builtin-direct-call-and-stack-env.md)（`BinaryOp::Pipe` の腕を足した。コミット `78352ff8`）, [PR55](_completed/PR55-generic-pipeline-callback-specialization-and-uncurried-apply.md)（右辺が名前付き関数の飽和呼び出しになるパイプラインを、呼び出しと同じ引数位置で分類した）, [PR65](_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（`borrows_callee`。呼び出しとパイプラインの下降が共有する）, [PR52](_completed/PR52-three-stage-array-pipeline-fusion.md)（「同じ意味の書き方は同じ性能の経路を選ぶ」を呼び出しとパイプラインに適用した）, [A20](../_features/_completed/A20-effect-summary-and-checked-attributes.md)（`@no_alloc`。`alloc` の規則が `staying_locals` を読む）, [PR74](PR74-drop-plan-short-circuit-self-tail.md)（同じ監査で起票した、等価な 2 つの書き方の性能差） |
+| 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `EscapePipe.lean`・`EscapePipe.fst` で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（意味論・公開 API・ABI を変えない。領域の選択を `docs/language.md` 2574〜2575 行の配置の規則と `AGENTS.md` 7〜9 行の「Equivalent builtin and operator forms must not accidentally select different performance paths」に合わせ、`@no_alloc` の判定を `docs/language.md` 4555 行の `alloc` の規則に合わせる。経路 3 の形の `@no_alloc` の関数は、修正後に `E1031` になる） |

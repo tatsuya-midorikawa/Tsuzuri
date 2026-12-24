@@ -7,9 +7,9 @@
 | 優先度 | P1（`<(.*?)+>` のような安全なコードで、`find`・`find_all`・`split`・`replace_all` が誤った範囲を黙って返し、同じモジュールの `captures` と食い違う。空の一致を優先する本体を繰り返すパターンに限られるので、P0 にはしない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | D09・D27 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正とテストは、ソースの複製に当てて試し、`regex` の E2E テスト（native と wasm32 の `-O0`・`-O3`）と `tests/regex.rs` が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値に戻す修正で、言語の意味も文書の約束も変えない） |

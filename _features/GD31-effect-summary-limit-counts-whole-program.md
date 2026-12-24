@@ -7,9 +7,9 @@
 | 優先度 | P2（4,096 個を超える関数を持つプログラムだけで起きる。回避するにはプログラムを分けるしかなく、診断の「split the function」に従っても直らない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A20・W19・M09・PB20・PB27 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（大きい生成物を使うプログラムを調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。効果の要約の上限を「1 回の解析」の大きさとして文書に書き、65,536 関数・16,777,216 式に上げる |

@@ -7,9 +7,9 @@
 | 優先度 | P2（エラーのどこにも利用者のファイルの位置がなく、直す場所が分からない。拒否すること自体は正しい） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | GA27・GA86（捕捉した変数への書き込みの `note` と `help`） |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（標準ライブラリの別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（コード・kind・主のメッセージと、受理するプログラムは変えない） |

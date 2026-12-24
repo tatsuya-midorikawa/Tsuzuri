@@ -7,7 +7,9 @@
 | 優先度 | P1（C スタイルの波括弧で書いた普通の関数で、入出力と `return` が診断なしに失われるため。メモリ安全性には影響しない） |
 | 規模 | M |
 | 依存 | – |
+| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | [G33](_completed/G33-spec-rule-ids-conformance.md)（SYN-003 と適合性テストを作った）, [W02](_completed/W02-break-in-do-function.md)（その場で実行する本体で `break`・`continue` の対象を外側のループにした）, [W31](_completed/W31-top-level-loop-before-do.md)（最初の束縛の型でトップレベルの制御文の扱いを決めた）, [W38](_completed/W38-top-level-plain-do-misplaced-e1003.md)・[W43](_completed/W43-plain-do-in-lambda-returns-unit.md)（`last_value_hints` を加えた）, [W46](_completed/W46-bare-do-body-ending-in-control-statement.md)（束縛のない本体を通常のブロックとして実行した）, [GD38](GD38-implicit-computation-body-builder-selection.md)（同じ `check_implicit` を変える。期待する型のビルダーが 1 つに決まる本体を扱う）, [GD35](GD35-semicolon-discard-rejected-in-do-body.md)（`do!` のある本体の `式;` を、このチケットが扱う注釈のない束縛に変える。このチケットを先に直す。「進め方」1 を参照） |
+| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。`;` で終わる文でも、改行で終わる文と同じく、ブランチの `IO` の束縛をその場で実行する（案 A。「文書が定めること」を参照）。`IO` の値を捨てる今の動作を残し、`do!` を持つブランチの値を捨てる文を診断で報告する案 B は採らない |

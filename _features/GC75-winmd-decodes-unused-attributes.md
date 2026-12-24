@@ -7,9 +7,9 @@
 | 優先度 | P3（公開されている `Windows.Win32.winmd` は、W27 の記録では読める。起きるのは、ほかのメタデータと、わざと作ったファイルだけ） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | W27 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（正しい C# から作ったメタデータを読ませて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（壊れていないファイルを受理し、言語と出力は変えない） |

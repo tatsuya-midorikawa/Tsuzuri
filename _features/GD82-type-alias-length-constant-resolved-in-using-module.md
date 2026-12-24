@@ -7,7 +7,9 @@
 | 優先度 | P1（診断なしに `[i64; 3]` の別名が `[i64; 5]` になって出力が変わり、`let r: Lib.Row = Lib.make()` のような普通の使い方が拒否されるため。領域外の読み書きは見つかっていないので P0 にはしない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | [A05](_completed/A05-type-aliases.md)（型別名と `TypeAliasExpansion` を入れたチケット）, [A16](_completed/A16-fixed-arrays.md)（`[T; N]` と長さパラメーター。展開で長さを書かれたまま残すと決めた）, [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの定数式の長さ）, [D15](_completed/D15-fixed-point-decimal-primitives.md)（`fix64<S>`・`fix128<S>`）, [A14](_completed/A14-dynamic-dispatch.md)（`dyn C`。欠陥 2）, [GC33](GC33-type-level-constant-expressions-rejected.md)（使う側に直接書いた式の中の `Cfg.LEN`）, [GD58](GD58-bigint-wide-literals-type-alias-and-patterns.md)（同じ `expand` が型名 `bigint` を拒否する）, [GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md)（同じ `TypeAliasExpansion` の `substitute`） |
+| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（型別名を定義元の型と同一に扱うと定める `docs/language.md:1812`・`:1815` と TYP-012 の動作に合わせる修正。言語仕様と公開 API は変えない） |

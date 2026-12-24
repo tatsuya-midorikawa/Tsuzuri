@@ -7,9 +7,9 @@
 | 優先度 | P2（有限の普通のデータで、もっともらしい誤った値が黙って返る。ただし `f16` は 2,050 要素、`f32` は 16,777,218 要素から。無限大のデータで NaN になる形は P3 相当） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC07 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（位置の計算は、中央値の定義との比較で見つけた。補間は、小さい配列の列挙で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（説明にある「中央値」「分位点」の定義どおりの値にする修正） |

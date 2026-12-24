@@ -7,7 +7,9 @@
 | 優先度 | P0（`check` を通る `unsafe` なしのプログラムが、既定の最適化レベルで解放済みヒープを読み、診断なしで誤った値を返す） |
 | 規模 | M |
 | 依存 | – |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約パスを追加したチケット）, [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <右辺値>` の一時値の寿命、OWN-034）, [A31](_completed/A31-in-place-writes-keep-stored-borrows.md)（一時値を作った順に解放する前提の借用検査）, [M21](_completed/M21-extern-view-temporary-record-panic.md)（同じ文言の panic が別の構文で起きた不具合） |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:141` の「評価順序、トラップの種類と順序、解放の回数と順序、診断、終了コードは変わりません。」と `-O0` の動作に戻す修正。言語仕様は変えない） |

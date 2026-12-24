@@ -7,9 +7,9 @@
 | 優先度 | P3（モジュールにまれな組み合わせの関数があるときだけ起き、`Array.mapr` などで回避できる。誤ったコードは受理しない。変えていない関数にエラーが出るので、原因が分かりにくい） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A31 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（借用と並行処理を組み合わせたプログラムの列挙で見つけ、別の担当が最初から再現して原因を直した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、原因を確かめた担当がソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が挙げる借用だけを足すようにする修正で、言語の意味も文書の約束も変えない） |

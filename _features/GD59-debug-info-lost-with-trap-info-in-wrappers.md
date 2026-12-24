@@ -7,9 +7,9 @@
 | 優先度 | P2（`IO.puts …` で終わる普通のプログラムを `tsuzuri run -g` や VS Code 拡張のデバッグで動かすと、LLVM の警告が表示され、ソースの行にブレークポイントを設定できない。計算の結果は変わらず、`--trap-info` を付けずに `tsuzuri build -g` でビルドすると避けられる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | G04・G08・G16 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（入口が `IO` のプログラムを `-g` で動かして見つけ、別の担当が別のプログラムで再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束しているデバッグ情報を出す修正で、言語の意味も文書の約束も変えない） |

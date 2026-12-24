@@ -7,7 +7,9 @@
 | 優先度 | P3（誤った値は出ず、`--backend llvm` と `--backend` を付けないビルドは正しい結果になり、診断が `--backend llvm` への切り替えを案内するため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | [NC01](_completed/NC01-complex-and-extended-math.md)（`Int.checked_lcm` を追加したチケット）, [D04](_completed/D04-integer-intrinsics.md)（`i128` の検査付き乗算を 64-bit limb の判定で生成すると決めたチケット）, [PB05](../_perfs/_completed/PB05-fast-debug-backend.md)（fast バックエンドを入れたチケット。翻訳器が 128 ビットの `smul.with.overflow`・`umul.with.overflow` を `E2002` で拒むと記録している）, [PB42](../_perfs/_completed/PB42-windows-arm64-coff-fast-backend-and-default-o0-fast-build.md)（`--backend` を付けない `-O0` のビルドの自動選択と、Clang へのフォールバックを入れたチケット）, [PR50](../_perfs/_completed/PR50-rational-exact-overflow-fast-path.md)（`r128` で同じ生成規則を守り、この欠陥と同じ結果を落とし穴として記録している） |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（D04 の決定と `docs/architecture.md` 1204 行目が定める生成規則に実装を合わせる修正。`docs/language.md` の「整数 API」の表に足す行は、NC01 で追加済みの 6 関数を利用者向けリファレンスと同じ内容で書くもので、動作は変えない） |

@@ -7,9 +7,9 @@
 | 優先度 | P3（1 つの関数に融合できるパイプラインが 40 個以上あるときだけ、差が見える。値は正しい） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW25](PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | PR71・PR39・PR43 |
-| 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW25](PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（パイプラインの数を変えて、ビルドの時間と残る確保の数を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない） |
 | 承認 | 不要（値は変わらない。上限は、仕様にもアーキテクチャの文書にも書かれていない） |

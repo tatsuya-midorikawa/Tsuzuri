@@ -7,9 +7,9 @@
 | 優先度 | P3（警告が出ないだけで、選ばれるアームと結果は正しい。リテラルの重複や、型テストの後に置いたリテラルに気づけない） |
 | 規模 | S |
 | 依存 | GA85（`intersect` に渡す `mode` を使う。「進め方」3） |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A03・A24・A26・GA67・GA85 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（同じアームの並びを、型だけ変えて比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が出すと決めている警告を出す修正で、受理するプログラムも結果も変えない） |

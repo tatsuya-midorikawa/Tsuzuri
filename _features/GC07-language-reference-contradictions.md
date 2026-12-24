@@ -7,9 +7,9 @@
 | 優先度 | P3（生成されるコードは正しい。文書どおりに書いたプログラムがコンパイルエラーになるか、使える機能を使えないと読まれる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | A45・A52・E38・GA39・NC01・NC03・NS04・PM13・PM15・PM20・PR67・PR68・PR69・PR71・PR73・TZ09・GA87・GA88、GC34、GB08、GD04 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（文書の文とコンパイラの動作を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1 の案 A（匿名共用体の正準順序は、今の実装のまま文書に書く）と D2 の案 A（`tsuzuri test` で簡約と融合が動かないことを文書に書く） |

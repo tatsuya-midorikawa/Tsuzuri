@@ -7,9 +7,9 @@
 | 優先度 | P2（値は正しい。空きブロックが 4,000 個あると、16 バイトの配列を 1 個作って捨てる時間が約 50 ns から約 54 µs になる。20,000 個のブロックの解放は、512 バイトなら 1.0 ms、513 バイトなら 1.3 秒かかる） |
 | 規模 | M |
 | 依存 | GC23（「進め方」1 は同じ探索を変える。「進め方」1 と 4 は、そこで変えた規則とテストを前提にする） |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | PM05・PM20・PR06 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（ヒープのソースから、リストを走査する回数を数えて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15.1。「進め方」1〜4 の修正は、ソースの複製に当て、ヒープ・スレッド・allocator のテストと `vec` で確かめた。`matrix` とリポジトリのテスト全体は実行していない） |
 | 承認 | 不要（ヒープの中のデータ構造だけを変える。言語の意味も公開の API も変わらない） |

@@ -7,9 +7,9 @@
 | 優先度 | P0（位置を進めながら行を借りる関数や、`ref` のフィールドを持つレコードを `ref mut` で受け取る関数のような普通の形で、安全なコードが `let` の値と `const` を書き換える。既定の設定で、解放後の使用・SIGBUS・SIGSEGV になる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A13・A39・A46・A51 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。別の担当が再現し、起票のときにプログラムを列挙して範囲を確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |

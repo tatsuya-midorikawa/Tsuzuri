@@ -7,7 +7,9 @@
 | 優先度 | P1（診断なしに実行時と異なる定数へ誤評価され、戻り値型が異なる場合は不正 LLVM IR により `E2002` で clang が失敗する） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [D11](_completed/D11-const-evaluation.md), [GA57](_completed/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md)（同じ `src/const_machine.rs` の制御フロー評価器バグ） |
+| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D3_ConstMachine.lean`・`D3_ConstMachine.fst` で発見し、HEAD `bcec3845` のコンパイラで欠陥 1 の症状を実証済み。欠陥 2 に再現プログラムはない。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（コンパイル時評価を実行時の意味論と内部表現の不変条件にそろえる修正） |

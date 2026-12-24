@@ -7,7 +7,9 @@
 | 優先度 | P2（誤ったコードは生成されず、コンパイルエラーになる。負のリテラルを束縛名に替えて `when` ガードで比べれば回避できる） |
 | 規模 | M |
 | 依存 | – |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [A24](_completed/A24-anonymous-unions.md)（同じ走査が括弧の中の型注釈の `<` を比較と読む件を、残した制限として記録した）, [B04](_completed/B04-active-pattern-extensions.md)（アクティブパターンと、その追加引数の扱い） |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 3869〜3879 行目の表が認めるパターンを受理するようにする修正。言語仕様と診断コードは変えず、今受理されるプログラムの意味も変えない） |

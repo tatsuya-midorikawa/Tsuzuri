@@ -7,9 +7,9 @@
 | 優先度 | P3（A は GUID を写し間違えた宣言、B は NULL を渡すホスト、C は長さを渡さない宣言でだけ起きる。正しい宣言と正しいホストだけなら起きない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | W25・W26・W27 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（`QueryInterface` の表と、メソッドの引数の NULL の組み合わせを列挙して実行し、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`@count(k, none)` のバッファを持つメソッドを、`Com.object` で実装できないようにする |

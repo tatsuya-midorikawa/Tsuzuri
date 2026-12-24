@@ -7,9 +7,9 @@
 | 優先度 | P2（2 KB のページや 1,500 バイトのパケットをレコードに入れるだけで起きる。生成したプログラムの値は正しい） |
 | 規模 | L |
 | 依存 | GC32（「進め方」3 だけ。1 と 2 は先に直せる） |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | A16・A45・PM28・PB46・TZ02 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（配列の長さを変えてビルド時間を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない。同じ規則を、コンパイラーが出した LLVM IR の複製に手で当てて、Clang の時間と、できたプログラムの出力だけを確かめた） |
 | 承認 | 不要（受理するプログラムも、言語の意味も変わらない） |

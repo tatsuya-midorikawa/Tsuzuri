@@ -7,7 +7,9 @@
 | 優先度 | P3（`-g` を付け、1 行が 65,535 列を超えるソースだけで起きる。`-g` を外すか、行を分けると避けられる） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | [G08](_completed/G08-debug-info.md)（`-g` と `!DILocation` を追加したチケット）, [G16](_completed/G16-debugger-experience.md)（関数の表示名とトラップの呼び出し履歴に行と列を使うチケット）, [GD59](GD59-debug-info-lost-with-trap-info-in-wrappers.md)（同じ `src/llvm_debug.rs` の `wrapper` で、`!tz.site` と `!dbg` を書く順序を直す。`location` は変えないので、どちらを先に直してもよい）, [GD44](GD44-tuple-assign-position-and-internal-names-in-diagnostics.md)（タプル代入の位置が 1 行 1 列になる不具合を、位置を作る側で直す）, [GE06](GE06-diagnostic-caret-column-shift.md)（テキスト形式の診断で、キャレットの列がずれる不具合を直す） |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`-g` の文書に行の長さの制限はなく、`-g` なしでビルドできるプログラムを `-g` でもビルドできるようにする修正） |

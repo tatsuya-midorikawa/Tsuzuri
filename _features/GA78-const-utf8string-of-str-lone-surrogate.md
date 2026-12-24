@@ -7,7 +7,9 @@
 | 優先度 | P2（診断なしに、実行時には計算できない値が定数になる。ただし、孤立サロゲートを含む文字列を定数評価の `Utf8String.of_str` に渡す形に限られ、メモリ安全性には影響せず、不正な IR も生成されない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [D26](_completed/D26-const-def-vec-string-and-static-automata.md)（`Utf8String.of_str` の定数評価を入れたチケット）, [D11](_completed/D11-const-evaluation.md)（`const def` を入れ、評価を実行時と同じ数値・トラップの意味にすると定めたチケット）, [GA57](_completed/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md)（定数が実行時と違う値になる別の欠陥。修正済み）, [GA65](GA65-const-machine-fill-return-and-utf8-mask.md)（同じ `src/const_machine.rs` の別の欠陥） |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 1216・1220・3134 行目が定める動作に実装を合わせる修正。trap の表に `Utf8String.of_str` の行を足すが、規則は変えない） |

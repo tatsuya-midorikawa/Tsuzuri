@@ -7,7 +7,9 @@
 | 優先度 | P3（該当する時刻がまれで、結果は `Result.Error` か 1 秒未満の誤差にとどまり、メモリは壊れない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | [E08](_completed/E08-os-api.md)（`Time.unix` と `File.stat` を追加したチケット）, [W11](_completed/W11-windows-os-api.md)（Windows の時計と更新時刻の変換を追加したチケット）, [GC11](GC11-wasi-env-var-nul-and-pre-1970-mtime.md)（WASI の `File.stat` の更新時刻を直す。`tests/os.mjs` の `metadata` と、仕様の `modified_ns` の説明を両方のチケットが変える。どちらを先に直してもよい）, [GC15](GC15-os-interrupted-reaches-the-caller.md)（同じ `tz_os_stat` の `stat`・`lstat` の呼び出しを、`EINTR` で再試行するように変える。変更する行は重ならない）, [GC98](GC98-process-run-overlap-sigpipe-and-inherited-pipe.md)・[GC87](GC87-file-close-hangs-after-trapped-read.md)（同じ `src/runtime/os.c` の別の関数と `tests/os_runtime.c` を変える） |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（文書に書かれた結果を返すようにする修正。文書に足すのは、失敗を表す値と同じ `-9223372036854775808` ナノ秒が `Other` になるという、いまの動作の記述だけ） |

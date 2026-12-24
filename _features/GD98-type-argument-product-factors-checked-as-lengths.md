@@ -7,7 +7,9 @@
 | 優先度 | P3（因子が負か上限を超え、積の値が範囲内になるプログラムだけで起き、積を名前付きの `const` に書けば避けられるため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの長さと、積を読む腕を追加したチケット）, [D15](_completed/D15-fixed-point-decimal-primitives.md)（`fix64<S>` のスケール）, [GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md)（括弧付きの長さを持つ型別名に同じ形の積を渡すと、別名のパラメーターが置き換わらない欠陥を直す）, [GC33](GC33-type-level-constant-expressions-rejected.md)（型の中の定数式の欠陥を直す。`resolve_length` と `resolve_fixed_scale` の最後にある式全体の検査を前提にする）, [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md)（型別名の右辺に書いた積の因子を、宣言元の定数の値に置き換える。置き換えた因子も `resolve_length` の `Tuple` の腕を通る）。どれも、先に直す順序の制約はない |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:4264`・`:4285` が定める範囲の規則に合わせる修正で、言語仕様は変えない） |

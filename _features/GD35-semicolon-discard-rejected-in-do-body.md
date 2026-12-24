@@ -7,9 +7,9 @@
 | 優先度 | P3（コンパイル時の拒否だけで、診断は文の位置を指し、`let _ = x + 10` か `x + 10 \|> ignore` と書けば通る） |
 | 規模 | S |
 | 依存 | GD81（先に直す。「進め方」1 が `式;` の `unit` の注釈を外すので、直す前は、今は実行される `{ do! IO.puts "s"; (if c then { do! … } else { do! … }); 5 }` の `if` のブランチが実行されなくなる。`implicit_prefix` でも GD81 の判定を使う） |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | W46・W43 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（別の不具合の検証で見つけ、別の担当が仕様と照らし合わせて確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書の約束に実装を合わせる修正で、今受理されるプログラムの意味は変えない） |

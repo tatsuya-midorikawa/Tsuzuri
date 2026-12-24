@@ -7,9 +7,9 @@
 | 優先度 | P3（関数を含む値を返すコールバックだけで起きる。拒否されるだけで、仮引数に名前を付けるか、名前ごとに `match` を分ければ避けられる） |
 | 規模 | S |
 | 依存 | GD69 |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A28・B11・F10・TZ06 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（仕様の文をコールバックの書き方を変えて確かめて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、GD69 の修正と一緒に、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が受理すると決めた形を受理する修正で、言語の意味も文書の約束も変えない） |

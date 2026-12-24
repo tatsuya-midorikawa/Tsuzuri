@@ -7,9 +7,9 @@
 | 優先度 | P2（計算の結果は正しいが、文書が確保ゼロと書く反復が、捕捉があると 1 歩ごとに確保し、時間が「歩数 × 捕捉した配列の長さ」に比例する） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | C19・PR65・PR27 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（計算量のモデルと確保の回数の比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（計算の結果は変わらず、不要な複製だけが減る） |

@@ -7,7 +7,9 @@
 | 優先度 | P3（定数か `const` パラメーターと同じ名前のローカル変数があるときだけ起き、メモリの安全性には影響せず、ローカル変数の名前を変えれば避けられるため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [A49](_completed/A49-const-generic-function-specialization.md)（`::<...>` の `const` 実引数と、実行時変数の `E1005` を追加したチケット）, [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（局所型注釈の長さの定数式）, [D06](_completed/D06-compile-time-constants.md)（定数の導入。値の名前をローカル変数、関数、定数の順に探すと決めた）, [GC07](GC07-language-reference-contradictions.md)（文書と実装の食い違いをまとめて直す。`docs/language.md:1151` は表に入っていない）, [GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（B で、ローカル変数と `const` パラメーターを調べて改名の修正案を出すかを決める。変える関数は別で、どちらを先に直してもよい） |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。ローカル変数、仮引数、パターンの束縛が、同じ名前の定数と `const` パラメーターを隠すことを認める。`::<...>` の中の隠れた名前だけを `E1005` にし、`docs/language.md:1151` を直す（案 A）。局所型注釈の中の隠れた名前も `E1005` にする案 B と、同名のローカル変数を `E1001` にする案 C は採らない |

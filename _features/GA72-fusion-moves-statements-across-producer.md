@@ -7,7 +7,9 @@
 | 優先度 | P0（`tsuzuri check` を通るプログラムが、`build`・`run` の既定の最適化レベルで解放済みヒープを読むか、診断なしで誤った値を返す） |
 | 規模 | M |
 | 依存 | – |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（単一則のストリーム融合。前提 E6 と、間の束縛をループの前へ移す規則を定めた）, [PR65](../_perfs/_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（融合したループが読む配列の持ち主を後の引数がムーブするときに融合をやめる検査を入れた。PR71 Phase 2 がこの検査を削除した）, [GA63](GA63-fusion-law-soundness.md)（同じパスの別の欠陥 3 件） |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:141` の規定と `docs/architecture.md:1753` の記述どおりの動作へ戻す修正。前提を満たさない組は融合せず、`TSUZURI_SIMPLIFY=off` と同じ結果になるコードを出す） |

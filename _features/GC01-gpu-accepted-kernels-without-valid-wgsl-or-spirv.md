@@ -7,9 +7,9 @@
 | 優先度 | P2（C: シフト量を `i32` で受け取る普通の補助関数を使うカーネルが、CPU 参照では動き、Vulkan では必ずトラップする。A と B だけなら P3。A は人が書かない形、B は生成された大きなカーネルでだけ起きる。誤った値は返さない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | F09・NC13・D23 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルと実行の照合で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`var` の合計が 8,192 バイトを超える緩いカーネルを `E1017` にする。ほかのカーネルの WGSL と SPIR-V は変わらない |

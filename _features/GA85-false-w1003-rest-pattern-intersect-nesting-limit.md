@@ -7,7 +7,9 @@
 | 優先度 | P3（生成されるコードは正しく、誤るのは警告だけで、129 個以上の要素パターンか 129 バイト以上のリテラルを持つ AND パターンを書いたときに限られる） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [A03](_completed/A03-match-exhaustiveness.md)（網羅性と到達不能な節の検査）, [A44](_completed/A44-byte-string-and-slice-rest-patterns.md)（残りパターン `[head, ..rest]` とバイト列リテラルのパターン）, [GA67](GA67-exhaustiveness-long-bytestring-signature.md)（同じ `src/exhaustiveness.rs` の `Search::signature` が、128 バイト以上のバイト列リテラルの後に `[..]` を置いた `match` を誤って `E1021` で拒否する件。原因の関数が異なる） |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 3855〜3856 行目と `spec/rules/CTL.md` の CTL-016 が定める「前方の節に完全に覆われた節にだけ `W1003` を出す」動作に合わせる修正。言語仕様と診断コードは変えず、`E1021` の判定も変えない） |

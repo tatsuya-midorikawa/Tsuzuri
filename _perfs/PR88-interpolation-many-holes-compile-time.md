@@ -7,9 +7,9 @@
 | 優先度 | P2（HTML やレポートの 1 行を 50 個以上のプレースホルダで書くと起きる。生成したプログラムの値は正しい） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | D07・PM03 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（プレースホルダの数を変えてビルドを測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない。IR の書き換えだけを試した） |
 | 承認 | 不要（出力する文字列も、受理するプログラムも変わらない） |

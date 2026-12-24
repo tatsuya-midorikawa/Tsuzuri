@@ -7,9 +7,9 @@
 | 優先度 | P3（A は `None` になるので気付け、B は表示だけの違いで、C は最小値を絶対値が最小の負数で割った余りだけで起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | D15・D16・D07 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（固定小数点と有理数の仕様の文を 1 つずつ実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。固定小数点の `%` は、右辺の内部の整数が -1 なら 0 を返す。オーバーフローの検査と分岐がなくなる |

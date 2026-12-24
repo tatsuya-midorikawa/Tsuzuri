@@ -7,7 +7,9 @@
 | 優先度 | P3（誤ったプログラムを受理する不具合で、2 回の格納は左から右へ順に実行されて古い値は 1 回ずつ解放されるため、メモリ安全性と正しいプログラムの意味には影響しない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [B14](_completed/B14-tuple-destructuring-assignment.md)（この重複検査を追加したチケット）, [A51](_completed/A51-array-element-exclusive-borrow-and-at-mut.md)（`Array.at_mut`・`ref mut arr[i]`）, [C08](_completed/C08-mutable-slices.md)（排他スライス）, [C24](_completed/C24-arena-inplace-cyclic-and-place-indexing.md)（`extract_static_assign_path` に `Arena.at_mut` の扱いを足したコミット `913702de` のチケット）, [A56](_completed/A56-postfix-at-lookup-operators.md)（後置ルックアップの `(h@[g], h@[g]) = ...` を同じ重複検査の対象にしたチケット） |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:4063` が `E1014` と定める同じ場所への複数回の書き込みを、重複検査が比較していない 2 種類の書き方にも報告する修正。言語仕様は変えず、文書には対象になる書き方の例を足す） |

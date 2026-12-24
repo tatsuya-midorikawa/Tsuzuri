@@ -7,9 +7,9 @@
 | 優先度 | P2（値は正しいが、縮めて残した `Vec` が元の容量のメモリを、`String.upper` などが作る Latin-1 の文字列が 2 倍のメモリを使い続ける。native で動くプログラムが、WASM では上限に達して中断する） |
 | 規模 | S |
 | 依存 | PR78（返した余りが 528 バイトを超えると、今の解放は空きブロックの数に比例する走査をする。先にその走査をなくす） |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | PR40・PM03・PM05・PM20 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（ヒープの検証中に実行で見つけ、縮小しない原因をソースで確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26。コンパイラへの修正は試していない。出力した LLVM IR を書き換えた結果は「進め方」1） |
 | 承認 | 不要（ヒープの内部だけを変える。言語の意味も公開の API も変わらない） |

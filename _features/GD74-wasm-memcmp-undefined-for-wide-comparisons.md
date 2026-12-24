@@ -7,9 +7,9 @@
 | 優先度 | P2（`i64` が 16 フィールドのレコードの `deriving (Eq)` と `==` だけで、既定の build が失敗する。誤った値は返さず、このプログラムは `-O2` 以下なら build できる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | D01・PR12・PR28 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（レコードの比較を、ターゲットと最適化レベルを変えて build して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Clang と LLD は 23.1.8。「進め方」1・2 の修正は、ソースの複製に当てて試した。変えたテストと、`wasm64.mjs`・`host_imports.mjs`・`llvm_handoff.mjs`、`codegen_units.mjs` の WebAssembly のケースは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおり、追加のランタイムなしで build できるようにする修正。言語の意味は変えない） |

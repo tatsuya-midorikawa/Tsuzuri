@@ -7,9 +7,9 @@
 | 優先度 | P3（拒否は安全側で、`Parallel.init_with` か、参照を 1 つずつ渡す書き方で避けられる。ただし、診断は存在しない「環境」を理由に挙げるので、直し方が分からない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | TZ11・NC15・F10 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（借用検査に小さいプログラムを与えて仕様と比べる調査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない。再現を確かめた担当による試行は「進め方」1 に書いた） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。参照を持つ値の共有を受理する |

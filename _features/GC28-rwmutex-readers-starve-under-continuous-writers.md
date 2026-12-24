@@ -7,9 +7,9 @@
 | 優先度 | P2（`with_write` を休まずに呼び続ける tzroutine があるときだけ起き、値は壊れない。書き手の進み具合を `with_read` か `SyncMap.load` で見て止めるプログラムは、終わらなくなる。順序を保証しない `Mutex` でも、同じ書き方のプログラムは終わらない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | TZ06・TZ01 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。書き込みの終わりに起こされても入れず、その後 1 ms たった読み手を、待つ書き手より先に入れる。遅れた読み手がいることは、ロックの語の 1 ビットで持つ |

@@ -7,7 +7,9 @@
 | 優先度 | P3（プログラムは仕様どおり `E1014` で拒否され、誤るのは note と help の内容だけ） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [G22](_completed/G22-diagnostic-v2.md)（note と help を付ける条件を決めたチケット）, [A39](_completed/A39-field-exclusive-borrow.md)（フィールドを経由する経路だけ、捕捉を判定するように直したチケット）, [A52](_completed/A52-scoped-callback-exclusive-borrow-capture.md)（直列コールバックに直接書いたラムダから外側の `let mut` へ書けるようにしたチケット） |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`E1014` での拒否、コード、kind、主の位置は変えない。`related` と `help` を G22 と A39 が決めた条件にそろえる修正で、文言は `docs/stability.md:40` で保証の対象外） |

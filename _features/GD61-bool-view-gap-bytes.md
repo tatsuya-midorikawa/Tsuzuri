@@ -7,9 +7,9 @@
 | 優先度 | P2（構造体の配列の `bool` の列だけを指すビューが、要素ではないバイトの値によって、プロセスごと終了する。`bool` のビューだけに起きる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | NC14・NC02 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Python から渡すストライド付きビュー 3,579 個の結果を参照実装と比べて見つけ、別の担当が最初から再現して確かめた。要素のないビューの形（B）は起票のときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の D1 の既定案の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`bool` のビューで、要素でないバイトに 0・1 以外があるときだけ、入口で複製を作る。今受理されるビューはゼロコピーのままである |

@@ -7,9 +7,9 @@
 | 優先度 | P1（2 つの `let rec` の間で固定長配列を並べ替える、または埋めるだけで、同じ関数の同じ呼び出しが、呼ぶ場所によって違う値を返す。どの設定でも起き、エラーも警告も出ない。メモリは壊れない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | B09・A52・C08 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様の「ローカルな `let rec`」にある、可変借用されている変数の扱いに実装を合わせる。下の `make` が `E1013` になるのも、同じ節に書かれている） |

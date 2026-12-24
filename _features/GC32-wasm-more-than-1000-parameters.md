@@ -7,9 +7,9 @@
 | 優先度 | P2（1 KB の固定長配列を、関数値か `dyn` のメソッドに渡すだけで起きる。build は警告なしに成功する。ただし、ロードの時点で必ず失敗するので、誤った値は返さない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | A45・A02・A14・PM02・PM09・PR20・PR57・PB54 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（渡す値の大きさを変えたプログラムを native と WebAssembly で実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15.1。「進め方」1 の規則は、コンパイラーが出した LLVM IR の複製に当てて試した。コンパイラーのソースは変えておらず、リポジトリのテストも実行していない） |
 | 承認 | 不要（仕様が受理すると決めているプログラムを、動くモジュールにする修正。言語の意味も公開の ABI も変わらない） |

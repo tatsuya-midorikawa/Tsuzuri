@@ -7,9 +7,9 @@
 | 優先度 | P2（無限に再帰しない正しいプログラムが、高速バックエンドだけで異常終了する。溢れはガードページで止まるので、メモリは壊れない。frame が見積もりを約 32 KiB 以上超える関数だけで起きる。リポジトリの `tests/fixtures`・`benchmarks`・`examples` から作った native の module 293 個のうち、翻訳できる 279 個の 50,465 関数では、超過は最大 656 バイトで、該当するものはない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | PM13・PB05・PB42・A45 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 2 のテストは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（言語の意味も、利用者向けの文書の約束も変えない。高速バックエンドの `tzroutine` のスタックは、今の既定の 1 MiB になる） |

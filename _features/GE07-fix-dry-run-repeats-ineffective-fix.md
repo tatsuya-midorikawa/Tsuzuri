@@ -7,7 +7,9 @@
 | 優先度 | P3（`maybe` の修正案は `--dry-run` でしか使われず、ファイルは書き換わらない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | [G24](_completed/G24-tsuzuri-fix.md)（`tsuzuri fix` とラウンドの規則を追加したチケット）, [G22](_completed/G22-diagnostic-v2.md)（`E1021` の修正案の置き場所 D11 と、言語サーバーだけの検証 D12 を決めたチケット）, [G29](_completed/G29-mcp-server.md)（`tz_fix_plan` を追加したチケット）, [GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（`W1001` と `E1040` の `certain` の修正案の中身を直す。`src/fix.rs` は変えない）, [GE09](GE09-e1042-fix-offered-for-temporary-base.md)（`E1042` の `certain` の修正案が別のエラーを作る不具合を、修正案を出す側で直す。`t[[…]][[…]]` を 2 ラウンドで直す動作を、どちらのチケットも保つ）, [GC44](GC44-mcp-root-removed-from-wrong-paths.md)（`src/mcp/check.rs` の `fix_plan` のパスの表示を直す）。どのチケットとも、先に直す順番の制約はない |
+| 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。`tsuzuri fix --json` と `tz_fix_plan` の `reason` に、新しい値 `no_effect` を足し、`docs/stability.md` 20 行目に「値が増えることはあります」と書く。値を足さず既存の `invalid_edit` で報告する案は、範囲や文字境界の誤りと区別できなくなるので採らない |

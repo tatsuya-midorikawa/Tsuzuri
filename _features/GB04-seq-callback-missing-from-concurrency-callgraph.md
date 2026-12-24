@@ -7,9 +7,9 @@
 | 優先度 | P1（`Array.map` なら正しく動くコードを `Seq.map` で書くと、起動した仕事が終わらないうちに成功で終わり、失敗するはずのテストが通る。コールバックから大きな配列を持つ関数を呼ぶと、溢れたスタックが別の tzroutine のスタックを書き換え、誤った値で計算を続ける） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | PR36・PR71・TZ02・TZ10 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに、待ち・stack probe・プリエンプションの検査を付ける修正で、言語の意味も文書の約束も変えない） |

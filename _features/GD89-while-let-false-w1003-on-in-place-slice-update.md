@@ -7,7 +7,9 @@
 | 優先度 | P2（生成コードは正しいが、標準 API で配列をその場で更新する普通のループに事実と異なる警告が出て、`--deny-warnings` では書き換えるまでコンパイルできないため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | [B17](_completed/B17-while-let-conditional-loop.md)（この警告を追加した）, [C08](_completed/C08-mutable-slices.md)（排他スライス `ref mut [T..]`）, [A41](_completed/A41-fixed-array-mutable-slice.md)（配列全体から排他スライスへの変換）, [GD25](GD25-while-let-in-builder-recurses-instead-of-while.md)（`Maybe { }` などのビルダーの中の `while let` の展開を直す。変えるファイルが違うので、どちらを先に直してもよい） |
+| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:3801` が定める警告の条件に戻す修正のため） |

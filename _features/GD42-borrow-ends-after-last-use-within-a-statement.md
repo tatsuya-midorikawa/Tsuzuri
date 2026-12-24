@@ -7,9 +7,9 @@
 | 優先度 | P2（`if` の条件で参照を読んで枝で元の変数を書き換えるコードと、「前の要素への参照」を `None` から始めるループで起きる。拒否されるだけで、誤ったコードは生成されない。文を分けるか、初期値を関数の結果にすれば避けられる） |
 | 規模 | M |
 | 依存 | GD64 |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A31・A42・A47・A53・GA83 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、GD64 の検査と一緒に、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が決めた借用の終わりに合わせる修正で、言語の意味も文書の約束も変えない） |

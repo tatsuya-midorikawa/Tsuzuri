@@ -7,9 +7,9 @@
 | 優先度 | P2（値が誤るが、キーが NaN を含むとき（C は、`Ord` が `Eq` より粗い型でも）だけ起きる。`Array.bsearch` は、`f64` の配列に NaN が 1 つあるだけで、ない値を見つけたと返す） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | C04・C18・C22・PR12・PR58 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A・B・D・E は Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。C はその確認の中で見つけ、起票の担当が再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜6 の修正は、ソースの複製に当てて試した。リポジトリのテストは、関係するものだけを実行した。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（B の `sort_by` だけ）。NaN を含むキーを昇順でも降順でも最後に置き、仕様の 1 文を変える。NaN の検査はループの外へ出し、NaN のない入力の並べ替え・取り出し・探索を今より遅くしない |

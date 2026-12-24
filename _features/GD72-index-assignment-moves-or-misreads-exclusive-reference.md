@@ -7,9 +7,9 @@
 | 優先度 | P1（`ref mut Tensor<i64>` を受け取る関数が要素を 2 つ書くだけで `E1012` になる。`Maybe<ref mut T>` を `match ref mut` で開いて書くまれな形では、受理された安全なコードがスタックの外を読み書きする） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | G91・G86・A38・NC20・GA84（重なる場所への組の代入。`(g[0], z) = …` の経路を使う）・GD48（B が同じ `check_assign_target` を変える） |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（別の不具合の修正を確かめている途中で見つけ、起票のときにプログラムを列挙して範囲を確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに受理・拒否する修正で、言語の意味も文書の約束も変えない） |

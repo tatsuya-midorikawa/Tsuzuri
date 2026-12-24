@@ -7,7 +7,9 @@
 | 優先度 | P2（網羅的な正当プログラムがコンパイルエラーになる。`_` ワイルドカードへ書き換えれば回避可能） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [A03](_completed/A03-match-exhaustiveness.md)（網羅性検査）, [A44](_completed/A44-byte-string-and-slice-rest-patterns.md)（バイト列リテラル `"..."B` とスライス残りパターン `[..]`） |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D5_ExhaustivenessAndLayout.lean`・`D5_TagFactsLayout.fst` で発見し、HEAD `bcec3845` のコンパイラで実証済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（正当な網羅的 `match` を受理する完全性の修正。非網羅パターンの検出は維持する） |

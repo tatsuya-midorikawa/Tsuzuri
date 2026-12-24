@@ -7,7 +7,9 @@
 | 優先度 | P2（属性を付けた正しい関数が拒否されるが、生成されるコードは正しく、仮引数の `own` を外す書き換えで回避できる） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | [PR69](../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 4 で関数値の入れ物の転送をループにし、`borrows_forwarded_carrier` を `src/copies.rs` へ接続した）, [A15](_completed/A15-copy-cost-visibility.md)（`copies::sites` と `W1006`）, [A20](_completed/A20-effect-summary-and-checked-attributes.md)（`@no_alloc`・`@no_copy` と `E1031`）, [GA58](_completed/GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md)（同じ `sites_of` で、実際の複製が一覧から漏れた件）, [PR77](../_perfs/PR77-pipeline-last-use-copies.md)・[GD05](GD05-simplify-inlined-lambda-copies.md)（`sites_of` が使う「最後の使用」と「1 回だけ使う変数」の判定を変える。`tail_borrowed` の条件は変えないので、このチケットの誤った項目は残る。どの順に直してもよい）, [GB27](GB27-tail-jump-forwarded-parameter-drop-order.md)（同じ `emit_self_tail_jump` の、64 バイトを超える仮引数の解放の順） |
+| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:6452`・`:6862` と `docs/architecture.md:886` のとおりに複製の一覧を作る修正で、言語仕様と診断コードは変えない） |

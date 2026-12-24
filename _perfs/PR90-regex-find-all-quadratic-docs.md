@@ -7,9 +7,9 @@
 | 優先度 | P3（結果は正しく、動作は D09 で決めたとおり。外部の文字列を `replace_all` に渡すプログラムが、文書を信じて長さを制限しないと、6 万文字で 1.3 秒の CPU 時間（`-O3`）を使う） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW28](PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | D09・D27・PR89 |
-| 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW28](PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（文書の計算量の文を実測と比べて見つけ、別の担当が最初から再現して、文が消えた変更を特定した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の文はソースの複製の仕様に足し、`node scripts/gen-docs.mjs --check` が通った。`tsuzuri-docs` の修正は試していない） |
 | 承認 | 不要（D09 が決めて文書に書いた文を戻し、`tsuzuri-docs` の約束を同じ決定に合わせて 1 回の探索に限る。実装は変えない） |

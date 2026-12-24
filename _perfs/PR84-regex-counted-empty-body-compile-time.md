@@ -7,9 +7,9 @@
 | 優先度 | P2（30 文字のパターンのコンパイルに、CPU 時間で約 8 秒かかる。40 文字では 2 時間以上【推定】。外部から受け取ったパターンをコンパイルするプログラムだけが影響を受ける。結果は正しい） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | D09・D27・GD17（同じファイルを変えるので、1 つずつマージする） |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（資源上限の境界を実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正とテストは、GD17 の修正と一緒にソースの複製に当てて試し、`regex` の E2E テスト（native と wasm32 の `-O0`・`-O3`）が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（受理するパターンと一致の結果は変わらない） |

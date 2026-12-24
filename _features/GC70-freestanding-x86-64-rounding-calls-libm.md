@@ -7,9 +7,9 @@
 | 優先度 | P2（丸めの関数を 1 つ使うだけで、C ライブラリのない x86-64 のプログラムがリンクできない。誤りはリンクのときに分かり、値は誤らない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | F13・NC13 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（object の未定義シンボルを調べて見つけ、起草の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64 からのクロスビルド。修正は試していない） |
 | 承認 | 不要（仕様の一覧のとおりにする修正で、丸めの結果も文書の約束も変えない） |

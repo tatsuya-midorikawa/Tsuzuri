@@ -7,9 +7,9 @@
 | 優先度 | P1（`Drop` が閉じるはずのロックやファイルが、警告もトラップもなく開いたままになり、ループではメモリが増え続ける。ただし、候補が 2 つ以上あり、同じ変数を違う深さに束縛する腕だけで起きる。メモリの破壊は、候補の 1 つが値の全体を束縛する形だけで見つかり、GC60 の `mixed` で扱う） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | PM21・PM18・B07 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。`suite_types` の `recursive_types::` と `suite_codegen` の `slot_forwarding::` は、この修正だけでも、GC60 の修正と合わせても通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに解放する修正で、言語の意味も文書の約束も変えない） |

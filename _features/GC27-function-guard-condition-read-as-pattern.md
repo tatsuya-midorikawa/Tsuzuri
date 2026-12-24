@@ -7,9 +7,9 @@
 | 優先度 | P2（モジュールの関数の呼び出し、`bool` のフィールド、添字、`\|>` という普通の条件が拒否される。値の誤りはなく、`\| _ when 条件 ->` と書けば避けられる） |
 | 規模 | S |
 | 依存 | GA80 |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A08・A24・B04 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、GA80 の修正と一緒にソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。大文字の名前に引数を付けた関数ガードのアームは、いつもパターンと読む |

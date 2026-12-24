@@ -7,9 +7,9 @@
 | 優先度 | P2（C: 辺の少ないグラフの隣接行列で、`f32` の `eigh` が 0.3〜5 % の割合でエラーになる。まれに、誤った固有ベクトルを `Result.Ok` で返す。`f64` で計算すれば、ほぼ避けられる。A と B は、`i64` の最小値、無限大の要素、最大値の半分を超える要素でだけ起きる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC02・NC08 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A と B は、境界の引数を与えた呼び出しで見つけ、別の担当が最初から再現して確かめた。C は、GD41 の修正を試したときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜5 の修正は、ソースの複製に当てて試し、native と wasm32 の `-O0`・`-O3`、`--backend fast`、AddressSanitizer で直ることを確かめた。GD40 と GD41 の修正も同時に当てた複製で、`suite_numeric` の `linalg::`・`polynomial::`・`tensor_ops::` のテスト 11 個が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある結果を返すように直すだけである） |

@@ -7,9 +7,9 @@
 | 優先度 | P2（`Vec` を入れ子にしたふつうのレコードを `own` で受け取る関数が増えるたびに、ビルドが遅くなる。生成したプログラムの値は正しい） |
 | 規模 | M |
 | 依存 | –（PR86 を先に直すと、「進め方」1 の重みを同じ仕組みで記憶できる） |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | A04・PM18・PB15・PB45・PR62 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（型の入れ子の深さと、破棄する関数の数を変えてビルドを測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない） |
 | 承認 | 不要（値、解放の順序、受理するプログラムは変わらない） |

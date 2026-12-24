@@ -7,9 +7,9 @@
 | 優先度 | P0（合計と要素数を `$"{s} {t.length}"` で出力するだけの普通のコードが、既定の設定でコンパイルできない。要素数を `ref` で渡すと、安全なコードが要素数をアドレスとして読む） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（欠陥 1 が、同じ置き換えの別の誤りを直す）・GA72・GA73・PR71・PR70・PR52 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（融合のほかの不具合を確かめる途中で、手で書いたプログラムから見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（書いたとおりの結果に戻す修正で、言語の意味も文書の約束も変えない） |

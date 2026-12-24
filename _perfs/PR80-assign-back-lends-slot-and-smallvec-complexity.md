@@ -7,9 +7,9 @@
 | 優先度 | P3（結果は正しく、費用は定数 N で抑えられる。N = 1024 では、1 回の `set` が `set_mut` の約 450 倍の命令を実行する） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW25](PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | C18・PR62・PR63・PR64 |
-| 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW25](PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（計算量の記載を測定と生成コードで確かめて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。同じ変数への代入の形で値全体の複製をなくし、`O(1)` の記載を残す。`clone`・`of_slice`・`of_array` の記載は `O(n + k)` に直す |

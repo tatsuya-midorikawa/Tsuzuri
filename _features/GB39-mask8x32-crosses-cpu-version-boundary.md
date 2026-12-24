@@ -7,9 +7,9 @@
 | 優先度 | P1（安全なコードがメモリを壊すが、`@cpu` と `mask8x32` を使うプログラムを、AVX2 のある x86-64 で実行したときだけ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | F08・F19・F21・GB55 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルと、LLVM が型ごとに使うレジスタの比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、LLVM 23.1.8。「進め方」1 の修正は、ソースの複製に当てて試し、x86-64 の結果は現状と同じ方法で確かめた。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに呼び出し先も同じ命令セットでコンパイルする修正。関数値の扱いは、数値の 256-bit ベクトルの今の規則にそろえる） |

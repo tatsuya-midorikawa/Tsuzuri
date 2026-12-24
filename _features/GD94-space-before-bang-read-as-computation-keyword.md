@@ -7,7 +7,9 @@
 | 優先度 | P2（多くはコンパイルエラーになり、`(!e)` か `not e` と書けば回避できる。誤った値になるのは、`Return` と `ReturnFrom` などが同じ型を受け取る独自ビルダーがある場合に限られ、メモリ安全性に影響しないため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [B11](_completed/B11-function-early-return.md)（`return !e` と `return! e` を隣接で区別すると決めた。末尾の `return` に適用されていない）, [B05](_completed/B05-computation-expression-extensions.md)（`match!` を足した）, [G05](_completed/G05-formatter.md)（`tsuzuri fmt` の空白の規則）, [GD39](GD39-bare-return-operand-and-interpolation-b-hole.md)（同じ `computation_statement` の `return` で、オペランドのない `return` を読めるようにする。組み合わせは「進め方」3 に書く）, [GC40](GC40-counted-loop-rejected-in-computation-body.md)（同じ関数の `for` の分岐）, [GD38](GD38-implicit-computation-body-builder-selection.md)（ビルダー名を省略した本体のビルダーの選択）, [GC51](GC51-fmt-prefix-operator-in-parentheses.md)（`tsuzuri fmt` が `(!ok)` を `(! ok)` と書く件） |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。キーワードの直後の `!` と、前後両方に空白がある `match ! e` を束縛の形と読み、ほかの離れた `!` を論理否定と読む（案 (a)）。いま受理されているプログラムの一部が拒否される（「修正で拒否されるプログラム」を参照）。キーワードの直後の `!` だけを束縛の形と読む案 (b) は、今の `tsuzuri fmt` が `match! e` を `match ! e` に書き換えるので、整形済みのファイルが拒否される。離れた `!` もキーワードの一部だと文書に書く案 (c) とともに採らない |

@@ -7,9 +7,9 @@
 | 優先度 | P3（結果は正しく、再現プログラムは 5,000 要素まで 0.4 秒以内に終わる。20,000 要素では、逆向きの代入なら 0.07 秒の検査に 4.8 秒かかる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | D11・D22・D26・GA79（同じ `assign_into_eval` の `Expr` の分岐を変える） |
-| 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（評価器のソースで、予算に数えない走査を探して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。修正を当てた複製で、`suite_stdlib`（380 件）と `suite_frontend`（635 件）が通った。ほかのテストは実行していない） |
 | 承認 | 不要（受理するプログラムと、定数の値は変わらない） |

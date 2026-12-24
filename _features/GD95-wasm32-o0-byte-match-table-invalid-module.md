@@ -7,7 +7,9 @@
 | 優先度 | P2（`tsuzuri test --target wasm32` の既定の設定で起きるが、ホストがモジュールの読み込みを拒否するので誤った値は計算されず、`-O1` 以上では起きない。同じ症状の [G76](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md) も P2） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | [G76](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md)（wasm64 の `@tsuzuri_overflow_hits` で同じ種類の不具合を直したチケット）, [PR14](../_perfs/_completed/PR14-const-array-length-facts-and-static-indexing.md)（`[T]` の定数の添字に wasm32 用の `i32` の添字を入れたチケット）, [A16](_completed/A16-fixed-arrays.md)（固定長配列）, [PB42](../_perfs/_completed/PB42-windows-arm64-coff-fast-backend-and-default-o0-fast-build.md)（`--backend` を付けない `-O0` のビルドが高速バックエンドを先に試すようにしたチケット）, [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)（同じ `match` のコード生成の別の不具合。表を使わない `switch i128` の修正で、どちらを先に直しても、もう一方の修正の内容は変わらない）, [GB49](GB49-elementary-functions-exceed-one-ulp.md)（`math.ll` の表の添字が同じ理由で wasm32 の `-O0` のモジュールを無効にすることを、「進め方」の注意に書いている） |
+| 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（CTL-013 と `docs/language.md` 1173 行目・1176 行目が定める動作を wasm32 の `-O0` でも満たす修正。言語仕様と公開 API は変えない） |

@@ -7,7 +7,9 @@
 | 優先度 | P0（`check` を通るプログラムが、トラップせずに配列の領域外を読み、契約に違反したまま終了コード 0 で終わるため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [B11](_completed/B11-function-early-return.md)（早期 `return` を `@ensures` の合流ブロックへ接続した。範囲の証明は変更していない）, [A21](_completed/A21-contracts-requires-ensures.md)（契約の行を `Block` に展開する）, [F12](_completed/F12-bounds-check-elimination.md), [PR10](../_perfs/_completed/PR10-bounds-check-assert-mask-and-field-length.md), [PR14](../_perfs/_completed/PR14-const-array-length-facts-and-static-indexing.md), [PR45](../_perfs/_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md), [PR72](../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md), [G26](_completed/G26-facts-model.md)（知識グラフの `proven`）, [GA62](GA62-ranges-flow-cfg-soundness.md)・[GA68](GA68-ranges-flow-facts-after-own-assignment.md)（同じ `src/ranges_flow.rs` の、代入についての別の欠陥）, [GA91](GA91-let-rec-group-entry-facts.md)（経路 3 と同じ入口の事実の、`let rec … and …` での欠陥）, [GC97](GC97-contract-tests-early-return.md)（契約のテストの本体も `$contract.result` に束縛する。このチケットを先に直す。「対象外」を参照）, [GC63](GC63-ensures-body-needs-its-own-scope-for-early-return.md)（同じ束縛から `return` するときの一時値の解放） |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（証明できない添字を検査し、範囲外の添字でトラップする `docs/language.md:4110`・`:4114` の動作に戻す修正のため） |

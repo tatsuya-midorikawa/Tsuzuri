@@ -7,9 +7,9 @@
 | 優先度 | P3（1,000 文で 0.3 秒、4,000 文で 4 秒。生成したコードや、長いテスト関数だけで目立つ） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | G39・PR44・A33 |
-| 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（1 つの関数の文の数と種類を変えて測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない） |
 | 承認 | 不要（受理するプログラムも、生成するコードも変わらない） |

@@ -7,9 +7,9 @@
 | 優先度 | P2（コンパイラが診断を出さずに終わる。ただし、定数の中で値を 30,000 段より深く入れ子にするプログラムだけで起きる。それより浅いと、128 の上限を超えた値が受理される） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | D22・D26・PB53（同じ `depth` の持ち方を変える。後に入れるほうが、もう一方の規則に合わせる） |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（定数評価の別の不具合を確かめている途中で、ソースを読んで見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様に書いてある上限を、検査から漏れていた形にも当てはめる） |

@@ -7,9 +7,9 @@
 | 優先度 | P2（結果は最大で約 2.5 ulp ずれるだけだが、文書は 1 ulp 以内と約束している。`logaddexp` は、2 つの確率の和が 1 に近いときに有効数字がなくなる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC01・D03 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（60 桁の 10 進の値との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。double-double の案（D2 の採らない案）は、ソースの複製に当てて試した。複製では、`math.ll` を LLVM 23.1.8 で作り、GB35 と GB50 の修正も入れて、`suite_numeric` の 215 件と `tests/math.mjs --nc01-only` が通った。`mpmath` を使う `tests/math.mjs` の全体は実行していない。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（`Math.logaddexp` と `Math.logaddexp2` の誤差の約束を、結果が 0 に近いときだけ緩める）と D2（double-double を使わず、低位の項を最後の 1 段だけで足す式に替える。どの関数も今より遅くしない） |

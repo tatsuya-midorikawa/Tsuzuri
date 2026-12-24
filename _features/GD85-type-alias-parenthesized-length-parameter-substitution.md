@@ -7,7 +7,9 @@
 | 優先度 | P2（主な症状は `Padded<M>` の拒否で、`Padded<(M + 0)>` と書けば避けられる。別の長さの型になるのは、残った名前と同じ名前の長さパラメーターや定数が使う側にあるときなどに限られ、領域外の読み書きは見つかっていない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [A05](_completed/A05-type-aliases.md)（型別名）, [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの長さと、別名の長さパラメーターの置き換えを導入）, [A49](_completed/A49-const-generic-function-specialization.md)（関数の `const` パラメーターを導入）, [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md)（同じ `TypeAliasExpansion` の別の欠陥）, [GD98](GD98-type-argument-product-factors-checked-as-lengths.md)（同じ積 `<(A * B)>` を `resolve_length` が因子ごとに検査する欠陥）, [GC33](GC33-type-level-constant-expressions-rejected.md)・[GD79](GD79-type-level-comparison-operand-sort.md)（型の中の定数式）, [PR94](../_perfs/PR94-exponential-parenthesized-type-arguments.md)（丸括弧で始まる型引数の構文解析）。どれも「対象外」を参照 |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:1487`・`:1812`・`:4285`・`:4287` が定める動作に合わせる修正で、言語仕様は変えない） |

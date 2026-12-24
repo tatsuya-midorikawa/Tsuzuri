@@ -7,9 +7,9 @@
 | 優先度 | P3（時間が問題になるのは、比較の左辺の `if` の条件に、同じ形の比較を 20 段ほど重ねたときだけ。違う診断が出ても、入力は拒否されるべきもので、位置は正しい。受理しすぎる `<` も、値は `false < true` の順で決まり、誤ったコードは生成されない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A45・A49・GC33・GC24 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（型の中の定数式を扱う別の 2 つのチケットを書くときに、ソースを読んで見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。複製で、`suite_stdlib` の `fixed_arrays`（22 件）と `suite_frontend`（635 件）が通った。GC33 の修正に重ねた複製では、`suite_stdlib`（380 件）が通った。ほかのテストは実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。型の中でも、`bool` の `<`・`<=`・`>`・`>=` を `E1005` で拒否する |

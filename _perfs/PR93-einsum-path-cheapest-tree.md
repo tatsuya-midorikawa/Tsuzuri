@@ -7,9 +7,9 @@
 | 優先度 | P3（結果の値は正しい。3 つ以上のオペランドを渡したときだけ遅くなり、2 つずつの `einsum` に分けて避けられる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW26](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | NC08 |
-| 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW26](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「採らない案」1 は、ソースの複製に当てて試した（費用を `f64` で計算した版。`i64` の版は、`main` の `5ff7a166` の複製で、受け入れ条件の `einsum_path` の結果と `linalg::` のテストを確かめた）。乱数の縮約 1,500 個のすべてで掛け算が最も少ない順になり、`i64` の値は、すべての添字について足す計算と一致した。`suite_numeric` の `linalg::` のテストが、この複製で通った。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。掛け算が減るときだけ、貪欲法の順を最も安い順に置き換え、その規則を仕様に書く。段の計算の無駄な複製を省き、どの形も今より遅くしない |
