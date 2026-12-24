@@ -945,6 +945,34 @@ def local_tuple :: i32 -> i32 = \n ->
     @ensures \r -> r == 0
     let _t = (First { x: n }, Second { x: n })
     0
+def cond_pair :: bool -> i32 -> i32 = \flag n ->
+    @ensures \r -> r == 0
+    let _p = Pair {
+        a: if flag then First { x: n } else First { x: n + 1 },
+        b: Second { x: n },
+    }
+    0
+def make_pair :: i32 -> Pair = \n ->
+    Pair { b: Second { x: n }, a: First { x: n } }
+def helper_pair :: i32 -> i32 = \n ->
+    @ensures \r -> r == 0
+    let _p = make_pair n
+    0
+def take_pair :: own Pair -> i32 = \_p -> 0
+def owned_local_pair :: i32 -> i32 = \n ->
+    @ensures \r -> r == 0
+    let p = Pair { b: Second { x: n }, a: First { x: n } }
+    let _ = take_pair p
+    10 / (n - n)
+record Meter { used: i32 }
+instance Drop<Meter> { fn drop m = assert (m.used <= 100) }
+def eat :: own Meter -> i32 = \m -> m.used
+def owned_local_before_trap :: i32 -> i32 = \n ->
+    @requires n > 100
+    @ensures \r -> r >= 0
+    let m = Meter { used: n }
+    let _ = eat m
+    10 / (n - n)
 def main :: unit -> i32 = \() -> 0
 "#;
     let root = project("gb05-drop-order", source);
@@ -953,6 +981,10 @@ def main :: unit -> i32 = \() -> 0
         "Main.call_temp",
         "Main.local_pair",
         "Main.local_tuple",
+        "Main.cond_pair",
+        "Main.helper_pair",
+        "Main.owned_local_pair",
+        "Main.owned_local_before_trap",
     ] {
         let (code, stdout, stderr) = prove(&["--function", name], &root, None);
         assert_eq!(code, 1, "{name}\n{stdout}{stderr}");

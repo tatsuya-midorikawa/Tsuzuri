@@ -20,7 +20,7 @@ const MAX_INLINE: usize = 8;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DropId {
     Known(usize),
-    Choice(String),
+    Choice(String, Vec<usize>),
 }
 
 /// A value of the script: SMT-LIB terms, with the widths of bit vectors.
@@ -46,7 +46,7 @@ fn collect_drops(value: &Value, known: &mut BTreeSet<usize>, choices: &mut Vec<S
             known.insert(*id);
             collect_drops(inner, known, choices);
         }
-        Value::Tracked(inner, DropId::Choice(term)) => {
+        Value::Tracked(inner, DropId::Choice(term, _)) => {
             choices.push(term.clone());
             collect_drops(inner, known, choices);
         }
@@ -62,12 +62,33 @@ fn collect_drops(value: &Value, known: &mut BTreeSet<usize>, choices: &mut Vec<S
 fn direct_child_drops(value: &Value, out: &mut Vec<usize>) {
     match value {
         Value::Tracked(_, DropId::Known(id)) => out.push(*id),
+        Value::Tracked(_, DropId::Choice(_, ids)) => out.extend(ids.iter().copied()),
         Value::Tuple(elements) => {
             for element in elements {
                 direct_child_drops(element, out);
             }
         }
-        Value::Unit | Value::Bool(_) | Value::Bits(..) | Value::Tracked(_, DropId::Choice(_)) => {}
+        Value::Unit | Value::Bool(_) | Value::Bits(..) => {}
+    }
+}
+
+fn collect_drop_ids(value: &Value, out: &mut BTreeSet<usize>) {
+    match value {
+        Value::Tracked(inner, id) => {
+            match id {
+                DropId::Known(id) => {
+                    out.insert(*id);
+                }
+                DropId::Choice(_, ids) => out.extend(ids.iter().copied()),
+            }
+            collect_drop_ids(inner, out);
+        }
+        Value::Tuple(elements) => {
+            for element in elements {
+                collect_drop_ids(element, out);
+            }
+        }
+        Value::Unit | Value::Bool(_) | Value::Bits(..) => {}
     }
 }
 
@@ -477,9 +498,13 @@ impl<'a> Translator<'a> {
             return Ok(());
         }
         let tail = self.drops.split_off(start);
+        let mut retained = known;
         let mut to_drop = Vec::new();
         for item in tail {
-            if known.contains(&item.id) {
+            if retained.contains(&item.id)
+                || (!item.has_user_drop && item.children.iter().any(|c| retained.contains(c)))
+            {
+                retained.insert(item.id);
                 self.drops.push(item);
             } else {
                 to_drop.push(item);
@@ -558,19 +583,41 @@ impl<'a> Translator<'a> {
                 let id = if id_a == id_b {
                     id_a
                 } else {
+                    let mut ids = Vec::new();
                     let term_a = match id_a {
-                        DropId::Known(id) => literal(id as u128, 64),
-                        DropId::Choice(term) => term,
+                        DropId::Known(id) => {
+                            ids.push(id);
+                            literal(id as u128, 64)
+                        }
+                        DropId::Choice(term, branch_ids) => {
+                            ids.extend(branch_ids);
+                            term
+                        }
                     };
                     let term_b = match id_b {
-                        DropId::Known(id) => literal(id as u128, 64),
-                        DropId::Choice(term) => term,
+                        DropId::Known(id) => {
+                            if !ids.contains(&id) {
+                                ids.push(id);
+                            }
+                            literal(id as u128, 64)
+                        }
+                        DropId::Choice(term, branch_ids) => {
+                            for id in branch_ids {
+                                if !ids.contains(&id) {
+                                    ids.push(id);
+                                }
+                            }
+                            term
+                        }
                     };
-                    DropId::Choice(self.define(
-                        &sort(64),
-                        format!("(ite {condition} {term_a} {term_b})"),
-                        span,
-                    )?)
+                    DropId::Choice(
+                        self.define(
+                            &sort(64),
+                            format!("(ite {condition} {term_a} {term_b})"),
+                            span,
+                        )?,
+                        ids,
+                    )
                 };
                 Value::Tracked(Box::new(inner), id)
             }
@@ -1080,8 +1127,42 @@ impl<'a> Translator<'a> {
                     .iter()
                     .map(|argument| self.translate(argument, path))
                     .collect::<Result<Vec<_>, _>>()?;
+                let mut owned = BTreeSet::new();
+                for (parameter, value) in function.parameters.iter().zip(&values) {
+                    if !matches!(parameter.ty, Type::Reference(..)) {
+                        collect_drop_ids(value, &mut owned);
+                    }
+                }
+                let call_start = if owned.is_empty() {
+                    start
+                } else {
+                    let after = self.drops.split_off(start);
+                    let before_ids: BTreeSet<usize> =
+                        self.drops.iter().map(|item| item.id).collect();
+                    let mut kept = Vec::new();
+                    let mut moved = Vec::new();
+                    for item in self.drops.drain(..) {
+                        let is_owned_group = !item.has_user_drop
+                            && item.children.iter().any(|c| owned.contains(c))
+                            && item
+                                .children
+                                .iter()
+                                .all(|c| owned.contains(c) || !before_ids.contains(c));
+                        if owned.contains(&item.id) || is_owned_group {
+                            owned.insert(item.id);
+                            moved.push(item);
+                        } else {
+                            kept.push(item);
+                        }
+                    }
+                    let call_start = kept.len();
+                    self.drops = kept;
+                    self.drops.extend(moved);
+                    self.drops.extend(after);
+                    call_start
+                };
                 let result = self.inline_call(*id, values, path, span)?;
-                self.drop_scope(start, &result, span)?;
+                self.drop_scope(call_start, &result, span)?;
                 Ok(result)
             }
             TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
