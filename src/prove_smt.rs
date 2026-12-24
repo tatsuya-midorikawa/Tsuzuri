@@ -421,40 +421,43 @@ impl<'a> Translator<'a> {
                         return Err(unsupported("a pattern with alternatives that bind", span));
                     }
                     let mut alternatives = Vec::new();
-                    for alternative in &arm.alternatives {
+                    let mut alt_start = reached.clone();
+                    for (alt_index, alternative) in arm.alternatives.iter().enumerate() {
                         let mut tests = Vec::new();
+                        let mut current_path = alt_start.clone();
                         for step in &alternative.steps {
                             match step {
                                 crate::check::PatternStep::Test(test) => {
-                                    let test_path = if tests.is_empty() {
-                                        reached.clone()
-                                    } else {
-                                        self.boolean(
-                                            format!("(and {reached} {})", tests.join(" ")),
-                                            span,
-                                        )?
-                                    };
-                                    let Value::Bool(term) = self.translate(test, &test_path)?
+                                    let Value::Bool(term) = self.translate(test, &current_path)?
                                     else {
                                         return Err(unsupported("an unresolved expression", span));
                                     };
                                     tests.push(term);
+                                    current_path = self.boolean(
+                                        format!("(and {alt_start} {})", tests.join(" ")),
+                                        span,
+                                    )?;
                                 }
                                 crate::check::PatternStep::Bind(local, value) => {
-                                    let value = self.translate(value, &reached)?;
+                                    let value = self.translate(value, &current_path)?;
                                     self.environment.insert(local.id, value);
                                 }
                             }
                         }
                         for (local, value) in &alternative.bindings {
-                            let value = self.translate(value, &reached)?;
+                            let value = self.translate(value, &current_path)?;
                             self.environment.insert(local.id, value);
                         }
-                        alternatives.push(match tests.len() {
+                        let alt_matched = match tests.len() {
                             0 => "true".to_owned(),
                             1 => tests.pop().unwrap(),
                             _ => self.boolean(format!("(and {})", tests.join(" ")), span)?,
-                        });
+                        };
+                        if alt_index + 1 < arm.alternatives.len() {
+                            alt_start = self
+                                .boolean(format!("(and {alt_start} (not {alt_matched}))"), span)?;
+                        }
+                        alternatives.push(alt_matched);
                     }
                     let mut matched = match alternatives.len() {
                         0 => "true".to_owned(),

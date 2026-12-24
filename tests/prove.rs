@@ -545,3 +545,151 @@ fn smt_semantics_match_native_execution() {
     }
     assert_eq!(total, 3312);
 }
+
+#[test]
+fn ga66_contract_traps_and_pattern_reachability() {
+    if !z3() {
+        println!("skipped: z3 not found");
+        return;
+    }
+    let source = r#"pure def div10 :: i64 -> i64 = \x -> 10 / x
+pure def rem10 :: i64 -> i64 = \x -> 10 % x
+pure def div10_wrap :: i64 -> i64 = \x -> div10 x
+pure def middle :: i32 -> i32 -> i32 = \a b -> a + (b - a) / 2
+pure def per :: i32 -> i32 = \n -> 100 / n
+pure def checked :: i32 -> i32 = \n -> { assert (n != 0); n }
+pure def (|DivTen|) :: i64 -> i64 = \y -> 10 / y
+def (|Few|_|) :: i32 -> bool = \people -> 1000 / people > 100
+def (|Share|) :: i32 -> i32 = \people -> 1000 / people
+
+def helper_div :: i64 -> i64 = \x ->
+    @requires div10 x != -1
+    10 / x
+
+def helper_rem :: i64 -> i64 = \x ->
+    @requires rem10 x != 10
+    10 % x
+
+def helper_two_hop :: i64 -> i64 = \x ->
+    @requires div10_wrap x != -1
+    10 / x
+
+def ensures_div :: i64 -> i64 = \x ->
+    @ensures \r -> div10 r != -1
+    x
+
+def with_assert :: i32 -> i32 = \n ->
+    @requires checked n != 0
+    10 / n
+
+def halfway :: i32 -> i32 = \n ->
+    @requires n >= 0 && n < 1000
+    @ensures \r -> r == middle 0 n
+    n / 2
+
+def guarded :: i32 -> i32 = \n ->
+    @requires n != 0 && per n < 50
+    @ensures \r -> r != 0
+    n
+
+def pat_bind_bug :: i64 -> i64 -> i64 = \x y ->
+    @requires x == 0 || y != 0
+    match (x, y) with
+    | (1, DivTen q) -> q
+    | _ -> 0
+
+def pat_bind_reachable :: i64 -> i64 -> i64 = \x y ->
+    @requires x == 1 || y != 0
+    match (x, y) with
+    | (1, DivTen q) -> q
+    | _ -> 0
+
+def small :: i32 -> bool = \people ->
+    @ensures \r -> r || people != 0
+    match people with
+    | 0 | Few -> true
+    | _ -> false
+
+def shared :: bool -> i32 -> i32 = \open people ->
+    @requires open == (people != 0)
+    @ensures \r -> r != 9
+    match (open, people) with
+    | (true, Share s) -> if s == 9 then 8 else s
+    | _ -> 9
+
+def unguarded :: bool -> i32 -> i32 = \open people ->
+    @requires people >= 0
+    match (open, people) with
+    | (true, Share s) -> s
+    | _ -> 0
+
+def main :: unit -> i32 = \() -> 0
+"#;
+    let root = project("ga66", source);
+
+    for name in [
+        "Main.helper_div",
+        "Main.helper_rem",
+        "Main.helper_two_hop",
+        "Main.with_assert",
+    ] {
+        let (code, stdout, stderr) = prove(&["--function", name], &root, None);
+        assert_eq!(code, 1, "{name}\n{stdout}{stderr}");
+        assert!(
+            stdout.contains(&format!(
+                "unsupported {name} (a contract condition that can trap)"
+            )),
+            "{name}\nstdout: {stdout}\nstderr: {stderr}"
+        );
+    }
+
+    let (code, stdout, stderr) = prove(&["--function", "Main.ensures_div"], &root, None);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with("counterexample Main.ensures_div"),
+        "{stdout}{stderr}"
+    );
+
+    for name in [
+        "Main.halfway",
+        "Main.guarded",
+        "Main.pat_bind_bug",
+        "Main.small",
+    ] {
+        let (code, stdout, stderr) = prove(&["--function", name], &root, None);
+        assert_eq!(code, 0, "{name}\n{stdout}{stderr}");
+        assert_eq!(stdout.trim(), format!("proved {name}"), "{name}\n{stderr}");
+    }
+
+    let (code, stdout, stderr) = prove(&["--function", "Main.pat_bind_reachable"], &root, None);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with("counterexample Main.pat_bind_reachable"),
+        "{stdout}{stderr}"
+    );
+
+    let (code, stdout, stderr) = prove(&["--function", "Main.shared"], &root, None);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stderr.contains(
+            "'@ensures \\r -> r != 9' of 'Main.shared' can fail: Main.shared false 0 returns 9"
+        ),
+        "{stderr}"
+    );
+    let (code, json_out, stderr) = prove(&["--function", "Main.shared", "--json"], &root, None);
+    assert_eq!(code, 1, "{json_out}{stderr}");
+    assert!(
+        json_out.contains("\"clauses\":[{\"kind\":\"trap_free\",\"result\":\"proved\"},{\"kind\":\"ensures\",\"index\":0,\"result\":\"counterexample\"}]"),
+        "{json_out}"
+    );
+
+    let (code, stdout, stderr) = prove(&["--function", "Main.unguarded"], &root, None);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.starts_with("counterexample Main.unguarded")
+            && stderr.contains("Main.unguarded true 0 traps: integer division by zero"),
+        "{stdout}{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
