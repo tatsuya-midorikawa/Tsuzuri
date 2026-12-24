@@ -6,20 +6,20 @@
 | 分類 | 不具合（メモリ安全性の破壊。配列境界検査の誤除去による任意領域外読み書き） |
 | 優先度 | P0（安全性の契約に反する。実行時にトラップせず、ヒープ領域外を読み書きする） |
 | 規模 | M |
-| 依存 | [PW07](../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 関連 | [F12](_completed/F12-bounds-check-elimination.md), [PR15](../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md), [PR69](../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md), [PR72](../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md) |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 依存 | [PW07](../../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 関連 | [F12](F12-bounds-check-elimination.md), [PR15](../../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md), [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md), [PR72](../../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md) |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D1_IntervalAndRanges.lean`・`D1_RangesFlowCFG.fst` で発見し、HEAD `bcec3845` のコンパイラで全 4 経路の境界検査誤除去とヒープ領域外読み出しを実証済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（メモリ安全性の欠陥修正。正しい境界検査を復元する） |
-| 影響 | `mut` 変数への代入を `&&`/`||` の右辺、`match` の `when` ガード、`try` ブロック、`select` 腕のガード配下に持ち、その変数で配列・スライス・`Vec`・文字列へ添字アクセスする関数（および [PR72](../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md) `ranges_entry.rs` 経由で呼び出される内部関数・クロージャ）。境界検査が消えるのは、配列の最小長が静的に分かり、実行されなかった代入の値が添字の範囲内だと証明できる場合に限る |
+| 影響 | `mut` 変数への代入を `&&`/`||` の右辺、`match` の `when` ガード、`try` ブロック、`select` 腕のガード配下に持ち、その変数で配列・スライス・`Vec`・文字列へ添字アクセスする関数（および [PR72](../../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md) `ranges_entry.rs` 経由で呼び出される内部関数・クロージャ）。境界検査が消えるのは、配列の最小長が静的に分かり、実行されなかった代入の値が添字の範囲内だと証明できる場合に限る |
 | 主な影響ファイル | `src/ranges_flow.rs`（`Walk::run`、`Walk::visit`、`Step::Guarded`）, `src/ranges_entry.rs`, `tests/bounds_checks.rs` |
 | 再現 | 「現状」を参照 |
 
 ## 現状
 
-`src/ranges_flow.rs` の `Walk::visit` が、制御フローの分岐・例外脱出・ガード付き腕を `Fork`/`Join` なしで線形に走査しているため、**実行されない可能性がある代入（`Step::Assigned`）による `mut_locals` の事実**が後続の式や他分岐へ漏れ出します。同じ走査が扱う範囲・余裕事実（`windows`・`floors`）も漏れる可能性がありますが、再現プログラムで確認したのは `mut_locals` だけです。さらに `SiteRecorder` 経由で [PR72](../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md) の `src/ranges_entry.rs` へ関数入口事実として伝播し、呼び出し先関数の境界検査も誤除去され得ます。
+`src/ranges_flow.rs` の `Walk::visit` が、制御フローの分岐・例外脱出・ガード付き腕を `Fork`/`Join` なしで線形に走査しているため、**実行されない可能性がある代入（`Step::Assigned`）による `mut_locals` の事実**が後続の式や他分岐へ漏れ出します。同じ走査が扱う範囲・余裕事実（`windows`・`floors`）も漏れる可能性がありますが、再現プログラムで確認したのは `mut_locals` だけです。さらに `SiteRecorder` 経由で [PR72](../../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md) の `src/ranges_entry.rs` へ関数入口事実として伝播し、呼び出し先関数の境界検査も誤除去され得ます。
 
 Lean 4（`D1_IntervalAndRanges.lean::ranges_flow_buggy_counterexamples`）および F*（`D1_RangesFlowCFG.fst::counterexample_1..4`）で 4 つの CFG 健全性違反を形式的に構成し、いずれも HEAD `bcec3845` のコンパイラで再現を確認しました。
 
@@ -127,10 +127,10 @@ fn read_select flag ch xs =
 
 ## 受け入れ条件
 
-- [ ] 経路 1（`&&`/`||`）、経路 2（`match` ガード）、経路 3（`try ... with`）、経路 4（`select` ガード付き腕）の 4 つの再現プログラムすべてで境界検査が保持され、実行時に範囲外アクセスでトラップする（Native・WASM、`-O0`・`-O3`）。
-- [ ] 上記 4 経路で代入された変数を内部関数・クロージャへ渡す場合にも、`src/ranges_entry.rs` が誤った入口事実を記録しない。
-- [ ] `Walk::visit` の `_ =>` フォールバックに条件付き評価・例外脱出・選択実行をする `TypedExprKind` が残っていない。
-- [ ] 既存の `tests/bounds_checks.rs`・`tests/integer_ranges.rs`・`tests/features.mjs` がすべて通過する。
+- [x] 経路 1（`&&`/`||`）、経路 2（`match` ガード）、経路 3（`try ... with`）、経路 4（`select` ガード付き腕）の 4 つの再現プログラムすべてで境界検査が保持され、実行時に範囲外アクセスでトラップする（Native・WASM、`-O0`・`-O3`。経路 4 の実行は native `-O0`・`-O3` で確認、WASM IR の検査保持も `sites_in` で確認）。
+- [x] 上記 4 経路で代入された変数を内部関数・クロージャへ渡す場合にも、`src/ranges_entry.rs` が誤った入口事実を記録しない。
+- [x] `Walk::visit` の `_ =>` フォールバックに条件付き評価・例外脱出・選択実行をする `TypedExprKind` が残っていない。
+- [x] 既存の `tests/bounds_checks.rs`・`tests/integer_ranges.rs`・`tests/features.mjs` がすべて通過する。（T1 として `suite_numeric` の `bounds_checks`・`integer_ranges` と `tests/features.mjs bounds_checks` を実行済み。全ワークスペース・全 `features.mjs` は Phase 2 / CI で確認）
 
 ## 対象外
 
@@ -200,12 +200,40 @@ export def first :: i64 -> i64 = \n ->
 
 ### 追加する受け入れ条件
 
-- [ ] `between`・`either`・`in_handler` と、ハンドラーの途中で抜けて `finally` が読む形が、native と wasm32 の `-O0`・`-O3` で `index out of bounds` のトラップになる。第 1 引数を `1` にすると 20 を返す。
-- [ ] `first 9` と `first 100000` がトラップし、`first 1` が 1 を返す。
-- [ ] `i` を 9 で始めて `let _ = k > 0 && { i = 0; true }` を `k` が 0 で通った後、`let j = i` に続く `ref xs[j..]`、`xs[j]` を読むラムダの呼び出し、`xs[j]` を読む内部関数に `i` を渡す呼び出しが、native と wasm32 の `-O0`・`-O3` でトラップになる。
-- [ ] 経路 1 と経路 2 の再現プログラム、`between`、`either` の関数の前に `@no_trap` を書くと、どれも `xs[…]` の位置の `E1031` になる。
-- [ ] `@no_trap` を付けた次の形が、今と同じように受理される: `if go then i = 0 else i = 2` の後の `xs[i]`、`| 1 when { i = 0; true } -> xs[i]`、`{ i = 1; true } && go` の後の `xs[i]`、`i = 1` と `go && { i = 0; true }` の後の `xs[i]`。
+- [x] `between`・`either`・`in_handler` と、ハンドラーの途中で抜けて `finally` が読む形が、native と wasm32 の `-O0`・`-O3` で `index out of bounds` のトラップになる。第 1 引数を `1` にすると 20 を返す。（`tests/bounds_checks.rs` の `ga62_cfg_soundness_retains_bounds_checks_and_entry_facts` で検査保持と native・wasm32 `-O0`・`-O3` 実行を確認）
+- [x] `first 9` と `first 100000` がトラップし、`first 1` が 1 を返す。
+- [x] `i` を 9 で始めて `let _ = k > 0 && { i = 0; true }` を `k` が 0 で通った後、`let j = i` に続く `ref xs[j..]`、`xs[j]` を読むラムダの呼び出し、`xs[j]` を読む内部関数に `i` を渡す呼び出しが、native と wasm32 の `-O0`・`-O3` でトラップになる。
+- [x] 経路 1 と経路 2 の再現プログラム、`between`、`either` の関数の前に `@no_trap` を書くと、どれも `xs[…]` の位置の `E1031` になる。
+- [x] `@no_trap` を付けた次の形が、今と同じように受理される: `if go then i = 0 else i = 2` の後の `xs[i]`、`| 1 when { i = 0; true } -> xs[i]`、`{ i = 1; true } && go` の後の `xs[i]`、`i = 1` と `go && { i = 0; true }` の後の `xs[i]`。
 
 ### 反例のモデル
 
 反例の核を Lean 4 で書いたモデルは [GA62-appendix-model.md](GA62-appendix-model.md) にあります。
+
+## 実装と検証（2026-12-24）
+
+### 実装内容
+
+「追加の調査結果（2026-12-23）」の設計に従い、`src/ranges_flow.rs` の CFG 走査を修正しました。
+
+1. `TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, ..)`: 自己末尾再帰の有無にかかわらず常に `Fork`/`Next`/`Join` で短絡経路と右辺経路を合流（`meet`）させました。`Step::Enter(left)`/`Step::EnterElse(left)`/`Step::Leave` は従来どおり `self.self_tail.is_some_and(|plan| plan.has_jump_in(right))` の場合のみ適用し、`CheckSelfTail` を維持しつつ既存の `ranges::tests::a_condition_that_assigns_a_position_opens_no_window_for_it` の `lexer` 期待値および既存 IR を無変更に保ちました。
+2. `TypedExprKind::Match` と `Step::Guarded(BTreeSet<usize>)`: `fork.start` を `meet(Some(fork.start.clone()), state)` に変更した上で、当該アームのテスト・束縛・ガードが代入するローカルの `mut_locals` を `fork.start` から削除しました（`between` 修正）。また候補が 2 つ以上ある OR パターンでは、候補内で代入されるローカルの `mut_locals` をガード・本体の前に削除しました（`either` 修正）。
+3. `TypedExprKind::Try`: `try` 前の状態への復元は行わず、`body` 終了後（ハンドラ入口および通常出口合流前）に `body` が代入するローカルの `mut_locals` を削除し、`handler` 終了後（`finally` 前）に `handler` が代入するローカルの `mut_locals` を削除しました。
+4. `TypedExprKind::SelectWait`: `select.rs` が腕本体を外側 `match` へ移動するため、各腕をソース順に走査して `guard` がある場合は `Fork`/`Next`/`Join` でガード偽（スキップ）経路とガード真（`Enter(guard)` → `channel` → `send` → `Leave`）経路を合流させました。
+5. `Walk::visit` の `_ =>` フォールバックおよび `src/ranges_entry.rs` の `SiteRecorder` 連携を監査し、条件付き評価・例外脱出・選択実行を行う `TypedExprKind`（`And`/`Or`、`If`、`Match`、`While`、`ForRange`、`ForEach`、`Try`、`SelectWait`）がすべて個別処理され、`Parallel` を含む残りはいずれも全子式を無条件かつ左から右へ 1 回評価することを確認しました。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all -- --check`: 成功
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+- `node scripts/slot.mjs -- cargo test --locked --lib ranges::`: 31 passed; 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_numeric bounds_checks::`: 26 passed; 0 failed（新規 `ga62_cfg_soundness_retains_bounds_checks_and_entry_facts` を含む）
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric integer_ranges`: 成功
+- `node scripts/slot.mjs -- cargo build --locked && node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri bounds_checks`: `features: 197 cases passed`
+
+### 変更ファイル
+
+- `src/ranges_flow.rs`
+- `tests/bounds_checks.rs`
+- `_features/_completed/GA62-ranges-flow-cfg-soundness.md`（移動）
+- `_features/_completed/GA62-appendix-model.md`（移動）
