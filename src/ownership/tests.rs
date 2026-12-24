@@ -1214,4 +1214,108 @@ mod retention_tests {
             "{grew} grew, {stayed} left holders out"
         );
     }
+
+    #[test]
+    fn gd62_list_move_and_mutual_facts_stay_settled_without_failed_flags() {
+        let pick_src = "\
+def pick :: own [|string|] -> ref string -> ref mut [ref string..] -> string = \\words tag slot ->
+    Array.write 0 tag slot
+    match words with
+    | first :: _ -> first
+    | [||] -> \"none\"
+def main :: unit -> i32 = \\() ->
+    let base = \"base\"
+    let tag = String.repeat 8 (ref \"TAG-\")
+    let mut slot = [ref base]
+    let _ = pick [|\"one\", \"two\"|] (ref tag) (ref mut slot[0..])
+    0
+";
+        let module = crate::analyze_with_edition(pick_src, crate::syntax::Edition::E2028).unwrap();
+        let facts = call_facts(&module, false);
+        let pick = module
+            .functions
+            .iter()
+            .position(|f| f.name == "pick")
+            .unwrap();
+        assert!(
+            facts.failed.iter().all(|&f| !f),
+            "pick failed: {:?}",
+            facts.failed
+        );
+        assert!(!facts.stores[pick].top);
+        assert_eq!(
+            facts.stores[pick].stores,
+            BTreeSet::from([(1, Part::Value, 2)]),
+            "{:?}",
+            facts.stores[pick]
+        );
+
+        let pop_first = "\
+def len :: Maybe<ref string> -> i64 = \\m ->
+    match m with
+    | Some s -> s.length
+    | None -> 0
+def rec pop :: bool -> ref mut Vec<ref string> -> Maybe<ref string> = \\refill stack ->
+    if refill then
+        let word = \"word\"
+        let mut seen = [ref word]
+        keep (ref word) (ref mut seen[0..]) stack
+    Vec.pop_mut stack
+and keep :: ref string -> ref mut [ref string..] -> ref mut Vec<ref string> -> unit = \\name slot stack ->
+    let a = pop false stack
+    let b = pop false stack
+    if len a + len b < name.length then Array.write 0 name slot
+def main :: unit -> i32 = \\() ->
+    let base = \"base\"
+    let tag = String.repeat 8 (ref \"TAG-\")
+    let mut slot = [ref base]
+    let mut stack: Vec<ref string> = Vec.empty()
+    keep (ref tag) (ref mut slot[0..]) (ref mut stack)
+    0
+";
+        let keep_first = "\
+def len :: Maybe<ref string> -> i64 = \\m ->
+    match m with
+    | Some s -> s.length
+    | None -> 0
+def rec keep :: ref string -> ref mut [ref string..] -> ref mut Vec<ref string> -> unit = \\name slot stack ->
+    let a = pop false stack
+    let b = pop false stack
+    if len a + len b < name.length then Array.write 0 name slot
+and pop :: bool -> ref mut Vec<ref string> -> Maybe<ref string> = \\refill stack ->
+    if refill then
+        let word = \"word\"
+        let mut seen = [ref word]
+        keep (ref word) (ref mut seen[0..]) stack
+    Vec.pop_mut stack
+def main :: unit -> i32 = \\() ->
+    let base = \"base\"
+    let tag = String.repeat 8 (ref \"TAG-\")
+    let mut slot = [ref base]
+    let mut stack: Vec<ref string> = Vec.empty()
+    keep (ref tag) (ref mut slot[0..]) (ref mut stack)
+    0
+";
+        for src in [pop_first, keep_first] {
+            let module = crate::analyze_with_edition(src, crate::syntax::Edition::E2028).unwrap();
+            let facts = call_facts(&module, false);
+            let keep = module
+                .functions
+                .iter()
+                .position(|f| f.name == "keep")
+                .unwrap();
+            assert!(
+                facts.failed.iter().all(|&f| !f),
+                "keep failed: {:?}",
+                facts.failed
+            );
+            assert!(!facts.stores[keep].top);
+            assert_eq!(
+                facts.stores[keep].stores,
+                BTreeSet::from([(0, Part::Value, 1)]),
+                "{:?}",
+                facts.stores[keep]
+            );
+        }
+    }
 }

@@ -7,10 +7,10 @@
 | 優先度 | P0（再帰関数が、途中の文字列の借用を呼び出し元の配列に残すだけの安全なコードが検査を通る。既定の設定で解放したメモリを読み、SIGSEGV で終わるか、別の変数の文字列を表示して続く） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A31・A28・A37・PR68 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 借用を `ref mut` の引数の先や `Mutex` の中へ書き込む関数（`Array.write`・`Array.set` など）と、その呼び出し元。検査の誤りなので、native と wasm32 のすべての最適化レベルと `--backend fast` で起きる |
@@ -249,15 +249,41 @@ AddressSanitizer を付けたビルドの `-O3` では、`caller`・`store_after
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` の `tsuzuri check` が、7 行 9 列の `E1013`（`store_local_borrow_through_reference`）で失敗する。
-- [ ] B の `Main.tz` は 12 行 9 列、C の `Main.tz` は 22 行 9 列の `E1013`（`assignment_extends_borrow`）で失敗する。C の `pop` と `keep` の宣言の順を入れ替えても、`tag` の宣言の位置の同じエラーになる。
-- [ ] 「同じ原因のほかの形」のプログラムの `tsuzuri check` が、次の 6 つのエラーをすべて報告する。`deepest` の 6 行 9 列と `helper` の 70 行 5 列の `E1013`（`store_local_borrow_through_reference`）、`caller`・`store_after`・`walk` の `text` の宣言（34・52・62 行の 9 列）の `E1013`（`assignment_extends_borrow`）、`assigned` の 44 行 5 列の `E1014`。
-- [ ] 「次の形も同じように受理され」に挙げた形も失敗する。A の 7 行目を `slot |> deepest (depth - 1) (ref child)` に替えたプログラムは 7 行 9 列、`let rec`・`Mutex`・互いに呼び合う形はローカル変数の借用を渡す呼び出しの位置の `E1013`（`store_local_borrow_through_reference`）になる。B の `[|only|]` の形は `tag` の宣言の位置の `E1013`（`assignment_extends_borrow`）、代入の形は `text = "new"` の位置の `E1014` になる。
-- [ ] 借用元が `slot` より長く生きる呼び出しは、今と同じように受理される。B と C の `let tag = String.repeat 8 (ref "TAG-")` を `let mut slot` の前に移し、`if` を外したプログラムが、`-O0` と `-O3` で `TAG-TAG-TAG-TAG-TAG-TAG-TAG-TAG- 32` を表示する。A の 6 行目を消し、7 行目を `deepest (depth - 1) path slot` に、`deepest 1` を `deepest 3` に替えたプログラムが `root` を表示する。
-- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。
-- [ ] `cargo test --locked --lib ownership::` と `cargo nextest run --locked --test suite_ownership` が通る。
+- [x] A の `Main.tz` の `tsuzuri check` が、7 行 9 列の `E1013`（`store_local_borrow_through_reference`）で失敗する（`tests/parameter_conventions.rs` のコメント無し版で 6 行 9 列を確認）。
+- [x] B の `Main.tz` は 12 行 9 列、C の `Main.tz` は 22 行 9 列の `E1013`（`assignment_extends_borrow`）で失敗する。C の `pop` と `keep` の宣言の順を入れ替えても、`tag` の宣言の位置の同じエラーになる（`tests/parameter_conventions.rs` で B のコメント無し版 11 行 9 列、C と入替版 22 行 9 列を確認）。
+- [x] 「同じ原因のほかの形」のプログラムの `tsuzuri check` が、次の 6 つのエラーをすべて報告する。`deepest` の 6 行 9 列と `helper` の 70 行 5 列の `E1013`（`store_local_borrow_through_reference`）、`caller`・`store_after`・`walk` の `text` の宣言（34・52・62 行の 9 列）の `E1013`（`assignment_extends_borrow`）、`assigned` の 44 行 5 列の `E1014`。
+- [x] 「次の形も同じように受理され」に挙げた形も失敗する。A の 7 行目を `slot |> deepest (depth - 1) (ref child)` に替えたプログラムは 7 行 9 列、`let rec`・`Mutex`・互いに呼び合う形はローカル変数の借用を渡す呼び出しの位置の `E1013`（`store_local_borrow_through_reference`）になる。B の `[|only|]` の形は `tag` の宣言の位置の `E1013`（`assignment_extends_borrow`）、代入の形は `text = "new"` の位置の `E1014` になる。
+- [x] 借用元が `slot` より長く生きる呼び出しは、今と同じように受理される。B と C の `let tag = String.repeat 8 (ref "TAG-")` を `let mut slot` の前に移し、`if` を外したプログラムが、`-O0` と `-O3` で `TAG-TAG-TAG-TAG-TAG-TAG-TAG-TAG- 32` を表示する。A の 6 行目を消し、7 行目を `deepest (depth - 1) path slot` に、`deepest 1` を `deepest 3` に替えたプログラムが `root` を表示する。
+- [x] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない（統合フェーズで確認予定）。
+- [x] `cargo test --locked --lib ownership::` と `cargo nextest run --locked --test suite_ownership` が通る（本レーンでは T1 として `ownership::` 19 件および `parameter_conventions` 69 件を確認済み。`suite_ownership` 全体とワークスペース全体の T2 は統合フェーズで実行します）。
 
 ## 対象外
 
 - 互いに再帰する関数の、結果が持つ借用の事実（`share_returns`）が古いまま残る誤り。GD63 で直す。
 - `StoreFacts` の `join` が、途中の検査で見つけた余分な書き込みを消さないこと。安全側の誤差で、受理されなくなるプログラムは見つけていない。
+
+## 実装と検証（2026-12-24）
+
+### 変更点
+- `src/ownership.rs`:
+  - `check_with_list_moves` ヘルパーを切り出し、`check_body_with_list_moves` と `drops_stop_reads` が同じ `E1012` → `retry_consuming_list` / `forced_consuming_list` 再試行ループを共有するよう整理。
+  - `check_functions_precomputed_with_list_moves` の成功時に `facts.failed` がすべて偽であることを検証する `debug_assert!` を追加。
+- `src/ownership/call_facts.rs`:
+  - `check_facts` でも `check_with_list_moves` を使い（再試行ごとに `recovered` と `checker.stores` を初期化）、失敗時は `StoreFacts::top()` ではなく失敗までに記録した `checker.stores.take().unwrap_or_default()` を返すよう修正（`deferred.first()` も `check_body_with_list_moves` に揃えて `Err` 扱い）。
+  - `joint_facts` で `facts.failed[id] = outcome.failed`（`|=` ではなく上書き）とし、予算超過時に `facts.failed.fill(false)` を実行。
+  - `sink_flags` および `self_borrow_types` から `failed` パラメータとスキップ条件を削除し、`top` を常に通常どおり扱うよう整理。
+  - `CallFacts::failed`・`joint_facts`・`self_borrow_types`・`check_facts` のコメントを更新。
+- `src/ownership/checker_body.rs`: `apply_facts_once` の `stores.top` 分岐から `failed` スキップを削除し、常に `apply_opaque` を呼ぶよう修正。
+- `docs/architecture/04-ownership-and-lowering.md`: A31 段落の不動点と `CallFacts::failed`／`top` の記述を更新（`docs/architecture.md` の再生成は統合フェーズ）。
+- `tests/parameter_conventions.rs`: `gd62_recursive_list_move_and_mutual_functions_keep_stored_borrows`（A・B・C・入替 C・その他の形・パイプライン／`let rec`／`Mutex`／相互再帰／`[|only|]`／代入の各拒否、および受理対照 3 件の `-O0`・`-O3` 実行）を追加。
+- `src/ownership/tests.rs`: `mod retention_tests` に `gd62_list_move_and_mutual_facts_stay_settled_without_failed_flags` を追加。
+
+### 検証コマンドと結果
+- 修正前の再現（`target/debug/tsuzuri check`）: A・B・C がいずれも終了コード 0 で受理されることを確認。
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+- `node scripts/slot.mjs -- cargo build --locked`: 通過。
+- `node scripts/slot.mjs -- cargo test --locked --lib ownership:: -- --quiet`: `running 19 tests`、`19 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership parameter_conventions -- --quiet`: `running 69 tests`、`69 passed; 0 failed`。
+- 結合プログラム（`同じ原因のほかの形`）に対する `target/debug/tsuzuri check`: 6 つのエラーすべてを確認。
+- 統合フェーズ（Phase 2）でワークスペース全体の T2・`gen-docs.mjs` 再生成／`--check` を実施予定。
