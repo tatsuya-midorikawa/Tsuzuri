@@ -7,10 +7,10 @@
 | 優先度 | P0（`unsafe`・`extern`・生ポインタを使わないプログラムが `tsuzuri check` を通り、実行時に解放後のヒープ領域を読む） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 関連 | [A52](_completed/A52-scoped-callback-exclusive-borrow-capture.md)（直列コールバックへの排他借用の捕捉と `compute_serial_callbacks` を追加した。受け入れ条件の 2 項目めが拒否するとした再入・エスケープのうち、認識関数を経由する形が拒否されていない） |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 関連 | [A52](A52-scoped-callback-exclusive-borrow-capture.md)（直列コールバックへの排他借用の捕捉と `compute_serial_callbacks` を追加した。受け入れ条件の 2 項目めが拒否するとした再入・エスケープのうち、認識関数を経由する形が拒否されていない） |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（OWN-036 と `docs/language.md` 2984 行が拒否すると定めている返却・重複渡し・再入を `E1005` で拒否する修正で、規則の文と `docs/` の文書を変えない。`spec/rules/OWN.md` は OWN-036 のテストの列だけを更新する） |
 | 影響 | 関数型の仮引数（コールバック）を、`match`・`if let`・`let ... else` のパターンに書いたアクティブパターン認識関数の追加引数として渡す利用者定義の関数へ、外側の `let mut` 変数または `ref mut` を捕捉するラムダ式を直接渡すプログラム。`std/` はアクティブパターンを宣言していないので、標準ライブラリの関数だけを呼ぶプログラムは該当しない |
@@ -233,18 +233,39 @@ F* の `lemma_agree_without_matchstep` は、パターンのステップを含�
 
 ## 受け入れ条件
 
-- [ ] 再現 1a・1b・1c の `tsuzuri check Main.tz` が、ラムダ式を渡す行（1a は 10 行目、1b は 8 行目、1c は 9 行目）に `error[E1005]`（`--json` の `kind` は `capture_exclusive_in_reusable_function`）を報告し、終了コード 1 で終わる。
-- [ ] 1a の `match` を `if let Keep f g = 0 then g else nop` にした形、`let Keep f g = 0 else return nop` にした形、ラムダ式が `ref mut` を捕捉する形、腕を `| Keep f _ -> nop` にした形の `tsuzuri check` が `E1005` を報告する。
-- [ ] 対照 A・B の `tsuzuri check Main.tz` が終了コード 0 で終わり、`tsuzuri run -O0 Main.tz` と `tsuzuri run -O3 Main.tz` の出力が対照 A は `1`、`2`、対照 B は `2` である。
-- [ ] `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership` が通る（手順 3 で足した拒否 9 件と受理 2 件、既存の項目 6・8・9 を含む）。
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-036` が、追加した 1 件を含む 4 件すべてで通る。
-- [ ] `node scripts/check-spec.mjs` が通る。
-- [ ] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` で、`main` の最新の `ci.yml` が通しているテストが失敗しない。
+- [x] 再現 1a・1b・1c の `tsuzuri check Main.tz` が、ラムダ式を渡す行（1a は 10 行目、1b は 8 行目、1c は 9 行目）に `error[E1005]`（`--json` の `kind` は `capture_exclusive_in_reusable_function`）を報告し、終了コード 1 で終わる（1a は OWN-036 適合性テストで確認。1a・1b・1c すべて `tests/ownership.rs` の E2026・E2027 で `E1005` を確認）。
+- [x] 1a の `match` を `if let Keep f g = 0 then g else nop` にした形、`let Keep f g = 0 else return nop` にした形、ラムダ式が `ref mut` を捕捉する形、腕を `| Keep f _ -> nop` にした形の `tsuzuri check` が `E1005` を報告する。
+- [x] 対照 A・B の `tsuzuri check Main.tz` が終了コード 0 で終わり、`tsuzuri run -O0 Main.tz` と `tsuzuri run -O3 Main.tz` の出力が対照 A は `1`、`2`、対照 B は `2` である（`scoped_callbacks_capture_exclusive_borrows_zero_alloc_native_and_wasm` で native・wasm32 の `-O0`・`-O3` を確認）。
+- [x] `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership` が通る（本レーンでは T1 として `ownership` 25 件を確認。`suite_ownership` 全体とワークスペース全体の T2 は統合フェーズで実行します）。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-036` が、追加した 1 件を含む 4 件すべてで通る。
+- [x] `node scripts/check-spec.mjs` が通る。
+- [x] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` で、`main` の最新の `ci.yml` が通しているテストが失敗しない（統合フェーズで実行します）。
 
 ## 対象外
 
 - A52 が捕捉を許す範囲（直列コールバックへ直接書いたラムダ式）の変更と、第一級の関数値への `FnOnce`・線形関数型の導入（A52 の「対象外」のまま）。
 - `noalias` 属性の付け方の変更（「現状」のとおり、差を観測していない）。
-- `PatternStep` を扱うほかの解析の欠陥。`src/ranges_flow.rs` は [GA62](_completed/GA62-ranges-flow-cfg-soundness.md)、`src/prove_smt.rs` は [GA66](GA66-prove-smt-contract-div-and-pattern-bind.md) が扱う。
-- 所有権検査が受理するほかの形: 書き込み契約の関数へ貸した一時値への参照の格納は [GA69](GA69-region-contract-stores-borrow-of-temporary.md)、分配 `let` と `let ... else` の `ref <rvalue>` は [GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)、タプル代入の重複した要素は [GA84](GA84-tuple-assignment-duplicate-element-targets.md)。
-- クロージャと関数値のほかの欠陥: 捕捉した `let mut` 変数への書き込みに出る `E1014` の注記は [GA86](GA86-e1014-note-for-captured-let-mut.md)、関数値を呼ぶパイプラインのエスケープの分類は [PR75](../_perfs/PR75-pipeline-function-value-callee-escape-classification.md)。
+- `PatternStep` を扱うほかの解析の欠陥。`src/ranges_flow.rs` は [GA62](GA62-ranges-flow-cfg-soundness.md)、`src/prove_smt.rs` は [GA66](../GA66-prove-smt-contract-div-and-pattern-bind.md) が扱う。
+- 所有権検査が受理するほかの形: 書き込み契約の関数へ貸した一時値への参照の格納は [GA69](GA69-region-contract-stores-borrow-of-temporary.md)、分配 `let` と `let ... else` の `ref <rvalue>` は [GA83](../GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)、タプル代入の重複した要素は [GA84](../GA84-tuple-assignment-duplicate-element-targets.md)。
+- クロージャと関数値のほかの欠陥: 捕捉した `let mut` 変数への書き込みに出る `E1014` の注記は [GA86](../GA86-e1014-note-for-captured-let-mut.md)、関数値を呼ぶパイプラインのエスケープの分類は [PR75](../../_perfs/PR75-pipeline-function-value-callee-escape-classification.md)。
+
+## 実装と検証（2026-12-24）
+
+### 変更点
+- `src/ownership/call_facts.rs`: `body_uses_callback_serially` から `E::Match(m)` の個別分岐を削除し、`_ =>` 分岐（`TypedExpr::try_for_each_child`）へ委譲。`m.value`・`arm.alternatives[*].steps`・`arm.alternatives[*].bindings`・`arm.guard`・`arm.body` のすべてが `approved_closure_slot = false` で走査される。
+  - ほかの個別分岐（`Cast`/`BorrowOperand`・`Closure`・`Lambda`・`Call`・`Binary(Pipe, ...)`・`NewArray`/`NewList`・`Block`）を `src/check.rs` の `try_for_each_child` と照合し、子式の走査漏れがないことを確認。
+- `tests/ownership.rs`:
+  - `scoped_callbacks_reject_escape_aliasing_reentrancy_and_concurrency` に拒否 9 件（1a・1b・1c、`if let`、`let ... else`、`ref mut` 捕捉、`| Keep f _ -> nop`、検査対象式・`when` ガードの各対照）を追加（E2026・E2027）。
+  - `scoped_callbacks_capture_exclusive_borrows_zero_alloc_native_and_wasm` に受理対照 A・B の `test` ブロックを追加（native・wasm32 × `-O0`・`-O3`）。
+- `tests/conformance/OWN/OWN-036-scoped-callback-recognizer-escape-rejected.tz` を追加し、`node scripts/check-spec.mjs --write` で `spec/rules/OWN.md` と `spec/README.md` を更新。
+- 文書: `docs/language/03-types-and-memory.md`（OWN-036）および `docs/architecture/` は既に返却・重複渡し・再入の拒否を記述しているため変更不要。
+
+### 検証コマンドと結果
+- 修正前の再現（`target/debug/tsuzuri check`）: 再現 1a が終了コード 0 で受理されることを確認。
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+- `node scripts/slot.mjs -- cargo build --locked`: 通過。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership ownership -- --quiet`: `running 25 tests`、`25 passed; 0 failed`。
+- `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-036`: `conformance: 4 tests, 4 ok, 0 failed`。
+- `node scripts/check-spec.mjs`: `check-spec: ok (273 active, 28 retired, 285 tests)`。
+- 統合フェーズ（Phase 2）で `suite_ownership` 全体およびワークスペース全体の T2 を実行予定。

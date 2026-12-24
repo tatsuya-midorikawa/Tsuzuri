@@ -1,0 +1,15 @@
+def nop :: unit -> unit = \() -> ()
+def (|Keep|_|) :: own (unit -> unit) -> i64 -> Maybe<unit -> unit> = \f _ -> Maybe.Some f
+
+def keep_cb :: own (unit -> unit) -> (unit -> unit) = \f ->
+    match 0 with
+    | Keep f g -> g
+    | _ -> nop
+
+let mut x = 1
+let g = keep_cb (\() -> { x = x + 1 })
+g ()
+Debug.print x
+
+// rule: OWN-036
+// expect: check-error E1005 line=10 kind=capture_exclusive_in_reusable_function

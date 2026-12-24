@@ -397,6 +397,29 @@ test "a52 phase 2 serial higher-order callbacks and nested captures" =
         mapped[0] + mapped[1] + read_arc 2
     )
     assert (deref (Rc.get (ref rc_box)) == 50 && deref (Arc.get (ref arc_box)) == 50 && rc_sum == 203)
+
+def (|Ran|_|) :: own (unit -> unit) -> i64 -> bool = \f _ -> { f (); true }
+def run_in_pattern :: own (unit -> unit) -> i64 = \f ->
+    match 0 with
+    | Ran f -> 1
+    | _ -> 0
+
+def nop_cb :: unit -> unit = \() -> ()
+def (|KeepCb|_|) :: own (unit -> unit) -> i64 -> Maybe<unit -> unit> = \f _ -> Maybe.Some f
+def call_cb :: own (unit -> unit) -> unit = \f ->
+    match 0 with
+    | KeepCb nop_cb g -> { f (); g () }
+    | _ -> ()
+
+test "ga74 control a recognizer calls callback without returning it" =
+    let mut x = 1
+    let r = run_in_pattern (\() -> { x = x + 1 })
+    assert (r == 1 && x == 2)
+
+test "ga74 control b callback called in arm body not passed to recognizer" =
+    let mut x = 1
+    call_cb (\() -> { x = x + 1 })
+    assert (x == 2)
 "#;
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
@@ -574,6 +597,43 @@ fn scoped_callbacks_reject_escape_aliasing_reentrancy_and_concurrency() {
             (
                 "def apply_pure :: own (pure (i64 -> i64)) -> i64 -> i64\nfn apply_pure f x = f x\nlet mut acc = 0\nlet r = ref mut acc\napply_pure (\\n -> { deref r = deref r + n; n }) 5",
                 &["E1005", "E1029"][..],
+            ),
+            // 14. GA74: active pattern recognizer steps must be inspected for callback escape/alias/reentrancy.
+            (
+                "def nop :: unit -> unit = \\() -> ()\ndef (|Keep|_|) :: own (unit -> unit) -> i64 -> Maybe<unit -> unit> = \\f _ -> Maybe.Some f\ndef keep_cb :: own (unit -> unit) -> (unit -> unit) = \\f ->\n    match 0 with\n    | Keep f g -> g\n    | _ -> nop\nlet mut x = 1\nlet g = keep_cb (\\() -> { x = x + 1 })\ng ()\nx",
+                &["E1005"][..],
+            ),
+            (
+                "def both :: own (unit -> unit) -> own (unit -> unit) -> unit = \\f g -> { f (); g () }\ndef (|Keep|_|) :: own (unit -> unit) -> i64 -> Maybe<unit -> unit> = \\f _ -> Maybe.Some f\ndef dup :: own (unit -> unit) -> unit = \\f ->\n    match 0 with\n    | Keep f g -> both f g\n    | _ -> ()\nlet mut x = 1\ndup (\\() -> { x = x + 1 })\nx",
+                &["E1005"][..],
+            ),
+            (
+                "def nop :: unit -> unit = \\() -> ()\ndef (|Keep|_|) :: own ((unit -> unit) -> unit) -> i64 -> Maybe<(unit -> unit) -> unit> = \\f _ -> Maybe.Some f\ndef reenter :: own ((unit -> unit) -> unit) -> unit = \\f ->\n    match 0 with\n    | Keep f g -> f (\\() -> g nop)\n    | _ -> ()\nlet mut v: Vec<i64> = Vec.of_array [1]\nlet mut depth = 0\nreenter (\\k ->\n    depth = depth + 1\n    if depth > 1 then\n        let mut i = 0\n        while i <= 4000 do\n            Vec.push_mut (1000 + i) (ref mut v)\n            i = i + 1\n    let r = Vec.at 0 (ref v)\n    k ()\n    let _ = deref r\n    ()\n)\nVec.len (ref v)",
+                &["E1005"][..],
+            ),
+            (
+                "def nop :: unit -> unit = \\() -> ()\ndef (|Keep|_|) :: own (unit -> unit) -> i64 -> Maybe<unit -> unit> = \\f _ -> Maybe.Some f\ndef keep_cb :: own (unit -> unit) -> (unit -> unit) = \\f ->\n    if let Keep f g = 0 then g else nop\nlet mut x = 1\nlet g = keep_cb (\\() -> { x = x + 1 })\ng ()\nx",
+                &["E1005"][..],
+            ),
+            (
+                "def nop :: unit -> unit = \\() -> ()\ndef (|Keep|_|) :: own (unit -> unit) -> i64 -> Maybe<unit -> unit> = \\f _ -> Maybe.Some f\ndef keep_cb :: own (unit -> unit) -> (unit -> unit) = \\f ->\n    let Keep f g = 0 else return nop\n    g\nlet mut x = 1\nlet g = keep_cb (\\() -> { x = x + 1 })\ng ()\nx",
+                &["E1005"][..],
+            ),
+            (
+                "def nop :: unit -> unit = \\() -> ()\ndef (|Keep|_|) :: own (unit -> unit) -> i64 -> Maybe<unit -> unit> = \\f _ -> Maybe.Some f\ndef keep_cb :: own (unit -> unit) -> (unit -> unit) = \\f ->\n    match 0 with\n    | Keep f g -> g\n    | _ -> nop\nlet mut x = 1\nlet r = ref mut x\nlet g = keep_cb (\\() -> { deref r = deref r + 1 })\ng ()\nx",
+                &["E1005"][..],
+            ),
+            (
+                "def nop :: unit -> unit = \\() -> ()\ndef (|Keep|_|) :: own (unit -> unit) -> i64 -> Maybe<unit -> unit> = \\f _ -> Maybe.Some f\ndef keep_cb :: own (unit -> unit) -> (unit -> unit) = \\f ->\n    match 0 with\n    | Keep f _ -> nop\n    | _ -> nop\nlet mut x = 1\nlet g = keep_cb (\\() -> { x = x + 1 })\ng ()\nx",
+                &["E1005"][..],
+            ),
+            (
+                "def nop :: unit -> unit = \\() -> ()\ndef keep :: own (unit -> unit) -> i64 -> Maybe<unit -> unit> = \\f _ -> Maybe.Some f\ndef keep_cb :: own (unit -> unit) -> (unit -> unit) = \\f ->\n    match keep f 0 with\n    | Maybe.Some g -> g\n    | _ -> nop\nlet mut x = 1\nlet g = keep_cb (\\() -> { x = x + 1 })\ng ()\nx",
+                &["E1005"][..],
+            ),
+            (
+                "def nop :: unit -> unit = \\() -> ()\ndef keep :: own (unit -> unit) -> i64 -> Maybe<unit -> unit> = \\f _ -> Maybe.Some f\ndef is_some :: Maybe<unit -> unit> -> bool = \\m -> match m with | Maybe.Some _ -> true | Maybe.None -> false\ndef keep_cb :: own (unit -> unit) -> (unit -> unit) = \\f ->\n    match 0 with\n    | _ when is_some (keep f 0) -> nop\n    | _ -> nop\nlet mut x = 1\nlet g = keep_cb (\\() -> { x = x + 1 })\ng ()\nx",
+                &["E1005"][..],
             ),
         ] {
             let error = analyze_with_edition(source, edition).expect_err(source);
