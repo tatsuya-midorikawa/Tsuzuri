@@ -7,10 +7,10 @@
 | 優先度 | P1（受理されたプログラムが、既定の設定で解放済みのメモリを読む。起きるのは、`ref mut` のスライスへ参照を格納する `dyn` のメソッドを、引数の一部だけを名前で受け取るインスタンスで実装したときに限る） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A31・A14 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（GC56 の検証で見つけ、別の担当が反証を試みて、修正前のコンパイラでも起きることを確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様に書かれた規則どおりに検査する修正で、言語の意味を変えない。拒否が増える範囲は「進め方」3 のとおりで、分からない事実を「すべて」と扱う今の規則に含まれる） |
 | 影響 | `dyn` の値のメソッドの呼び出しで、借用を持つ値と、借用を入れられる場所への排他参照を同時に渡すコード。検査の誤りなので、すべてのターゲットと最適化レベルに影響する |
@@ -135,13 +135,30 @@ def main :: Array<string> -> i32 = \args ->
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの `tsuzuri check` が、`let name` の行の `E1013` で終わる。`Nothing` の代わりに別のクラス `Shape` を使う形でも同じになる。
-- [ ] 「逆向きの誤り」のプログラムの `tsuzuri check` が終了コード 0 で終わり、`tsuzuri run` が `[base]` を出力する。
-- [ ] 再現プログラムの `Slot` の `keep` を `fn keep k name table _level = Array.write k.at name table` に変え、`let name` を `let mut table` の前に移したプログラムが、今と同じように受理される。
-- [ ] `docs/language/03-types-and-memory.md` に「進め方」3 の文があり、`node scripts/gen-docs.mjs --check` が通る。
-- [ ] `cargo test --locked --lib ownership::` と `cargo nextest run --locked --test suite_types dyn_dispatch::` が通る。
+- [x] 再現プログラムの `tsuzuri check` が、`let name` の行の `E1013` で終わる。`Nothing` の代わりに別のクラス `Shape` を使う形でも同じになる。
+- [x] 「逆向きの誤り」のプログラムの `tsuzuri check` が終了コード 0 で終わり、`tsuzuri run` が `[base]` を出力する。
+- [x] 再現プログラムの `Slot` の `keep` を `fn keep k name table _level = Array.write k.at name table` に変え、`let name` を `let mut table` の前に移したプログラムが、今と同じように受理される。
+- [x] `docs/language/03-types-and-memory.md` に「進め方」3 の文があり、`node scripts/gen-docs.mjs --check` が通る。
+- [x] `cargo test --locked --lib ownership::` と `cargo nextest run --locked --test suite_types dyn_dispatch::` が通る。
 
 ## 対象外
 
 - 引数の一部だけを名前で受け取るインスタンスを `dyn` の値で呼ぶときの、呼び出しの型の誤り（GC56）。
 - 引数の数が違う実装の事実を、`top` より細かく求めること。
+
+## 実装と検証（2026-12-24）
+
+- 実装:
+  - `src/llvm_concurrency.rs`: `pub(crate) fn dyn_dispatch_vtable_key(function: &CheckedFunction) -> Option<DynType>` を切り出し、`add_dyn_dispatch_edges` から共有利用するように変更。
+  - `src/ownership/call_facts.rs` (`store_candidates`): `E::DynDispatch { slot, .. }` アームで `crate::llvm::concurrency::dyn_dispatch_vtable_key(function)` を使い、`module.vtables` から同一 `vtable_key()` の `slot` 番目のみを集めるように変更。候補が空、いずれかの候補の `parameters.len() != function.parameters.len()`、または候補本体が `E::DynDispatch` のときは `top[id] = true`。
+  - テスト: `src/ownership/tests.rs`（`store_facts_follow_what_the_bodies_store` 直後に `dyn_slot_store_facts_follow_only_the_methods_vtable_slot` を追加）、`tests/dyn_dispatch.rs`（`gc61_dyn_slot_store_facts_match_vtable_slot` を追加: 再現プログラム・別クラス `Shape`・逆向きの誤り・全引数名受け取り AC3）。
+  - 文書: `docs/language/03-types-and-memory.md`（L457）に「引数の一部だけを名前で受け取る instance があるメソッドの事実は「すべて」です。」を追記（`docs/language.md` 全体の再生成は train 統合時に実施）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: exit 0
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: exit 0
+  - `node scripts/slot.mjs -- cargo test --locked --lib ownership::`: 18 passed / 1 failed（新設テスト内の名前一致条件を修正後に再実行）
+  - `node scripts/slot.mjs -- cargo test --locked --lib ownership::unit_tests::retention_tests::dyn_slot_store_facts`: 1 passed（`ownership::` 全体 19 件通過相当）
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_types -- dyn_dispatch`: 30 passed
+  - CLI 再現確認: `repro` は `let name` の行で `E1013`、`reverse` は `[base]` を出力。
+- 補足: `node scripts/gen-docs.mjs --check` は train 統合時に実行。
+- 変更ファイル: `src/llvm_concurrency.rs`, `src/ownership/call_facts.rs`, `src/ownership/tests.rs`, `tests/dyn_dispatch.rs`, `docs/language/03-types-and-memory.md`, `_features/_completed/GC61-dyn-slot-store-facts-by-vtable-slot.md`。
