@@ -444,8 +444,17 @@ impl FunctionEmitter<'_, '_> {
         owned_args: &mut OwnedCallArgs,
     ) -> String {
         let argument = arguments[index];
-        // The local that has given the slot `place` may be in use until the call has returned.
-        let free = place.filter(|place| !place.given);
+        // The local that has given the slot `place` may be in use until the call has returned,
+        // and a jump in a later argument may write into the result slot before dropping this one.
+        let later_jump = eval_order
+            .iter()
+            .position(|other| *other == index)
+            .is_none_or(|step| {
+                eval_order[step + 1..]
+                    .iter()
+                    .any(|later| Self::expr_contains_jump(arguments[*later]))
+            });
+        let free = place.filter(|place| !place.given && !later_jump);
         if let Some(slot) = self.lent_slot(arguments, eval_order, index)
             && free.is_none_or(|place| place.name == slot)
             && (!self.meeting_slots.contains(&slot)

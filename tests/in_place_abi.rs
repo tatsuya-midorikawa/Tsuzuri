@@ -328,7 +328,7 @@ fn the_same_values_come_back_and_drop_in_the_same_order() {
             .unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
-            output.status.success() && stdout.contains("27 passed; 0 failed"),
+            output.status.success() && stdout.contains("28 passed; 0 failed"),
             "{mode} {level} {target:?}\n{stdout}\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
