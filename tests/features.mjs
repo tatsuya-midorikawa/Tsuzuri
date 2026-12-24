@@ -2256,8 +2256,20 @@ const suites = {
       ...bytes.flatMap((n) => [n, n + 1, -1].map((index) => ["bytes_at", [BigInt(n), BigInt(index)]])),
       ...popped.flatMap(([n, pops]) => [n - pops, n - pops + 1, -1].map((index) => ["tail_index_at", [BigInt(n), BigInt(pops), BigInt(index)]])),
     ];
+    const literalMoves = [
+      call("worklist", 0, 14n),
+      call("pair", 0, 12n),
+      call("third", 5, 116n),
+      call("direct", 0, 5n),
+      call("let_else", 0, 5n),
+      call("if_let", 0, 5n),
+      call("branch", 5, 51n),
+      call("guarded", 1, 500n),
+      call("record_array", 5, 8n),
+      call("leaves", 5, 124n),
+    ];
     return {
-      cases: [...numbers, ...owned, ...units, ...raises, ...tracked, ...patternNumbers, ...reads],
+      cases: [...numbers, ...owned, ...units, ...raises, ...tracked, ...patternNumbers, ...reads, ...literalMoves],
       traps: outside,
       trapKind: "index out of bounds",
       nativeCases: [deep(250000), deep(1000000)],

@@ -666,3 +666,77 @@ fn tracked_pattern_exact n =
     let got = tracked_exact_go (build_tracked (ref log) n)
     let expected = if n == 2 then 21 elif n == 1 then 1 else 0
     if Arc.strong_count (ref log) == 1 && got == expected then Atomic.load (Arc.get (ref log)) else -1
+
+/// GA89: consuming arms over stack list literals relocate moved elements to the heap.
+record Item { name: string, sizes: [i64] }
+
+def eat :: own string -> i64 = \text -> text.length
+
+export def worklist :: i64 -> i64 = \_ ->
+    let mut todo = [|"alpha", "beta", "gamma"|]
+    let mut total = 0
+    while let item :: rest = todo do
+        total = total + item.length
+        todo = rest
+    total
+
+export def pair :: i64 -> i64 = \_ ->
+    let names = [|"ada", "lovelace"|]
+    match names with
+    | [|first, last|] -> (first + " " + last).length
+    | _ -> 0
+
+export def third :: i64 -> i64 = \n ->
+    let words = [|"a", str n, "gamma7"|]
+    match words with
+    | a :: b :: c :: rest -> { let left = rest; eat a * 100 + eat b * 10 + eat c + left.length }
+    | _ -> 0
+
+export def direct :: i64 -> i64 = \_ ->
+    match [|"alpha", "beta"|] with
+    | word :: _ -> eat word
+    | _ -> 0
+
+export def branch :: i64 -> i64 = \n ->
+    let words = if n > 3 then [|"alpha", "beta"|] else [|str n, "b", "c"|]
+    match words with
+    | word :: rest -> { let left = rest; eat word * 10 + left.length }
+    | _ -> 0
+
+export def guarded :: i64 -> i64 = \n ->
+    let words = [|"alpha", "beta"|]
+    match words with
+    | word :: _ when n > 3 -> eat word
+    | word :: _ -> eat word * 100
+    | _ -> 0
+
+export def let_else :: i64 -> i64 = \_ ->
+    let words = [|"alpha", "beta"|]
+    let word :: _ = words else return 0
+    eat word
+
+export def if_let :: i64 -> i64 = \_ ->
+    let words = [|"alpha", "beta"|]
+    if let word :: _ = words then eat word else 0
+
+export def record_array :: i64 -> i64 = \n ->
+    let items = [|Item { name: str n, sizes: [n, 2] }|]
+    match items with
+    | item :: _ -> { let mine = item; Array.sum mine.sizes + mine.name.length }
+    | _ -> 0
+
+@inline(never)
+def inner :: i64 -> [|string|] = \n ->
+    match [|[|str n, "x"|], [|"y"|]|] with
+    | first :: _ -> first
+    | _ -> [||]
+
+@inline(never)
+def noise :: i64 -> i64 = \n ->
+    let texts = [|str (n + 7), str (n + 8), str (n + 9)|]
+    texts[0].length + texts[2].length
+
+export def leaves :: i64 -> i64 = \n ->
+    let texts = inner n
+    let k = noise n
+    texts[0].length * 100 + texts.length * 10 + k

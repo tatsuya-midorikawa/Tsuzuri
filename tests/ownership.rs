@@ -1066,6 +1066,22 @@ def read_only_keeps_subject :: own [|string|] -> i64 = \xs ->
         | s :: rest -> s.length + List.len (ref rest)
     n + List.len (ref xs)
 
+def local_literal_head :: i64 -> string = \_ ->
+    let words = [|"alpha", "beta", "gamma"|]
+    match words with
+    | first :: _ ->
+        let mine = first
+        mine
+    | _ -> ""
+
+def local_literal_worklist :: i64 -> i64 = \_ ->
+    let mut todo = [|"alpha", "beta", "gamma"|]
+    let mut total = 0
+    while let item :: rest = todo do
+        total = total + item.length
+        todo = rest
+    total
+
 test "non-copy list moves" =
     let before = Alloc.snapshot ()
     let ok = {
@@ -1073,6 +1089,8 @@ test "non-copy list moves" =
             && drain [|"a", "bb", "ccc"|] 0 == 6
             && (take_tail [|"x", "yy", "zzz"|]).length == 2
             && read_only_keeps_subject [|"p", "qq"|] == 4
+            && local_literal_head 0 == "alpha"
+            && local_literal_worklist 0 == 14
     }
     let delta = Alloc.since before
     assert ok
