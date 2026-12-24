@@ -12,3 +12,16 @@ class Named<'a> => Shape<'a> {
 class Tagged<'a> {
     def tag :: ref 'a -> i64
 }
+
+class Rule<'a> {
+    def price :: ref 'a -> i64 -> i64
+    def sum :: ref 'a -> i64 -> i64 -> i64
+    def make :: ref 'a -> (unit -> i64)
+    def pass :: ref 'a -> (i64 -> i64) -> (i64 -> i64)
+    def def_price :: ref 'a -> i64 -> i64 = \rule ->
+        let factor = Rule.price rule 2
+        \n -> n * factor
+    def label :: ref 'a -> own string -> string
+    def named :: ref 'a -> i64 -> i64
+    def lambda_body :: ref 'a -> i64 -> i64
+}
