@@ -1546,3 +1546,192 @@ test "Arc race equivalent always leaves strong_count 1" =
         }
     }
 }
+
+#[test]
+fn gc77_captured_seq_closure_clone_and_stack_bound() {
+    let source = r#"def total :: own Seq<i64> -> i64 = \items ->
+    let mut sum = 0
+    for x in items do sum += x
+    sum
+
+def total_ref :: own Seq<ref i64> -> i64 = \items ->
+    let mut sum = 0
+    for x in items do sum += deref x
+    sum
+
+def total_str :: own Seq<string> -> i64 = \items ->
+    let mut sum = 0
+    for s in items do sum += s.length
+    sum
+
+def add_total :: own Seq<i64> -> i64 -> i64 = \items extra ->
+    total items + extra
+
+record Runner { run: unit -> i64 }
+
+test "captured seq from all 8 state constructors survives two calls" =
+    let arr = [1, 2, 3]
+    let lst = [|4, 5, 6|]
+
+    let s_unfold = Seq.unfold (\n -> if n < 4 then Maybe.Some (n, n + 1) else Maybe.None) 1
+    let f_unfold = \k -> total s_unfold * k
+
+    let s_map = Seq.map (\n -> n * 2) (Seq.once 21)
+    let f_map = \k -> total s_map * k
+
+    let s_filter = Seq.filter (\n -> deref n > 0) (Seq.once 7)
+    let f_filter = \k -> total s_filter * k
+
+    let s_of_iter = Seq.of_iter (Iter.range 1 4)
+    let f_of_iter = \k -> total s_of_iter * k
+
+    let s_arr = Array.to_seq (ref arr)
+    let f_arr = \k -> total s_arr * k
+
+    let s_arr_r = Array.to_seqr (ref arr)
+    let f_arr_r = \k -> total_ref s_arr_r * k
+
+    let s_list = List.to_seq (ref lst)
+    let f_list = \k -> total s_list * k
+
+    let s_list_r = List.to_seqr (ref lst)
+    let f_list_r = \k -> total_ref s_list_r * k
+
+    Test.is_true (
+        f_unfold 1 == 6 && f_unfold 10 == 60
+        && f_map 1 == 42 && f_map 10 == 420
+        && f_filter 1 == 7 && f_filter 3 == 21
+        && f_of_iter 1 == 6 && f_of_iter 5 == 30
+        && f_arr 1 == 6 && f_arr 2 == 12
+        && f_arr_r 1 == 6 && f_arr_r 4 == 24
+        && f_list 1 == 15 && f_list 2 == 30
+        && f_list_r 1 == 15 && f_list_r 3 == 45
+    )
+
+def make_items :: unit -> Seq<i64> = \() ->
+    Seq.unfold (\n -> if n < 4 then Maybe.Some (n, n + 1) else Maybe.None) 1
+
+test "captured seq works across clone, record, callback, partial, loop, and array" =
+    // 1. Clone without calling.
+    let items1 = make_items ()
+    let f = \() -> total items1
+    let g = f
+    let pair = (f, g)
+    let pair_sum = match pair with | (a, b) -> a () + b ()
+
+    // 2. Clone a record holding the closure.
+    let items2 = make_items ()
+    let r1 = Runner { run: \() -> total items2 }
+    let r2 = r1
+    let rec_sum = r1.run () + r2.run ()
+
+    // 3. Library callback.
+    let items3 = make_items ()
+    let mapped = Array.map (\x -> total items3 * x) [1, 2, 3]
+    let cb_sum = mapped[0] + mapped[1] + mapped[2]
+
+    // 4. Partial application called twice.
+    let add = add_total (make_items ())
+    let part_sum = add 1 + add 10
+
+    // 5. Called once per iteration in a loop.
+    let items5 = make_items ()
+    let h = \() -> total items5
+    let mut loop_sum = 0
+    for _i in 0 .. 2 do loop_sum += h ()
+
+    // 6. Stored in an array and called once each.
+    let items6 = make_items ()
+    let k = \() -> total items6
+    let fs = [k, k]
+    let mut arr_sum = 0
+    for cb in fs do arr_sum += cb ()
+
+    // 12, 12, 36, 23, 18, 12
+    Test.is_true (
+        pair_sum == 12
+        && rec_sum == 12
+        && cb_sum == 36
+        && part_sum == 23
+        && loop_sum == 18
+        && arr_sum == 12
+    )
+
+def nested_string_counts :: unit -> (i64 * i64) = \() ->
+    let s =
+        Seq.unfold (\n -> if n < 3 then Maybe.Some ($"x{n}", n + 1) else Maybe.None) 0
+        |> Seq.map (\t -> t + "!")
+        |> Seq.map (\t -> t + "?")
+    let count = \() -> total_str s
+    let first = count ()
+    let second = count ()
+    (first, second)
+
+test "nested string Seq.map captured and called twice balances allocs and frees" =
+    let mark = Alloc.snapshot ()
+    let (first, second) = nested_string_counts ()
+    let used = Alloc.since mark
+    // 3 items * len("x0!?") = 12 each
+    Test.is_true (first == 12 && second == 12 && used.allocs == used.frees)
+
+test "single-call captured seq alongside Arc and Channel succeeds" =
+    let show = \items ->
+        let sum = total items
+        let ch = Channel.make 1
+        Channel.send (ref ch) sum
+        Channel.recv (ref ch) |> Maybe.or (-1)
+    let items = Seq.unfold (\n -> if n < 4 then Maybe.Some (n, n + 1) else Maybe.None) 0
+    let read = \() -> show items
+    let cell = Arc.new 1
+    Test.is_true (read () == 6 && Arc.strong_count (ref cell) == 1)
+"#;
+    run_native_and_wasm(source, 4);
+
+    // Every `@tz.desc.seq_state.*` descriptor must populate a non-null `@tz.seq.clone.*` slot.
+    let ir_mod = analyze(
+        "let s = Seq.unfold (\\i -> if i < 4 then Maybe.Some (i, i + 1) else Maybe.None) 0\n\
+         let f = \\() -> Seq.to_array (Seq.map (\\x -> x * 2) s)\n\
+         (f ()).length + (f ()).length",
+    )
+    .unwrap();
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&ir_mod, llvm::Entry::Library, wasm).unwrap();
+        let desc_lines: Vec<&str> = ir
+            .lines()
+            .filter(|line| line.starts_with("@tz.desc.seq_state."))
+            .collect();
+        assert!(
+            !desc_lines.is_empty(),
+            "missing seq_state descriptor (wasm={wasm})"
+        );
+        for line in desc_lines {
+            assert!(
+                line.contains("ptr @tz.seq.clone.") && !line.contains("ptr null"),
+                "seq_state descriptor must have non-null clone slot (wasm={wasm}):\n{line}"
+            );
+        }
+    }
+
+    // Nested Seq.map drop inside tzroutine must keep default stack (`@tsuzuri_tz_go`).
+    let nested_source = r#"def nested :: i64 -> Seq<i64> = \depth ->
+    let mut items = Seq.once 1i64
+    for _ in 0 ..< depth do items = Seq.map (\x -> x + 1) items
+    items
+
+def drop_it :: own Seq<i64> -> unit = \_ -> ()
+
+def main :: Array<string> -> i32 = \args ->
+    tzroutine { drop_it (nested (3000 + args.length)) }
+    0"#;
+    let nested_mod = tsuzuri::analyze_with_edition(nested_source, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    let nested_ir = llvm::emit_target(&nested_mod, llvm::Entry::Library, false).unwrap();
+    assert!(
+        nested_ir.contains("call void @tsuzuri_tz_go("),
+        "nested seq drop tzroutine must use @tsuzuri_tz_go:\n{nested_ir}"
+    );
+    assert!(
+        !nested_ir.contains("@tsuzuri_tz_spawn_sized"),
+        "nested seq drop tzroutine must not use @tsuzuri_tz_spawn_sized:\n{nested_ir}"
+    );
+}
