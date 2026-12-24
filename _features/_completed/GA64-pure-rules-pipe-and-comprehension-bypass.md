@@ -7,10 +7,10 @@
 | 優先度 | P1（言語の安全性保証である `A19`・`B10`・`F15`・`PR42` の純粋性判定を容易に迂回できる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [A19](_completed/A19-pure-functions.md)（`pure def`）, [B10](_completed/B10-trap-backtrace-and-domains.md)（`Domain.run`）, [F15](_completed/F15-sequential-equivalent-data-parallel.md)（`pure def` 内 `Parallel.*`・`--report parallel`）, [PR42](../_perfs/_completed/PR42-parallel-reduce-ssa-accumulator-and-inline-sequential-cutoff.md)（純粋コールバック限定 `<= 512` 逐次カットオフ） |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 関連 | [A19](A19-pure-functions.md)（`pure def`）, [B10](B10-trap-backtrace-and-domains.md)（`Domain.run`）, [F15](F15-sequential-equivalent-data-parallel.md)（`pure def` 内 `Parallel.*`・`--report parallel`）, [PR42](../../_perfs/_completed/PR42-parallel-reduce-ssa-accumulator-and-inline-sequential-cutoff.md)（純粋コールバック限定 `<= 512` 逐次カットオフ） |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D7_D8_TypesAndPurity.lean`・`D7_D8_TypesAndPurity.fst` で発見し、HEAD `bcec3845` のコンパイラで全 8 パターンを実証済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`A19`・`B10`・`F15`・`PR42` の純粋性・隔離契約の検査漏れを塞ぐ不具合修正。通常の `def` 内での不純 `Parallel.map` や正当な純粋コードへの影響はなく、不純な呼び出しを迂回していたプログラムのみが仕様どおり扱われる） |
 | 影響 | `pure def`、`pure (A -> B)` 関数値、`Domain.run`（`src/domain_rules.rs:171-173`）、`pure def` 内の `Parallel.*`、および `Parallel.*` の純粋コールバック判定（`PR42` 逐次カットオフ・`check --report parallel`）で `|>`・`new [T](n, f)`・`new [|T|](n, f)` を使用するプログラム |
@@ -67,11 +67,11 @@ pure def bypass_pure_parallel :: [i64] -> [i64] = \xs -> Parallel.map (\x -> x |
 
 ## 受け入れ条件
 
-- [ ] 上記再現の 8 ケースすべてがコンパイル時に純粋性／隔離エラー（`E1029`・`E1038`）で拒否される。
-- [ ] 純粋な関数・ラムダ・`pure (A -> B)` 値を `|>`・`new [T](n, ...)`・`new [|T|](n, ...)` に渡す正当なコードは引き続き受理される。
-- [ ] 通常の `def` 内の `Parallel.map` に `|>` 等経由の不純コールバックを渡した場合は引き続き受理されつつ、純粋と誤分類されない（`PR42` 逐次カットオフが生成されない）。
-- [ ] `src/pure_rules.rs` と `src/effects.rs` の間で呼び出し表現の網羅漏れがない。
-- [ ] 既存の `tests/pure_functions.rs`・`tests/domain.rs`・`tests/parallel.rs` がすべて通過する。
+- [x] 上記再現の 8 ケースすべてがコンパイル時に純粋性／隔離エラー（`E1029`・`E1038`）で拒否される。
+- [x] 純粋な関数・ラムダ・`pure (A -> B)` 値を `|>`・`new [T](n, ...)`・`new [|T|](n, ...)` に渡す正当なコードは引き続き受理される。
+- [x] 通常の `def` 内の `Parallel.map` に `|>` 等経由の不純コールバックを渡した場合は引き続き受理されつつ、純粋と誤分類されない（`PR42` 逐次カットオフが生成されない）。
+- [x] `src/pure_rules.rs` と `src/effects.rs` の間で呼び出し表現の網羅漏れがない（`K::StructuralCompare`・`K::StructuralHash`・`K::StructuralDisplay`・`K::Interpolated` は GC78 で続けて修正）。
+- [x] 既存の `tests/pure_functions.rs`・`tests/domain.rs`・`tests/parallel.rs` がすべて通過する（T1 実行済み。ワークスペース全体 T2 は統合 Phase 2 で実行）。
 
 ## 対象外
 
@@ -157,7 +157,26 @@ def main :: unit -> i32 = \() ->
 
 ### 追加の受け入れ条件
 
-- [ ] 最初のプログラムから `field` を除いたものが受理され、`10 [1, 4, 9] 18 [0, 2, 4] 4` を出力する。`field` は、`run` の型を `pure (i64 -> i64)` に、`square` を `pure def` に変えると受理される。
-- [ ] 「テストに足す形」の 4 つの `pure def` が `E1029` になり、`IO.pure 1 |> IO.map (…)` の形は受理される。
-- [ ] `Domain.run (\() -> 3i64 |> audit_row)` が、`audit_row 3i64` と書いたときと同じ `E1038` になる。
-- [ ] `docs/stability.md` の「既知の例外」に、純粋でも `E1029` になる形と書き換え方がある。
+- [x] 最初のプログラムから `field` を除いたものが受理され、`10 [1, 4, 9] 18 [0, 2, 4] 4` を出力する。`field` は、`run` の型を `pure (i64 -> i64)` に、`square` を `pure def` に変えると受理される。
+- [x] 「テストに足す形」の 4 つの `pure def` が `E1029` になり、`IO.pure 1 |> IO.map (…)` の形は受理される。
+- [x] `Domain.run (\() -> 3i64 |> audit_row)` が、`audit_row 3i64` と書いたときと同じ `E1038` になる。
+- [x] `docs/stability.md` の「既知の例外」に、純粋でも `E1029` になる形と書き換え方がある。
+
+## 実装と検証（2026-12-24）
+
+- **変更内容（案 (c) を実装）**:
+  - `src/pure_rules.rs`: `Scanner::scan_body` の `K::Call` 検査を共通ヘルパー `Scanner::check_call` へ抽出し（GC78 と共有）、`K::Binary(BinaryOp::Pipe, lhs, rhs)`（`rhs` が引数不足の `K::Call(callee, partial)` なら `callee(partial ++ [lhs])`、それ以外は `rhs(lhs)` として検査）および `K::NewArray(_, initializer)` / `K::NewList(_, initializer)`（引数 1 つとして検査）を検査対象へ追加。
+  - `src/pure_rules.rs`: `under_applied` ヘルパーを追加し、`closed_callable` で引数不足の `K::Call`（`bound` で部分適用済み引数数を追跡し、関数型引数も検査）、`K::Block` の不変束縛（`local_aliases`）、`K::Match` の各アーム本体を追跡。
+  - `docs/stability.md`: 「既知の例外」に、解決できない関数値を `|>`・`new` の初期化子に渡すと純粋でも `E1029` になる形と書き換え方を追記。
+  - テスト追加: `tests/pure_functions.rs`（`pipe_and_comprehension_enforce_purity_without_rejecting_valid_pipelines`）、`tests/domain.rs`（`domain_rejects_impure_pipe_and_comprehension_calls`）、`tests/parallel.rs`（`ga64_pipe_and_new_impure_parallel_callbacks_skip_cutoff`）。
+- **追加の調査結果との軽微な差異**:
+  - `closed_callable` が `K::Block` の不変束縛を `local_aliases` に保持するため、`let h = square >> half; h n` は `E1029` にせず安全に受理し、`docs/stability.md` の一覧からも外した。
+- **検証結果（T0/T1）**:
+  - 再現確認（修正前 HEAD）: `suite_types` の `pipe_and_comprehension_enforce_purity` と `suite_concurrency` の `domain_rejects_impure_pipe` / `ga64_pipe_and_new` が失敗することを確認。
+  - `cargo fmt --all -- --check`: OK
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --test suite_types pure_functions`: 34 passed; 0 failed
+  - `cargo test --locked --test suite_concurrency domain`: 12 passed; 0 failed
+  - `cargo test --locked --test suite_concurrency parallel`: 33 passed; 0 failed
+  - ワークスペース全体 T2 は統合 Phase 2 で実行予定。
+- **変更ファイル**: `src/pure_rules.rs`, `tests/pure_functions.rs`, `tests/domain.rs`, `tests/parallel.rs`, `docs/stability.md`, `_features/_completed/GA64-pure-rules-pipe-and-comprehension-bypass.md`

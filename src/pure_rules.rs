@@ -332,6 +332,13 @@ struct CallTarget {
     staged: bool,
 }
 
+fn under_applied(mut ty: &Type, arguments: usize) -> bool {
+    while let Type::Reference(inner, false) = ty {
+        ty = inner;
+    }
+    matches!(ty, Type::Function(parameters, _) if arguments < parameters.len())
+}
+
 fn closed_callable<'a>(
     expression: &'a TypedExpr,
     aliases: &BTreeMap<usize, &'a TypedExpr>,
@@ -343,10 +350,11 @@ fn closed_callable<'a>(
 ) -> Result<Option<Vec<CallTarget>>, LimitExceeded> {
     let staged =
         expression.ty.function_purity() == Some(true) || matches!(expression.ty, Type::Once(_));
-    let mut pending = vec![(expression, true, staged)];
+    let mut pending = vec![(expression, 0usize, true, staged)];
+    let mut local_aliases: BTreeMap<usize, &'a TypedExpr> = BTreeMap::new();
     let mut locals = BTreeSet::new();
     let mut targets = Vec::new();
-    while let Some((value, direct, staged)) = pending.pop() {
+    while let Some((value, bound, direct, staged)) = pending.pop() {
         *nodes += 1;
         if *nodes > maximum {
             return Err(LimitExceeded);
@@ -365,14 +373,14 @@ fn closed_callable<'a>(
         match &value.kind {
             K::Function(function) => targets.push(CallTarget {
                 function: function.clone(),
-                captures: 0,
+                captures: bound,
                 direct,
                 staged,
             }),
             K::Closure(id, captures) => {
                 targets.push(CallTarget {
                     function: FunctionRef::User(*id),
-                    captures: captures.len(),
+                    captures: bound + captures.len(),
                     direct,
                     staged,
                 });
@@ -381,13 +389,18 @@ fn closed_callable<'a>(
                         .iter()
                         .filter(|capture| capture.ty.function_purity().is_some())
                         .map(|capture| {
-                            (capture, false, capture.ty.function_purity() == Some(true))
+                            (
+                                capture,
+                                0,
+                                false,
+                                capture.ty.function_purity() == Some(true),
+                            )
                         }),
                 );
             }
             K::GenericFunction(id, _) if templates => targets.push(CallTarget {
                 function: FunctionRef::User(*id),
-                captures: 0,
+                captures: bound,
                 direct,
                 staged,
             }),
@@ -399,34 +412,62 @@ fn closed_callable<'a>(
                     if !locals.insert(capture.id) {
                         continue;
                     }
-                    let Some(value) = aliases.get(&capture.id) else {
+                    let Some(value) = local_aliases
+                        .get(&capture.id)
+                        .or_else(|| aliases.get(&capture.id))
+                    else {
                         return Ok(None);
                     };
-                    pending.push((value, false, false));
+                    pending.push((value, 0, false, false));
                 }
             }
             K::Method(..) | K::TypeFunction(..) if templates => {}
             K::Local(id) if trusted.contains(id) || value.ty.function_purity() == Some(true) => {}
             K::Local(id) if locals.insert(*id) => {
-                let Some(value) = aliases.get(id) else {
+                let Some(value) = local_aliases.get(id).or_else(|| aliases.get(id)) else {
                     return Ok(None);
                 };
-                pending.push((value, direct, staged));
+                pending.push((value, bound, direct, staged));
             }
             K::Cast(value)
             | K::SaturatingIndex(value)
             | K::FromEnd { offset: value, .. }
             | K::Borrow(value, _)
             | K::BorrowOperand(value)
-            | K::Dereference(value) => pending.push((value, direct, staged)),
-            K::Block { result, .. } => pending.push((result, direct, staged)),
+            | K::Dereference(value) => pending.push((value, bound, direct, staged)),
+            K::Block { bindings, result } => {
+                for (local, binding) in bindings {
+                    if !local.mutable {
+                        local_aliases.insert(local.id, binding);
+                    }
+                }
+                pending.push((result, bound, direct, staged));
+            }
             K::If {
                 then_branch,
                 else_branch,
                 ..
             } => {
-                pending.push((then_branch, direct, staged));
-                pending.push((else_branch, direct, staged));
+                pending.push((then_branch, bound, direct, staged));
+                pending.push((else_branch, bound, direct, staged));
+            }
+            K::Match(matched) => {
+                for arm in &matched.arms {
+                    pending.push((&arm.body, bound, direct, staged));
+                }
+            }
+            K::Call(callee, arguments) if under_applied(&callee.ty, arguments.len()) => {
+                pending.push((callee, bound + arguments.len(), direct, staged));
+                for argument in arguments {
+                    if argument.ty.function_purity().is_some() {
+                        pending.push((
+                            argument,
+                            0,
+                            false,
+                            argument.ty.function_purity() == Some(true),
+                        ));
+                    }
+                }
             }
             _ if value.ty.function_purity() == Some(true) => {}
             _ => return Ok(None),
@@ -586,6 +627,77 @@ impl<'a> Scanner<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn check_call(
+        &mut self,
+        callee: &'a TypedExpr,
+        arguments: &[&'a TypedExpr],
+        argument_count: usize,
+        span: Span,
+        aliases: &BTreeMap<usize, &'a TypedExpr>,
+        trusted: &BTreeSet<usize>,
+        pending: &mut Vec<&'a TypedExpr>,
+        edges: &mut Vec<(usize, Span)>,
+    ) -> Result<Option<Effect>, LimitExceeded> {
+        let targets = closed_callable(
+            callee,
+            aliases,
+            trusted,
+            self.templates,
+            &mut self.nodes,
+            self.limits.nodes,
+            pending,
+        )?;
+        let deferred = targets.as_ref().is_some_and(|targets| {
+            !targets.is_empty()
+                && targets.iter().all(|target| {
+                    matches!(target.function, FunctionRef::User(id) if io_function(&self.module.functions[id])
+                        && !self.module.functions[id].name.starts_with('$')
+                        && standard_io(self.module, &self.module.functions[id].signature.result))
+                })
+        });
+        let builtin_effect_of = |targets: &Option<Vec<CallTarget>>| {
+            targets.as_ref().and_then(|targets| {
+                targets.iter().find_map(|target| {
+                    if let FunctionRef::Builtin(instance) = &target.function {
+                        builtin_effect(instance.builtin)
+                            .filter(|_| !closed_task_operation(instance.builtin))
+                            .map(|category| Effect::Builtin(instance.builtin, category))
+                    } else {
+                        None
+                    }
+                })
+            })
+        };
+        let mut call_effect = builtin_effect_of(&targets);
+        let mut closed = targets.is_some() && !unproven_call_stage(&callee.ty, argument_count);
+        if let Some(targets) = targets {
+            closed &= self.targets(targets, Some(argument_count), edges, span);
+        }
+        for &argument in arguments {
+            if argument.ty.function_purity().is_some() {
+                if deferred {
+                    continue;
+                }
+                let targets = closed_callable(
+                    argument,
+                    aliases,
+                    trusted,
+                    self.templates,
+                    &mut self.nodes,
+                    self.limits.nodes,
+                    pending,
+                )?;
+                call_effect = call_effect.or_else(|| builtin_effect_of(&targets));
+                closed &= targets.is_some();
+                if let Some(targets) = targets {
+                    closed &= self.targets(targets, None, edges, argument.span);
+                }
+            }
+        }
+        Ok(call_effect.or_else(|| (!closed).then_some(Effect::Unresolved)))
+    }
+
     fn scan_body(
         &mut self,
         mut pending: Vec<&'a TypedExpr>,
@@ -712,70 +824,57 @@ impl<'a> Scanner<'a> {
                     }
                     K::DynDispatch { .. } => Some(Effect::Dyn),
                     K::Call(callee, arguments) => {
-                        let targets = closed_callable(
+                        let arg_refs: Vec<&TypedExpr> = arguments.iter().collect();
+                        self.check_call(
                             callee,
+                            &arg_refs,
+                            arguments.len(),
+                            expression.span,
                             &aliases,
                             &trusted,
-                            self.templates,
-                            &mut self.nodes,
-                            self.limits.nodes,
                             &mut pending,
-                        )?;
-                        let deferred = targets.as_ref().is_some_and(|targets| !targets.is_empty() && targets.iter().all(|target| {
-                            matches!(target.function, FunctionRef::User(id) if io_function(&self.module.functions[id])
-                                && !self.module.functions[id].name.starts_with('$')
-                                && standard_io(self.module, &self.module.functions[id].signature.result))
-                        }));
-                        let builtin_effect_of = |targets: &Option<Vec<CallTarget>>| {
-                            targets.as_ref().and_then(|targets| {
-                                targets.iter().find_map(|target| {
-                                    if let FunctionRef::Builtin(instance) = &target.function {
-                                        builtin_effect(instance.builtin)
-                                            .filter(|_| !closed_task_operation(instance.builtin))
-                                            .map(|category| {
-                                                Effect::Builtin(instance.builtin, category)
-                                            })
-                                    } else {
-                                        None
-                                    }
-                                })
-                            })
-                        };
-                        let mut call_effect = builtin_effect_of(&targets);
-                        let mut closed =
-                            targets.is_some() && !unproven_call_stage(&callee.ty, arguments.len());
-                        if let Some(targets) = targets {
-                            closed &= self.targets(
-                                targets,
-                                Some(arguments.len()),
-                                &mut edges,
-                                expression.span,
-                            );
-                        }
-                        for argument in arguments {
-                            if argument.ty.function_purity().is_some() {
-                                if deferred {
-                                    continue;
-                                }
-                                let targets = closed_callable(
-                                    argument,
-                                    &aliases,
-                                    &trusted,
-                                    self.templates,
-                                    &mut self.nodes,
-                                    self.limits.nodes,
-                                    &mut pending,
-                                )?;
-                                call_effect = call_effect.or_else(|| builtin_effect_of(&targets));
-                                closed &= targets.is_some();
-                                if let Some(targets) = targets {
-                                    closed &=
-                                        self.targets(targets, None, &mut edges, argument.span);
-                                }
-                            }
-                        }
-                        call_effect.or_else(|| (!closed).then_some(Effect::Unresolved))
+                            &mut edges,
+                        )?
                     }
+                    K::Binary(BinaryOp::Pipe, lhs, rhs) => {
+                        if let K::Call(callee, partial) = &rhs.kind
+                            && under_applied(&callee.ty, partial.len())
+                        {
+                            let mut args: Vec<&TypedExpr> = partial.iter().collect();
+                            args.push(lhs);
+                            self.check_call(
+                                callee,
+                                &args,
+                                args.len(),
+                                expression.span,
+                                &aliases,
+                                &trusted,
+                                &mut pending,
+                                &mut edges,
+                            )?
+                        } else {
+                            self.check_call(
+                                rhs,
+                                &[lhs.as_ref()],
+                                1,
+                                expression.span,
+                                &aliases,
+                                &trusted,
+                                &mut pending,
+                                &mut edges,
+                            )?
+                        }
+                    }
+                    K::NewArray(_, initializer) | K::NewList(_, initializer) => self.check_call(
+                        initializer,
+                        &[],
+                        1,
+                        expression.span,
+                        &aliases,
+                        &trusted,
+                        &mut pending,
+                        &mut edges,
+                    )?,
                     K::GenericFunction(..) if self.templates => None,
                     K::Method(..) | K::TypeFunction { .. } | K::Lambda { .. } if self.templates => {
                         None
@@ -835,8 +934,6 @@ impl<'a> Scanner<'a> {
                     | K::List(_)
                     | K::Tuple(_)
                     | K::ListTail(..)
-                    | K::NewArray(..)
-                    | K::NewList(..)
                     | K::NewLiteral(_)
                     | K::Field(..)
                     | K::Index(..)
