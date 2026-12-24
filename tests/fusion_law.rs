@@ -2179,3 +2179,466 @@ test "GB85 top-level ref fuses and nested ref preserves temporary lifetime" =
     );
     run_all_modes(source);
 }
+
+#[test]
+fn ga73_exits_and_early_exit_writes_preserve_semantics_and_keep_safe_fusion() {
+    let value_source = r#"
+@inline(never)
+def between_return_vs_prod_return :: i64 -> i64
+fn between_return_vs_prod_return n =
+    let t = {
+        let mut b = Vec.empty();
+        for i in 0 ..< n do {
+            if i == 2 then return -1;
+            Vec.push_mut i (ref mut b)
+        };
+        Vec.to_array b
+    }
+    if n > 3 then return -2
+    let mut total = 0
+    for x in t do total = total + x
+    total
+
+@inline(never)
+def prod_return_vs_consumer_return :: i64 -> i64
+fn prod_return_vs_consumer_return n =
+    let t = {
+        let mut b = Vec.empty();
+        for i in 0 ..< n do {
+            if i == 2 then return -1;
+            Vec.push_mut i (ref mut b)
+        };
+        Vec.to_array b
+    }
+    for x in t do {
+        if x == 0 then return 7
+    }
+    0
+
+@inline(never)
+def prod_return_vs_consumer_break :: i64 -> i64
+fn prod_return_vs_consumer_break n =
+    let t = {
+        let mut b = Vec.empty();
+        for i in 0 ..< n do {
+            if i == 2 then return -1;
+            Vec.push_mut i (ref mut b)
+        };
+        Vec.to_array b
+    }
+    let mut found = 100
+    for x in t do {
+        if x == 0 then {
+            found = x;
+            break
+        }
+    }
+    found
+
+@inline(never)
+def break_skips_last :: i64 -> i64
+fn break_skips_last n =
+    let mut last = -1
+    let t = {
+        let mut b = Vec.empty();
+        for i in 0 ..< n do {
+            last = i;
+            Vec.push_mut i (ref mut b)
+        };
+        Vec.to_array b
+    }
+    let mut found = -1
+    for x in t do {
+        if x == 2 then {
+            found = x;
+            break
+        }
+    }
+    found * 100 + last
+
+@inline(never)
+def break_skips_last_flat :: i64 -> i64
+fn break_skips_last_flat n =
+    let mut last = -1
+    let mut b = Vec.empty()
+    for i in 0 ..< n do {
+        last = i;
+        Vec.push_mut i (ref mut b)
+    }
+    let t = Vec.to_array b
+    let mut found = -1
+    for x in t do {
+        if x == 2 then {
+            found = x;
+            break
+        }
+    }
+    found * 100 + last
+
+@inline(never)
+def count_rejected_then_find :: ref [i64] -> i64
+fn count_rejected_then_find xs =
+    let mut skipped = 0
+    let evens = {
+        let mut b = Vec.empty();
+        for x in xs do {
+            if x % 2 == 0 then Vec.push_mut x (ref mut b) else skipped = skipped + 1
+        };
+        Vec.to_array b
+    }
+    let mut first_big = -1
+    for e in evens do {
+        if e > 10 then {
+            first_big = e;
+            break
+        }
+    }
+    first_big * 1000 + skipped
+
+@inline(never)
+def kept :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let mut count = 0
+    for x in 0 ..< n do
+        if x % 2 == 0 then
+            count = count + 1
+            Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let mut first = -1
+    for y in t do
+        if y > 3 then
+            first = y
+            break
+    first * 100 + count
+
+@inline(never)
+def rounds :: i64 -> i64 = \n ->
+    let mut total = 7
+    for _round in 0 ..< 3 do
+        let mut b = Vec.empty()
+        for x in 0 ..< n do
+            Vec.push_mut x (ref mut b)
+        if n > 3 then break
+        let t = Vec.to_array b
+        if n > 2 then return -1
+        let mut s = 0
+        for y in t do
+            s = s + y
+        total = total + s
+    total
+
+@inline(never)
+def k_bound_continue :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let mut pos = 0
+    for x in 0 ..< n do
+        Vec.push_mut (x + pos * 10) (ref mut b)
+        pos = pos + 1
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        for _j in 0 ..< { if y % 2 == 1 then continue; 1 } do
+            s = s + y
+    s
+
+@inline(never)
+def k_bound_break_panic :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    Vec.push_mut 7 (ref mut b)
+    for x in 0 ..< n do
+        Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        for _j in 0 ..< { if y == 3 then break; 1 } do
+            s = s + y
+    s
+
+test "GA73 producer/consumer exits and early-exit writes" =
+    Test.equal (ref (-1i64)) (ref (between_return_vs_prod_return 5))
+    Test.equal (ref (-1i64)) (ref (prod_return_vs_consumer_return 5))
+    Test.equal (ref (-1i64)) (ref (prod_return_vs_consumer_break 5))
+    Test.equal (ref 204i64) (ref (break_skips_last 5))
+    Test.equal (ref 204i64) (ref (break_skips_last_flat 5))
+    Test.equal (ref 12004i64) (ref (count_rejected_then_find (ref [1, 12, 3, 5, 7, 20])))
+    Test.equal (ref 405i64) (ref (kept 9))
+    Test.equal (ref 7i64) (ref (rounds 4))
+    Test.equal (ref 66i64) (ref (k_bound_continue 5))
+    Test.equal (ref 10i64) (ref (k_bound_break_panic 5))
+"#;
+    let ir_native = emit_test_ir(value_source, false, llvm::Allocator::Counting, false);
+    let ir_wasm_host = emit_test_ir(value_source, true, llvm::Allocator::Host, false);
+    for name in [
+        "between_return_vs_prod_return",
+        "prod_return_vs_consumer_return",
+        "prod_return_vs_consumer_break",
+        "break_skips_last",
+        "break_skips_last_flat",
+        "kept",
+        "rounds",
+    ] {
+        assert!(
+            fn_body(&ir_native, name).contains("Vec.to_array"),
+            "native {name} must reject fusion"
+        );
+        assert!(
+            fn_body(&ir_wasm_host, name).contains("Vec.to_array"),
+            "wasm host {name} must reject fusion"
+        );
+    }
+    run_all_modes(value_source);
+
+    let trap_source = r#"
+@inline(never)
+def between_return_over_trap :: i64 -> i64 -> i64
+fn between_return_over_trap n d =
+    let t = new [i64](n, \_i -> 100 / d)
+    if d == 0 then return -1
+    let mut total = 0
+    for x in t do total = total + x
+    total
+
+@inline(never)
+def between_continue_over_trap :: i64 -> i64 -> i64
+fn between_continue_over_trap n d =
+    let mut acc = 0
+    for _round in 0 ..< 2 do {
+        let t = new [i64](n, \_i -> 100 / d);
+        if d == 0 then continue;
+        let mut total = 0;
+        for x in t do total = total + x;
+        acc = acc + total
+    }
+    acc
+
+@inline(never)
+def between_break_over_trap :: i64 -> i64 -> i64
+fn between_break_over_trap n d =
+    let mut acc = 0
+    for _round in 0 ..< 2 do {
+        let t = new [i64](n, \_i -> 100 / d);
+        if d == 0 then break;
+        let mut total = 0;
+        for x in t do total = total + x;
+        acc = acc + total
+    }
+    acc
+
+@inline(never)
+def between_range_bound_return :: i64 -> i64 -> i64
+fn between_range_bound_return n d =
+    let t = new [i64](n, \_i -> 100 / d)
+    let mut steps = 0
+    for _j in 0 ..< (if d == 0 then return -1 else 2) do steps = steps + 1
+    let mut total = 0
+    for x in t do total = total + x
+    total + steps
+
+@inline(never)
+def neg_len_between_return :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    if n < 0 then return 0
+    let mut s = 0
+    for x in t do s = s + x
+    s
+
+@inline(never)
+def k_bound_return_trap :: unit -> i64 = \() ->
+    let t = new [i64](5, \i -> 100 / (4 - i))
+    let mut s = 0
+    for y in t do
+        for _j in 0 ..< (if s > 3 then return s else 1) do
+            s = s + y
+    s
+
+@inline(never)
+def k_bound_break_finish_trap :: unit -> i64 = \() ->
+    let t = new [i64](5, \i -> 100 / (4 - i))
+    let mut s = 0
+    for y in t do
+        for _j in 0 ..< { if y > 30 then break; 1 } do
+            s = s + y
+    s
+
+@inline(never)
+def k_bound_break_start_trap :: unit -> i64 = \() ->
+    let t = new [i64](5, \i -> 100 / (4 - i))
+    let mut s = 0
+    for y in t do
+        for _j in { if y > 30 then break; 0 } ..< 1 do
+            s = s + y
+    s
+
+test "GA73 trap preservation across intervening and range-bound exits" =
+    Test.equal (ref 60i64) (ref (between_return_over_trap 3 5))
+    Test.equal (ref 62i64) (ref (between_range_bound_return 3 5))
+    match Domain.run (\() -> between_return_over_trap 3 0) with | Result.Error _ -> () | Result.Ok _ -> assert false
+    match Domain.run (\() -> between_continue_over_trap 3 0) with | Result.Error _ -> () | Result.Ok _ -> assert false
+    match Domain.run (\() -> between_break_over_trap 3 0) with | Result.Error _ -> () | Result.Ok _ -> assert false
+    match Domain.run (\() -> between_range_bound_return 3 0) with | Result.Error _ -> () | Result.Ok _ -> assert false
+    match Domain.run (\() -> neg_len_between_return (-1)) with | Result.Error _ -> () | Result.Ok _ -> assert false
+    match Domain.run (\() -> k_bound_return_trap ()) with | Result.Error _ -> () | Result.Ok _ -> assert false
+    match Domain.run (\() -> k_bound_break_finish_trap ()) with | Result.Error _ -> () | Result.Ok _ -> assert false
+    match Domain.run (\() -> k_bound_break_start_trap ()) with | Result.Error _ -> () | Result.Ok _ -> assert false
+"#;
+    run_native_modes(trap_source);
+
+    let ir_source = r#"
+@inline(never)
+def between_return_over_trap :: i64 -> i64 -> i64
+fn between_return_over_trap n d =
+    let t = new [i64](n, \_i -> 100 / d)
+    if d == 0 then return -1
+    let mut total = 0
+    for x in t do total = total + x
+    total
+
+@inline(never)
+def guard_after_map :: ref [i64] -> i64
+fn guard_after_map xs =
+    let t = Array.map (\x -> 100 / x) xs
+    if xs.length == 3 then return -1
+    Array.sum t
+
+@inline(never)
+def pipe_init_return :: ref [i64] -> i64
+fn pipe_init_return xs =
+    Array.map (\x -> 100 / x) xs |> Array.fold (\acc x -> acc + x) (if xs.length == 3 then return -1 else 0)
+
+@inline(never)
+def between_range_bound_return :: i64 -> i64 -> i64
+fn between_range_bound_return n d =
+    let t = new [i64](n, \_i -> 100 / d)
+    let mut steps = 0
+    for _j in 0 ..< (if d == 0 then return -1 else 2) do steps = steps + 1
+    let mut total = 0
+    for x in t do total = total + x
+    total + steps
+
+@inline(never)
+def between_bias_no_exit :: i64 -> i64 -> i64
+fn between_bias_no_exit n d =
+    let t = new [i64](n, \_i -> 100 / d)
+    let bias = if d == 0 then -1 else 0
+    let mut total = 0
+    for x in t do total = total + x
+    total + bias
+
+@inline(never)
+def break_no_assign :: i64 -> i64 = \n ->
+    let last = n - 1
+    let mut b = Vec.empty()
+    for i in 0 ..< n do Vec.push_mut i (ref mut b)
+    let t = Vec.to_array b
+    let mut found = -1
+    for x in t do
+        if x == 2 then
+            found = x
+            break
+    found * 100 + last
+
+@inline(never)
+def no_break_with_assign :: i64 -> i64 = \n ->
+    let mut last = -1
+    let mut b = Vec.empty()
+    for i in 0 ..< n do
+        last = i
+        Vec.push_mut i (ref mut b)
+    let t = Vec.to_array b
+    let mut found = -1
+    for x in t do
+        if x == 2 then found = x
+    found * 100 + last
+
+@inline(never)
+def prod_return_no_exit :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    for i in 0 ..< n do
+        if i == 2 then return -1
+        Vec.push_mut i (ref mut b)
+    let t = Vec.to_array b
+    let mut found = 100
+    for x in t do
+        if x == 0 then found = x
+    found
+
+@inline(never)
+def break_unread_pos :: i64 -> i64 = \n ->
+    let t = {
+        let mut b = Vec.empty();
+        let mut pos = 0;
+        for x in 0 ..< n do {
+            pos = pos + 1;
+            Vec.push_mut (x + pos) (ref mut b)
+        };
+        Vec.to_array b
+    }
+    let mut found = -1
+    for y in t do
+        if y > 4 then
+            found = y
+            break
+    found
+
+@inline(never)
+def prod_break_k_return :: i64 -> i64 -> i64 = \n target ->
+    let mut b = Vec.empty()
+    for x in 0 ..< n do
+        if x == 30 then break
+        Vec.push_mut (x * 2) (ref mut b)
+    let t = Vec.to_array b
+    for y in t do
+        if y == target then return 1
+    0
+
+@inline(never)
+def k_bound_return_pure_p :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i * 3)
+    let mut s = 0
+    for y in t do
+        for _j in 0 ..< (if s > 3 then return s else 1) do
+            s = s + y
+    s
+
+test "GA73 ir roots" =
+    Test.equal (ref 60i64) (ref (between_return_over_trap 3 5))
+    Test.equal (ref 150i64) (ref (guard_after_map (ref [1, 2])))
+    Test.equal (ref 150i64) (ref (pipe_init_return (ref [1, 2])))
+    Test.equal (ref 62i64) (ref (between_range_bound_return 3 5))
+    Test.equal (ref 60i64) (ref (between_bias_no_exit 3 5))
+    Test.equal (ref 204i64) (ref (break_no_assign 5))
+    Test.equal (ref 204i64) (ref (no_break_with_assign 5))
+    Test.equal (ref (-1i64)) (ref (prod_return_no_exit 5))
+    Test.equal (ref 6i64) (ref (break_unread_pos 5))
+    Test.equal (ref 1i64) (ref (prod_break_k_return 5 4))
+    Test.equal (ref 6i64) (ref (k_bound_return_pure_p 5))
+"#;
+    let ir = emit_test_ir(ir_source, false, llvm::Allocator::Counting, false);
+    for rejected in [
+        "between_return_over_trap",
+        "guard_after_map",
+        "pipe_init_return",
+        "between_range_bound_return",
+    ] {
+        let body = fn_body(&ir, rejected);
+        assert!(
+            body.contains("@tz.alloc("),
+            "{rejected} must stay unfused with @tz.alloc(:\n{body}"
+        );
+    }
+    for kept in [
+        "between_bias_no_exit",
+        "break_no_assign",
+        "no_break_with_assign",
+        "prod_return_no_exit",
+        "break_unread_pos",
+        "prod_break_k_return",
+        "k_bound_return_pure_p",
+    ] {
+        let body = fn_body(&ir, kept);
+        assert!(
+            !body.contains("@tz.alloc(") && !body.contains("Vec.to_array"),
+            "{kept} must stay fused without @tz.alloc( or Vec.to_array:\n{body}"
+        );
+    }
+}

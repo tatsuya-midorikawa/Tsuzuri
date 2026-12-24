@@ -2150,13 +2150,47 @@ impl<'a> FusionCtx<'a> {
         let has_early_exit = plan.consumer.has_outer_break_or_return();
         let has_continue = plan.consumer.has_outer_continue();
 
-        // E5: for early exit, all pushes must lie inside the single outermost loop with no
-        // trailing statements after that loop.
-        if has_early_exit
-            && let Producer::Builder { body_bindings, .. } = &producer
-            && !builder_allows_early_exit(body_bindings, self.module)
+        // E5 (GA73): intervening statements must not exit early before P finishes running.
+        let has_outer_exit = |e: &TypedExpr| {
+            expr_has_outer_break_or_return(e, false) || expr_has_outer_continue(e, false)
+        };
+        if plan.between_bindings.iter().any(|(_, e)| has_outer_exit(e)) {
+            return None;
+        }
+        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer
+            && cap_bindings.iter().any(|(_, e)| has_outer_exit(e))
         {
             return None;
+        }
+
+        // E5: for early exit, P must not itself exit early, all pushes must lie inside the
+        // single outermost loop with no trailing statements after that loop, and P must not
+        // assign any local outside P or any local read after the consumer loop (GA73).
+        if has_early_exit {
+            match &producer {
+                Producer::Builder { body_bindings, .. } => {
+                    if body_bindings.iter().any(|(_, e)| has_outer_exit(e))
+                        || !builder_allows_early_exit(body_bindings, self.module)
+                    {
+                        return None;
+                    }
+                }
+                Producer::Comprehension { elem_body, .. } => {
+                    if has_outer_exit(elem_body) {
+                        return None;
+                    }
+                }
+            }
+            let mut tail_reads = BTreeSet::new();
+            for (_, e) in &plan.tail_bindings {
+                collect_locals(e, &mut tail_reads);
+            }
+            if let Some(res) = &plan.result {
+                collect_locals(res, &mut tail_reads);
+            }
+            if producer.assigns_outside_or_read_in_tail(&tail_reads) {
+                return None;
+            }
         }
         // E5: for `continue`, every push must sit in tail position of its loop body.
         if has_continue
@@ -3286,6 +3320,37 @@ impl Producer {
         out
     }
 
+    fn assigns_outside_or_read_in_tail(&self, tail_reads: &BTreeSet<usize>) -> bool {
+        match self {
+            Producer::Builder {
+                builder_id,
+                prefix_bindings,
+                body_bindings,
+                ..
+            } => {
+                let mut inner = BTreeSet::new();
+                inner.insert(*builder_id);
+                for (l, e) in prefix_bindings.iter().chain(body_bindings.iter()) {
+                    inner.insert(l.id);
+                    collect_inner_decls(e, &mut inner);
+                }
+                body_bindings
+                    .iter()
+                    .any(|(_, e)| assigns_outside_or_in(e, &inner, tail_reads))
+            }
+            Producer::Comprehension {
+                idx_local,
+                elem_body,
+                ..
+            } => {
+                let mut inner = BTreeSet::new();
+                inner.insert(idx_local.id);
+                collect_inner_decls(elem_body, &mut inner);
+                assigns_outside_or_in(elem_body, &inner, tail_reads)
+            }
+        }
+    }
+
     fn writes_to_any_or_ref_mut(&self, reads: &BTreeSet<usize>) -> bool {
         match self {
             Producer::Builder {
@@ -4094,6 +4159,37 @@ fn collect_inner_decls(expr: &TypedExpr, out: &mut BTreeSet<usize>) {
     }
 }
 
+fn assigns_outside_or_in(
+    expr: &TypedExpr,
+    inner: &BTreeSet<usize>,
+    tail_reads: &BTreeSet<usize>,
+) -> bool {
+    match &expr.kind {
+        TypedExprKind::Assign(place, val) => {
+            let mut target = place.as_ref();
+            loop {
+                match &target.kind {
+                    TypedExprKind::Local(id) => {
+                        if !inner.contains(id) || tail_reads.contains(id) {
+                            return true;
+                        }
+                        break;
+                    }
+                    TypedExprKind::Field(inner_p, _)
+                    | TypedExprKind::Index(inner_p, _)
+                    | TypedExprKind::Dereference(inner_p) => target = inner_p,
+                    _ => break,
+                }
+            }
+            assigns_outside_or_in(val, inner, tail_reads)
+        }
+        _ => expr
+            .children()
+            .into_iter()
+            .any(|c| assigns_outside_or_in(c, inner, tail_reads)),
+    }
+}
+
 fn assigns_outer_in(expr: &TypedExpr, reads: &BTreeSet<usize>, inner: &BTreeSet<usize>) -> bool {
     match &expr.kind {
         TypedExprKind::Assign(place, val) => {
@@ -4202,7 +4298,12 @@ fn expr_has_outer_break_or_return(expr: &TypedExpr, in_nested_loop: bool) -> boo
             expr_has_outer_break_or_return(&fe.source, in_nested_loop)
                 || expr_has_outer_break_or_return(&fe.body, true)
         }
-        TypedExprKind::ForRange(fr) => expr_has_outer_break_or_return(&fr.body, true),
+        TypedExprKind::ForRange(fr) => {
+            expr_has_outer_break_or_return(&fr.start, in_nested_loop)
+                || expr_has_outer_break_or_return(&fr.finish, in_nested_loop)
+                || expr_has_outer_break_or_return(&fr.step, in_nested_loop)
+                || expr_has_outer_break_or_return(&fr.body, true)
+        }
         TypedExprKind::While { condition, body } => {
             expr_has_outer_break_or_return(condition, in_nested_loop)
                 || expr_has_outer_break_or_return(body, true)
@@ -4222,7 +4323,12 @@ fn expr_has_outer_continue(expr: &TypedExpr, in_nested_loop: bool) -> bool {
             expr_has_outer_continue(&fe.source, in_nested_loop)
                 || expr_has_outer_continue(&fe.body, true)
         }
-        TypedExprKind::ForRange(fr) => expr_has_outer_continue(&fr.body, true),
+        TypedExprKind::ForRange(fr) => {
+            expr_has_outer_continue(&fr.start, in_nested_loop)
+                || expr_has_outer_continue(&fr.finish, in_nested_loop)
+                || expr_has_outer_continue(&fr.step, in_nested_loop)
+                || expr_has_outer_continue(&fr.body, true)
+        }
         TypedExprKind::While { condition, body } => {
             expr_has_outer_continue(condition, in_nested_loop)
                 || expr_has_outer_continue(body, true)
