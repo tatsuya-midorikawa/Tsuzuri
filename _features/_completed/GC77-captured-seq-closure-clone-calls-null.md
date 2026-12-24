@@ -7,10 +7,10 @@
 | 優先度 | P0（列をラムダで捕捉して 2 回呼び出すだけの安全なコードが、警告なしに受理され、既定の設定で毎回異常終了する。計算と出力を行わずに終了コード 0 で終わることもある） |
 | 規模 | S |
 | 依存 | GC79（先に直す。`Capture` の検査がないまま複製の関数だけを足すと、`Drop` 型か `Owned.function` を状態に持つ列を使うだけのプログラムで、コンパイラがパニックする） |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | PR71・PM02・PM13・PR65・C19 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、GC79 の修正と一緒に、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに環境を複製する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `Seq.unfold`・`Seq.map`・`Seq.filter`・`Seq.of_iter`・`Array.to_seq`・`Array.to_seqr`・`List.to_seq`・`List.to_seqr` の列を捕捉した関数値と、`IO`・コンピュテーション式の本体。native と wasm32 のすべての最適化レベルと `--backend fast` |
@@ -148,14 +148,40 @@ def main :: Array<string> -> i32 = \args ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`--backend fast` で実行すると、`first 42` と `second 420` を出力して終了コード 0 で終わる。
-- [ ] 「現状」の 2 つ目のプログラムが、既定と `-O0` で `5 5` を出力する。
-- [ ] `Channel` を使うプログラムが、既定と `-O0` で `0 1 2 3 end` と `7` を出力する。
-- [ ] 8 つの作り方と、表のすべての使い方のテストが、native と wasm32 の `-O0`・`-O3` で通る（`cargo nextest run --locked --test suite_stdlib iteration_protocol::`）。
-- [ ] 入れ子の列を破棄する tzroutine のプログラムが、`TSUZURI_TZROUTINE_STACK_KIB` を付けずに、既定と `-O0` で終了コード 0 で終わる。`-O0` の LLVM IR で、`main` がこの tzroutine を `@tsuzuri_tz_go` で起動する。
-- [ ] 既存の `pr71_phase4_state_machine_seq_constant_allocs_and_collection_iterators` と `cargo nextest run --locked --test suite_concurrency`、`cargo test --locked --lib tzroutine_stack::` が通る（4 件以上が実行される）。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`--backend fast` で実行すると、`first 42` と `second 420` を出力して終了コード 0 で終わる。
+- [x] 「現状」の 2 つ目のプログラムが、既定と `-O0` で `5 5` を出力する。
+- [x] `Channel` を使うプログラムが、既定と `-O0` で `0 1 2 3 end` と `7` を出力する。
+- [x] 8 つの作り方と、表のすべての使い方のテストが、native と wasm32 の `-O0`・`-O3` で通る（`cargo nextest run --locked --test suite_stdlib iteration_protocol::`）。
+- [x] 入れ子の列を破棄する tzroutine のプログラムが、`TSUZURI_TZROUTINE_STACK_KIB` を付けずに、既定と `-O0` で終了コード 0 で終わる。`-O0` の LLVM IR で、`main` がこの tzroutine を `@tsuzuri_tz_go` で起動する。
+- [x] 既存の `pr71_phase4_state_machine_seq_constant_allocs_and_collection_iterators` と `cargo nextest run --locked --test suite_concurrency`、`cargo test --locked --lib tzroutine_stack::` が通る（4 件以上が実行される）。
 
 ## 対象外
 
 - `Rc`・`Drop` 型などを状態に持つ列を `E1005` で拒否すること。GC79 で直す。
 - 列を捕捉した関数値の複製を減らすこと。複製する時点は PR65 の規則のままにする。
+
+## 実装と検証（2026-12-24）
+
+### 変更ファイル
+- `src/llvm/emitter_builtins.rs`: `sequence_state` で `@tz.seq.clone.{key}`（`@tz.alloc` で新ボックスを確保し、`step`・`env`・`state` の 3 要素を `clone_value` で複製）を出力し、`@tz.desc.seq_state.{key}` の `clone` スロットを `ptr null` から `ptr {clone_sym}` に変更。
+- `src/llvm_tzroutine_stack.rs`: `@tz.seq.drop.` を `env_drops`、`@tz.seq.clone.` を `env_clones` に追加し、コメントを更新。再帰的 `@tz.seq.drop.*` が有界判定されない単体テスト `recursive_seq_drop_is_not_bounded` を追加。
+- `tests/iteration_protocol.rs`: `gc77_captured_seq_closure_clone_and_stack_bound` を追加（8 つの生成関数 × 2 回呼び出し、複製・レコード保持・コールバック・部分適用・ループ内呼び出し・配列経由の各パターン、`string` の入れ子 `Seq.map` 2 回呼び出しでの `allocs == frees`、`Arc`/`Channel` 併用時の単回呼び出しを native/wasm32 `-O0`/`-O3` で実行。さらに `@tz.desc.seq_state.*` の非 null `clone` スロットと、入れ子 `Seq.map` 破棄 tzroutine の `@tsuzuri_tz_go` 選択を IR で検証）。
+- `docs/architecture/03-frontend-and-types.md`: `### 遅延反復（Seq）` に `@tz.seq.clone.*` と `llvm_tzroutine_stack.rs` の追跡を追記。
+- `docs/architecture/04-ownership-and-lowering.md`: `### 関数値の表現（PM02）` に、`clone` が null で `drop` を持つ関数値は型の規則で複製されないものに限られることを追記。
+
+### 実行コマンドと結果
+- 再現確認（パッチ前）: `./target/debug/tsuzuri run target/scratch/gc77/Main.tz` → `error[E2005]: program terminated with signal: 5 (SIGTRAP)`（不具合再現）。
+- `cargo fmt --all -- --check` → 終了コード 0。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings` → 終了コード 0（警告なし）。
+- `node scripts/slot.mjs -- cargo test --locked --lib tzroutine_stack::` → `5 passed; 0 failed`（終了コード 0）。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib iteration_protocol` → `17 tests run: 17 passed, 373 skipped`（終了コード 0）。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_concurrency` → `162 tests run: 162 passed, 0 skipped`（終了コード 0）。
+- CLI 受け入れ確認（`./target/debug/tsuzuri run`）:
+  - `Main.tz`（既定・`-O0`・`-O1`・`-O2`・`--backend fast`）→ いずれも `first 42` / `second 420`（終了コード 0）。
+  - 2 つ目の `IO` プログラム（既定・`-O0`）→ いずれも `5 5`。
+  - `Channel` プログラム（既定・`-O0`）→ いずれも `0 1 2 3 end` / `7`。
+  - 入れ子 `Seq.map` 破棄の `tzroutine` プログラム（`env -u TSUZURI_TZROUTINE_STACK_KIB`、既定・`-O0`）→ いずれも終了コード 0。
+
+### 備考・申し送り
+- テスト 3（入れ子 `string` `Seq.map`）は、同一プログラム内に `Arc`/`Channel` を含むテスト 4 が存在すると PR65 の `io_direct::watches` によりクロージャが最終呼び出し時も複製され関数終了時に解放されるため、`nested_string_counts ()` ヘルパー関数でラップして `Alloc.since` の前にクロージャを破棄させ `allocs == frees`（11 == 11）を確認。
+- `node scripts/gen-docs.mjs`・`node scripts/repo-kb.mjs build`・`docs/architecture.md`・`_features/README.md` の統合更新は batch-train 統合フェーズへ先送り。

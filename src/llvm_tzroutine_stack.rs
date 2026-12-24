@@ -6,7 +6,7 @@
 //! - a direct `call` to a module-defined function (`@tz.fn.*`, `@tz.specialized.*`, `@tz.apply.*`,
 //!   `@tz.drop.*`, `@tz.clone.*`, `@tz.tzroutine.start.*`, etc.),
 //! - `@tz.closure.drop` / `@tz.closure.clone`, whose indirect slot targets only the module's own
-//!   `@tz.env.drop.*` / `@tz.env.clone.*` functions,
+//!   `@tz.env.drop.*` / `@tz.env.clone.*` and `@tz.seq.drop.*` / `@tz.seq.clone.*` functions,
 //! - a direct `call` to a declared symbol (bounded only when on the audited runtime helper allowlist),
 //! - or an indirect `call` (`%code`), inline `asm`, or unwinding terminator (`invoke`), which
 //!   conservatively marks the function unbounded.
@@ -1475,7 +1475,7 @@ pub(crate) fn with_sized_spawns(ir: String) -> String {
     let mut types = TypeTable::parse(&lines);
     let descs = parse_closure_descs(&lines);
 
-    // First pass: locate all `define ... { ... }` blocks and collect `@tz.env.drop.*` / `@tz.env.clone.*`.
+    // First pass: locate all `define ... { ... }` blocks and collect `@tz.env.{drop,clone}.*` / `@tz.seq.{drop,clone}.*`.
     let mut raw_defs: Vec<(&str, usize, usize)> = Vec::new();
     let mut env_drops: Vec<&str> = Vec::new();
     let mut env_clones: Vec<&str> = Vec::new();
@@ -1492,9 +1492,13 @@ pub(crate) fn with_sized_spawns(ir: String) -> String {
             }
             if idx < lines.len() {
                 if let Some(call) = callable(header, true) {
-                    if call.name.starts_with("@tz.env.drop.") {
+                    if call.name.starts_with("@tz.env.drop.")
+                        || call.name.starts_with("@tz.seq.drop.")
+                    {
                         env_drops.push(call.name);
-                    } else if call.name.starts_with("@tz.env.clone.") {
+                    } else if call.name.starts_with("@tz.env.clone.")
+                        || call.name.starts_with("@tz.seq.clone.")
+                    {
                         env_clones.push(call.name);
                     } else if call.name == "@tz.tzroutine.owned.drop" {
                         has_owned_timer_drop = true;
@@ -1907,6 +1911,61 @@ declare void @tsuzuri_tz_go(ptr, ptr)
                 "call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.ctx_res.0, ptr null)"
             ),
             "{out}"
+        );
+    }
+
+    #[test]
+    fn recursive_seq_drop_is_not_bounded() {
+        let ir = "\
+%tz.closure = type { ptr, ptr }
+%tz.closure.desc = type { ptr, ptr, ptr }
+@tz.desc.seq_state.rec = internal unnamed_addr constant %tz.closure.desc { ptr @tz.seq.apply.rec, ptr @tz.seq.clone.rec, ptr @tz.seq.drop.rec }
+define internal void @tz.closure.drop(%tz.closure %c) {
+entry:
+  %desc = extractvalue %tz.closure %c, 0
+  %env = extractvalue %tz.closure %c, 1
+  %slot = getelementptr inbounds %tz.closure.desc, ptr %desc, i32 0, i32 2
+  %fn = load ptr, ptr %slot
+  call void %fn(ptr %env)
+  ret void
+}
+define internal void @tz.seq.apply.rec(i8 %arg0, ptr %env, i1 %borrow) {
+entry:
+  ret void
+}
+define internal ptr @tz.seq.clone.rec(ptr %env) {
+entry:
+  ret ptr %env
+}
+define internal void @tz.seq.drop.rec(ptr %env) {
+entry:
+  %inner = load %tz.closure, ptr %env
+  call void @tz.closure.drop(%tz.closure %inner)
+  ret void
+}
+define internal void @tz.tzroutine.start.$once.drop_seq.0(ptr %env) {
+entry:
+  %s = load %tz.closure, ptr %env
+  call void @tz.closure.drop(%tz.closure %s)
+  ret void
+}
+define i32 @main() {
+entry:
+  call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.drop_seq.0, ptr null)
+  ret i32 0
+}
+declare void @tsuzuri_tz_go(ptr, ptr)
+";
+        let out = with_sized_spawns(ir.to_owned());
+        assert!(
+            out.contains(
+                "call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.drop_seq.0, ptr null)"
+            ),
+            "recursive @tz.seq.drop.* must keep default stack:\n{out}"
+        );
+        assert!(
+            !out.contains("@tsuzuri_tz_spawn_sized"),
+            "recursive @tz.seq.drop.* must not be sized:\n{out}"
         );
     }
 }
