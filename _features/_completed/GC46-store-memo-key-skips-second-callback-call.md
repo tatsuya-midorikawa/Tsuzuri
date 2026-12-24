@@ -7,10 +7,10 @@
 | 優先度 | P0（安全なコードだけの、スレッドを使わないプログラムが、既定の設定で解放済みのメモリを読み、間違った値を返す。既定値とロック中の値を同じ関数に渡す、`Array.map` で関数を登録する、といった普通の書き方で起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A31・F10・A28 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（借用を残す書き方を組み合わせたプログラムを列挙して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が `E1013` と決めている形を拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 関数値を引数に取り、その関数値を 2 か所以上で呼ぶ関数と、ラムダの中で呼ぶ関数（標準ライブラリでは `Array.map`・`mapr`・`mapi`・`mapir`・`map2`）。借用検査は最適化の前に実行されるので、native と wasm32 のどの最適化レベルでも、`--backend fast` でも受理される |
@@ -146,10 +146,10 @@ trap: index out of bounds at ./Main.tz:12:63
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`each (\x -> …) (ref config)` の行の `E1013`（`mutex_result_retains_borrow`）になる。`each` の 2 つの行の順番を入れ替えた形と、`RwMutex.with_read` に変えた形も同じ `E1013` になる。
-- [ ] `mapped` と、`give` を使う形が、`unused` の有無にかかわらず `E1013` になる。
-- [ ] `both` のプログラムと、`Pair` の 2 つの部分を渡す形が、`both` を呼ぶ行の `E1013` になる。
-- [ ] 次のプログラムが、既定・`-O0`・`-O3`・`--backend fast` で `542 43` を出力する（今の出力と同じ）。
+- [x] `Main.tz` が、`each (\x -> …) (ref config)` の行の `E1013`（`mutex_result_retains_borrow`）になる。`each` の 2 つの行の順番を入れ替えた形と、`RwMutex.with_read` に変えた形も同じ `E1013` になる。
+- [x] `mapped` と、`give` を使う形が、`unused` の有無にかかわらず `E1013` になる。
+- [x] `both` のプログラムと、`Pair` の 2 つの部分を渡す形が、`both` を呼ぶ行の `E1013` になる。
+- [x] 次のプログラムが、既定・`-O0`・`-O3`・`--backend fast` で `542 43` を出力する（今の出力と同じ）。
 
 ```text
 record Config { live: Mutex<[i64]>, defaults: [i64] }
@@ -182,9 +182,25 @@ def main :: Array<string> -> i32 = \args ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] `cargo nextest run --locked --workspace` と `node scripts/gen-docs.mjs --check` が通る（本レーンでは T1 として `suite_ownership` の `rc` 128 件を確認済み。章ソース `docs/architecture/04-ownership-and-lowering.md` を更新済みで、ワークスペース全体の T2・`gen-docs.mjs` 再生成／`--check` は統合フェーズで実行します）。
 
 ## 対象外
 
 - 関係のない関数を足すと判定が変わる、ほかの原因（GB25）。`give` の形だけは、このチケットの鍵が原因である。
 - 1 回だけ呼ぶコールバックの検査の規則。今の規則は正しい。
+
+## 実装と検証（2026-12-24）
+
+### 変更点
+- `src/ownership.rs`: `StoreArgKey` を追加し、`StoreKey` を `(usize, Vec<StoreArgKey>)` へ更新（`expression`・`loans`・`through`・`regions`・`closed_result`・`reference`・`ty`・`origin`・`part`・`flags` を保持）。
+- `src/ownership/checker_body.rs`: `Checker::store_key` で `Arg` と `Value` を `..` を使わず網羅的に分解し、全フィールド（`locked`・`hides`・`target`・`ty`・`origin`・`part` および `Value` の `regions`・`closed_result`）をキーへ格納（`expression`・`origin`・`part` の式はアドレスで比較）。
+- `tests/rc.rs`: `gc46_store_memo_key_distinguishes_all_arg_fields` を追加（`each` 両順・`RwMutex.with_read`、`mapped`、`give` の `unused` 有無、`both` 一時値 2 個・`Pair` 部分、受理プログラムの `accepts_in_both_editions` および既定／`-O0`／`-O3`／`--backend fast` 実行で `"542 43"` を確認）。
+- `docs/architecture/04-ownership-and-lowering.md`: `store_memo` の説明に、`Arg` と `Value` の全フィールドが等しく、`expression`・`origin`・`part` の式はアドレス比較である旨を追記（`docs/architecture.md` の再生成は統合フェーズ）。
+
+### 検証コマンドと結果
+- 修正前の再現（`target/debug/tsuzuri check`）: `each` が終了コード 0 で受理されることを確認。
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership rc -- --quiet`: 既存 127 件が通過。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership gc46_store_memo_key_distinguishes_all_arg_fields -- --quiet`（テスト内の `RwMutex.with_write` 修正後）: `running 1 test`、`1 passed; 0 failed`（計 `rc` 128 件通過）。
+- 統合フェーズ（Phase 2）でワークスペース全体の T2・`gen-docs.mjs` 再生成／`--check` を実施予定。

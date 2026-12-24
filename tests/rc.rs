@@ -8968,3 +8968,226 @@ read_id (ref item)
         );
     }
 }
+
+#[test]
+fn gc46_store_memo_key_distinguishes_all_arg_fields() {
+    let reject_e2028 = |name: &str, source: &str, kind: &str| {
+        let error = analyze_with_edition(source, Edition::E2028).expect_err(name);
+        assert_eq!(error.code, "E1013", "{name}\n{source}\n{}", error.message);
+        assert_eq!(
+            error.kind,
+            Some(kind),
+            "{name}\n{source}\n{}",
+            error.message
+        );
+    };
+
+    // locked: `each` in both orders and `RwMutex.with_read`.
+    let each_src = "\
+record Config { live: Mutex<[i64]>, defaults: [i64] }
+def live_of :: ref Config -> ref Mutex<[i64]> = \\c -> ref c.live
+def defaults_of :: ref Config -> ref [i64] = \\c -> ref c.defaults
+def each :: own (ref [i64] -> unit) -> ref Config -> unit = \\show config ->
+    show (defaults_of config)
+    Mutex.with_lock (live_of config) (\\live -> show (ref (deref live)))
+export def run :: i64 -> i64 = \\n ->
+    let config = Config { live: Mutex.create [n, n], defaults: [5] }
+    let none = [0]
+    let mut last: [ref [i64]] = [ref none]
+    each (\\x -> Array.write 0 x (ref mut last[0..])) (ref config)
+    Mutex.with_lock (ref config.live) (\\live -> deref live = [7])
+    last[0][0]
+";
+    let each_swapped = each_src.replace(
+        "    show (defaults_of config)\n    Mutex.with_lock (live_of config) (\\live -> show (ref (deref live)))",
+        "    Mutex.with_lock (live_of config) (\\live -> show (ref (deref live)))\n    show (defaults_of config)",
+    );
+    let each_rw = each_src
+        .replace("Mutex<[i64]>", "RwMutex<[i64]>")
+        .replace("Mutex.create", "RwMutex.create")
+        .replace(
+            "Mutex.with_lock (live_of config)",
+            "RwMutex.with_read (live_of config)",
+        )
+        .replace(
+            "Mutex.with_lock (ref config.live)",
+            "RwMutex.with_write (ref config.live)",
+        );
+    for (name, src) in [
+        ("each", each_src),
+        ("each_swapped", each_swapped.as_str()),
+        ("each_rw", each_rw.as_str()),
+    ] {
+        reject_e2028(name, src, "mutex_result_retains_borrow");
+        rejects_with_kind(src, "E1013", "mutex_result_retains_borrow");
+    }
+
+    // hides: `mapped` via `Array.map`, and `give` with and without `unused`.
+    let mapped = "\
+def swap :: ref Mutex<[unit -> i64]> -> own (unit -> i64) -> i64 = \\m f ->
+    Mutex.with_lock m (\\s -> { let old = (deref s)[0] (); Array.write 0 f (ref mut (deref s)[0..]); old })
+export def mapped :: i64 -> i64 = \\n ->
+    let m = Arc.new (Mutex.create [\\() -> 0i64])
+    let slot: (unit -> i64) -> i64 = \\f -> swap (Arc.get (ref m)) f
+    let mut seen = 0
+    for i in 0..1 do
+        let local = [n + i, n]
+        let view = ref local
+        let old = Array.map (\\q -> q (\\() -> view[0])) (ref [slot])
+        seen = seen * 100 + old[0]
+    seen * 100 + slot (\\() -> 0)
+";
+    let give_base = "\
+def swap :: ref Mutex<[unit -> i64]> -> own (unit -> i64) -> i64 = \\m f ->
+    Mutex.with_lock m (\\s -> { let old = (deref s)[0] (); Array.write 0 f (ref mut (deref s)[0..]); old })
+def give :: own (((unit -> i64) -> i64) -> i64) -> own ((unit -> i64) -> i64) -> i64 = \\f slot -> f slot
+export def run :: i64 -> i64 = \\n ->
+    let m = Arc.new (Mutex.create [\\() -> 0i64])
+    let slot: (unit -> i64) -> i64 = \\f -> swap (Arc.get (ref m)) f
+    let mut seen = 0
+    for i in 0..1 do
+        let local = [n + i, n]
+        let view = ref local
+        let old = give (\\q -> q (\\() -> view[0])) slot
+        seen = seen * 100 + old
+    seen * 100 + slot (\\() -> 0)
+";
+    let give_with_unused = format!(
+        "{give_base}\ndef unused :: i64 -> ((unit -> i64) -> i64) -> i64 = \\n -> give (\\_slot -> n)\n"
+    );
+    reject_e2028("mapped", mapped, "assignment_extends_borrow");
+    reject_e2028("give_base", give_base, "assignment_extends_borrow");
+    reject_e2028(
+        "give_with_unused",
+        &give_with_unused,
+        "assignment_extends_borrow",
+    );
+
+    // origin and part: `both` with two temporaries and with two fields of a temporary `Pair`.
+    let both_temps = "\
+record Holder { cell: Mutex<[unit -> i64]>, data: [i64] }
+instance Drop<Holder> {
+    fn drop h = do! IO.puts $\"drop reads {Mutex.with_lock (ref h.cell) (\\s -> (deref s)[0] ())}\"
+}
+def holder :: i64 -> Holder = \\n -> Holder { cell: Mutex.create [\\() -> 0], data: [n, n] }
+def keep :: ref Holder -> ref Holder -> unit = \\a b ->
+    Mutex.with_lock (ref a.cell) (\\s -> Array.write 0 (\\() -> b.data[0]) (ref mut (deref s)[0..]))
+def both :: own (ref Holder -> ref Holder -> unit) -> ref Holder -> ref Holder -> unit = \\f a b ->
+    f a b
+    f b a
+def main :: Array<string> -> i32 = \\args ->
+    let n = 41 + args.length
+    both (\\x y -> keep x y) (ref (holder n)) (ref (holder (n * 10)))
+    0
+";
+    let both_parts = "\
+record Holder { cell: Mutex<[unit -> i64]>, data: [i64] }
+record Pair { left: Holder, right: Holder }
+instance Drop<Holder> {
+    fn drop h = do! IO.puts $\"drop reads {Mutex.with_lock (ref h.cell) (\\s -> (deref s)[0] ())}\"
+}
+def holder :: i64 -> Holder = \\n -> Holder { cell: Mutex.create [\\() -> 0], data: [n, n] }
+def keep :: ref Holder -> ref Holder -> unit = \\a b ->
+    Mutex.with_lock (ref a.cell) (\\s -> Array.write 0 (\\() -> b.data[0]) (ref mut (deref s)[0..]))
+def both_parts :: own (ref Holder -> ref Holder -> unit) -> ref Pair -> unit = \\f p ->
+    f (ref p.left) (ref p.right)
+    f (ref p.right) (ref p.left)
+def main :: Array<string> -> i32 = \\args ->
+    let n = 41 + args.length
+    both_parts (\\x y -> keep x y) (ref (Pair { left: holder n, right: holder (n * 10) }))
+    0
+";
+    reject_e2028("both_temps", both_temps, "assignment_extends_borrow");
+    reject_e2028("both_parts", both_parts, "assignment_extends_borrow");
+
+    // Accepted program: checked in both editions and executed across default, -O0, -O3, and fast.
+    let accepted_e26_e27 = "\
+record Config { live: Mutex<[i64]>, defaults: [i64] }
+def live_of :: ref Config -> ref Mutex<[i64]> = \\c -> ref c.live
+def defaults_of :: ref Config -> ref [i64] = \\c -> ref c.defaults
+def each :: own (ref [i64] -> unit) -> ref Config -> unit = \\show config ->
+    show (defaults_of config)
+    Mutex.with_lock (live_of config) (\\live -> show (ref (deref live)))
+def swap :: ref Mutex<[unit -> i64]> -> own (unit -> i64) -> i64 = \\m f ->
+    Mutex.with_lock m (\\s -> { let old = (deref s)[0] (); Array.write 0 f (ref mut (deref s)[0..]); old })
+def main :: Array<string> -> i32 = \\args ->
+    let n = 42 + args.length
+    let config = Config { live: Mutex.create [n, n], defaults: [5] }
+    let mut seen = 0
+    each (\\x -> seen = seen * 100 + x[0]) (ref config)
+    let m = Arc.new (Mutex.create [\\() -> 0i64])
+    let slot: (unit -> i64) -> i64 = \\f -> swap (Arc.get (ref m)) f
+    let mut i = 0
+    while i <= 1 do
+        let local = [n + i, n]
+        let first = local[0]
+        let _old = Array.map (\\q -> q (\\() -> first)) (ref [slot])
+        i = i + 1
+    do! IO.puts $\"{seen} {slot (\\() -> 0)}\"
+    0
+";
+    accepts_in_both_editions(&[("Main.tz", accepted_e26_e27)]);
+
+    let accepted_run = "\
+record Config { live: Mutex<[i64]>, defaults: [i64] }
+def live_of :: ref Config -> ref Mutex<[i64]> = \\c -> ref c.live
+def defaults_of :: ref Config -> ref [i64] = \\c -> ref c.defaults
+def each :: own (ref [i64] -> unit) -> ref Config -> unit = \\show config ->
+    show (defaults_of config)
+    Mutex.with_lock (live_of config) (\\live -> show (ref (deref live)))
+def swap :: ref Mutex<[unit -> i64]> -> own (unit -> i64) -> i64 = \\m f ->
+    Mutex.with_lock m (\\s -> { let old = (deref s)[0] (); Array.write 0 f (ref mut (deref s)[0..]); old })
+def main :: Array<string> -> i32 = \\args ->
+    let n = 42 + args.length
+    let config = Config { live: Mutex.create [n, n], defaults: [5] }
+    let mut seen = 0
+    each (\\x -> seen = seen * 100 + x[0]) (ref config)
+    let m = Arc.new (Mutex.create [\\() -> 0i64])
+    let slot: (unit -> i64) -> i64 = \\f -> swap (Arc.get (ref m)) f
+    for i in 0..1 do
+        let local = [n + i, n]
+        let first = local[0]
+        let _old = Array.map (\\q -> q (\\() -> first)) (ref [slot])
+    do! IO.puts $\"{seen} {slot (\\() -> 0)}\"
+    0
+";
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri_gc46_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Tsuzuri.toml"),
+        "[package]\nname = \"gc46\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("Main.tz"), accepted_run).unwrap();
+    for args in [
+        &["run"][..],
+        &["run", "-O0"][..],
+        &["run", "-O3"][..],
+        &["run", "-O0", "--backend", "fast"][..],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            "542 43",
+            "{args:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

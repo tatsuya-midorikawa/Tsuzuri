@@ -5669,27 +5669,57 @@ impl<'a, 'run> Checker<'a, 'run> {
             arguments
                 .iter()
                 .map(|argument| {
-                    let mut loans: Vec<usize> = argument.value.loans.iter().copied().collect();
-                    if let Some(reference) = &argument.reference {
-                        loans.push(usize::MAX);
-                        loans.extend(reference.iter().copied());
-                    }
-                    (
-                        argument
-                            .expression
-                            .map_or(0, |expression| std::ptr::from_ref(expression) as usize),
+                    let Arg {
+                        expression,
+                        value,
+                        local,
+                        external,
+                        temporary,
+                        dying,
+                        reference,
+                        environment,
+                        lent,
+                        hides,
+                        target,
+                        overwritten,
+                        locked,
+                        ty,
+                        origin,
+                        part,
+                        approximate,
+                        pointing,
+                    } = argument;
+                    let Value {
                         loans,
-                        argument.value.through.iter().copied().collect(),
-                        u16::from(argument.local)
-                            | u16::from(argument.external) << 1
-                            | u16::from(argument.temporary) << 2
-                            | u16::from(argument.dying) << 3
-                            | u16::from(argument.environment) << 4
-                            | u16::from(argument.lent) << 5
-                            | u16::from(argument.overwritten) << 6
-                            | u16::from(argument.approximate) << 7
-                            | u16::from(argument.pointing) << 8,
-                    )
+                        regions,
+                        closed_result,
+                        through,
+                    } = value;
+                    StoreArgKey {
+                        expression: expression.map_or(0, |expr| std::ptr::from_ref(expr) as usize),
+                        loans: loans.iter().copied().collect(),
+                        through: through.iter().copied().collect(),
+                        regions: regions.clone(),
+                        closed_result: *closed_result,
+                        reference: reference.as_ref().map(|set| set.iter().copied().collect()),
+                        ty: ty.clone(),
+                        origin: origin.map_or(0, |expr| std::ptr::from_ref(expr) as usize),
+                        part: part.as_ref().map(|(expr, fields)| {
+                            (std::ptr::from_ref(*expr) as usize, fields.clone())
+                        }),
+                        flags: u16::from(*local)
+                            | u16::from(*external) << 1
+                            | u16::from(*temporary) << 2
+                            | u16::from(*dying) << 3
+                            | u16::from(*environment) << 4
+                            | u16::from(*lent) << 5
+                            | u16::from(*hides) << 6
+                            | u16::from(*target) << 7
+                            | u16::from(*overwritten) << 8
+                            | u16::from(*locked) << 9
+                            | u16::from(*approximate) << 10
+                            | u16::from(*pointing) << 11,
+                    }
                 })
                 .collect(),
         )
