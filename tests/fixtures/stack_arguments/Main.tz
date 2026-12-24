@@ -1,0 +1,84 @@
+// GA98: AArch64 -O0 aggregate stack-argument layout and 4-byte aggregate parameter stores.
+
+record Account { owner: string, note: string, id: i64, admin: bool, active: bool, verified: bool, locked: bool, hidden: bool }
+record Row { id: i64, a: bool, b: bool, c: bool, d: bool, e: bool, name: string }
+record Style { bold: bool, italic: bool, underline: bool, strike: bool }
+union Colour =
+    | Black | Red | Green | Yellow | Blue | Magenta | Cyan | White
+    | Grey | Pink | Lime | Gold | Navy | Purple | Teal | Silver
+record Cell { glyph: i8u, colour: Colour, bold: bool, dim: bool }
+
+def twice :: (i32 -> i32) -> i32 -> i32 = \f x -> f (f x)
+
+def flags :: own Account -> i32 -> string = \a step ->
+    let n = twice (\x -> x + step) 0
+    $"{a.admin} {a.active} {a.verified} {a.locked} {a.hidden} {n}"
+
+def label :: i64 -> i64 -> i64 -> i64 -> i64 -> own Row -> i32 -> string = \x y w h z row step ->
+    let n = twice (\v -> v + step) 0
+    $"{row.name} {n} {x + y + w + h + z}"
+
+def account :: unit -> Account = \() ->
+    Account { owner: "midori", note: "", id: 42, admin: true, active: true, verified: true, locked: true, hidden: true }
+
+def row_value :: unit -> Row = \() ->
+    Row { id: 1, a: true, b: true, c: true, d: true, e: true, name: "the name" }
+
+def show_style :: ref Style -> string = \s -> $"{s.bold} {s.italic} {s.underline} {s.strike}"
+
+def draw :: i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> Style -> i32 -> string = \a b c d e f g h style zoom ->
+    let n = twice (\x -> x + zoom) ((a + b + c + d + e + f + g + h) as i32)
+    $"{show_style style} {n}"
+
+def page :: i32 -> string = \zoom ->
+    let n = twice (\x -> x + zoom) 0
+    draw 0 0 0 0 0 0 0 0 (Style { bold: true, italic: false, underline: true, strike: true }) n
+
+def last_byte :: [i8u; 16] -> i32 -> i32 = \block n ->
+    twice (\x -> x + n) 0 + (block[15] as i32)
+
+def item :: i64 -> i64 -> i64 -> i64 -> i64 -> (i64 * i64 * i64 * bool * bool * i32) -> i128 -> string = \a b c d e row n ->
+    let five = 5s
+    let (_, _, _, x, y, size) = row
+    $"{x} {y} {size} {five as i128 * n} {a + b + c + d + e}"
+
+def channel :: i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> [i8u; 4] -> i64 -> i32 -> i32 = \a b c d e f g h pixel i n ->
+    twice (\x -> x + n) ((a + b + c + d + e + f + g + h) as i32) + (pixel[i] as i32)
+
+def mark_text :: ref Maybe<char> -> string = \mark -> match mark with | Some c -> $"[{c}]" | None -> "[]"
+
+def mark_row :: [i32] -> [i32] -> [i32] -> [i32] -> Maybe<char> -> i32 -> string = \a b c d mark n ->
+    $"{twice (\x -> x + n) 0} {mark_text mark} {a.length + b.length + c.length + d.length}"
+
+def both :: i32 -> string = \n ->
+    let m = twice (\x -> x + n) 0
+    $"{channel 0 0 0 0 0 0 0 0 [11uy, 22uy, 33uy, 44uy] 1 m} {mark_row [1] [2] [3] [4] (Some ',') m}"
+
+def rgb :: ref Cell -> i32 = \c ->
+    match c.colour with
+    | Black -> 0x000000 | Red -> 0xcd0000 | Green -> 0x00cd00 | Yellow -> 0xcdcd00
+    | Blue -> 0x0000ee | Magenta -> 0xcd00cd | Cyan -> 0x00cdcd | White -> 0xe5e5e5
+    | Grey -> 0x7f7f7f | Pink -> 0xff0000 | Lime -> 0x00ff00 | Gold -> 0xffff00
+    | Navy -> 0x5c5cff | Purple -> 0xff00ff | Teal -> 0x00ffff | Silver -> 0xffffff
+
+def put_cell :: i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> Cell -> i32 -> i32 = \a b c d e f g h cell n ->
+    twice (\x -> x + n) ((a + b + c + d + e + f + g + h) as i32) + rgb cell
+
+def show_cell :: i32 -> i32 -> i32 = \code n ->
+    put_cell 0 0 0 0 0 0 0 0 (Cell { glyph: code as i8u, colour: Red, bold: true, dim: false }) (twice (\x -> x + n) 0)
+
+def only :: i64 -> [i128; 1] -> i32 -> i128 = \a box n ->
+    box[0] + (a as i128) + (twice (\x -> x + n) 0 as i128)
+
+def second :: i64 -> i64 -> i64 -> i64 -> i64 -> i32 -> [i128; 2] -> i128 = \a b c d e n pair ->
+    pair[1] + ((a + b + c + d + e) as i128) + (twice (\x -> x + n) 0 as i128)
+
+test "flags" = assert (flags (account ()) 4 == "true true true true true 8")
+test "label" = assert (label 1 2 3 4 5 (row_value ()) 4 == "the name 8 15")
+test "draw" = assert (page 4 == "true false true true 16")
+test "last_byte" = assert (last_byte [1uy, 2uy, 3uy, 4uy, 5uy, 6uy, 7uy, 8uy, 9uy, 10uy, 11uy, 12uy, 13uy, 14uy, 15uy, 16uy] 4 == 24)
+test "item" = assert (item 0 0 0 0 0 (1, 2, 3, true, true, 40i32) 4 == "true true 40 20 0")
+test "both" = assert (both 4 == "38 16 [,] 4")
+test "show_cell" = assert (show_cell 0x3042 0 == 13434880)
+test "only" = assert (only 0 [1000i128] 4 == 1008i128)
+test "second" = assert (second 0 0 0 0 0 4 [1000i128, 2000i128] == 2008i128)

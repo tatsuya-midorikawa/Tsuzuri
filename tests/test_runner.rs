@@ -686,3 +686,30 @@ fn runner_caches_runtime_whole_binary_and_split_units_while_rerunning_tests() {
 
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn ga98_stack_arguments_pass_at_o0_and_o3() {
+    let module =
+        tsuzuri::analyze_current(include_str!("fixtures/stack_arguments/Main.tz")).unwrap();
+    for optimization in [0, 3] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("-O{optimization}: {}", e.message));
+        assert_eq!(report.results.len(), 9, "-O{optimization}");
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "-O{optimization} {}: {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}

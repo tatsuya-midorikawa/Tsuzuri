@@ -269,7 +269,26 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     None if passed_on.contains(&index) && self.bind_home(parameter, index) => {}
                     None => {
                         let pname = self.param_name(index);
-                        self.bind_local(parameter, &pname);
+                        let is_aggregate = match &parameter.ty {
+                            Type::Record(..) | Type::Tuple(..) | Type::FixedArray(..) => true,
+                            Type::Union(..) => self.union_layout(&parameter.ty).is_aggregate(),
+                            _ => false,
+                        };
+                        let bound = if !self.has_loop_prologue
+                            && is_aggregate
+                            && storage_layout(&parameter.ty, self.module).0 == 4
+                        {
+                            // SelectionDAG's tryToElideArgumentCopy collapses a 4-byte aggregate
+                            // parameter store to its first leaf's slot; pass an equivalent SSA
+                            // value instead so all leaves are stored (GA98).
+                            let llvm_ty = self.ty(&parameter.ty);
+                            self.value(format!(
+                                "select i1 true, {llvm_ty} {pname}, {llvm_ty} {pname}"
+                            ))
+                        } else {
+                            pname
+                        };
+                        self.bind_local(parameter, &bound);
                     }
                 }
             }

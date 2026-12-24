@@ -3507,4 +3507,22 @@ mod tests {
         );
         directory.close().unwrap();
     }
+
+    #[test]
+    fn selector_args_pins_unoptimized_aarch64_to_selection_dag() {
+        for triple in [
+            Triple::Aarch64AppleDarwin,
+            Triple::Aarch64LinuxGnu,
+            Triple::Aarch64WindowsMsvc,
+        ] {
+            let platform = Platform::new(Some(triple));
+            assert_eq!(selector_args(platform, false), &["-fno-global-isel"]);
+            assert!(selector_args(platform, true).is_empty());
+        }
+        for triple in [Triple::X86_64LinuxGnu, Triple::X86_64WindowsMsvc] {
+            let platform = Platform::new(Some(triple));
+            assert!(selector_args(platform, false).is_empty());
+            assert!(selector_args(platform, true).is_empty());
+        }
+    }
 }
