@@ -2806,3 +2806,256 @@ test "concat2 comparison exceeding WASM 16 MiB limit still traps (F11)" =
         );
     }
 }
+
+#[test]
+fn gd67_deferred_split_and_virtual_concat_check_text_owner() {
+    use tsuzuri::analyze_current;
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Page { body: string, visits: i64 }
+record User { name: string, visits: i64 }
+def words :: i64 -> string = \n -> String.repeat n "0123456789abcdef,"
+def admin :: i64 -> string = \n -> $"administrator-of-group-{n}"
+def size :: own string -> i64 = \s -> s.length
+def rec pick :: ref string -> i64 -> Maybe<ref string> = \text k ->
+    if k == 0 then Some text else pick text (k - 1)
+
+def a_pattern :: i64 -> i64 = \n ->
+    let mut line = Some (words n)
+    let mut found = 0
+    if let Some text = ref line then
+        let parts = String.split "," text
+        for part in parts do
+            line = None
+            if part == "0123456789abcdef" then found += 1
+    found
+
+def a_exclusive :: i64 -> i64 = \n ->
+    let mut line = words n
+    let mut found = 0
+    let text = ref mut line
+    let parts = String.split "," text
+    for part in parts do
+        line = ""
+        if part == "0123456789abcdef" then found += 1
+    found
+
+def a_let_else :: i64 -> i64 = \n ->
+    let mut line = Some (words n)
+    let mut found = 0
+    let Some text = ref line else return -1
+    let parts = String.split "," text
+    for part in parts do
+        line = None
+        if part == "0123456789abcdef" then found += 1
+    found
+
+def a_record_field :: i64 -> i64 = \n ->
+    let mut page = Page { body: words n, visits: 0 }
+    let mut found = 0
+    match ref page with
+    | { body, visits: _ } ->
+        let parts = String.split "," body
+        for part in parts do
+            page.body = ""
+            if part == "0123456789abcdef" then found += 1
+    found
+
+def a_tuple :: i64 -> i64 = \n ->
+    let mut line = words n
+    let mut found = 0
+    let (text, _) = (ref line, 1)
+    let parts = String.split "," text
+    for part in parts do
+        line = ""
+        if part == "0123456789abcdef" then found += 1
+    found
+
+def a_reborrowed :: i64 -> i64 = \n ->
+    let mut line = Some (words n)
+    let mut found = 0
+    if let Some inner = ref line then
+        let text = ref inner
+        let parts = String.split "," text
+        for part in parts do
+            line = None
+            if part == "0123456789abcdef" then found += 1
+    found
+
+def a_returned :: i64 -> i64 = \n ->
+    let mut line = words n
+    let mut found = 0
+    if let Some text = pick (ref line) n then
+        let parts = String.split "," text
+        for part in parts do
+            line = ""
+            if part == "0123456789abcdef" then found += 1
+    found
+
+def b_removed :: i64 -> bool = \id ->
+    let users = Map.insert id $"administrator-of-group-{id}" Map.empty()
+    let name = Map.at id (ref users)
+    let label = "user " + name
+    let users = Map.remove id users
+    label == $"user administrator-of-group-{id}" && Map.is_empty (ref users)
+
+def b_moved :: i64 -> bool = \n ->
+    let name = admin n
+    let view = ref name
+    let label = "user " + view
+    let length = size name
+    label == $"user administrator-of-group-{n}" && length > 0
+
+def b_field :: i64 -> bool = \n ->
+    let mut user = User { name: admin n, visits: 1 }
+    let view = ref user.name
+    let label = "user " + view
+    user.name = ""
+    label == $"user administrator-of-group-{n}" && user.visits == 1
+
+def b_exclusive :: i64 -> bool = \n ->
+    let mut name = admin n
+    let view = ref mut name
+    let label = "user " + view
+    name = ""
+    label == $"user administrator-of-group-{n}" && name.length == 0
+
+def b_pattern :: i64 -> bool = \n ->
+    let mut slot = Some (admin n)
+    let mut same = false
+    if let Some name = ref slot then
+        let label = "user " + ref name
+        slot = None
+        same = label == $"user administrator-of-group-{n}"
+    same
+
+def b_cloned :: i64 -> bool = \n ->
+    let mut slot = Some (admin n)
+    let mut same = false
+    if let Some name = ref slot then
+        let label = "user " + strdup name
+        slot = None
+        same = label == $"user administrator-of-group-{n}"
+    same
+
+def count :: ref string -> i64 = \text ->
+    let mut found = 0
+    let parts = String.split "," text
+    for part in parts do
+        if part == "0123456789abcdef" then found += 1
+    found
+
+def count_all :: ref [string] -> i64 = \lines ->
+    let mut found = 0
+    for line in lines do
+        let parts = String.split "," line
+        for part in parts do
+            if part == "0123456789abcdef" then found += 1
+    found
+
+def count_nested :: ref string -> i64 = \text ->
+    let mut found = 0
+    for line in String.split ";" text do
+        let parts = String.split "," line
+        for part in parts do
+            if part == "0123456789abcdef" then found += 1
+    found
+
+def count_some :: ref Maybe<string> -> i64 = \line ->
+    let mut found = 0
+    if let Some text = line then
+        for part in String.split "," text do
+            if part == "0123456789abcdef" then found += 1
+    found
+
+def count_queue :: ref mut Vec<string> -> i64 = \queue ->
+    let mut found = 0
+    while let Some line = Vec.pop_mut queue do
+        let parts = String.split "," line
+        for part in parts do
+            if part == "0123456789abcdef" then found += 1
+    found
+
+def is_admin :: ref string -> ref string -> bool = \expected name ->
+    let label = "user " + name
+    label == expected
+
+def admins :: ref string -> ref [string] -> i64 = \expected names ->
+    let mut found = 0
+    for name in names do
+        let label = "user " + ref name
+        if label == expected then found += 1
+    found
+
+test "A: deferred split materializes when owner is unknown or mutated" =
+    assert (a_pattern 3 == 3)
+    assert (a_exclusive 3 == 3)
+    assert (a_let_else 3 == 3)
+    assert (a_record_field 3 == 3)
+    assert (a_tuple 3 == 3)
+    assert (a_reborrowed 3 == 3)
+    assert (a_returned 3 == 3)
+
+test "B: virtual concat materializes when owner is unknown, moved, or mutated" =
+    assert (b_removed 1)
+    assert (b_moved 1)
+    assert (b_field 1)
+    assert (b_exclusive 1)
+    assert (b_pattern 1)
+    assert (b_cloned 1)
+
+test "valid zero-alloc deferred split and virtual concat stay zero-alloc" =
+    let line = String.repeat 3 "0123456789abcdef,"
+    let lines = [strdup line, strdup line]
+    let nested = String.repeat 2 "0123456789abcdef,0123456789abcdef;"
+    let some = Some (strdup line)
+    let mut queue = Vec.of_array [strdup line, strdup line]
+    let name = String.repeat 20 "0123456789abcdef"
+    let names = [strdup name, strdup name]
+    let mut marked = (ref name) + "!"
+    let mut admin_str = "user " + ref name
+    let before = Alloc.snapshot ()
+    let text = ref line
+    let parts = String.split "," text
+    let mut found = 0
+    for part in parts do
+        if part == "0123456789abcdef" then found += 1
+    let fixed = String.split "," "0123456789abcdef,0123456789abcdef"
+    for part in fixed do
+        if part == "0123456789abcdef" then found += 1
+    found = found + count line + count_all lines + count_nested nested + count_some some
+    found += count_queue (ref mut queue)
+    let view = ref name
+    let label = view + "!"
+    let copied = strdup (ref name) + "!"
+    let same = label == marked && copied == marked && is_admin admin_str name && admins admin_str names == 2
+    let used = Alloc.since before
+    let kept = line.length + lines.length + nested.length + name.length + names.length + count_some some
+    assert (same && found == 27 && kept == 446 && used.allocs == 0)
+"#;
+    let module = analyze_current(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 3, "{target:?} -O{optimization}");
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

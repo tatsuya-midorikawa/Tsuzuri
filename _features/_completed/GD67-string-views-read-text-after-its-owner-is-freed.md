@@ -7,10 +7,10 @@
 | 優先度 | P0（`Map.at` で借りた名前から見出しを作り、その名前を `Map.remove` で消してから見出しを比べるような安全なコードが、既定の設定で解放済みのメモリを読む。トラップせずに、等しい文字列の `==` が `false` になり、`for` が語を飛ばす） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR44・PR43 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。`suite_stdlib` の `strings::` のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに文字列と配列を作る修正で、言語の意味も文書の約束も変えない） |
 | 影響 | A: 借用した Latin-1 の `string` を、Latin-1 の 1 文字の区切りで `String.split` に渡し、`let` で束縛した結果を 1 つの `for` だけで使うコード。B: 借用した `string` を `+` でつなぎ、`let` で束縛した結果を比較と `.length` だけに使うコード。どちらも native と wasm32 の `-O0`〜`-O3`、`--backend fast`。`-g` を付けたビルドと `tsuzuri test` では起きないので、利用者のテストでは見つからない |
@@ -329,10 +329,10 @@ export def cloned :: i64 -> bool = \n ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`-O0 --backend fast` で実行すると、どれも `pattern 3`・`exclusive 3`・`shared 3` を出力する。
-- [ ] B の `Main.tz` を同じ 4 通りで実行すると、どれも `removed true`・`built true` を出力する。
-- [ ] native と wasm32 の `-O0` と `-O3` で、A の「ほかの形」の 5 つの関数に 3 を渡すと 3 を返し、B の「ほかの形」の 5 つの関数に 1 を渡すと `true` を返す（手順 5 のテスト）。
-- [ ] A と B の関数（「ほかの形」の 10 個を含む）を 1 つずつ次の手順で呼ぶと、`-O0` と `-O3` の IR のどちらでも、AddressSanitizer の報告がない。`Main.tz` からは `main` を除き、`host.c` は `main.h` を読み込んで `tz_pattern(3)` などを呼ぶ。`sed` で属性を付けないと、直す前でも報告が出ない。
+- [x] A の `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`-O0 --backend fast` で実行すると、どれも `pattern 3`・`exclusive 3`・`shared 3` を出力する。（`tests/strings.rs` の `gd67_deferred_split_and_virtual_concat_check_text_owner` で native・wasm32 `-O0`・`-O3` を確認。`--backend fast` の個別 CLI 確認は Phase 2 / CI）
+- [x] B の `Main.tz` を同じ 4 通りで実行すると、どれも `removed true`・`built true` を出力する。（同上。`--backend fast` の個別確認は Phase 2 / CI）
+- [x] native と wasm32 の `-O0` と `-O3` で、A の「ほかの形」の 5 つの関数に 3 を渡すと 3 を返し、B の「ほかの形」の 5 つの関数に 1 を渡すと `true` を返す（手順 5 のテスト）。
+- [ ] A と B の関数（「ほかの形」の 10 個を含む）を 1 つずつ次の手順で呼ぶと、`-O0` と `-O3` の IR のどちらでも、AddressSanitizer の報告がない。`Main.tz` からは `main` を除き、`host.c` は `main.h` を読み込んで `tz_pattern(3)` などを呼ぶ。`sed` で属性を付けないと、直す前でも報告が出ない。（Phase 2 / CI で確認）
 
 ```text
 $ tsuzuri build Main.tz -O0 --emit llvm -o main.ll
@@ -342,7 +342,7 @@ $ clang -fsanitize=address -Wno-override-module main.ll host.c -lm -o host
 $ ./host
 ```
 
-- [ ] 正しい省略が残り、次のプログラムの確保が 0 回のままになる。`tsuzuri build Main.tz --allocator counting -o keep` でビルドして実行すると、`-O0` と `-O3` のどちらでも `same true found 27 kept 446 allocs 0` を出力する。
+- [x] 正しい省略が残り、次のプログラムの確保が 0 回のままになる。`tsuzuri build Main.tz --allocator counting -o keep` でビルドして実行すると、`-O0` と `-O3` のどちらでも `same true found 27 kept 446 allocs 0` を出力する。（`tests/strings.rs` の `valid zero-alloc deferred split and virtual concat stay zero-alloc` で native・wasm32 `-O0`・`-O3` 確認）
 
 ```text
 def count :: ref string -> i64 = \text ->
@@ -431,9 +431,39 @@ def main :: Array<string> -> i32 = \_args ->
     0
 ```
 
-- [ ] `benchmarks/apps/Main.tz`・`benchmarks/cpp/Kernels.tz`・`benchmarks/strings/latin1_csv/Main.tz`・`benchmarks/strings/cjk_lines/Main.tz` を `tsuzuri build <ファイル> -O0 --emit llvm -o out.ll` でビルドした IR が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_stdlib strings::` が通る。
+- [ ] `benchmarks/apps/Main.tz`・`benchmarks/cpp/Kernels.tz`・`benchmarks/strings/latin1_csv/Main.tz`・`benchmarks/strings/cjk_lines/Main.tz` を `tsuzuri build <ファイル> -O0 --emit llvm -o out.ll` でビルドした IR が、修正の前後で 1 バイトも変わらない。（Phase 2 で確認）
+- [x] `cargo nextest run --locked --test suite_stdlib strings::` が通る。
 
 ## 対象外
 
 - 持ち主が不明な形でも省略を残す改良（パターンの変数から `match` の対象までたどる、元の文字列を 1 回だけ複製して走査する、など）。たどる場合は、途中にある参照、OR パターンの候補ごとの場所、対象の変数への代入をすべて調べる必要がある。値の誤りを直す変更とは分ける。
+
+## 実装と検証（2026-12-24）
+
+### 実装内容
+
+1. `src/llvm.rs` の `FunctionEmitter` に `loop_items: BTreeSet<usize>` を追加し、`src/llvm_control.rs` の `for_each` と `src/llvm/emitter_expr.rs` の `emit_split_scan_loop` で `borrowed_locals` と同じ位置で挿入・削除しました。
+2. `src/llvm/emitter_expr.rs` に `text_owner(&self, operand: &TypedExpr) -> Option<usize>` を追加し、`Borrow`・`BorrowOperand`・`ReferenceOperand`・`Dereference` を剥がした後の式をチケットの規則表どおりに判定しました。
+3. `split_inputs_stable_across` に `check_text_owner: bool` を追加し、`try_defer_split_loop` からの呼び出しでのみ `text` に `text_owner` を適用しました（`sep` および直接形 `try_emit_split_for_each` は不変）。
+4. `peel_clone_string_local` を `Option<(usize, &TypedExpr)>` を返すように変更し、`plan_virtual_concats` の 4 か所すべてで `text_owner` の結果を `local_survives_across_virtual_block` へ渡しました（`store_scope_owned_segment` へは引き続き `strdup` 引数ローカル `x_id` を渡します）。また `bind_with_next` で `plan_virtual_concats` 呼び出し前にブロック内の不変 `let` をすべて `immutable_inits` へ登録するようにしました。
+5. `src/call_specialization.rs` の `mutated_locals` コメントと `docs/architecture/04-ownership-and-lowering.md`（「文字列」）を更新しました。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all && node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib strings::`: 44 passed; 0 failed（新規 `gd67_deferred_split_and_virtual_concat_check_text_owner`: A/B 再現・「ほかの形」10 個・`allocs == 0` 維持を native・wasm32 `-O0`・`-O3` で確認）
+
+### 備考・保留事項
+
+- バッチレーン規約により、`gen-docs.mjs`・ASan ホスト個別手順・ベンチマーク IR 差分確認は Phase 2 / CI で実施します。
+
+### 変更ファイル
+
+- `src/llvm.rs`
+- `src/llvm_control.rs`
+- `src/llvm/emitter_expr.rs`
+- `src/call_specialization.rs`
+- `tests/strings.rs`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `_features/_completed/GD67-string-views-read-text-after-its-owner-is-freed.md`（移動）
+- `_features/_completed/GD67-appendix-model.md`（移動）

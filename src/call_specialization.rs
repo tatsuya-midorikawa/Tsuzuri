@@ -733,7 +733,8 @@ fn place_root(mut expression: &TypedExpr) -> Option<usize> {
 }
 
 /// Locals of `function` that are declared mutable, assigned to, or mutably borrowed. Any other
-/// local has immutable storage for its whole lifetime in this function.
+/// local has immutable storage for its whole lifetime in this function (this describes only the
+/// local's own slot, not backing storage reached through a reference or borrowed view; see GD67).
 pub(super) fn mutated_locals(function: &CheckedFunction) -> BTreeSet<usize> {
     fn visit(expression: &TypedExpr, mutated: &mut BTreeSet<usize>) {
         match &expression.kind {

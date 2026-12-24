@@ -487,6 +487,7 @@ impl FunctionEmitter<'_, '_> {
         let data = self.string_data(&source.ty, &collection, &word);
         let length = self.string_count(&source.ty, &word);
         self.borrowed_locals.insert(local.id);
+        self.loop_items.insert(local.id);
         if let Type::List(element) = &source.ty {
             self.list_loop_control(
                 element,
@@ -515,6 +516,7 @@ impl FunctionEmitter<'_, '_> {
                 emitter.loop_body(body, exit, advance);
             });
         }
+        self.loop_items.remove(&local.id);
         self.borrowed_locals.remove(&local.id);
         if scoped_source.is_some() {
             let scope = self.scopes.pop().expect("for_each source scope");
