@@ -2081,9 +2081,27 @@ const suites = {
         ["bits", [-1000n, 3n], bits(-1000n, 3n)], ["bits", [123456789n, 70n], bits(123456789n, 70n)],
         ["suffixes", [], 6000000931n], ["bytes", [], 265104105n], ["default_literals", [], -2147483644n],
         ["pipeline", [10n], pipeline(10n)], ["pipeline", [1n], pipeline(1n)],
+        ["gb31_moved_lambda", [1n], 0n], ["gb31_moved_block", [1n], 0n],
+        ["gb31_fn_arg", [1n], 2n], ["gb31_some_arg", [1n], 2n], ["gb31_union_return", [1n], 2n],
+        ["gb31_pipe_lambda", [1n], 2n], ["gb31_compose_lambda", [1n], 2n], ["gb31_field_fn", [1n], 2n],
+        ["gb31_array_fold", [1n], 2n], ["gb31_maybe_map", [1n], 2n],
+        ["gb31_inner_handler", [1n], 2n], ["gb31_inner_when", [1n], 2n], ["gb31_inner_finally", [1n], 2n],
+        ["gb31_result_ce", [1n], 2n], ["gb31_maybe_and_bang", [1n], 2n], ["gb31_maybe_if", [1n], 2n],
+        ["gb31_maybe_match_bang", [1n], 2n], ["gb31_maybe_bind_direct", [1n], 2n],
+        ["gb31_maybe_let_rhs", [1n], 2n], ["gb31_maybe_rethrow", [1n], 2n], ["gb31_maybe_pow", [1n], 1n],
       ];
     })(),
-    traps: [["uncaught", [max]], ["power_wrap", [2n, -1n]], ["power_i16", [2n, -1n]], ["checked_power", [2n, -1n]]],
+    traps: [
+      ["uncaught", [max]], ["power_wrap", [2n, -1n]], ["power_i16", [2n, -1n]], ["checked_power", [2n, -1n]],
+      ["gb31_moved_lambda", [max]], ["gb31_moved_block", [max]],
+      ["gb31_fn_arg", [max]], ["gb31_some_arg", [max]], ["gb31_union_return", [max]],
+      ["gb31_pipe_lambda", [max]], ["gb31_compose_lambda", [max]], ["gb31_field_fn", [max]],
+      ["gb31_array_fold", [max]], ["gb31_maybe_map", [max]],
+      ["gb31_inner_handler", [max]], ["gb31_inner_when", [max]], ["gb31_inner_finally", [max]],
+      ["gb31_result_ce", [max]], ["gb31_maybe_and_bang", [max]], ["gb31_maybe_if", [max]],
+      ["gb31_maybe_match_bang", [max]], ["gb31_maybe_bind_direct", [max]],
+      ["gb31_maybe_let_rhs", [max]], ["gb31_maybe_rethrow", [max]], ["gb31_maybe_pow", [max]],
+    ],
   },
   deriving: {
     cases: [

@@ -446,3 +446,30 @@ def shared_field :: i64 -> i64 = \\n ->
         "shared_field must read bag.label before tz.free:\n{shared}"
     );
 }
+
+#[test]
+fn gb31_checked_lambda_inlines_outside_try_only() {
+    let source = "\
+def outside_try :: i64 -> i64 = \\n ->
+    let double = \\x -> @checked x * 2
+    double n
+
+def inside_try :: i64 -> i64 = \\n ->
+    let double = \\x -> @checked x * 2
+    match try double n with | e -> e with
+    | Ok v -> v
+    | Error _ -> -1
+";
+    let module = analyze(source).expect("gb31 source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    let outside = function_body(&sim, "@tz.fn.Main.outside_try(");
+    assert!(
+        !outside.contains("@tz.fn.$lambda."),
+        "outside_try must keep inlining checked lambda:\n{outside}"
+    );
+    let inside = function_body(&sim, "@tz.fn.Main.inside_try(");
+    assert!(
+        inside.contains("@tz.fn.$lambda."),
+        "inside_try must not inline checked lambda into try:\n{inside}"
+    );
+}

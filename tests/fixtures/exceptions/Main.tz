@@ -226,3 +226,153 @@ fn pipeline count =
     let folded = Array.fold_owned (\state value -> state * 3 + value) 0 (ref values)
     let backward = Array.fold_back_owned (\value state -> state * 3 + value) 0 (ref values)
     total * 1000000 + (values |> (Array.map_owned double >> Array.sum)) + folded % 1000 + backward % 7
+
+record Gb31Rule { apply: i64 -> i64 }
+
+def gb31_double :: i64 -> i64 = \n -> @checked n * 2
+def gb31_id :: i64 -> i64 = \n -> n
+def gb31_price :: (i64 -> i64) -> i64 -> i64 = \rate n -> @checked rate n * 2
+def gb31_scale :: Maybe<i64> -> i64 -> i64 = \factor n ->
+    match factor with
+    | Some k -> @checked n * k
+    | None -> n
+def gb31_doubled :: i64 -> Maybe<i64> = \n -> Some (@checked n * 2)
+
+export def gb31_moved_lambda :: i64 -> i64 = \n ->
+    let held = Rc.new 5i64
+    let add = \x (r: Rc<i64>) -> @checked x + deref (Rc.get (ref r))
+    let mut seen = 0i64
+    let _ = try add (@checked n + 0) held with | e -> { seen = deref (Rc.get (ref held)); e }
+    seen
+
+export def gb31_moved_block :: i64 -> i64 = \n ->
+    let held = Arc.new 5i64
+    let mut seen = 0i64
+    let _ = try Maybe { let! x = Some n; let r = held; return (@checked x + deref (Arc.get (ref r))) }
+            with | e -> { seen = deref (Arc.get (ref held)); e }
+    seen
+
+export def gb31_fn_arg :: i64 -> i64 = \n ->
+    match try gb31_price (\x -> x) n with | e -> e with
+    | Ok v -> v
+    | Error _ -> -1
+
+export def gb31_some_arg :: i64 -> i64 = \n ->
+    match try gb31_scale (Some 2) n with | e -> e with
+    | Ok v -> v
+    | Error _ -> -1
+
+export def gb31_union_return :: i64 -> i64 = \n ->
+    match try (match gb31_doubled n with | Some v -> v | None -> 0) with | e -> e with
+    | Ok v -> v
+    | Error _ -> -1
+
+export def gb31_pipe_lambda :: i64 -> i64 = \n ->
+    let double = \x -> @checked x * 2
+    match try (n |> double) with | e -> e with
+    | Ok v -> v
+    | Error _ -> -1
+
+export def gb31_compose_lambda :: i64 -> i64 = \n ->
+    let double = \x -> @checked x * 2
+    match try ((double >> gb31_id) n) with | e -> e with
+    | Ok v -> v
+    | Error _ -> -1
+
+export def gb31_field_fn :: i64 -> i64 = \n ->
+    let rule = Gb31Rule { apply: \x -> @checked x * 2 }
+    match try (rule.apply n) with | e -> e with
+    | Ok v -> v
+    | Error _ -> -1
+
+export def gb31_array_fold :: i64 -> i64 = \n ->
+    let values = [1, n]
+    match try Array.fold (\s x -> @checked s + x) 0 (ref values) with | e -> e with
+    | Ok v -> v
+    | Error _ -> -1
+
+export def gb31_maybe_map :: i64 -> i64 = \n ->
+    match try Maybe.map (\x -> @checked x * 2) (Some n) with | e -> e with
+    | Ok (Some v) -> v
+    | Ok None -> 0
+    | Error _ -> -1
+
+export def gb31_inner_handler :: i64 -> i64 = \n ->
+    let outer = try
+        match (try @checked n * 2 with | e -> { ignore (gb31_double n); e }) with
+        | Ok v -> v
+        | Error _ -> -2
+    with | e -> e
+    match outer with
+    | Ok v -> v
+    | Error _ -> -1
+
+export def gb31_inner_when :: i64 -> i64 = \n ->
+    let outer = try
+        match (try @checked n * 2 with | e when gb31_double n > 0 -> e) with
+        | Ok v -> v
+        | Error _ -> -2
+    with | e -> e
+    match outer with
+    | Ok v -> v
+    | Error _ -> -1
+
+export def gb31_inner_finally :: i64 -> i64 = \n ->
+    let outer = try
+        match (try @checked n * 2 with | e -> e finally ignore (gb31_double n)) with
+        | Ok v -> v
+        | Error _ -> -2
+    with | e -> e
+    match outer with
+    | Ok v -> v
+    | Error _ -> -1
+
+export def gb31_result_ce :: i64 -> i64 = \n ->
+    let ok: Result<i64, Exception> = Ok n
+    match try Result { let! x = ok; return (@checked x * 2) } with | e -> e with
+    | Ok (Ok v) -> v
+    | Ok (Error _) -> -2
+    | Error _ -> -1
+
+export def gb31_maybe_and_bang :: i64 -> i64 = \n ->
+    match try Maybe { let! x = Some n and! y = Some 2; return (@checked x * y) } with | e -> e with
+    | Ok (Some v) -> v
+    | Ok None -> 0
+    | Error _ -> -1
+
+export def gb31_maybe_if :: i64 -> i64 = \n ->
+    match try Maybe { let! x = Some n; if x > 0 then return (@checked x * 2) else return 0 } with | e -> e with
+    | Ok (Some v) -> v
+    | Ok None -> 0
+    | Error _ -> -1
+
+export def gb31_maybe_match_bang :: i64 -> i64 = \n ->
+    match try Maybe { match! Some n with | x -> return (@checked x * 2) } with | e -> e with
+    | Ok (Some v) -> v
+    | Ok None -> 0
+    | Error _ -> -1
+
+export def gb31_maybe_bind_direct :: i64 -> i64 = \n ->
+    match try Maybe.Bind (Some n) (\x -> Maybe.Return (@checked x * 2)) with | e -> e with
+    | Ok (Some v) -> v
+    | Ok None -> 0
+    | Error _ -> -1
+
+export def gb31_maybe_let_rhs :: i64 -> i64 = \n ->
+    match try Maybe { let! x = Some (@checked n * 2); return x } with | e -> e with
+    | Ok (Some v) -> v
+    | Ok None -> 0
+    | Error _ -> -1
+
+export def gb31_maybe_rethrow :: i64 -> i64 = \n ->
+    match try Maybe { let! x = Some n; return (try @checked x * 2 with | e when x == 5 -> e) } with | e -> e with
+    | Ok (Some (Ok v)) -> v
+    | Ok (Some (Error _)) -> -3
+    | Ok None -> -2
+    | Error _ -> -1
+
+export def gb31_maybe_pow :: i64 -> i64 = \n ->
+    match try Maybe { let! x = Some n; return (@checked x ** 2) } with | e -> e with
+    | Ok (Some v) -> v
+    | Ok None -> 0
+    | Error _ -> -1
