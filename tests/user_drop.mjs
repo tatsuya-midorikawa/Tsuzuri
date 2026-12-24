@@ -97,6 +97,11 @@ try {
     assert.equal(call("tail_drops"), 100n); values([100, 201, 102]);
     // A recursive union result is outside the guarantee on every target: the order is the one of a call that returns.
     assert.equal(call("outcome_drops"), 300n); values([300, 401, 302]);
+    assert.equal(call("fusion_consumer_drop"), 20n); values([10, 100]);
+    assert.equal(call("fusion_producer_drop"), 510n); values([7, 100]);
+    call("fusion_producer_empty_tail"); values([7, 9]);
+    assert.equal(call("fusion_own_forward_drop"), 220n); values([8, 90, 7, 100]);
+    assert.equal(call("fusion_tail_consumer_drop"), 110n); values([7, 9]);
     for (let index = 0; index < 10000; index++) { assert.equal(call("scopes"), 3n); values([2, 1]); }
     assert.ok(instance.exports.memory.buffer.byteLength <= 16 * 1024 * 1024);
     const trapped = instantiate(wasm);
