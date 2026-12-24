@@ -594,18 +594,6 @@ fn body_uses_callback_serially(
             }
             body_uses_callback_serially(module, serial, result, local_id, arity, false)
         }
-        E::Match(m) => {
-            body_uses_callback_serially(module, serial, &m.value, local_id, arity, false)
-                && m.arms.iter().all(|arm| {
-                    let guard_ok = arm.guard.as_ref().is_none_or(|g| {
-                        body_uses_callback_serially(module, serial, g, local_id, arity, false)
-                    });
-                    guard_ok
-                        && body_uses_callback_serially(
-                            module, serial, &arm.body, local_id, arity, false,
-                        )
-                })
-        }
         _ => {
             let mut ok = true;
             let _ = expr.try_for_each_child(&mut |child| {
