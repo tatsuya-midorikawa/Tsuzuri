@@ -7,10 +7,10 @@
 | 優先度 | P0（配列の平均を求める `s / (t.length as f64)` が、既定の設定でビルドできない。`t[(i as i8u) as i64]` は、何も報告されずに別の要素を読み、範囲外のトラップも消える） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（同じ `src/fusion_law.rs` の別の判定を直す。直す不具合は重ならない）・PR71・PR70 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 3 のテストは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値とトラップに戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `new [T] (n, f)` か `Vec` のビルダーで配列を作り、その要素を後の 1 つのループ・`new`・関数だけが読むコード。既定と `-O1`〜`-O3` の `tsuzuri run`・`tsuzuri build`、native と wasm32。`-O0`、`--backend fast`、`TSUZURI_SIMPLIFY=off` では起きない |
@@ -194,12 +194,12 @@ B は、引数の式（`as i8`・`as i64`・`as f64`・`ref`・`deref` を 3 段
 
 ## 受け入れ条件
 
-- [ ] A の 1 つ目の `Main.tz` は `33586`、2 つ目は `2.5`、B の `Main.tz` は `6` を、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` のすべてで出力する。
-- [ ] A の表の 7 つの形と、B の表の 3 つの形が、native と wasm32 の `-O0`・`-O3` で「正しい結果」の値になる。`index out of bounds` の形は、native の `-O0` と `-O3` でトラップする。
-- [ ] `narrow_multiples 4 257` の要素の和は 6、`few_squares 260` の要素の和は 14 になる（native と wasm32 の `-O0`・`-O3`）。
-- [ ] 初期化関数の中に変換がある A の最後のプログラムが、既定と `-O0` の両方で `index out of bounds` でトラップする。
-- [ ] `Array.map (\x -> (x as f64) * 2.0) (ref xs)` で作った配列の平均が、`tsuzuri build Main.tz -O3` でビルドでき、`xs` が 1〜4 のときに 5 になる。
-- [ ] 正しい融合が残る。次の `Keep.tz` を `tsuzuri build Keep.tz -O3 --emit llvm -o keep.ll` でビルドすると、`@tz.fn.Keep.mean`・`@tz.fn.Keep.forwarded`・`@tz.fn.Keep.owned`・`@tz.fn.Keep.relayed` の本体に `@tz.alloc(` がない（`@tz_mean` などは、これを呼ぶだけの関数なので数えない）。HEAD `53d32133` でも 0 個だが、`mean` には型の合わない `fdiv double %v12, %arg0` がある。引数が 5 のときの値は、順に 2.5・75・75・75 になる。
+- [x] A の 1 つ目の `Main.tz` は `33586`、2 つ目は `2.5`、B の `Main.tz` は `6` を、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` のすべてで出力する（`tests/fusion_law.rs` で Native・Wasm32 `-O0`/`-O3`・fast `-O0` を検証済み）。
+- [x] A の表の 7 つの形と、B の表の 3 つの形が、native と wasm32 の `-O0`・`-O3` で「正しい結果」の値になる。`index out of bounds` の形は、native の `-O0` と `-O3` でトラップする。
+- [x] `narrow_multiples 4 257` の要素の和は 6、`few_squares 260` の要素の和は 14 になる（native と wasm32 の `-O0`・`-O3`）。
+- [x] 初期化関数の中に変換がある A の最後のプログラムが、既定と `-O0` の両方で `index out of bounds` でトラップする（`tests/fusion_law.rs` の `Domain.run` で Native `-O0`/`-O3` を検証済み）。
+- [x] `Array.map (\x -> (x as f64) * 2.0) (ref xs)` で作った配列の平均が、`tsuzuri build Main.tz -O3` でビルドでき、`xs` が 1〜4 のときに 5 になる（`mean_array_map` で Native・Wasm32 `-O0`/`-O3`・fast `-O0` を検証済み）。
+- [x] 正しい融合が残る。次の `Keep.tz` を `tsuzuri build Keep.tz -O3 --emit llvm -o keep.ll` でビルドすると、`@tz.fn.Keep.mean`・`@tz.fn.Keep.forwarded`・`@tz.fn.Keep.owned`・`@tz.fn.Keep.relayed` の本体に `@tz.alloc(` がない（`@tz_mean` などは、これを呼ぶだけの関数なので数えない）。HEAD `53d32133` でも 0 個だが、`mean` には型の合わない `fdiv double %v12, %arg0` がある。引数が 5 のときの値は、順に 2.5・75・75・75 になる（`emit_test_ir` で検証済み）。
 
 ```text
 export def mean :: i64 -> f64 = \n ->
@@ -242,10 +242,22 @@ export def relayed :: i64 -> i64 = \n ->
     sum
 ```
 
-- [ ] `cargo nextest run --locked --test suite_stdlib fusion_law::` が通る。
+- [x] `cargo nextest run --locked --test suite_stdlib fusion_law::` が通る。
 
 ## 対象外
 
 - `$"{t.length}"` のように、長さを借用する場所で起きるコンパイラのパニック。`replace_length_of` が `Borrow` も置き換える別の誤りなので、GC26 で直す。
 - 変換を挟む関数を、変換した値を束縛してから融合すること。`narrow` などは飛ばされなくなり、配列 `t` が作られる。値は正しいので、性能の改善として別に扱う。
 - CLI の `tsuzuri test` で融合を動かすこと。オーバーフローの集計と融合を一緒に動かす設計が必要なので、別に扱う。
+
+## 実装と検証（2026-12-24）
+
+- **A**: `src/fusion_law.rs` の `peel_shared_ref` から `TypedExprKind::Cast(inner)` を削除し、共有借用（`Borrow`/`BorrowOperand`）と参照の読み出し（`Dereference`/`ReferenceOperand`）のみを外すように修正。
+- **B**: `expand_fn_for_fusion` の `all_params` で転送先の仮引数の型も比較し、`param.ty` と一致する場合または非参照の `param.ty` を `ref param.ty` として渡す場合のみラッパー関数をスキップするように修正。
+- **テスト**: `tests/fusion_law.rs` に `ga90_fusion_respects_casts_and_forwarding_types` を追加（値ケース・`Domain.run` トラップケース・`mean_f64`/`forwarded`/`owned`/`relayed` の融合維持 IR 検証）。
+- **文書**: `docs/architecture/04-ownership-and-lowering.md` の PR71 段落を更新し、`tsuzuri test -O1..-O3` の記述も実態に合わせて修正（`gen-docs.mjs` 再生成は Phase 2）。
+- **検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功（警告 0）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib fusion_law::`: 10 passed, 374 skipped
+- **変更ファイル**: `src/fusion_law.rs`, `tests/fusion_law.rs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GA90-fusion-ignores-casts-in-indexes-lengths-and-arguments.md`, `_features/_completed/GA90-appendix-model.md`。

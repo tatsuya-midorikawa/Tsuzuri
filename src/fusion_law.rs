@@ -967,9 +967,19 @@ impl<'a> FusionCtx<'a> {
             if call_args.len() != next_fn.parameters.len() || call_args.len() != cur_params.len() {
                 break;
             }
-            let all_params = call_args.iter().zip(cur_params.iter()).all(|(arg, param)| {
-                matches!(peel_shared_ref(arg).kind, TypedExprKind::Local(id) if id == param.id)
-            });
+            let all_params = call_args
+                .iter()
+                .zip(cur_params.iter())
+                .zip(next_fn.parameters.iter())
+                .all(|((arg, param), next_param)| {
+                    matches!(peel_shared_ref(arg).kind, TypedExprKind::Local(id) if id == param.id)
+                        && (next_param.ty == param.ty
+                            || (!matches!(param.ty, Type::Reference(..))
+                                && matches!(
+                                    &next_param.ty,
+                                    Type::Reference(inner, false) if inner.as_ref() == &param.ty
+                                )))
+                });
             if !all_params {
                 break;
             }
@@ -3372,8 +3382,7 @@ fn unborrow_operand(mut expr: TypedExpr) -> TypedExpr {
 fn peel_shared_ref(mut expr: &TypedExpr) -> &TypedExpr {
     loop {
         match &expr.kind {
-            TypedExprKind::Cast(inner)
-            | TypedExprKind::Borrow(inner, false)
+            TypedExprKind::Borrow(inner, false)
             | TypedExprKind::BorrowOperand(inner)
             | TypedExprKind::Dereference(inner)
             | TypedExprKind::ReferenceOperand(inner) => expr = inner,
