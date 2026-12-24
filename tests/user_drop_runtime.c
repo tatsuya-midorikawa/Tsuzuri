@@ -114,6 +114,11 @@ int main(int argc, char **argv) {
     reset(); assert(tz_tail_drops() == 100); EXPECT(102, 201, 100);
     // The result of these is a recursive union, so none of their calls is guaranteed: each function releases its record after the call returns.
     reset(); assert(tz_outcome_drops() == 300); EXPECT(300, 401, 302);
+    reset(); assert(tz_fusion_consumer_drop() == 20); EXPECT(10, 100);
+    reset(); assert(tz_fusion_producer_drop() == 510); EXPECT(7, 100);
+    reset(); tz_fusion_producer_empty_tail(); EXPECT(7, 9);
+    reset(); assert(tz_fusion_own_forward_drop() == 220); EXPECT(8, 90, 7, 100);
+    reset(); assert(tz_fusion_tail_consumer_drop() == 110); EXPECT(7, 9);
     for (int index = 0; index < 1000; ++index) {
         reset();
         assert(tz_scopes() == 3);

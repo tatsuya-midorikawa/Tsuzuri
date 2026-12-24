@@ -1795,3 +1795,233 @@ test "GA92 isolated builder collecting refs" =
     run_all_modes(source);
     run_all_modes(isolated_builder);
 }
+
+#[test]
+fn gb86_fusion_preserves_drop_timing() {
+    let source = r#"
+record Config { scale: i64, cache: Arc<[i64]> }
+
+@inline(never)
+def nested :: i64 -> i64 = \n ->
+    let rc = Rc.new 100i64
+    let t = new [i64](n, \i -> i)
+    let r = {
+        let mut s = 0;
+        for v in t do s = s + v;
+        let mine = Rc.share (ref rc);
+        s + deref (Rc.get (ref mine))
+    }
+    r * 10 + Rc.strong_count (ref rc)
+
+@inline(never)
+def captured :: i64 -> i64 = \n ->
+    let cache = Arc.new [1i64, 2, 3]
+    let config = Config { scale: 3, cache: Arc.share (ref cache) }
+    let t = new [i64](n, \i -> i * config.scale)
+    let mut s = 0
+    for v in t do
+        s = s + v
+    s * 10 + Arc.strong_count (ref cache)
+
+@inline(never)
+def rebuilt :: i64 -> i64 = \n ->
+    let cache = Arc.new [1i64, 2, 3]
+    let config = Config { scale: 3, cache: Arc.share (ref cache) }
+    let t = new [i64](n, \i -> i + 1)
+    let u = new [i64](t.length, \i -> t[i] * config.scale)
+    u[3] * 10 + Arc.strong_count (ref cache)
+
+def evens :: own Config -> i64 -> [i64] = \config n ->
+    let mut b = Vec.empty()
+    for i in 0 ..< n do
+        if i % 2 == 0 then Vec.push_mut (i * config.scale) (ref mut b)
+    Vec.to_array b
+
+@inline(never)
+def taken :: i64 -> i64 = \n ->
+    let cache = Arc.new [1i64, 2, 3]
+    let config = Config { scale: 3, cache: Arc.share (ref cache) }
+    let t = evens config n
+    let mut s = 0
+    for v in t do
+        s = s + v
+    s * 10 + Arc.strong_count (ref cache)
+
+def scaled :: own Config -> ref [i64] -> i64 = \config values ->
+    let mut s = 0
+    for v in values do
+        s = s + v
+    s * config.scale
+
+@inline(never)
+def lent :: i64 -> i64 = \n ->
+    let cache = Arc.new [1i64, 2, 3]
+    let config = Config { scale: 3, cache: Arc.share (ref cache) }
+    let t = new [i64](n, \i -> i)
+    let s = scaled config (ref t)
+    s * 10 + Arc.strong_count (ref cache)
+
+def tripled :: i64 -> own Config -> [i64] = \n config ->
+    let scale = config.scale
+    new [i64](n, \i -> i * scale)
+
+def sum :: ref [i64] -> i64 = \values ->
+    let mut s = 0
+    for v in values do
+        s = s + v
+    s
+
+@inline(never)
+def piped :: i64 -> i64 = \n ->
+    let cache = Arc.new [1i64, 2, 3]
+    let config = Config { scale: 3, cache: Arc.share (ref cache) }
+    let s = config |> tripled n |> sum
+    s * 10 + Arc.strong_count (ref cache)
+
+@inline(never)
+def mapped :: i64 -> i64 = \n ->
+    let cache = Arc.new [1i64, 2, 3]
+    let config = Config { scale: 3, cache: Arc.share (ref cache) }
+    let xs = [1i64, 2, n]
+    let t = Array.map (\x -> x * config.scale) (ref xs)
+    let mut s = 0
+    for v in t do
+        s = s + v
+    s * 10 + Arc.strong_count (ref cache)
+
+def added :: ref Rc<i64> -> ref [i64] -> i64 = \rc values ->
+    let mut s = 0
+    for v in values do
+        s = s + v
+    let mine = Rc.share rc
+    s + deref (Rc.get (ref mine))
+
+@inline(never)
+def unwrapped :: i64 -> i64 = \n ->
+    let rc = Rc.new 100i64
+    let t = new [i64](n, \i -> i)
+    let r = added (ref rc) (ref t)
+    match Rc.try_unwrap rc with
+    | Ok v -> r * 10 + v
+    | Error _ -> -1
+
+@inline(never)
+def outer :: i64 -> i64 = \n ->
+    let rc = Rc.new 100i64
+    let mut b = Vec.empty()
+    for x in 0 ..< n do
+        Vec.push_mut x (ref mut b)
+    let names = new [i64](n, \i -> i + 7)
+    let t = Vec.to_array b
+    let r = added (ref rc) (ref t)
+    let other = new [i64](n, \i -> i + 1000)
+    r + names[2] + other[1] * 10000
+
+// Kept fusion functions
+def doubled_small :: i64 -> [i64] = \n ->
+    let work = new [i64](n + 1, \i -> i + n)
+    new [i64](n, \i -> work[i] * 2)
+
+@inline(never)
+def made :: i64 -> i64 = \n ->
+    let t = doubled_small n
+    let mut s = 0
+    for v in t do
+        s = s + v
+    s + 1
+
+def last_added :: ref [i64] -> i64 = \values ->
+    let mut s = 0
+    for v in values do
+        s = s + v
+    let work = new [i64](values.length, \i -> i + s)
+    s + work[1]
+
+@inline(never)
+def read :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let r = last_added (ref t)
+    r + 1
+
+def total_of :: (i64 -> i64) -> ref [i64] -> i64 = \f values ->
+    let mapped_xs = Array.map f values
+    let mut s = 0
+    for v in mapped_xs do
+        s = s + v
+    s
+
+@inline(never)
+def lambda :: i64 -> i64 = \n ->
+    let xs = new [i64](n, \i -> i)
+    let k = n + 1
+    total_of (\x -> x * k) (ref xs)
+
+test "GB86 observable drops and kept fusions" =
+    Test.equal (ref 1101i64) (ref (nested 5))
+    Test.equal (ref 181i64) (ref (captured 4))
+    Test.equal (ref 121i64) (ref (rebuilt 4))
+    Test.equal (ref 181i64) (ref (taken 5))
+    Test.equal (ref 301i64) (ref (lent 5))
+    Test.equal (ref 301i64) (ref (piped 5))
+    Test.equal (ref 211i64) (ref (mapped 4))
+    Test.equal (ref 1200i64) (ref (unwrapped 5))
+    Test.equal (ref 10010119i64) (ref (outer 5))
+    Test.equal (ref 71i64) (ref (made 5))
+    Test.equal (ref 22i64) (ref (read 5))
+    Test.equal (ref 60i64) (ref (lambda 5))
+"#;
+    let memory_source = r#"
+def total_work :: ref [i64] -> i64 = \values ->
+    let mut s = 0
+    for v in values do
+        s = s + v
+    let work = new [i64](1200000, \i -> i + s)
+    s + work[5]
+
+@inline(never)
+def reads :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let r = total_work (ref t)
+    let other = new [i64](1200000, \i -> i + r)
+    r + other[7]
+
+def doubled_work :: i64 -> [i64] = \n ->
+    let work = new [i64](1200000, \i -> i + n)
+    new [i64](n, \i -> work[i] * 2)
+
+@inline(never)
+def makes :: i64 -> i64 = \n ->
+    let t = doubled_work n
+    let mut s = 0
+    for v in t do
+        s = s + v
+    let other = new [i64](1200000, \i -> i + s)
+    s + other[7]
+
+def lows :: i64 -> [i8] = \n ->
+    let work = new [i64](n, \i -> i % 100)
+    new [i8](n, \i -> work[i] as i8)
+
+@inline(never)
+def copied :: i64 -> i64 = \n ->
+    let t = lows n
+    let u = new [i64](t.length, \i -> (t[i] as i64) * 2)
+    u[7]
+
+test "GB86 wasm limited heap releases memory-only drops before alloc" =
+    Test.equal (ref 57i64) (ref (reads 5))
+    Test.equal (ref 147i64) (ref (makes 5))
+    Test.equal (ref 14i64) (ref (copied 1200000))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in ["made", "read", "lambda"] {
+        let body = fn_body(&ir, name);
+        let alloc_lines = body.lines().filter(|l| l.contains("@tz.alloc(")).count();
+        assert_eq!(
+            alloc_lines, 1,
+            "{name} must keep fusion with exactly 1 @tz.alloc( line:\n{body}"
+        );
+    }
+    run_all_modes(source);
+    run_all_modes(memory_source);
+}

@@ -18,7 +18,9 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::check::effects::{FUSION_FORBIDDEN_FOLD, FUSION_FORBIDDEN_MAP, FusionEffects};
+use crate::check::effects::{
+    Effect, EffectSet, FUSION_FORBIDDEN_FOLD, FUSION_FORBIDDEN_MAP, FusionEffects,
+};
 use crate::check::{
     Builtin, BuiltinInstance, CheckedFunction, CheckedModule, FunctionRef, Local, ModuleOrigin,
     Type, TypeContext, TypedExpr, TypedExprKind, TypedForRange,
@@ -136,6 +138,7 @@ impl<'a> FusionCtx<'a> {
         out: &mut Vec<(Local, TypedExpr)>,
         fresh: Local,
         init: TypedExpr,
+        moved_by_call: bool,
     ) -> Option<TypedExpr> {
         let borrow_needs_owner = if let TypedExprKind::Borrow(inner, _) = &init.kind {
             !inner.is_place() && inner.ty.needs_drop(&self.types())
@@ -163,7 +166,8 @@ impl<'a> FusionCtx<'a> {
         if let Type::Reference(_, is_mut) = fresh.ty
             && !matches!(init.ty, Type::Reference(..))
         {
-            let needs_owner = !init.is_place() && init.ty.needs_drop(&self.types());
+            let needs_owner =
+                (moved_by_call || !init.is_place()) && init.ty.needs_drop(&self.types());
             let borrow = if needs_owner {
                 let owner = self.fresh_local("$fuse_own", init.ty.clone(), false, init.span);
                 let owner_ref = TypedExpr {
@@ -190,6 +194,50 @@ impl<'a> FusionCtx<'a> {
         }
         out.push((fresh, init));
         None
+    }
+
+    fn delayed_drop_allowed(
+        &mut self,
+        timing: DropTiming,
+        tail_bindings: &[Binding],
+        result: Option<&TypedExpr>,
+        extra_alloc: bool,
+        alias_refs: &BTreeMap<usize, &TypedExpr>,
+        span: Span,
+    ) -> bool {
+        let has_tail = !tail_bindings.is_empty()
+            || result.is_some_and(|r| !matches!(r.kind, TypedExprKind::Unit));
+        match timing {
+            DropTiming::Unaffected => true,
+            DropTiming::Observable => false,
+            DropTiming::MemoryOnly => {
+                if (!has_tail && !extra_alloc) || !self.options.wasm_limited_heap {
+                    return true;
+                }
+                if extra_alloc {
+                    return false;
+                }
+                let tail_expr = TypedExpr {
+                    kind: TypedExprKind::Block {
+                        bindings: tail_bindings.to_vec(),
+                        result: Box::new(result.cloned().unwrap_or(TypedExpr {
+                            kind: TypedExprKind::Unit,
+                            ty: Type::Unit,
+                            span,
+                        })),
+                    },
+                    ty: Type::Unit,
+                    span,
+                };
+                let fe = self.fusion_effects().clone();
+                fe.expr_disjoint_from(
+                    self.module,
+                    &tail_expr,
+                    EffectSet::of(&[Effect::Alloc]),
+                    alias_refs,
+                )
+            }
+        }
     }
 
     fn fusion_effects(&mut self) -> &FusionEffects {
@@ -675,7 +723,13 @@ impl<'a> FusionCtx<'a> {
                     (after_bindings.to_vec(), after_res.clone())
                 };
             let Some(plan) = self
-                .find_single_consumer(t_local.id, &producer, after_bindings, &after_res)
+                .find_single_consumer(
+                    t_local.id,
+                    &producer,
+                    after_bindings,
+                    &after_res,
+                    &local_aliases,
+                )
                 .or_else(|| {
                     self.find_single_consumer_call(
                         t_local.id,
@@ -694,6 +748,7 @@ impl<'a> FusionCtx<'a> {
                                 &producer,
                                 &flat_after,
                                 &flat_result,
+                                &local_aliases,
                             )
                             .or_else(|| {
                                 self.find_single_consumer_call(
@@ -762,6 +817,11 @@ impl<'a> FusionCtx<'a> {
             };
 
             // Expand consumer body (peeling trivial forwarding wrappers).
+            let orig_moved: Vec<bool> = self.module.functions[fn_id]
+                .parameters
+                .iter()
+                .map(|p| !matches!(p.ty, Type::Reference(..)))
+                .collect();
             let Some((c_body, c_params)) = self.expand_fn_for_fusion(fn_id, 0) else {
                 continue;
             };
@@ -828,6 +888,7 @@ impl<'a> FusionCtx<'a> {
                         &mut setup_bindings,
                         fresh,
                         unborrow_operand(arg.clone()),
+                        orig_moved[i],
                     );
                     if !is_mut {
                         local_aliases.insert(fresh_id, alias.unwrap_or(arg));
@@ -899,9 +960,13 @@ impl<'a> FusionCtx<'a> {
                 let prod_local = &setup_bindings[t_setup_idx].0;
                 let mut after = setup_bindings[t_setup_idx + 1..].to_vec();
                 after.extend(c_bindings);
-                let Some(plan) =
-                    self.find_single_consumer(prod_local_id, &producer, &after, &c_res)
-                else {
+                let Some(plan) = self.find_single_consumer(
+                    prod_local_id,
+                    &producer,
+                    &after,
+                    &c_res,
+                    &local_aliases,
+                ) else {
                     continue;
                 };
                 if let Some(fused) = self.try_execute_fusion(
@@ -920,9 +985,13 @@ impl<'a> FusionCtx<'a> {
                 let prod_local = &setup_bindings[t_setup_idx].0;
                 let mut after = setup_bindings[t_setup_idx + 1..].to_vec();
                 after.extend(c_bindings);
-                let Some(plan) =
-                    self.find_single_consumer(prod_local_id, &producer, &after, &c_result)
-                else {
+                let Some(plan) = self.find_single_consumer(
+                    prod_local_id,
+                    &producer,
+                    &after,
+                    &c_result,
+                    &local_aliases,
+                ) else {
                     continue;
                 };
                 if let Some(fused) = self.try_execute_fusion(
@@ -1002,7 +1071,7 @@ impl<'a> FusionCtx<'a> {
             return Some(p);
         }
         // 2. Direct P1: builder `Block`.
-        if let Some(p) = self.match_p1(expr, elem_ty) {
+        if let Some(p) = self.match_p1(expr, elem_ty, aliases) {
             return Some(p);
         }
         // 3. Call to a producer-returning function (e.g. `Array.map`, `Array.filter`, `Array.scan`).
@@ -1031,8 +1100,16 @@ impl<'a> FusionCtx<'a> {
         aliases: &BTreeMap<usize, TypedExpr>,
         is_pipe: bool,
     ) -> Option<Producer> {
+        let orig_moved: Vec<bool> = self
+            .module
+            .functions
+            .get(fn_id)?
+            .parameters
+            .iter()
+            .map(|p| !matches!(p.ty, Type::Reference(..)))
+            .collect();
         let (body, params) = self.expand_fn_for_fusion(fn_id, 0)?;
-        if params.len() != args.len() {
+        if params.len() != args.len() || orig_moved.len() != args.len() {
             return None;
         }
         // Instantiate body with fresh locals and bind arguments in a temporary prefix block.
@@ -1045,6 +1122,8 @@ impl<'a> FusionCtx<'a> {
         let mut inline_subs: Vec<(usize, TypedExpr)> = Vec::new();
         let mut local_aliases = aliases.clone();
         let mut last_start = 0usize;
+        let mut inline_drop = DropTiming::Unaffected;
+        let types = self.module.types();
         for (i, (param, arg)) in params.iter().zip(args.iter()).enumerate() {
             if i + 1 == args.len() {
                 last_start = arg_bindings.len();
@@ -1056,16 +1135,28 @@ impl<'a> FusionCtx<'a> {
             } else {
                 local_aliases.insert(fresh.id, arg.clone());
             }
+            let moved_by_call = orig_moved[i];
+            let peeled_own_to_ref = moved_by_call && matches!(param.ty, Type::Reference(_, false));
             let unb = unborrow_operand(arg.clone());
-            if !param.mutable
+            if !peeled_own_to_ref
+                && !param.mutable
                 && !body_mutated.contains(&param.id)
                 && is_trivial_local_or_shared_ref(&unb, &self.fn_mutated)
             {
+                if moved_by_call {
+                    inline_drop = inline_drop.max(expr_drop_timing(
+                        &unb,
+                        aliases,
+                        &types,
+                        &mut BTreeSet::new(),
+                    ));
+                }
                 inline_subs.push((fresh.id, unb));
             } else {
                 let is_mut = fresh.mutable;
                 let fresh_id = fresh.id;
-                if let Some(alias) = self.push_param_binding(&mut arg_bindings, fresh, unb)
+                if let Some(alias) =
+                    self.push_param_binding(&mut arg_bindings, fresh, unb, moved_by_call)
                     && !is_mut
                 {
                     local_aliases.insert(fresh_id, alias);
@@ -1075,6 +1166,7 @@ impl<'a> FusionCtx<'a> {
         if is_pipe && last_start > 0 && last_start < arg_bindings.len() {
             arg_bindings.rotate_left(last_start);
         }
+        let arg_drop = inline_drop.max(bindings_drop_timing(&arg_bindings, aliases, &types));
         let mut body = body;
         ce_inline::remap_expr(&mut body, &mut param_map, self.next_local, &mut mutated);
         for (fresh_id, replacement) in inline_subs {
@@ -1082,19 +1174,25 @@ impl<'a> FusionCtx<'a> {
         }
         let mut prod = self
             .match_p2(&body, elem_ty, &local_aliases)
-            .or_else(|| self.match_p1(&body, elem_ty))?;
+            .or_else(|| self.match_p1(&body, elem_ty, &local_aliases))?;
         match &mut prod {
             Producer::Builder {
-                prefix_bindings, ..
+                prefix_bindings,
+                delayed_drop,
+                ..
             } => {
                 arg_bindings.extend(std::mem::take(prefix_bindings));
                 *prefix_bindings = arg_bindings;
+                *delayed_drop = (*delayed_drop).max(arg_drop);
             }
             Producer::Comprehension {
-                prefix_bindings, ..
+                prefix_bindings,
+                delayed_drop,
+                ..
             } => {
                 arg_bindings.extend(std::mem::take(prefix_bindings));
                 *prefix_bindings = arg_bindings;
+                *delayed_drop = (*delayed_drop).max(arg_drop);
             }
         }
         let _ = span;
@@ -1105,7 +1203,7 @@ impl<'a> FusionCtx<'a> {
         &mut self,
         expr: &TypedExpr,
         elem_ty: &Type,
-        _aliases: &BTreeMap<usize, TypedExpr>,
+        aliases: &BTreeMap<usize, TypedExpr>,
     ) -> Option<Producer> {
         let mut leading_bindings = Vec::new();
         let mut inner = expr;
@@ -1119,6 +1217,15 @@ impl<'a> FusionCtx<'a> {
             _ => return None,
         };
         let (idx_local, elem_body, mut cap_bindings) = self.instantiate_index_fn(init_fn)?;
+        let types = self.module.types();
+        let mut p2_aliases = aliases.clone();
+        let mut delayed_drop = bindings_drop_timing(&leading_bindings, aliases, &types);
+        for (l, e) in &leading_bindings {
+            if !l.mutable {
+                p2_aliases.insert(l.id, e.clone());
+            }
+        }
+        delayed_drop = delayed_drop.max(bindings_drop_timing(&cap_bindings, &p2_aliases, &types));
         let mut prefix_bindings = leading_bindings;
         prefix_bindings.append(&mut cap_bindings);
         Some(Producer::Comprehension {
@@ -1128,11 +1235,17 @@ impl<'a> FusionCtx<'a> {
             elem_body,
             elem_ty: elem_ty.clone(),
             is_list,
+            delayed_drop,
             span: inner.span,
         })
     }
 
-    fn match_p1(&mut self, expr: &TypedExpr, elem_ty: &Type) -> Option<Producer> {
+    fn match_p1(
+        &mut self,
+        expr: &TypedExpr,
+        elem_ty: &Type,
+        aliases: &BTreeMap<usize, TypedExpr>,
+    ) -> Option<Producer> {
         let mut outer_prefix = Vec::new();
         let mut cur = expr;
         let (bindings, result) = loop {
@@ -1243,6 +1356,15 @@ impl<'a> FusionCtx<'a> {
             None
         };
 
+        let types = self.module.types();
+        let mut p1_aliases = aliases.clone();
+        let mut delayed_drop = bindings_drop_timing(&prefix_bindings, aliases, &types);
+        for (l, e) in &prefix_bindings {
+            if !l.mutable {
+                p1_aliases.insert(l.id, e.clone());
+            }
+        }
+        delayed_drop = delayed_drop.max(bindings_drop_timing(&body_bindings, &p1_aliases, &types));
         Some(Producer::Builder {
             prefix_bindings,
             builder_id: b_id,
@@ -1252,6 +1374,7 @@ impl<'a> FusionCtx<'a> {
             is_list: finish_is_list,
             push_count,
             has_prior_heap_check,
+            delayed_drop,
             span: expr.span,
         })
     }
@@ -1358,6 +1481,7 @@ impl<'a> FusionCtx<'a> {
                 is_list: finish_is_list,
                 push_count,
                 has_prior_heap_check,
+                delayed_drop: DropTiming::Unaffected,
                 span: finish_expr.span,
             },
         ))
@@ -1391,6 +1515,7 @@ impl<'a> FusionCtx<'a> {
                         &mut cap_bindings,
                         fresh,
                         unborrow_operand(cap.clone()),
+                        false,
                     );
                 }
                 let idx_param = &func.parameters[captures.len()];
@@ -1437,6 +1562,7 @@ impl<'a> FusionCtx<'a> {
         producer: &Producer,
         after_bindings: &[(Local, TypedExpr)],
         result: &TypedExpr,
+        aliases: &BTreeMap<usize, TypedExpr>,
     ) -> Option<ConsumerPlan> {
         let allow_len = matches!(producer, Producer::Comprehension { .. });
 
@@ -1467,12 +1593,20 @@ impl<'a> FusionCtx<'a> {
                     bindings: inner_b,
                     result: inner_r,
                 } = &init.kind
-                    && let Some(inner_plan) =
-                        self.find_single_consumer(t_id, producer, inner_b, inner_r)
                 {
-                    consumer_idx = Some(i);
-                    consumer_in_block = Some(inner_plan);
-                    continue;
+                    let mut block_aliases = aliases.clone();
+                    for (l, e) in &after_bindings[..i] {
+                        if !l.mutable {
+                            block_aliases.insert(l.id, e.clone());
+                        }
+                    }
+                    if let Some(inner_plan) =
+                        self.find_single_consumer(t_id, producer, inner_b, inner_r, &block_aliases)
+                    {
+                        consumer_idx = Some(i);
+                        consumer_in_block = Some(inner_plan);
+                        continue;
+                    }
                 }
             }
             if allow_len && mentions_only_length(init, t_id) {
@@ -1502,7 +1636,37 @@ impl<'a> FusionCtx<'a> {
         if !other_len_only || (consumer_idx.is_none() && !in_result) {
             return None;
         }
+        let types = self.module.types();
         if let (Some(i), Some(mut inner_plan)) = (consumer_idx, consumer_in_block) {
+            let mut outer_aliases = aliases.clone();
+            for (l, e) in &after_bindings[..i] {
+                if !l.mutable {
+                    outer_aliases.insert(l.id, e.clone());
+                }
+            }
+            let TypedExprKind::Block {
+                bindings: inner_b, ..
+            } = &after_bindings[i].1.kind
+            else {
+                unreachable!();
+            };
+            let inner_timing =
+                inner_plan
+                    .delayed_drop
+                    .max(bindings_drop_timing(inner_b, &outer_aliases, &types));
+            let outer_tail = &after_bindings[i + 1..];
+            let alias_refs: BTreeMap<usize, &TypedExpr> =
+                outer_aliases.iter().map(|(k, v)| (*k, v)).collect();
+            if !self.delayed_drop_allowed(
+                inner_timing,
+                outer_tail,
+                Some(result),
+                false,
+                &alias_refs,
+                result.span,
+            ) {
+                return None;
+            }
             let between_end = i;
             let mut between = after_bindings[..between_end].to_vec();
             between.extend(inner_plan.between_bindings);
@@ -1521,6 +1685,7 @@ impl<'a> FusionCtx<'a> {
                 inner_plan.tail_bindings = tail;
             }
             inner_plan.result = Some(result.clone());
+            inner_plan.delayed_drop = inner_timing;
             return Some(inner_plan);
         }
         let target_expr = match consumer_idx {
@@ -1530,16 +1695,39 @@ impl<'a> FusionCtx<'a> {
         let consumer = self.match_consumer(target_expr, t_id, allow_len, &len_aliases)?;
         let between_end = consumer_idx.unwrap_or(after_bindings.len());
         let after_start = consumer_idx.map_or(after_bindings.len(), |i| i + 1);
+        let mut cap_aliases = aliases.clone();
+        for (l, e) in &after_bindings[..between_end] {
+            if !l.mutable {
+                cap_aliases.insert(l.id, e.clone());
+            }
+        }
+        let cap_timing = match &consumer {
+            Consumer::NewArray { cap_bindings, .. } => {
+                bindings_drop_timing(cap_bindings, &cap_aliases, &types)
+            }
+            Consumer::ForEach { .. } | Consumer::ForRange { .. } => DropTiming::Unaffected,
+        };
+        let tail_bindings = after_bindings[after_start..].to_vec();
+        let outer_result = if in_result { None } else { Some(result) };
+        let alias_refs: BTreeMap<usize, &TypedExpr> =
+            cap_aliases.iter().map(|(k, v)| (*k, v)).collect();
+        if !self.delayed_drop_allowed(
+            cap_timing,
+            &tail_bindings,
+            outer_result,
+            false,
+            &alias_refs,
+            result.span,
+        ) {
+            return None;
+        }
         Some(ConsumerPlan {
             between_bindings: after_bindings[..between_end].to_vec(),
             consumer,
             consumer_binding_local: consumer_idx.map(|i| after_bindings[i].0.clone()),
-            tail_bindings: after_bindings[after_start..].to_vec(),
-            result: if in_result {
-                None
-            } else {
-                Some(result.clone())
-            },
+            tail_bindings,
+            result: outer_result.cloned(),
+            delayed_drop: cap_timing,
         })
     }
 
@@ -1591,14 +1779,29 @@ impl<'a> FusionCtx<'a> {
             None => return None,
         };
         let (fn_id, args, param_idx, is_pipe) = Self::extract_consumer_call(target_expr, t_id)?;
+        let orig_moved: Vec<bool> = self
+            .module
+            .functions
+            .get(fn_id)?
+            .parameters
+            .iter()
+            .map(|p| !matches!(p.ty, Type::Reference(..)))
+            .collect();
         let (c_body, c_params) = self.expand_fn_for_fusion(fn_id, 0)?;
-        if c_params.len() != args.len() {
+        if c_params.len() != args.len() || orig_moved.len() != args.len() {
             return None;
         }
         let mut param_map = BTreeMap::new();
         let mut mutated = BTreeSet::new();
         let mut arg_bindings: Vec<(Local, TypedExpr)> = Vec::new();
-        let mut local_aliases = aliases.clone();
+        let mut outer_aliases = aliases.clone();
+        let between_end = consumer_idx.unwrap_or(after_bindings.len());
+        for (l, e) in &after_bindings[..between_end] {
+            if !l.mutable {
+                outer_aliases.insert(l.id, e.clone());
+            }
+        }
+        let mut local_aliases = outer_aliases.clone();
         let mut t_replacement: Option<TypedExpr> = None;
         let mut last_start = 0usize;
         for (i, (param, arg)) in c_params.iter().zip(args.iter()).enumerate() {
@@ -1644,6 +1847,7 @@ impl<'a> FusionCtx<'a> {
                     &mut arg_bindings,
                     fresh,
                     unborrow_operand(arg.clone()),
+                    orig_moved[i],
                 );
                 if !is_mut && let Some(alias) = alias {
                     local_aliases.insert(fresh_id, alias);
@@ -1665,8 +1869,30 @@ impl<'a> FusionCtx<'a> {
             TypedExprKind::Block { bindings, result } => (bindings, *result),
             _ => (Vec::new(), remapped),
         };
-        let mut inner_plan = self.find_single_consumer(t_id, producer, &c_bindings, &c_result)?;
-        let between_end = consumer_idx.unwrap_or(after_bindings.len());
+        let mut inner_plan =
+            self.find_single_consumer(t_id, producer, &c_bindings, &c_result, &local_aliases)?;
+        let types = self.module.types();
+        let call_timing = inner_plan
+            .delayed_drop
+            .max(bindings_drop_timing(&arg_bindings, &outer_aliases, &types))
+            .max(bindings_drop_timing(&c_bindings, &local_aliases, &types));
+        let (outer_tail, outer_res) = match consumer_idx {
+            Some(i) => (&after_bindings[i + 1..], Some(result)),
+            None => (&[][..], None),
+        };
+        let alias_refs: BTreeMap<usize, &TypedExpr> =
+            outer_aliases.iter().map(|(k, v)| (*k, v)).collect();
+        if !self.delayed_drop_allowed(
+            call_timing,
+            outer_tail,
+            outer_res,
+            false,
+            &alias_refs,
+            result.span,
+        ) {
+            return None;
+        }
+        inner_plan.delayed_drop = call_timing;
         let mut between = after_bindings[..between_end].to_vec();
         between.extend(arg_bindings);
         between.extend(inner_plan.between_bindings);
@@ -1880,6 +2106,19 @@ impl<'a> FusionCtx<'a> {
                 }
             }
         }
+        // E4 (drop timing): locals lifted out of a producer call/block must not delay observable
+        // drops (or memory-only drops before an allocation under wasm_limited_heap) past
+        // `plan.tail_bindings`, `plan.result`, or `C3`'s output array allocation.
+        if !self.delayed_drop_allowed(
+            producer.delayed_drop(),
+            &plan.tail_bindings,
+            plan.result.as_ref(),
+            matches!(plan.consumer, Consumer::NewArray { .. }),
+            &alias_refs,
+            block_span,
+        ) {
+            return None;
+        }
         let has_early_exit = plan.consumer.has_outer_break_or_return();
         let has_continue = plan.consumer.has_outer_continue();
 
@@ -1925,7 +2164,7 @@ impl<'a> FusionCtx<'a> {
         // read by P (directly or through aliases). When P reads a loan-carrying local that is not
         // declared inside P, has no initializer in `alias_refs`, and is not an unmutated function
         // parameter, its owner is unknown so every `needs_drop` local is treated as an owner.
-        let types = self.types();
+        let types = self.module.types();
         let mut p_local_types = BTreeMap::new();
         producer.collect_local_types(&mut p_local_types);
         let p_inner = producer.declared_locals();
@@ -2196,6 +2435,7 @@ impl<'a> FusionCtx<'a> {
                 elem_body,
                 elem_ty,
                 is_list: _,
+                delayed_drop: _,
                 span: p_span,
             } => {
                 out_bindings.extend(prefix_bindings);
@@ -2401,6 +2641,7 @@ impl<'a> FusionCtx<'a> {
                 is_list: _,
                 push_count: _,
                 has_prior_heap_check,
+                delayed_drop: _,
                 span: p_span,
             } => {
                 out_bindings.extend(prefix_bindings);
@@ -2777,6 +3018,104 @@ impl<'a> FusionCtx<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum DropTiming {
+    #[default]
+    Unaffected,
+    MemoryOnly,
+    Observable,
+}
+
+fn type_drop_timing(ty: &Type, types: &TypeContext<'_>) -> DropTiming {
+    if !ty.needs_drop(types) {
+        return DropTiming::Unaffected;
+    }
+    if ty.stores_some(types, |part| {
+        part.runs_on_drop(types)
+            || matches!(part, Type::Shared(..))
+            || part.is_objc_object()
+            || part.is_objc_block(types)
+            || part.is_com_interface()
+    }) {
+        DropTiming::Observable
+    } else {
+        DropTiming::MemoryOnly
+    }
+}
+
+fn expr_drop_timing(
+    expr: &TypedExpr,
+    aliases: &BTreeMap<usize, TypedExpr>,
+    types: &TypeContext<'_>,
+    visited: &mut BTreeSet<usize>,
+) -> DropTiming {
+    if !expr.ty.needs_drop(types) {
+        return DropTiming::Unaffected;
+    }
+    if !matches!(expr.ty, Type::Function(..)) {
+        return type_drop_timing(&expr.ty, types);
+    }
+    match &expr.kind {
+        TypedExprKind::Function(_) => DropTiming::Unaffected,
+        TypedExprKind::Closure(_, captures) => {
+            let mut worst = DropTiming::Unaffected;
+            for cap in captures {
+                worst = worst.max(expr_drop_timing(cap, aliases, types, visited));
+                if worst == DropTiming::Observable {
+                    break;
+                }
+            }
+            worst
+        }
+        TypedExprKind::Local(id) => {
+            if !visited.insert(*id) {
+                return DropTiming::Observable;
+            }
+            let timing = match aliases.get(id) {
+                Some(init) => expr_drop_timing(init, aliases, types, visited),
+                None => DropTiming::Observable,
+            };
+            visited.remove(id);
+            timing
+        }
+        TypedExprKind::Borrow(inner, _)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::ReferenceOperand(inner)
+        | TypedExprKind::Cast(inner) => expr_drop_timing(inner, aliases, types, visited),
+        TypedExprKind::Block { bindings, result } => {
+            let mut block_aliases = aliases.clone();
+            for (l, e) in bindings {
+                if !l.mutable {
+                    block_aliases.insert(l.id, e.clone());
+                }
+            }
+            expr_drop_timing(result, &block_aliases, types, visited)
+        }
+        _ => DropTiming::Observable,
+    }
+}
+
+fn bindings_drop_timing(
+    bindings: &[Binding],
+    aliases: &BTreeMap<usize, TypedExpr>,
+    types: &TypeContext<'_>,
+) -> DropTiming {
+    let mut local_aliases = aliases.clone();
+    let mut worst = DropTiming::Unaffected;
+    for (local, init) in bindings {
+        let timing = expr_drop_timing(init, &local_aliases, types, &mut BTreeSet::new());
+        worst = worst.max(timing);
+        if !local.mutable {
+            local_aliases.insert(local.id, init.clone());
+        }
+        if worst == DropTiming::Observable {
+            break;
+        }
+    }
+    worst
+}
+
 enum Producer {
     Builder {
         prefix_bindings: Vec<(Local, TypedExpr)>,
@@ -2788,6 +3127,7 @@ enum Producer {
         is_list: bool,
         push_count: usize,
         has_prior_heap_check: bool,
+        delayed_drop: DropTiming,
         span: Span,
     },
     Comprehension {
@@ -2798,11 +3138,19 @@ enum Producer {
         elem_ty: Type,
         #[allow(dead_code)]
         is_list: bool,
+        delayed_drop: DropTiming,
         span: Span,
     },
 }
 
 impl Producer {
+    fn delayed_drop(&self) -> DropTiming {
+        match self {
+            Producer::Builder { delayed_drop, .. }
+            | Producer::Comprehension { delayed_drop, .. } => *delayed_drop,
+        }
+    }
+
     fn elem_ty(&self) -> &Type {
         match self {
             Producer::Builder { elem_ty, .. } | Producer::Comprehension { elem_ty, .. } => elem_ty,
@@ -2985,6 +3333,7 @@ struct ConsumerPlan {
     consumer_binding_local: Option<Local>,
     tail_bindings: Vec<(Local, TypedExpr)>,
     result: Option<TypedExpr>,
+    delayed_drop: DropTiming,
 }
 
 fn has_fusion_candidate(func: &CheckedFunction, module: &CheckedModule) -> bool {

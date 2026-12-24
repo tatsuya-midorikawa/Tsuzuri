@@ -331,6 +331,86 @@ and rebound_outcome n =
 export def outcome_drops :: i64
 fn outcome_drops = match bounce_outcome 2 with | Done id -> id | Wrapped _ -> 0
 
+record DropFeed { res: Resource, base: i64 }
+
+def fusion_drop_total :: ref [i64] -> i64 = \values ->
+    let mut s = 0
+    for v in values do
+        s = s + v
+    let g = resource s
+    g.id * 2
+
+def fusion_drop_values :: own DropFeed -> i64 -> [i64] = \feed n ->
+    let base = feed.base
+    new [i64](n, \i -> i + base)
+
+export def fusion_consumer_drop :: i64
+fn fusion_consumer_drop =
+    let n = 5
+    let a = new [i64](n, \i -> i)
+    let r = fusion_drop_total (ref a)
+    drop_log 100
+    r
+
+export def fusion_producer_drop :: i64
+fn fusion_producer_drop =
+    let n = 5
+    let feed = DropFeed { res: resource 7, base: 100 }
+    let b = fusion_drop_values feed n
+    let mut s = 0
+    for v in b do
+        s = s + v
+    drop_log 100
+    s
+
+export def fusion_producer_empty_tail :: unit
+fn fusion_producer_empty_tail =
+    let n = 5
+    let feed = DropFeed { res: resource 7, base: 100 }
+    let _later = resource 9
+    let b = fusion_drop_values feed n
+    let mut _s = 0
+    for v in b do
+        _s = _s + v
+
+def fusion_drop_prod_ref :: ref DropFeed -> i64 -> [i64] = \feed n ->
+    let base = feed.base
+    new [i64](n, \i -> i + base)
+
+def fusion_drop_prod_own_wrap :: own DropFeed -> i64 -> [i64] = \feed n ->
+    fusion_drop_prod_ref (ref feed) n
+
+def fusion_drop_sum_ref :: ref DropFeed -> ref [i64] -> i64 = \feed values ->
+    let mut s = 0
+    for v in values do
+        s = s + v
+    s + feed.base
+
+def fusion_drop_own_wrap :: own DropFeed -> ref [i64] -> i64 = \feed values ->
+    fusion_drop_sum_ref (ref feed) values
+
+export def fusion_own_forward_drop :: i64
+fn fusion_own_forward_drop =
+    let n = 5
+    let feed = DropFeed { res: resource 7, base: 100 }
+    let a = fusion_drop_prod_own_wrap (DropFeed { res: resource 8, base: 10 }) n
+    let mut sa = 0
+    for v in a do
+        sa = sa + v
+    drop_log 90
+    let b = new [i64](n, \i -> i + 10)
+    let sb = fusion_drop_own_wrap feed (ref b)
+    drop_log 100
+    sa + sb
+
+export def fusion_tail_consumer_drop :: i64
+fn fusion_tail_consumer_drop =
+    let n = 5
+    let feed = DropFeed { res: resource 7, base: 100 }
+    let _guard = resource 9
+    let a = new [i64](n, \i -> i)
+    fusion_drop_own_wrap feed (ref a)
+
 export def trap_after_create :: i64
 fn trap_after_create =
     let owned = resource 9
