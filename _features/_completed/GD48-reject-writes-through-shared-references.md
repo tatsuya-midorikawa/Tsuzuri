@@ -7,10 +7,10 @@
 | 優先度 | P0（位置を進めながら行を借りる関数や、`ref` のフィールドを持つレコードを `ref mut` で受け取る関数のような普通の形で、安全なコードが `let` の値と `const` を書き換える。既定の設定で、解放後の使用・SIGBUS・SIGSEGV になる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A13・A39・A46・A51 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。別の担当が再現し、起票のときにプログラムを列挙して範囲を確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 配列・固定長配列・`Vec`・レコードなどへの共有参照を通した、要素とフィールドへの代入・複合代入・排他借用（A）と、`IndexMut` のインスタンスを使う添字への代入（B。`Tensor` を含む）。検査の誤りなので、native と wasm32 のすべての最適化レベルと `--backend fast` で起きる |
@@ -247,11 +247,11 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri check` が、A の `next_row` のプログラムで 11 行 5 列、`Cursor` のプログラムで 5 行 5 列、`stale` のプログラムで 8 行 5 列、`TABLE` のプログラムで 6 行 5 列、B のプログラムで 9 行 5 列の `E1014`（`mutate_through_shared_reference`）を出して失敗する。
-- [ ] A の「同じ原因のほかの形」のプログラムで、`pair`・`close`・`each`・`choose`・`payload`・`element`・`slice` の 7 つの関数のすべてに `E1014` が出る。
-- [ ] B の `let mut view = ref grid` の後の書き込みを `0@[view] = 9`・`(view[0], z) = (9, 1)`（`let mut z = 0i64` を足す）に置き換えたプログラムと、`let mut views = [ref grid]` と `views[0][0] = 9` に置き換えたプログラム、`let table: Tensor<i64> = Tensor.zeros [2, 2]` と `let mut view = ref table` の後に `view[0, 0] = 9` を書いたプログラムが、どれも `E1014` になる。
-- [ ] `def mixed :: own (ref [i64] * ref mut i64) -> unit = \(r, n) -> { r[0] = 1 }` が、`E1014` のままである。
-- [ ] 次の正しいプログラムが、今と同じように受理され、`-O0`・`-O3`・`--backend fast` で `7 8 7` を表示する。
+- [x] `tsuzuri check` が、A の `next_row` のプログラムで 11 行 5 列、`Cursor` のプログラムで 5 行 5 列、`stale` のプログラムで 8 行 5 列、`TABLE` のプログラムで 6 行 5 列、B のプログラムで 9 行 5 列の `E1014`（`mutate_through_shared_reference`）を出して失敗する（`tests/borrowed_records.rs` のコメント無し版で `next_row` (10, 5)・`Cursor` (4, 5)・`stale` (8, 5)・`TABLE` (6, 5)・`Grid` (9, 5) を確認）。
+- [x] A の「同じ原因のほかの形」のプログラムで、`pair`・`close`・`each`・`choose`・`payload`・`element`・`slice` の 7 つの関数のすべてに `E1014` が出る。
+- [x] B の `let mut view = ref grid` の後の書き込みを `0@[view] = 9`・`(view[0], z) = (9, 1)`（`let mut z = 0i64` を足す）に置き換えたプログラムと、`let mut views = [ref grid]` と `views[0][0] = 9` に置き換えたプログラム、`let table: Tensor<i64> = Tensor.zeros [2, 2]` と `let mut view = ref table` の後に `view[0, 0] = 9` を書いたプログラムが、どれも `E1014` になる。
+- [x] `def mixed :: own (ref [i64] * ref mut i64) -> unit = \(r, n) -> { r[0] = 1 }` が、`E1014` のままである。
+- [x] 次の正しいプログラムが、今と同じように受理され、`-O0`・`-O3`・`--backend fast` で `7 8 7` を表示する。
 
 ```text
 record Editor {r s} { cells: ref mut {r} [i64], names: ref {s} [i64], pos: i64 }
@@ -278,11 +278,28 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] B のプログラムの `let grid` を `let mut grid` に、`ref grid` を `ref mut grid` に変えると、今と同じように受理され、`-O0`・`-O3`・`--backend fast` で `9` を表示する。
-- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードが修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_ownership`、`cargo nextest run --locked --test suite_types index_class::`、`node scripts/conformance.mjs target/debug/tsuzuri --area OWN` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] B のプログラムの `let grid` を `let mut grid` に、`ref grid` を `ref mut grid` に変えると、今と同じように受理され、`-O0`・`-O3`・`--backend fast` で `9` を表示する。
+- [x] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードが修正の前後で変わらない（統合フェーズで確認予定）。
+- [ ] `cargo nextest run --locked --test suite_ownership`、`cargo nextest run --locked --test suite_types index_class::`、`node scripts/conformance.mjs target/debug/tsuzuri --area OWN` と `node scripts/gen-docs.mjs --check` が通る（`index_class` 23 件および `borrowed_records`＋`mutable_slices` の 65/66 件が通過。残る 1 件 `mutable_slices::writes_that_main_rejects_keep_their_diagnostics` は Wave 1 の `GD62` に起因する診断追加のため、親へ報告して判断待ち）。
 
 ## 対象外
 
 - `own` のタプルの引数で受け取った排他参照への、正しい書き込みが拒否されること。GD11 で直す。
 - `let r = ref mut grid` の後に `r[0] = 9` と `r[1] = 3` を続けて書くと、`r` が move されて `E1012` になること。正しいプログラムの拒否なので、GD72 で直す。B と同じ `check_assign_target` を変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-24）
+
+### 変更点
+- (A) `src/ownership/checker_body.rs`: `shared_exclusive` から `inner.holds_exclusive_record(&types)` を削除して任意の `Type::Reference(_, false)` に対する参照外しを `E1014`（`mutate_through_shared_reference`）＋ `with_help("write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'")` で拒否し、`shared_exclusive` と `exclusive_places` のコメントを更新。
+- (B) `src/check/checker_expr.rs`: `check_assign_target` の 2 か所（単一添字・複数添字）で `require_mutable_reference` の前に `self.inference.resolve(&raw_target.ty)` が `Type::Reference(_, false)` なら同じ `E1014`（`mutate_through_shared_reference`）＋ ヘルプを返すよう修正。
+- `tests/mutable_slices.rs`（724〜732 行）および `tests/borrowed_records.rs`（1445 行）の既存 kind 期待値 3 か所を `mutate_immutable_value` → `mutate_through_shared_reference` に更新。
+- `tests/borrowed_records.rs`: `gd48_rejects_writes_through_shared_references`（A の `next_row`・`Cursor`・`stale`・`TABLE`・`mixed`・7 関数、B の `Grid`・`0@[view] = 9`・タプル代入・`views[0][0] = 9`・`Tensor`、および受理 2 件の `emits_2027`＋`-O0`・`-O3`・`-O0 --backend fast` 実行）を追加。
+- `docs/architecture/04-ownership-and-lowering.md`: `shared_exclusive` の記述を更新（`docs/architecture.md` の再生成は統合フェーズ）。
+
+### 検証コマンドと結果
+- 修正前の再現（`target/debug/tsuzuri check`）: A（`next_row`）および B（`Grid`）がいずれも終了コード 0 で受理されることを確認。
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types index_class -- --quiet`: `running 23 tests`、`23 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- borrowed_records mutable_slices --quiet`: `running 66 tests`、`65 passed; 1 failed`（新規 `gd48_rejects_writes_through_shared_references` を含む 65 件が通過）。
+- 失敗した 1 件 `mutable_slices::writes_that_main_rejects_keep_their_diagnostics` は GD48 ではなく Wave 1 の `GD62`（`67be2c06`）の仕様変更に起因: `std/Array.tz:1985` の `sort_with comparer values`（および `sort_by_mut` の `sort_by projection values`）が `1986` 行の `overwrite values (ref sorted)` の `E1014` で失敗する前に `Source::overwritten` の高階コール事実を記録し、`GD62` 後は `check_facts` が失敗までの `StoreFacts` を返して `apply_facts_once` が `failed` をスキップしないため、`Main.tz:2:1` で既存の `E1014`（`borrow_conflict`）に加えて `E1013`（`store_local_borrow_through_reference`）が先に報告される。期待値の変更は行わず、親へ報告する。

@@ -8097,6 +8097,19 @@ impl<'a> Checker<'a> {
                 self.commit_watermark(mark);
                 let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
                 if !raw_is_mut_ref {
+                    if matches!(
+                        self.inference.resolve(&raw_target.ty),
+                        Type::Reference(_, false)
+                    ) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::MutateThroughSharedReference,
+                            "cannot mutate or exclusively reborrow through a shared reference",
+                            raw_target.span,
+                        )
+                        .with_help(
+                            "write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'",
+                        ));
+                    }
                     Self::require_mutable_reference(&raw_target)?;
                 }
                 let key = if let ExprKind::FromEnd(offset) = &key_expr.kind {
@@ -8165,6 +8178,19 @@ impl<'a> Checker<'a> {
             }
             let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
             if !raw_is_mut_ref {
+                if matches!(
+                    self.inference.resolve(&raw_target.ty),
+                    Type::Reference(_, false)
+                ) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MutateThroughSharedReference,
+                        "cannot mutate or exclusively reborrow through a shared reference",
+                        raw_target.span,
+                    )
+                    .with_help(
+                        "write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'",
+                    ));
+                }
                 Self::require_mutable_reference(&raw_target)?;
             }
             let Some(key) = self.multi_index_assign_key(place.span, &inner_ty, keys)? else {

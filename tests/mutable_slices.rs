@@ -724,12 +724,12 @@ fn run28 =
         (
             "def f :: ref [i64] -> i64 = \\arr -> { let e = ref mut arr[0]; deref e }\n0",
             "E1014",
-            "mutate_immutable_value",
+            "mutate_through_shared_reference",
         ),
         (
             "const C: [i64] = [1, 2]\nlet e = ref mut C[0]\nderef e",
             "E1014",
-            "mutate_immutable_value",
+            "mutate_through_shared_reference",
         ),
         (
             "def mk :: unit -> [i64] = \\() -> [1, 2]\nlet e = ref mut (mk ())[0]\nderef e",

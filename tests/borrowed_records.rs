@@ -1442,7 +1442,7 @@ fn field_exclusive_borrows_keep_rejections() {
     rejects_2027(
         &format!("{A39_PRELUDE}def f :: ref B -> unit = \\r -> bump (ref mut r.n)\n0"),
         "E1014",
-        "mutate_immutable_value",
+        "mutate_through_shared_reference",
     );
 
     // 6. Temporary base `ref mut (mk ()).n` stays E1013 (`borrow_of_temporary`).
@@ -4041,4 +4041,253 @@ def main :: unit -> i32 = \\() ->
             assert_eq!(run_opt(name, opt, source), expected, "{name} {opt}");
         }
     }
+}
+
+#[test]
+fn gd48_rejects_writes_through_shared_references() {
+    let rejects_at_2027 = |name: &str, source: &str, at: (usize, usize)| {
+        let error = rejects_2027(source, "E1014", "mutate_through_shared_reference");
+        assert!(
+            error
+                .help
+                .as_deref()
+                .is_some_and(|help| help.contains("let mut")),
+            "{name}: {error:?}"
+        );
+        let before = &source[..error.span.start];
+        let position = (
+            before.matches('\n').count() + 1,
+            before.len() - before.rfind('\n').map_or(0, |i| i + 1) + 1,
+        );
+        assert_eq!(position, at, "{name}\n{source}\n{}", error.message);
+    };
+
+    // A: next_row, Cursor, stale, TABLE, mixed.
+    let next_row = "\
+def next_row :: ref mut i64 -> ref [[i64]] -> ref [i64] = \\pos rows ->
+    let row = ref rows[deref pos]
+    deref pos = deref pos + 1
+    row
+
+def main :: unit -> i32 = \\() ->
+    let rows = [[1i64, 2], [3, 4]]
+    let mut pos = 0i64
+    let row = next_row (ref mut pos) (ref rows)
+    row[0] = 9
+    do! IO.puts $\"{rows[0][0]} {pos}\"
+    0
+";
+    rejects_at_2027("next_row", next_row, (10, 5));
+
+    let cursor = "\
+record Cursor {r} { text: ref {r} [i64], pos: i64 }
+
+def blank :: ref mut Cursor -> unit = \\c ->
+    c.text[c.pos] = 0
+    c.pos += 1
+
+def main :: unit -> i32 = \\() ->
+    let text = [104i64, 105]
+    let mut c = Cursor { text: ref text, pos: 0 }
+    blank (ref mut c)
+    do! IO.puts $\"{text[0]} {c.pos}\"
+    0
+";
+    rejects_at_2027("cursor", cursor, (4, 5));
+
+    let stale = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+export def stale :: i64 -> i64 = \\start ->
+    let rows = [numbers start, numbers 50]
+    let mut count = 0i64
+    let (total, view) = (ref mut count, ref rows)
+    let first = ref rows[0][0..]
+    view[0] = numbers 700
+    let other = numbers 900
+    deref total = first[0]
+    count + 0 * other[0]
+";
+    rejects_at_2027("stale", stale, (8, 5));
+
+    let table = "\
+const TABLE: [i64] = [1, 2, 3]
+
+def main :: unit -> i32 = \\() ->
+    let mut count = 0i64
+    let (total, view) = (ref mut count, ref TABLE)
+    view[0] = 9
+    deref total = TABLE[0]
+    do! IO.puts $\"{TABLE[0]} {count}\"
+    0
+";
+    rejects_at_2027("table", table, (6, 5));
+
+    rejects_2027(
+        "def mixed :: own (ref [i64] * ref mut i64) -> unit = \\(r, n) -> { r[0] = 1 }\n0",
+        "E1014",
+        "mutate_through_shared_reference",
+    );
+
+    // A: 7 individual functions (`pair`, `close`, `each`, `choose`, `payload`, `element`, `slice`).
+    let prelude = "\
+record Slot { value: Maybe<i64>, tags: [i64] }
+union Loan {r} = Write of ref mut {r} i64 | Read of ref {r} [i64]
+def first :: ref mut i64 -> ref 'a -> ref 'a = \\_count v -> v
+def bump :: ref mut i64 -> unit = \\n -> deref n = 9
+";
+    for (name, body) in [
+        (
+            "pair",
+            "def pair :: ref mut i64 -> ref [i64] -> unit = \\count view ->\n    let (_c, v) = (count, view)\n    v[0] = 9\n",
+        ),
+        (
+            "close",
+            "def close :: own Loan -> unit = \\loan ->\n    match loan with\n    | Write _count -> ()\n    | Read v -> v[0] = 9\n",
+        ),
+        (
+            "each",
+            "def each :: ref mut [ref [i64]] -> unit = \\views ->\n    views[0][0] = 9\n",
+        ),
+        (
+            "choose",
+            "def choose :: ref mut i64 -> ref [i64] -> ref [i64] -> unit = \\n a b ->\n    let v = if deref n > 0 then first n a else b\n    v[0] += 8\n",
+        ),
+        (
+            "payload",
+            "def payload :: ref mut i64 -> ref Slot -> unit = \\n slot ->\n    let s = first n slot\n    match ref mut s.value with\n    | Some x -> deref x = 9\n    | None -> ()\n",
+        ),
+        (
+            "element",
+            "def element :: ref mut i64 -> ref Slot -> unit = \\n slot ->\n    let s = first n slot\n    bump s.tags[0]\n",
+        ),
+        (
+            "slice",
+            "def slice :: ref mut i64 -> ref Slot -> unit = \\n slot ->\n    let s = first n slot\n    Array.write 1 9 s.tags\n",
+        ),
+    ] {
+        let src = format!("{prelude}{body}");
+        let err = rejects_2027(&src, "E1014", "mutate_through_shared_reference");
+        assert!(
+            err.help
+                .as_deref()
+                .is_some_and(|help| help.contains("let mut")),
+            "{name}: {err:?}"
+        );
+    }
+
+    // B: `IndexMut` writes through a shared reference held in a `let mut` variable or collection.
+    let grid = "\
+record Grid { cells: [i64] }
+instance IndexMut<Grid, i64, i64> {
+    fn index_mut key value self = self.cells[deref key] = value
+}
+
+def main :: unit -> i32 = \\() ->
+    let grid = Grid { cells: [1i64, 2] }
+    let mut view = ref grid
+    view[0] = 9
+    do! IO.puts $\"{grid.cells[0]}\"
+    0
+";
+    rejects_at_2027("grid", grid, (9, 5));
+    rejects_2027(
+        &grid.replace("    view[0] = 9", "    0@[view] = 9"),
+        "E1014",
+        "mutate_through_shared_reference",
+    );
+    rejects_2027(
+        &grid.replace(
+            "    view[0] = 9",
+            "    let mut z = 0i64\n    (view[0], z) = (9, 1)",
+        ),
+        "E1014",
+        "mutate_through_shared_reference",
+    );
+    rejects_2027(
+        &grid.replace(
+            "    let mut view = ref grid\n    view[0] = 9",
+            "    let mut views = [ref grid]\n    views[0][0] = 9",
+        ),
+        "E1014",
+        "mutate_through_shared_reference",
+    );
+    let tensor_src = "\
+def main :: unit -> i32 = \\() ->
+    let table: Tensor<i64> = Tensor.zeros [2, 2]
+    let mut view = ref table
+    view[0, 0] = 9
+    0
+";
+    rejects_2027(tensor_src, "E1014", "mutate_through_shared_reference");
+
+    // Accepted programs: emit in 2027 and run across -O0, -O3, and --backend fast.
+    let ok_editor = "\
+record Editor {r s} { cells: ref mut {r} [i64], names: ref {s} [i64], pos: i64 }
+def row_at :: ref i64 -> ref mut [i64] -> ref mut [i64] = \\_key cells -> cells
+def put :: ref mut Editor -> i64 -> unit = \\editor value ->
+    editor.cells[editor.pos] = value + editor.names[0]
+    editor.pos += 1
+def main :: unit -> i32 = \\() ->
+    let names = [1i64, 2]
+    let key = 0i64
+    let mut cells = [10i64, 20, 30]
+    let row = row_at (ref key) (ref mut cells)
+    row[2] = 5
+    let (view, target) = (ref names, ref mut cells)
+    target[2] += view[1]
+    let mut editor = Editor { cells: ref mut cells, names: ref names, pos: 0 }
+    put (ref mut editor) 6
+    editor.cells[1] = 8
+    do! IO.puts $\"{cells[0]} {cells[1]} {cells[2]}\"
+    0
+";
+    let ok_grid = grid
+        .replace("let grid =", "let mut grid =")
+        .replace("ref grid", "ref mut grid");
+    emits_2027(ok_editor);
+    emits_2027(&ok_grid);
+
+    let run_3_modes = |name: &str, source: &str, expected: &str| {
+        let dir = std::env::temp_dir().join(format!(
+            "tsuzuri_gd48_{name}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Tsuzuri.toml"),
+            "[package]\nname = \"gd48\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("Main.tz"), source).unwrap();
+        for args in [
+            &["run", "-O0"][..],
+            &["run", "-O3"][..],
+            &["run", "-O0", "--backend", "fast"][..],
+        ] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(args)
+                .arg(&dir)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{name} {args:?}\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                expected,
+                "{name} {args:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    };
+    run_3_modes("ok_editor", ok_editor, "7 8 7");
+    run_3_modes("ok_grid", &ok_grid, "9");
 }

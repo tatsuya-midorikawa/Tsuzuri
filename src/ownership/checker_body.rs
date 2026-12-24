@@ -2596,26 +2596,26 @@ impl<'a, 'run> Checker<'a, 'run> {
         ))
     }
 
-    /// A13 M8: a write or an exclusive reborrow cannot pass through a shared reference to data
-    /// that holds a record with exclusive regions. The type checker sees only the outermost
-    /// reference, and a borrowed record's field reads keep the owner's loans, not the shared loan.
+    /// A13 M8 / GD48 (A): a write or an exclusive reborrow cannot pass through any shared reference
+    /// (`Type::Reference(_, false)`), regardless of the loans carried by the dereferenced value
+    /// (which may mix shared and exclusive loans or share a single parameter loan).
     #[inline(never)]
     pub(in crate::ownership) fn shared_exclusive(
         &self,
         mut target: &TypedExpr,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        let types = self.module.types();
         loop {
             target = match &target.kind {
                 E::Dereference(reference) => {
-                    if let Type::Reference(inner, false) = &reference.ty
-                        && inner.holds_exclusive_record(&types)
-                    {
+                    if matches!(&reference.ty, Type::Reference(_, false)) {
                         return Err(error(
                             DiagnosticKind::MutateThroughSharedReference,
                             "cannot mutate or exclusively reborrow through a shared reference",
                             span,
+                        )
+                        .with_help(
+                            "write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'",
                         ));
                     }
                     reference
@@ -2675,6 +2675,8 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// The places that a write or an exclusive borrow of `target` reaches (A13). A dereferenced
     /// value that holds exclusive loans refers to their places; its shared loans come from the
     /// shared fields of a record or from the other arguments of a call that it was merged with.
+    /// `shared_exclusive` verifies beforehand that every reference on the target path is exclusive
+    /// (GD48).
     #[inline(never)]
     pub(in crate::ownership) fn exclusive_places(
         &mut self,
