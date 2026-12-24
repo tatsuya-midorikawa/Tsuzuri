@@ -322,7 +322,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 
 ### 第15フェーズ（Wave 12〜28：Lean 4 と F* の形式モデル検証で見つけた欠陥の修正）の実装方針（2026-12-24）
 
-Lean 4 と F* による形式モデル検証の 3 回の調査（`_features/` の GA62〜GA88・GD80〜GE11、`_perfs/` の PR74・PR75 の計 60 件）と 71 領域の網羅調査（`_features/` の GA89〜GA99・GB01〜GB10・GB14〜GB99・GC01〜GC99・GD01〜GD79、`_perfs/` の PB53・PB54・PR76〜PR97 の計 309 件）で見つけた全未着手 `todo` チケット **369 件**を、優先度（P0 → P1 → P2 → P3）× 機能領域ごとに 1 Wave あたり 15〜28 件のキリの良い **17 個の Wave（`PW12`〜`PW28`）** に再編成しました（macOS CI 経過観察中で `blocked` の [G64](../_features/G64-macos-test-process-heap-corruption-abort.md) 1 件のみ Wave 外とします）。調べた範囲と方法は [PW12-appendix-coverage.md](PW12-appendix-coverage.md) にあります。
+Lean 4 と F* による形式モデル検証の 3 回の調査（`_features/` の GA62〜GA88・GD80〜GE11、`_perfs/` の PR74・PR75 の計 60 件）と 71 領域の網羅調査（`_features/` の GA89〜GA99・GB01〜GB10・GB14〜GB99・GC01〜GC99・GD01〜GD79、`_perfs/` の PB53・PB54・PR76〜PR97 の計 309 件）で見つけた全未着手 `todo` チケット **369 件**を、優先度（P0 → P1 → P2 → P3）× 機能領域ごとに 1 Wave あたり 15〜28 件のキリの良い **17 個の Wave（`PW12`〜`PW28`）** に再編成しました（macOS CI 経過観察中で `blocked` の [G64](../_features/G64-macos-test-process-heap-corruption-abort.md) 1 件のみ Wave 外とします）。調べた範囲と方法は [PW12-appendix-coverage.md](_completed/PW12-appendix-coverage.md) にあります。
 
 | Wave | 親 | 子チケット | 承認 |
 | --- | --- | --- | --- |
