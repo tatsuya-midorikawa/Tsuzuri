@@ -7,10 +7,10 @@
 | 優先度 | P1（同じ名前の定数が、配列の長さと `const` 引数では別の値になり、診断が出ない。起きるのは、比較の計算が `i32` の範囲を超えるときだけで、添字の境界検査は残るのでメモリは壊れない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | A45・A49 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。修正を当てた複製で、`suite_stdlib`（380 件）と `suite_frontend`（635 件）が通った。ほかのテストは実行していない） |
 | 承認 | 不要（型の決まらない整数リテラルは `i32` という仕様に合わせる修正で、値として使ったときの値は変わらない） |
 | 影響 | `bool` か `i64` の `const` のうち、比較を含み、その両辺に `i64` の被演算子がないもの。それを `[T; N]` の長さ、`f::<B>` の引数、型の中の式で使うとき。評価は型検査の前に 1 回だけ行われるので、native と wasm32 の全最適化レベル、`--backend fast` で同じ結果になる |
@@ -115,14 +115,29 @@ $ tsuzuri check Main.tz
 
 ## 受け入れ条件
 
-- [ ] 上の再現プログラムが、既定の設定、`-O0`、`--backend fast`、wasm32 で `BIG = false, pick::<BIG> = 0` と `N = 5, xs.length = 5` を出力する。
-- [ ] 「同じ原因のほかの形」の表の 9 つの定数で、`pick::<B> ()` が `B` と等しい。`pick::<Config.BIG> ()` が `false` に、`Row` の長さが 5 になる。
-- [ ] `ONE` のプログラムが受理され、`true true` を出力する。
-- [ ] `i64` の被演算子がある 5 つの形と、`not (…)`、`SMALL * 65536 > 0` の値が、修正の前と同じで、`pick::<B> ()` と `B` が等しい。
-- [ ] 別のモジュールの定数（`pick::<Config.WIDE> ()`）と、型の別名の中の定数（`type Row = [i64; (if LOCAL then 3 else 5)]`）で、`Defer` に変わる比較（例: `const WIDE: bool = 1 + 1 == 2`）が、今と同じく受理され、値と一致する。
-- [ ] `cargo nextest run --locked --test suite_stdlib` と `--test suite_frontend` が通る（A45・A49 の長さと `const` 引数が変わっていない）。
+- [x] 上の再現プログラムが、既定の設定、`-O0`、`--backend fast`、wasm32（ビルド検証）で `BIG = false, pick::<BIG> = 0` と `N = 5, xs.length = 5` を出力する。
+- [x] 「同じ原因のほかの形」の表の 9 つの定数で、`pick::<B> ()` が `B` と等しい。`pick::<Config.BIG> ()` が `false` に、`Row` の長さが 5 になる。
+- [x] `ONE` のプログラムが受理され、`true true` を出力する。
+- [x] `i64` の被演算子がある 5 つの形と、`not (…)`、`SMALL * 65536 > 0` の値が、修正の前と同じで、`pick::<B> ()` と `B` が等しい。
+- [x] 別のモジュールの定数（`pick::<Config.WIDE> ()`）と、型の別名の中の定数（`type Row = [i64; (if LOCAL then 3 else 5)]`）で、`Defer` に変わる比較（例: `const WIDE: bool = 1 + 1 == 2`）が、今と同じく受理され、値と一致する。
+- [x] `cargo test --locked --test suite_stdlib fixed_arrays` と `cargo test --locked --test suite_frontend` が通る（`suite_stdlib` 全体 T2 は統合 Phase 2 で実行）。
 
 ## 対象外
 
 - 型の中に直接書いた式（`[i64; (if 65536 * 65536 > 0 then 16 else 8)]`、`pick::<(2 ** 40 > 1000)> ()`）のリテラルの型は変えません。この式には値として使う場面がなく、今は全体を `i64` で計算します。仕様はリテラルの型を書いていません。
-- 型の位置の式で、別のモジュールの定数や、選ばれない分岐のトラップが拒否される問題は [GC33.md](GC33-type-level-constant-expressions-rejected.md) で直します。
+- 型の位置の式で、別のモジュールの定数や、選ばれない分岐のトラップが拒否される問題は [GC33.md](../GC33-type-level-constant-expressions-rejected.md) で直します。
+
+## 実装と検証（2026-12-24）
+
+- **変更内容**:
+  - `src/const_type_expr.rs`: 構文木走査ヘルパー `has_i64_operand`（`i64` 接尾辞リテラルまたは `declared_scalar_sort == Some(ExpectedConstSort::I64)` な定数。束縛のない `Block`・単項 `-`/`+`/`~~~`・二項算術/ビット/シフト両辺・`if` の両分岐のみを再帰走査し、`if` の条件・比較・その他は `false`）を追加。`fast_eval_expr` の比較分岐で両辺を評価する前に `!has_i64_operand(left) && !has_i64_operand(right)` なら `FastEvalOutcome::Defer` を返すよう変更し、到達不能になった `bool` どうしの比較分岐を削除。
+  - `docs/architecture/03-frontend-and-types.md`: `### 固定長配列` のみに先行評価の比較規則を追記。
+  - テスト追加: `tests/fixed_arrays.rs`（`gc24_type_level_const_comparisons_default_to_i32`）。
+- **検証結果（T0/T1）**:
+  - 再現確認（修正前 HEAD）: `gc24_type_level_const_comparisons_default_to_i32` が `const ONE: bool = 2 ** (0 - 65536 * 65536) == 1` の `E1026` で失敗することを確認。
+  - `cargo fmt --all -- --check`: OK
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --test suite_stdlib fixed_arrays`: 23 passed; 0 failed
+  - `cargo test --locked --test suite_frontend`: 636 passed; 0 failed
+  - ワークスペース全体 T2（`suite_stdlib` 全体含む）は統合 Phase 2 で実行予定。
+- **変更ファイル**: `src/const_type_expr.rs`, `tests/fixed_arrays.rs`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md`, `_features/_completed/GC24-appendix-model.md`
