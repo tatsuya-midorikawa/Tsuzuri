@@ -139,6 +139,7 @@ fn join(result: &mut Value, value: Value) {
     } else if !value.loans.is_empty() {
         result.regions = None;
     }
+    result.non_direct_share |= value.non_direct_share;
     result.absorb(&value);
 }
 
@@ -150,7 +151,7 @@ impl Place {
     }
 }
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Value {
     loans: BTreeSet<usize>,
     /// A12: the loans of each region slot of a record with several regions; `None` lets every
@@ -163,19 +164,50 @@ struct Value {
     /// got the loan was such a read; a site that does not keep it leaves the loan out, which
     /// counts the loan as held itself (`Part::Value`), the conservative choice.
     through: BTreeSet<usize>,
+    /// GD63 (A): subset of `through` held only as borrows stored into cells reached through a
+    /// reference (`store_hidden_except`). `Checker::place` skips only `stored` loans when at
+    /// least one non-`stored` loan exists, keeping `read_places` loans as dereference targets.
+    stored: BTreeSet<usize>,
+    /// GD63 (D): true unless every reachable path producing this value is a direct `Rc.share` /
+    /// `Arc.share` (or `returns_direct_share` call) with a non-empty share loan. Defaults to true
+    /// so loanless fresh values (`Rc.new ...`) disqualify `direct_share_returns` across joins.
+    non_direct_share: bool,
+}
+
+impl Default for Value {
+    fn default() -> Self {
+        Self {
+            loans: BTreeSet::new(),
+            regions: None,
+            closed_result: [false; 3],
+            through: BTreeSet::new(),
+            stored: BTreeSet::new(),
+            non_direct_share: true,
+        }
+    }
 }
 
 impl Value {
+    /// Empty accumulator for joining reachable branch results (`eval_function_body`, `eval_if`,
+    /// `eval_match`, `eval_try`, and block early returns).
+    fn empty_join() -> Self {
+        Self {
+            non_direct_share: false,
+            ..Self::default()
+        }
+    }
+
     /// Adds `loans` as loans that the value holds itself.
     fn hold(&mut self, loans: impl IntoIterator<Item = usize>) {
         for loan in loans {
             self.loans.insert(loan);
             self.through.remove(&loan);
+            self.stored.remove(&loan);
         }
     }
 
-    /// Adds what `other` holds: a loan stays read through only when both values hold it so, or
-    /// only one holds it and holds it so.
+    /// Adds what `other` holds: a loan stays read through (or cell-stored) only when both values
+    /// hold it so, or only one holds it and holds it so.
     fn absorb(&mut self, other: &Value) {
         // One loan of `other` at a time, so that adding a few loans to a value that holds many
         // costs as many steps as the few (`Checker::store_hidden` adds to every local).
@@ -183,14 +215,27 @@ impl Value {
             let loans = &self.loans;
             self.through.retain(|loan| loans.contains(loan));
         }
+        if !self.stored.is_empty() {
+            let loans = &self.loans;
+            self.stored.retain(|loan| loans.contains(loan));
+        }
         for &loan in &other.loans {
             let through = other.through.contains(&loan);
+            let stored = other.stored.contains(&loan);
             if self.loans.insert(loan) {
                 if through {
                     self.through.insert(loan);
                 }
-            } else if !through {
-                self.through.remove(&loan);
+                if stored {
+                    self.stored.insert(loan);
+                }
+            } else {
+                if !through {
+                    self.through.remove(&loan);
+                }
+                if !stored {
+                    self.stored.remove(&loan);
+                }
             }
         }
     }
@@ -199,6 +244,8 @@ impl Value {
     fn clear_loans(&mut self) {
         self.loans.clear();
         self.through.clear();
+        self.stored.clear();
+        self.non_direct_share = true;
     }
 }
 
@@ -1665,6 +1712,7 @@ fn start_checker<'a, 'run>(
         shared_copies: BTreeMap::new(),
         ordered_copies: BTreeMap::new(),
         ordered_loans: BTreeSet::new(),
+        direct_shares: BTreeSet::new(),
         exact_loans: BTreeSet::new(),
         holding_loans: BTreeSet::new(),
         kept_copies: BTreeMap::new(),
@@ -2488,6 +2536,9 @@ struct Checker<'a, 'run> {
     /// that a callee stored into the value that they borrow (`StoreFacts::ordered`).
     ordered_copies: BTreeMap<usize, usize>,
     ordered_loans: BTreeSet<usize>,
+    /// GD63 (D): `Loan::share` loans created from an `Rc.share`/`Arc.share` (or a
+    /// `returns_direct_share` callee) whose argument directly `points_at` the shared owner itself.
+    direct_shares: BTreeSet<usize>,
     /// A31: the loans with fields whose places are the parts that they borrow (`exact_place`):
     /// the borrows of a chain of fields and elements of a local value, or of what a reference
     /// local points at (`pointing`), and the copies of such a loan (`shared_copy`,
@@ -2611,6 +2662,7 @@ struct StoreArgKey {
     expression: usize,
     loans: Vec<usize>,
     through: Vec<usize>,
+    stored: Vec<usize>,
     regions: Option<Box<[BTreeSet<usize>]>>,
     closed_result: [bool; 3],
     reference: Option<Vec<usize>>,

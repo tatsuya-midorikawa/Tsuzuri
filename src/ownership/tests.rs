@@ -1318,4 +1318,45 @@ def main :: unit -> i32 = \\() ->
             );
         }
     }
+
+    #[test]
+    fn gd63_recursive_route_share_returns_stays_none_in_both_orders() {
+        let forward_first = "\
+record Hub { on: Mutex<[unit -> i64]> }
+def fire :: ref Rc<Hub> -> i64 = \\hub -> Mutex.with_lock (ref (Rc.get hub).on) (\\on -> on[0] ())
+def rec forward :: ref Rc<Hub> -> i64 -> Rc<Hub> = \\hub depth ->
+    if depth > 3 then route hub 0 else Rc.new (Hub { on: Mutex.create [\\() -> 1 + fire hub] })
+and route :: ref Rc<Hub> -> i64 -> Rc<Hub> = \\hub depth ->
+    if depth == 0 then Rc.share hub else forward hub depth
+def main :: unit -> i32 = \\() ->
+    let inner = Rc.new (Hub { on: Mutex.create [\\() -> 40] })
+    let mut hubs = [Rc.new (Hub { on: Mutex.create [\\() -> 0] })]
+    Array.write 0 (route (ref inner) 1) (ref mut hubs[0..])
+    0
+";
+        let route_first = "\
+record Hub { on: Mutex<[unit -> i64]> }
+def fire :: ref Rc<Hub> -> i64 = \\hub -> Mutex.with_lock (ref (Rc.get hub).on) (\\on -> on[0] ())
+def rec route :: ref Rc<Hub> -> i64 -> Rc<Hub> = \\hub depth ->
+    if depth == 0 then Rc.share hub else forward hub depth
+and forward :: ref Rc<Hub> -> i64 -> Rc<Hub> = \\hub depth ->
+    if depth > 3 then route hub 0 else Rc.new (Hub { on: Mutex.create [\\() -> 1 + fire hub] })
+def main :: unit -> i32 = \\() ->
+    let inner = Rc.new (Hub { on: Mutex.create [\\() -> 40] })
+    let mut hubs = [Rc.new (Hub { on: Mutex.create [\\() -> 0] })]
+    Array.write 0 (route (ref inner) 1) (ref mut hubs[0..])
+    0
+";
+        for src in [forward_first, route_first] {
+            let module = crate::analyze_with_edition(src, crate::syntax::Edition::E2028).unwrap();
+            let facts = call_facts(&module, false);
+            let route = module
+                .functions
+                .iter()
+                .position(|f| f.name == "route")
+                .unwrap();
+            assert_eq!(facts.share_returns[route], None, "{src}");
+            assert_eq!(facts.direct_share_returns[route], None, "{src}");
+        }
+    }
 }
