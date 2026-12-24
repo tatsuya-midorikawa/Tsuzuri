@@ -3075,6 +3075,8 @@ const suites = {
       ["nested_frames", [], 1n * 100n + 3n * 10n + 9n],
       ["convert", [], 5n * 7n],
       ...[0n, 5n, 100n].map((count) => ["convert_owner", [count], 3n * count]),
+      ["gb32_show_refs", [0n], 82n],
+      ["gb32_show_refs", [1n], 84n],
       // [1, 2, 3, 4, 5, 6] becomes [1, 20, 30, 40, 5, 6]; outer[2..] starts at 40.
       ["views_of_views", [], 40n * 1000n + 20n * 10n + 40n],
       ["sort_sizes", [], 9n],

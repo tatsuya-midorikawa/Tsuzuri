@@ -602,9 +602,13 @@ fn parameter_facts(
                 function.signature.result.carries_loans(&types)
                     || function.parameters.iter().any(|parameter| {
                         !scalar(&parameter.ty, module)
-                            && types.reaches(&parameter.ty, |ty| {
+                            && types.reaches_with_views(&parameter.ty, |ty| {
                                 hidden(ty, module)
-                                    || matches!(ty, Type::Reference(target, true) if target.carries_loans(&types))
+                                    || matches!(
+                                        ty,
+                                        Type::Reference(target, true) | Type::ArrayView(target)
+                                            if target.carries_loans(&types)
+                                    )
                             })
                     })
             }) {
@@ -2196,7 +2200,7 @@ pub(super) fn apply(
             !scalar(&parameter.ty, module)
                 && module
                     .types()
-                    .reaches(&parameter.ty, |ty| hidden(ty, module))
+                    .reaches_with_views(&parameter.ty, |ty| hidden(ty, module))
         });
     let mut loaded_frozen = BTreeSet::new();
     let mut has_clobber = false;

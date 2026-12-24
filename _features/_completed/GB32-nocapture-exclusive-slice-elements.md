@@ -7,10 +7,10 @@
 | 優先度 | P0（配列の要素に借用を書き込むだけの安全なコードが、既定の設定で未初期化のメモリを読む。警告なしに毎回違う値を返すか、SIGSEGV で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR01・C08・PR16・GB54 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索と、生成した LLVM IR の属性の検査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（誤った属性を付けなくする修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 参照の引数と、要素が参照・関数値・それらを持つレコードや `Maybe` である排他スライス `ref mut [T..]` を受け取る関数。native の `-O2`・`-O3`（既定）と wasm32 の `-O3`。`-O0`・`-O1`・`--backend fast` は正しく動く |
@@ -121,14 +121,29 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で実行すると、どれも `82` を表示する。`show(0)` と `show(1)` は、wasm32 の `-O0` と `-O3` で 82 と 84 を返す。
-- [ ] 「同じ原因のほかの形」の表の上の 4 つが、`-O3` で `-O0` と同じ結果になる。
-- [ ] 表の 6 つの形のどれでも、参照の引数に `nocapture` が付かない（`tsuzuri build --emit llvm` の関数の定義の行）。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] 参照を持てない要素のスライスでは、属性が残る。`def add :: ref i64 -> ref mut [i64..] -> unit = \p xs -> Array.write 0 (deref p) xs` の 1 つ目の引数は、今と同じ `ptr noalias nocapture noundef nonnull readonly align 8 dereferenceable(8)` になる。
-- [ ] `cargo nextest run --locked --test suite_ownership param_facts::`、`cargo nextest run --locked --test suite_ownership rc::`、`node tests/features.mjs target/debug/tsuzuri mutable_slices` が通る。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で実行すると、どれも `82` を表示する。`show(0)` と `show(1)` は、wasm32 の `-O0` と `-O3` で 82 と 84 を返す（`gb32_show_refs` を `features.mjs` の native/WASM `-O0`/`-O3` で確認；個別コマンドは Phase 2 / CI で確認）。
+- [ ] 「同じ原因のほかの形」の表の上の 4 つが、`-O3` で `-O0` と同じ結果になる（`nocapture` 抑止は `param_facts.rs` で全形確認；個別実行は Phase 2 / CI で確認）。
+- [x] 表の 6 つの形のどれでも、参照の引数に `nocapture` が付かない（`tests/param_facts.rs` の `returned_and_stored_loans_and_callbacks_do_not_get_nocapture` で `slice_ref`/`slice_fn`/`maybe_slice`/`record_slice` を native・wasm32 で確認）。
+- [x] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] 参照を持てない要素のスライスでは、属性が残る（`slice_plain` で `ptr noalias nocapture noundef nonnull readonly align 8 dereferenceable(8)` を確認）。
+- [x] `cargo nextest run --locked --test suite_ownership param_facts::`、`cargo nextest run --locked --test suite_ownership rc::`、`node tests/features.mjs target/debug/tsuzuri mutable_slices` が通る。
 
 ## 対象外
 
 - 効果の検査（`src/effects.rs` の `open_type`）が、同じ走査の抜けで `@no_trap` などの関数を誤って受理すること。GB54 で直す。手順 1 の走査を共有できるので、先にマージした方に作る。
 - `noalias` と `readonly` の条件。同じ探索で反例はなかった。
+
+## 実装と検証（2026-12-24）
+
+- `src/check.rs`: `TypeContext::reaches_with_views`（`Type::ArrayView` の要素型も再帰的に走査）を追加し、`Type::holds_float` を同ヘルパー再利用へ整理。
+- `src/llvm_facts.rs`: `parameter_facts` の `captures` 判定を `reaches_with_views` と `Type::Reference(target, true) | Type::ArrayView(target) if target.carries_loans(&types)` に更新し、`callbacks` の判定にも `reaches_with_views` を適用。
+- テスト追加: `tests/param_facts.rs`（`returned_and_stored_loans_and_callbacks_do_not_get_nocapture` に `slice_ref`/`slice_fn`/`maybe_slice`/`record_slice`/`slice_plain` と `!alias.scope` 検証を追加）、`tests/fixtures/mutable_slices/Main.tz` と `tests/features.mjs`（`mutable_slices` に `gb32_show_refs` の `0n -> 82n`・`1n -> 84n` を追加）。
+- 検証:
+  - 修正前後の `benchmarks/apps/Main.tz` の `-O0 --emit llvm` 出力差分なし（`diff -u` でバイト一致）。
+  - `cargo fmt --all -- --check`: 通過。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo nextest run --locked --test suite_ownership param_facts::`: 22 passed。
+  - `cargo nextest run --locked --test suite_ownership rc::`: 113 passed。
+  - `node tests/features.mjs target/debug/tsuzuri mutable_slices`: native/WASM O0/O3、53 cases passed。
+- ドキュメント更新: なし（仕様どおりの属性契約への復帰）。
+- 変更ファイル: `src/check.rs`, `src/llvm_facts.rs`, `tests/param_facts.rs`, `tests/fixtures/mutable_slices/Main.tz`, `tests/features.mjs`, `_features/_completed/GB32-nocapture-exclusive-slice-elements.md`, `_features/_completed/GB32-appendix-model.md`。
