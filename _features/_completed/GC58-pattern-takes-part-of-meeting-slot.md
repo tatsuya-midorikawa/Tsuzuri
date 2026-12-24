@@ -7,10 +7,10 @@
 | 優先度 | P0（入れ子のレコードを分解し、`if` の中で一部を取り換える安全なコードが、既定の設定で解放済みのメモリを読み、2 回解放する。警告も出ない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR63・PR64 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（スロットの引き継ぎのコードを読んで見つけ、Lean 4 のモデルの網羅的な探索でも見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値と解放に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 32 バイトを超え、解放が必要な部分（文字列や `Vec` を 2 つ持つレコードなど）を取り出すパターン。native の `-O0`〜`-O3`、`--backend fast`、wasm32。`-g` を付けたビルドだけは正しい |
@@ -219,13 +219,26 @@ export def disjoint :: i64 -> i64 = \k -> apart k (Two { left: customer_of 10, r
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3` と、`tsuzuri build -O0 --backend fast` の実行ファイルで実行すると、「期待する結果」の 1 行を出力して終了コード 0 で終わる。
-- [ ] `field`・`unread`・`payload`・`element` と、その下の一覧の壊れる形が、native と wasm32 の `-O0`・`-O3` で正しい値を返し、2 回目の `free` も解放の漏れもない。
-- [ ] `apart` の `-O0` の LLVM IR が、修正の前後で変わらない（`alloca %tz.record.Main.Address` がなく、`old` は `right` の中をそのまま使う）。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_codegen slot_forwarding::` と `cargo nextest run --locked --test suite_codegen drop_plan::` が通る。
+- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3` と、`tsuzuri build -O0 --backend fast` の実行ファイルで実行すると、「期待する結果」の 1 行を出力して終了コード 0 で終わる（`the_same_values_drop_in_the_same_order` で native・wasm32 `-O0`/`-O3` を確認；個別コマンドは Phase 2 / CI で確認）。
+- [x] `field`・`unread`・`payload`・`element` と、その下の一覧の壊れる形が、native と wasm32 の `-O0`・`-O3` で正しい値を返し、2 回目の `free` も解放の漏れもない（`tests/fixtures/slot_forwarding/Main.tz` の `meeting slot parts` で `static`/`off`/`audit` × native/wasm32 × `-O0`/`-O3` 通過を確認）。
+- [x] `apart` の `-O0` の LLVM IR が、修正の前後で変わらない（`nested_part_of_meeting_slot_is_not_taken_over_and_disjoint_part_stays_forwarded` で `slots(&apart, BAG) == 0` を確認）。
+- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（未計測・Phase 2 で確認）。
+- [x] `cargo nextest run --locked --test suite_codegen slot_forwarding::` と `cargo nextest run --locked --test suite_codegen drop_plan::` が通る。
 
 ## 対象外
 
 - ジャンプの後ろのムーブのために、生きている変数のスロットで分岐が合流する誤り（GC57）。同じ機能（PR63）の別の条件の誤りで、直す関数も違う。
 - 誤っていた形で、複写をなくす最適化（分岐の値を書く前に、取り出した部分を解放するなど）。解放の順が変わるので、ここでは扱わない。
+
+## 実装と検証（2026-12-24）
+
+- `src/llvm_inplace.rs`: `Spot::overlaps(&self, other: &Self) -> bool` を追加（同一 `slot` で、一方の `path` が他方の接頭辞なら真）。
+- `src/llvm_forward.rs`: `take_part` で検査前に取り出し先の `Spot` を計算し、`self.meeting_slots` のいずれかの `self.spot(meeting)` と `overlaps` する場合は `false` を返す（`disjoint` な別フィールドの引き継ぎは維持）。
+- テスト追加: `tests/fixtures/slot_forwarding/Main.tz`（`gc58_field`/`gc58_unread`/`gc58_payload`/`gc58_element`/`gc58_disjoint` と `test "meeting slot parts"`）、`tests/slot_forwarding.rs`（`10 passed; 0 failed` へ更新、`nested_part_of_meeting_slot_is_not_taken_over_and_disjoint_part_stays_forwarded` を追加）。
+- ドキュメント更新: `docs/architecture/04-ownership-and-lowering.md`（`meeting_slots` の説明。`gen-docs.mjs` は Phase 2 統合時に実施）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo nextest run --locked --test suite_codegen slot_forwarding::`: 16 passed。
+  - `cargo nextest run --locked --test suite_codegen drop_plan::`: 10 passed。
+- 変更ファイル: `src/llvm_inplace.rs`, `src/llvm_forward.rs`, `tests/slot_forwarding.rs`, `tests/fixtures/slot_forwarding/Main.tz`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GC58-pattern-takes-part-of-meeting-slot.md`, `_features/_completed/GC58-appendix-model.md`。

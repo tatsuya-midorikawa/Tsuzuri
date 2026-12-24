@@ -296,3 +296,77 @@ test "unreachable moves" =
     check 9003 39 (\log -> gc57_leave log 3)
     check 9003 39 (\log -> gc57_arm log 3)
     check 4 139 (\log -> gc57_unread log 3)
+
+record Gc58Case { bag: Bag, extra: Vec<i64> }
+record Gc58Outer { item: Gc58Case, rest: Gc58Case }
+record Gc58Two { left: Gc58Case, right: Gc58Case }
+
+def gc58_case :: ref Arc<Atomic<i64>> -> own i64 -> own i64 -> Gc58Case = \log digit extra ->
+    Gc58Case { bag: bag log digit, extra: Vec.of_array [extra] }
+
+def gc58_field :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log k ->
+    let Gc58Outer { item, rest: _ } = Gc58Outer { item: gc58_case log 1 2, rest: gc58_case log 3 4 }
+    let current =
+        if k == 1 then
+            let Gc58Case { bag: old, extra } = item
+            Gc58Case { bag: bag log (old.size + 6), extra }
+        else item
+    current.bag.size * 10 + current.extra[0]
+
+def gc58_unread :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log k ->
+    let Gc58Outer { item, rest: _ } = Gc58Outer { item: gc58_case log 1 2, rest: gc58_case log 3 4 }
+    let current =
+        if k == 1 then
+            let Gc58Case { bag: _old, extra } = item
+            Gc58Case { bag: bag log 7, extra }
+        else item
+    current.bag.size * 10 + current.extra[0]
+
+def gc58_payload :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log k ->
+    match Some (gc58_case log 1 2) with
+    | Some item ->
+        let current =
+            match k with
+            | 1 ->
+                let Gc58Case { bag: old, extra } = item
+                Gc58Case { bag: bag log (old.size + 6), extra }
+            | _ -> item
+        current.bag.size * 10 + current.extra[0]
+    | None -> 0
+
+def gc58_element :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log k ->
+    let (item, more) = (gc58_case log 1 2, 6)
+    let current =
+        if k == 1 then
+            let Gc58Case { bag: old, extra } = item
+            Gc58Case { bag: bag log (old.size + more), extra }
+        else item
+    current.bag.size * 10 + current.extra[0]
+
+@inline(never)
+def gc58_shown :: own Gc58Case -> i64 = \c -> c.bag.size * 10 + c.extra[0]
+
+def gc58_disjoint :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log k ->
+    let Gc58Two { left, right } = Gc58Two { left: gc58_case log 1 2, right: gc58_case log 3 4 }
+    let mut other = 0
+    let current =
+        if k == 1 then
+            let Gc58Case { bag: old, extra } = right
+            other = gc58_shown left
+            Gc58Case { bag: bag log (old.size + 5), extra }
+        else
+            other = gc58_shown right
+            left
+    current.bag.size * 100 + current.extra[0] * 10 + other
+
+test "meeting slot parts" =
+    check 72 173 (\log -> gc58_field log 1)
+    check 12 13 (\log -> gc58_field log 0)
+    check 72 173 (\log -> gc58_unread log 1)
+    check 12 13 (\log -> gc58_unread log 0)
+    check 72 17 (\log -> gc58_payload log 1)
+    check 12 1 (\log -> gc58_payload log 0)
+    check 72 17 (\log -> gc58_element log 1)
+    check 12 1 (\log -> gc58_element log 0)
+    check 852 138 (\log -> gc58_disjoint log 1)
+    check 154 31 (\log -> gc58_disjoint log 0)

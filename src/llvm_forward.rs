@@ -963,18 +963,23 @@ impl FunctionEmitter<'_, '_> {
             (Some(parts), Some(&first)) => Some(&parts[first]),
             _ => self.locals.get(&root),
         };
-        // The slot in which branches meet gets its value before the locals inside them drop theirs.
-        let Some(base) = base
-            .filter(|base| !self.meeting_slots.contains(&self.spot(base).slot))
-            .cloned()
-        else {
+        // A slot in which branches meet gets its value before the locals inside them drop theirs,
+        // so refuse any part whose underlying spot overlaps a meeting slot.
+        let Some(base) = base.cloned() else {
             return false;
         };
+        let mut spot = self.spot(&base);
+        let outer = usize::from(root == subject && self.part_slots.contains_key(&root));
+        spot.path.extend(&path[outer..]);
+        if self
+            .meeting_slots
+            .iter()
+            .any(|meeting| spot.overlaps(&self.spot(meeting)))
+        {
+            return false;
+        }
         let slot = self.locals[&binding.id].clone();
         if base != slot {
-            let mut spot = self.spot(&base);
-            let outer = usize::from(root == subject && self.part_slots.contains_key(&root));
-            spot.path.extend(&path[outer..]);
             self.part_spots.insert(slot.clone(), spot);
         }
         self.note_moved(read, self.lines.len());
