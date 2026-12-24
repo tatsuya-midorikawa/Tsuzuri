@@ -1278,3 +1278,256 @@ test "GB18 pipe with pure partial argument stays fused" =
     );
     run_all_modes(source);
 }
+
+#[test]
+fn ga90_fusion_respects_casts_and_forwarding_types() {
+    let source = r#"
+@inline(never)
+def idx_u8 :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for i in 0 ..< t.length do
+        s = s + t[(i as i8u) as i64]
+    s
+
+@inline(never)
+def idx_u8_single_cast :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for i in 0 ..< t.length do
+        s = s + t[i as i8u]
+    s
+
+@inline(never)
+def idx_u8_builder :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    for i in 0 ..< n do
+        Vec.push_mut i (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for i in 0 ..< t.length do
+        s = s + t[(i as i8u) as i64]
+    s
+
+@inline(never)
+def len_cast_loop :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for i in 0 ..< ((t.length as i8u) as i64) do
+        s = s + t[i]
+    s
+
+@inline(never)
+def len_cast_alias :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let lim = (t.length as i8u) as i64
+    let mut s = 0
+    for i in 0 ..< lim do
+        s = s + t[i]
+    s
+
+@inline(never)
+def len_cast_after :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for x in t do
+        s = s + x
+    let _ = s
+    (t.length as i8u) as i64
+
+@inline(never)
+def len_cast_i32_after :: i64 -> i32 = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for x in t do
+        s = s + x
+    let _ = s
+    t.length as i32
+
+@inline(never)
+def len_cast_i32_loop :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for i in 0 ..< (t.length as i32) do
+        s = s + t[i]
+    s
+
+@inline(never)
+def new_len_cast :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let u = new [i64]((t.length as i8u) as i64, \i -> t[i])
+    u.length
+
+@inline(never)
+def new_idx_cast :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let u = new [i64](t.length, \i -> t[(i as i8u) as i64])
+    u[n - 1]
+
+@inline(never)
+def mean_f64 :: i64 -> f64 = \n ->
+    let t = new [f64](n, \i -> (i as f64) + 0.5)
+    let mut s = 0.0
+    for x in t do
+        s = s + x
+    s / (t.length as f64)
+
+def mean_fn :: ref [f64] -> f64 = \t ->
+    let mut s = 0.0
+    for x in t do
+        s = s + x
+    s / (t.length as f64)
+
+@inline(never)
+def mean_via_fn :: i64 -> f64 = \n ->
+    let t = new [f64](n, \i -> (i as f64) + 0.5)
+    mean_fn (ref t)
+
+@inline(never)
+def mean_array_map :: unit -> f64 = \() ->
+    let xs = [1i64, 2, 3, 4]
+    let ys = Array.map (\x -> (x as f64) * 2.0) (ref xs)
+    mean_fn (ref ys)
+
+def scaled :: i64 -> ref [i64] -> i64 = \k xs ->
+    let mut s = 0
+    for x in xs do
+        s = s + x * k
+    s
+
+def narrow :: i64 -> ref [i64] -> i64 = \k xs -> scaled ((k as i8) as i64) xs
+def widened :: i32 -> ref [i64] -> i64 = \k xs -> scaled (k as i64) xs
+def by_ref :: ref i64 -> ref [i64] -> i64 = \k xs -> scaled (deref k) xs
+
+@inline(never)
+def call_narrow :: i64 -> i64 = \k ->
+    let t = new [i64](3, \i -> i + 1)
+    narrow k (ref t)
+
+@inline(never)
+def call_narrow_pipe :: i64 -> i64 = \k ->
+    new [i64](3, \i -> i + 1) |> narrow k
+
+@inline(never)
+def call_widened :: i64 -> i64 = \k ->
+    let t = new [i64](3, \i -> i + 1)
+    widened (k as i32) (ref t)
+
+@inline(never)
+def call_by_ref :: i64 -> i64 = \k ->
+    let t = new [i64](3, \i -> i + 1)
+    by_ref (ref k) (ref t)
+
+def multiples :: i64 -> i64 -> [i64] = \n k -> new [i64](n, \i -> i * k)
+def narrow_multiples :: i64 -> i64 -> [i64] = \n k -> multiples n ((k as i8) as i64)
+def squares :: i64 -> [i64] = \n -> new [i64](n, \i -> i * i)
+def few_squares :: i64 -> [i64] = \n -> squares ((n as i8u) as i64)
+
+@inline(never)
+def call_narrow_multiples :: i64 -> i64 -> i64 = \n k ->
+    let t = narrow_multiples n k
+    let mut s = 0
+    for x in t do
+        s = s + x
+    s
+
+@inline(never)
+def call_few_squares :: i64 -> i64 = \n ->
+    let t = few_squares n
+    let mut s = 0
+    for x in t do
+        s = s + x
+    s
+
+// Kept fusion functions
+def pass :: i64 -> ref [i64] -> i64 = \k xs -> scaled k xs
+@inline(never)
+def forwarded :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i + 1)
+    let sum = pass n (ref t)
+    sum
+
+def lend :: i64 -> own [i64] -> i64 = \k xs -> scaled k xs
+@inline(never)
+def owned :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i + 1)
+    let sum = lend n t
+    sum
+
+def scaled_ref :: ref i64 -> ref [i64] -> i64 = \k xs ->
+    let mut s = 0
+    for x in xs do
+        s = s + x * deref k
+    s
+def relay :: ref i64 -> ref [i64] -> i64 = \k xs -> scaled_ref k xs
+@inline(never)
+def relayed :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i + 1)
+    let sum = relay (ref n) (ref t)
+    sum
+
+test "GA90 casts and forwarding wrapper types" =
+    Test.equal (ref 33586i64) (ref (idx_u8 300))
+    Test.equal (ref 33586i64) (ref (idx_u8_single_cast 300))
+    Test.equal (ref 33586i64) (ref (idx_u8_builder 300))
+    Test.equal (ref 946i64) (ref (len_cast_loop 300))
+    Test.equal (ref 946i64) (ref (len_cast_alias 300))
+    Test.equal (ref 44i64) (ref (len_cast_after 300))
+    Test.equal (ref 300i32) (ref (len_cast_i32_after 300))
+    Test.equal (ref 44850i64) (ref (len_cast_i32_loop 300))
+    Test.equal (ref 44i64) (ref (new_len_cast 300))
+    Test.equal (ref 43i64) (ref (new_idx_cast 300))
+    Test.equal (ref 2.5) (ref (mean_f64 5))
+    Test.equal (ref 2.5) (ref (mean_via_fn 5))
+    Test.equal (ref 5.0) (ref (mean_array_map ()))
+    Test.equal (ref 6i64) (ref (call_narrow 257))
+    Test.equal (ref 6i64) (ref (call_narrow_pipe 257))
+    Test.equal (ref 42i64) (ref (call_widened 7))
+    Test.equal (ref 42i64) (ref (call_by_ref 7))
+    Test.equal (ref 6i64) (ref (call_narrow_multiples 4 257))
+    Test.equal (ref 14i64) (ref (call_few_squares 260))
+    Test.equal (ref 75i64) (ref (forwarded 5))
+    Test.equal (ref 75i64) (ref (owned 5))
+    Test.equal (ref 75i64) (ref (relayed 5))
+"#;
+    let trap_source = r#"
+@inline(never)
+def idx_i8_trap :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for i in 0 ..< t.length do
+        s = s + t[(i as i8) as i64]
+    s
+
+@inline(never)
+def init_cast_trap :: i64 -> i64 = \n ->
+    let r = new [i64](n, \i -> i)
+    let v = ref r
+    let t = new [i64](r.length, \i -> v[(i as i8) as i64])
+    let mut s = 0
+    for x in t do
+        if x == 4 then break
+        s = s + x
+    s
+
+test "GA90 cast traps preserved" =
+    let a = Domain.run (\() -> idx_i8_trap 300)
+    match a with
+    | Result.Error _ -> ()
+    | Result.Ok v -> Test.equal (ref (-1i64)) (ref v)
+    let b = Domain.run (\() -> init_cast_trap 200)
+    match b with
+    | Result.Error _ -> ()
+    | Result.Ok v -> Test.equal (ref (-1i64)) (ref v)
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in ["mean_f64", "forwarded", "owned", "relayed"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc("),
+            "{name} must stay fused without @tz.alloc(:\n{body}"
+        );
+    }
+    run_all_modes(source);
+    run_native_modes(trap_source);
+}
