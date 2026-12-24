@@ -918,3 +918,53 @@ def main :: unit -> i32 = \() -> 0
         "{stdout}{stderr}"
     );
 }
+
+#[test]
+fn gb05_reports_aggregate_field_drops_in_declaration_order() {
+    if !z3() {
+        println!("skipped: z3 not found");
+        return;
+    }
+    let source = r#"record First { x: i32 }
+record Second { x: i32 }
+instance Drop<First> { fn drop _a = assert false }
+instance Drop<Second> { fn drop b = assert (b.x / 0 == 0) }
+record Pair { a: First, b: Second }
+def param_pair :: own Pair -> i32 = \_p ->
+    @ensures \r -> r == 0
+    0
+def borrow_pair :: Pair -> i32 = \_p -> 0
+def call_temp :: i32 -> i32 = \n ->
+    @ensures \r -> r == 0
+    borrow_pair (Pair { b: Second { x: n }, a: First { x: n } })
+def local_pair :: i32 -> i32 = \n ->
+    @ensures \r -> r == 0
+    let _p = Pair { b: Second { x: n }, a: First { x: n } }
+    0
+def local_tuple :: i32 -> i32 = \n ->
+    @ensures \r -> r == 0
+    let _t = (First { x: n }, Second { x: n })
+    0
+def main :: unit -> i32 = \() -> 0
+"#;
+    let root = project("gb05-drop-order", source);
+    for name in [
+        "Main.param_pair",
+        "Main.call_temp",
+        "Main.local_pair",
+        "Main.local_tuple",
+    ] {
+        let (code, stdout, stderr) = prove(&["--function", name], &root, None);
+        assert_eq!(code, 1, "{name}\n{stdout}{stderr}");
+        assert_eq!(
+            stdout.trim(),
+            format!("counterexample {name}"),
+            "{name}\n{stderr}"
+        );
+        assert!(
+            stderr.contains(" traps: assertion failed"),
+            "{name}\nstderr: {stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(root);
+}

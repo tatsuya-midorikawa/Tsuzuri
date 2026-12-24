@@ -59,12 +59,26 @@ fn collect_drops(value: &Value, known: &mut BTreeSet<usize>, choices: &mut Vec<S
     }
 }
 
+fn direct_child_drops(value: &Value, out: &mut Vec<usize>) {
+    match value {
+        Value::Tracked(_, DropId::Known(id)) => out.push(*id),
+        Value::Tuple(elements) => {
+            for element in elements {
+                direct_child_drops(element, out);
+            }
+        }
+        Value::Unit | Value::Bool(_) | Value::Bits(..) | Value::Tracked(_, DropId::Choice(_)) => {}
+    }
+}
+
 struct CreatedDrop {
     id: usize,
     value: Value,
     ty: Type,
     path: String,
     span: Span,
+    has_user_drop: bool,
+    children: Vec<usize>,
 }
 
 /// Why a function cannot be proved: the English reason of appendix C.2 and C.3, and where.
@@ -318,7 +332,13 @@ impl<'a> Translator<'a> {
     }
 
     fn track(&mut self, value: Value, ty: &Type, path: &str, span: Span) -> Translated {
-        if !ty.has_user_drop(&self.types) || !self.module.user_drops.contains_key(ty) {
+        let has_user_drop =
+            ty.has_user_drop(&self.types) && self.module.user_drops.contains_key(ty);
+        let mut children = Vec::new();
+        if matches!(ty, Type::Record(..) | Type::Tuple(..)) {
+            direct_child_drops(&value, &mut children);
+        }
+        if !has_user_drop && children.is_empty() {
             return Ok(value);
         }
         let id = self.next_drop;
@@ -329,20 +349,27 @@ impl<'a> Translator<'a> {
             ty: ty.clone(),
             path: path.to_owned(),
             span,
+            has_user_drop,
+            children,
         });
-        Ok(Value::Tracked(Box::new(value), DropId::Known(id)))
+        if has_user_drop {
+            Ok(Value::Tracked(Box::new(value), DropId::Known(id)))
+        } else {
+            Ok(value)
+        }
     }
 
     fn track_parameter(&mut self, value: Value, ty: &Type, span: Span) -> Translated {
         match (value, ty) {
             (value, Type::Reference(..)) => Ok(value),
-            (Value::Tuple(elements), Type::Tuple(types)) => Ok(Value::Tuple(
-                elements
+            (Value::Tuple(elements), Type::Tuple(types)) => {
+                let tracked = elements
                     .into_iter()
                     .zip(types.iter())
                     .map(|(element, element_ty)| self.track_parameter(element, element_ty, span))
-                    .collect::<Result<Vec<_>, _>>()?,
-            )),
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.track(Value::Tuple(tracked), ty, "true", span)
+            }
             (Value::Tuple(elements), Type::Record(id, arguments)) => {
                 let fields = self.types.record_fields(*id, arguments);
                 let tracked = elements
@@ -370,11 +397,75 @@ impl<'a> Translator<'a> {
         self.drop_scope(start, &Value::Unit, span)
     }
 
+    fn expand_drops(
+        &mut self,
+        tail: Vec<CreatedDrop>,
+        choices: &[String],
+    ) -> Result<(), Unsupported> {
+        let pos_by_id: BTreeMap<usize, usize> = tail
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (item.id, index))
+            .collect();
+        let mut owned_children = BTreeSet::new();
+        for item in &tail {
+            for child in &item.children {
+                if pos_by_id.contains_key(child) {
+                    owned_children.insert(*child);
+                }
+            }
+        }
+        let mut entries: Vec<Option<CreatedDrop>> = tail.into_iter().map(Some).collect();
+        for index in (0..entries.len()).rev() {
+            let Some(id) = entries[index].as_ref().map(|item| item.id) else {
+                continue;
+            };
+            if owned_children.contains(&id) {
+                continue;
+            }
+            self.expand_drop_tree(index, &pos_by_id, &mut entries, choices)?;
+        }
+        Ok(())
+    }
+
+    fn expand_drop_tree(
+        &mut self,
+        index: usize,
+        pos_by_id: &BTreeMap<usize, usize>,
+        entries: &mut [Option<CreatedDrop>],
+        choices: &[String],
+    ) -> Result<(), Unsupported> {
+        let Some(item) = entries[index].take() else {
+            return Ok(());
+        };
+        let children = item.children.clone();
+        if item.has_user_drop {
+            let mut drop_path = item.path.clone();
+            let id_lit = literal(item.id as u128, 64);
+            let item_span = item.span;
+            for choice in choices {
+                let not_returned = format!("(not (= {choice} {id_lit}))");
+                drop_path = if drop_path == "true" {
+                    self.boolean(not_returned, item_span)?
+                } else {
+                    self.boolean(format!("(and {drop_path} {not_returned})"), item_span)?
+                };
+            }
+            self.expand_drop(item, &drop_path, item_span)?;
+        }
+        for child_id in children {
+            if let Some(&child_index) = pos_by_id.get(&child_id) {
+                self.expand_drop_tree(child_index, pos_by_id, entries, choices)?;
+            }
+        }
+        Ok(())
+    }
+
     fn drop_scope(
         &mut self,
         start: usize,
         escaping: &Value,
-        span: Span,
+        _span: Span,
     ) -> Result<(), Unsupported> {
         if start >= self.drops.len() {
             return Ok(());
@@ -394,43 +485,23 @@ impl<'a> Translator<'a> {
                 to_drop.push(item);
             }
         }
-        for item in to_drop.into_iter().rev() {
-            let drop_path = item.path.clone();
-            let item_span = item.span;
-            self.expand_drop(item, &drop_path, item_span)?;
-        }
-        let _ = span;
-        Ok(())
+        self.expand_drops(to_drop, &[])
     }
 
     /// Expands `Drop.drop` for every tracked value not returned from the function (GB05).
     pub(crate) fn drop_remaining(
         &mut self,
         escaping: &Value,
-        span: Span,
+        _span: Span,
     ) -> Result<(), Unsupported> {
         let mut known = BTreeSet::new();
         let mut choices = Vec::new();
         collect_drops(escaping, &mut known, &mut choices);
-        let tail = std::mem::take(&mut self.drops);
-        for item in tail.into_iter().rev() {
-            if known.contains(&item.id) {
-                continue;
-            }
-            let mut drop_path = item.path.clone();
-            let id_lit = literal(item.id as u128, 64);
-            for choice in &choices {
-                let not_returned = format!("(not (= {choice} {id_lit}))");
-                drop_path = if drop_path == "true" {
-                    self.boolean(not_returned, span)?
-                } else {
-                    self.boolean(format!("(and {drop_path} {not_returned})"), span)?
-                };
-            }
-            let item_span = item.span;
-            self.expand_drop(item, &drop_path, item_span)?;
-        }
-        Ok(())
+        let tail = std::mem::take(&mut self.drops)
+            .into_iter()
+            .filter(|item| !known.contains(&item.id))
+            .collect();
+        self.expand_drops(tail, &choices)
     }
 
     /// Binds the parameters of `function` to fresh constants `p0`, `p1`, ...
@@ -716,14 +787,15 @@ impl<'a> Translator<'a> {
                         *slot = value;
                     }
                 }
-                Ok(Value::Tuple(values))
+                self.track(Value::Tuple(values), &expression.ty, path, span)
             }
-            K::Tuple(values) => Ok(Value::Tuple(
-                values
+            K::Tuple(values) => {
+                let values = values
                     .iter()
                     .map(|value| self.translate(value, path))
-                    .collect::<Result<_, _>>()?,
-            )),
+                    .collect::<Result<_, _>>()?;
+                self.track(Value::Tuple(values), &expression.ty, path, span)
+            }
             K::Field(value, index) => {
                 let mut base = self.translate(value, path)?;
                 while let Value::Tracked(inner, _) = base {
