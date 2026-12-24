@@ -309,6 +309,191 @@ fn borrowed_comparisons_preserve_conflicts_and_source_borrow_rules() {
         "record Named { text: string }\ninstance Eq<Named> { fn eq left right = Eq.eq left right; fn ne left right = false }",
         "E1019",
     );
+
+    // GD64: operands that carry shared borrows, function values, or `dyn` must still hold a
+    // shared borrow of the operand's place while evaluating later operands of comparisons.
+    let main_src = "\
+record Line { source: ref string, text: string }
+instance Eq<Line> {
+    fn eq a b = a.text == b.text
+    fn ne a b = a.text != b.text
+}
+def tidy :: own Line -> Line = \\line ->
+    Line { source: line.source, text: strdup (String.trim (ref line.text)) }
+def main :: unit -> i32 = \\() ->
+    let source = \"a source text that is longer than the inline buffer\"
+    let line = Line { source: ref source, text: strdup (ref source) }
+    let same = line == tidy line
+    do! IO.puts $\"{same}\"
+    0
+";
+    let err = tsuzuri::analyze_with_edition(main_src, tsuzuri::syntax::Edition::E2028)
+        .expect_err("gd64 main_src");
+    assert_eq!(err.code, "E1014", "{err:?}");
+
+    let gd64_prelude = "\
+record Rule { name: string, accepts: i64 -> bool }
+instance Eq<Rule> {
+    fn eq a b = a.name == b.name
+    fn ne a b = a.name != b.name
+}
+instance Ord<Rule> {
+    fn lt a b = a.name < b.name
+    fn le a b = a.name <= b.name
+    fn gt a b = a.name > b.name
+    fn ge a b = a.name >= b.name
+}
+record Entry { rule: Rule, count: i64 }
+record Cursor { text: ref string, pos: i64 }
+instance Eq<Cursor> {
+    fn eq a b = a.pos == b.pos
+    fn ne a b = a.pos != b.pos
+}
+def make :: i64 -> Rule = \\n ->
+    Rule { name: $\"a rule name that is longer than the inline buffer {n}\", accepts: \\x -> x > 3 }
+def rename :: own Rule -> Rule = \\rule ->
+    Rule { name: strdup (String.trim (ref rule.name)), accepts: rule.accepts }
+def skip :: ref mut Cursor -> Cursor = \\c ->
+    if c.pos < c.text.length && c.text[c.pos] == 32us then c.pos = c.pos + 1
+    deref c
+def lend :: ref Rule -> ref Rule = \\rule -> rule
+";
+    for (name, body) in [
+        (
+            "equal",
+            "export def equal :: i64 -> i64 = \\n ->\n    let rule = make n\n    if rule == rename rule then 1 else 0\n",
+        ),
+        (
+            "less_equal",
+            "export def less_equal :: i64 -> i64 = \\n ->\n    let rule = make n\n    if rule <= rename rule then 1 else 0\n",
+        ),
+        (
+            "tuple",
+            "export def tuple :: i64 -> i64 = \\n ->\n    let pair = (make n, n)\n    if pair == { let (r, k) = pair; (rename r, k) } then 1 else 0\n",
+        ),
+        (
+            "array",
+            "export def array :: i64 -> i64 = \\n ->\n    let rules = [make n]\n    if rules == { let _old = rules; [make n] } then 1 else 0\n",
+        ),
+        (
+            "field",
+            "export def field :: i64 -> i64 = \\n ->\n    let mut entry = Entry { rule: make n, count: 1 }\n    if entry.rule == { entry.rule = make 7; make n } then 1 else 0\n",
+        ),
+        (
+            "through_ref",
+            "export def through_ref :: i64 -> i64 = \\n ->\n    let mut rule = make n\n    let r = ref mut rule\n    if deref r == { deref r = make 7; make n } then 1 else 0\n",
+        ),
+        (
+            "element",
+            "export def element :: i64 -> i64 = \\n ->\n    let rules = [make n]\n    if rules[0] == { let _old = rules; make n } then 1 else 0\n",
+        ),
+        (
+            "vec_element",
+            "export def vec_element :: i64 -> i64 = \\n ->\n    let mut rules = Vec.of_array [make n]\n    if rules[0] == { for i in 0 ..< 40 do Vec.push (make i) rules; make n } then 1 else 0\n",
+        ),
+        (
+            "lent",
+            "export def lent :: i64 -> i64 = \\n ->\n    let rule = make n\n    if deref (lend (ref rule)) == rename rule then 1 else 0\n",
+        ),
+        (
+            "spaces",
+            "export def spaces :: i64 -> i64 = \\_ ->\n    let text = \"   abc\"\n    let mut cur = Cursor { text: ref text, pos: 0 }\n    while cur != skip (ref mut cur) do ()\n    cur.pos\n",
+        ),
+    ] {
+        let src = format!("{gd64_prelude}{body}");
+        let err =
+            tsuzuri::analyze_with_edition(&src, tsuzuri::syntax::Edition::E2028).expect_err(name);
+        assert_eq!(err.code, "E1014", "{name}\n{src}\n{}", err.message);
+    }
+
+    let unaffected = "\
+record Rule { name: string, accepts: i64 -> bool }
+instance Eq<Rule> {
+    fn eq a b = a.name == b.name
+    fn ne a b = a.name != b.name
+}
+instance Add<Rule> {
+    fn add a b = Rule { name: $\"{a.name}{b.name}\", accepts: a.accepts }
+}
+record Entry { rule: Rule, count: i64 }
+def make :: i64 -> Rule = \\n ->
+    Rule { name: str n, accepts: \\x -> x > 3 }
+export def unaffected :: i64 -> i64 = \\n ->
+    let mut entry = Entry { rule: make n, count: 1 }
+    let mut other = make 5
+    let same = entry.rule == entry.rule
+    let counted = entry.rule == { entry.count = 2; make n }
+    let replaced = entry.rule != { other = make 7; other }
+    let sum = entry.rule + entry.rule
+    let mut last = make 0
+    let mut rounds = 0
+    while last != entry.rule do
+        last = make (n - 2 + rounds)
+        rounds = rounds + 1
+    if same && counted && replaced then sum.name.length * 100 + entry.count * 10 + rounds else 0
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{unaffected 123}\"
+    0
+";
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri_gd64_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Tsuzuri.toml"),
+        "[package]\nname = \"gd64\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("Main.tz"), unaffected).unwrap();
+    for args in [
+        &["run", "-O0"][..],
+        &["run", "-O3"][..],
+        &["run", "-O0", "--backend", "fast"][..],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap().trim(),
+            "623",
+            "{args:?}"
+        );
+    }
+    let unaffected_test = unaffected.replace(
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts $\"{unaffected 123}\"\n    0",
+        "test \"unaffected 123 is 623\" = assert (unaffected 123 == 623)",
+    );
+    std::fs::write(dir.join("Main.tz"), unaffected_test).unwrap();
+    for args in [
+        &["test", "--target", "wasm32", "-O0"][..],
+        &["test", "--target", "wasm32", "-O3"][..],
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

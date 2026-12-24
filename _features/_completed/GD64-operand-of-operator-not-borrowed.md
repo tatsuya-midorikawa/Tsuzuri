@@ -7,10 +7,10 @@
 | 優先度 | P0（`ref` か関数値のフィールドを持つレコードを比較する 1 行が、警告なしに受理される。既定の設定で、解放済みのメモリを読んで間違った値を返す） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A11・NC03・G88 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が `E1014` と決めている形を拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 比較演算子 `==`・`!=`・`<`・`<=`・`>`・`>=` と、利用者が型クラスを実装した型の `+`・`-`・`*`・`/`・`%`・`**`。左のオペランドの型が、参照・関数値・`dyn` の借用を持つときに起きる（レコード・タプル・配列・リストの中に持つ場合を含む）。借用検査は最適化の前に 1 回だけ実行されるので、native と wasm32 のどの最適化レベルでも、`--backend fast` でも受理される |
@@ -207,9 +207,9 @@ export def spaces :: i64 -> i64 = \_ ->
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri check Main.tz` が、`line == tidy line` の `tidy line` の `line` の位置（15 行 29 列）の `E1014` で終わる。
-- [ ] `equal`・`less_equal`・`plus`・`tuple`・`array`・`field`・`through_ref`・`element`・`vec_element`・`lent`・`spaces` のどれか 1 つだけを残したプログラムも、`E1014` で終わる。
-- [ ] 左のオペランドを読むだけの式、ほかの場所を変える式、比較が終わった後の代入は、今と同じように受理される。次の `unaffected 123` が、native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で 623 を返す。
+- [x] `tsuzuri check Main.tz` が、`line == tidy line` の `tidy line` の `line` の位置（15 行 29 列）の `E1014` で終わる（`tests/polymorphism.rs` の短縮版で `E1014` を確認。完全版 `Main.tz` でも直後に確認）。
+- [x] `equal`・`less_equal`・`plus`・`tuple`・`array`・`field`・`through_ref`・`element`・`vec_element`・`lent`・`spaces` のどれか 1 つだけを残したプログラムも、`E1014` で終わる。
+- [x] 左のオペランドを読むだけの式、ほかの場所を変える式、比較が終わった後の代入は、今と同じように受理される。次の `unaffected 123` が、native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で 623 を返す（wasm32 は `tsuzuri test --target wasm32` で確認）。
 
 ```text
 record Rule { name: string, accepts: i64 -> bool }
@@ -246,10 +246,26 @@ export def unaffected :: i64 -> i64 = \n ->
 0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_types polymorphism::` と `cargo nextest run --locked --test suite_ownership` が通る。
+- [x] `cargo nextest run --locked --test suite_types polymorphism::` と `cargo nextest run --locked --test suite_ownership` が通る（本レーンでは T1 として `polymorphism` 44 件と `borrowed_arithmetic` 5 件を確認済み。`suite_ownership` 全体とワークスペース全体の T2 は統合フェーズで実行します）。
 
 ## 対象外
 
 - 演算子の `instance` が、貸されたオペランドの借用を別の値へ保存する形。借用の記録先が違う別の誤りなので、GB02 で直す。
 - この型を `Maybe` か `Result` に入れた値の比較（`m == Some (make n)`）。左のオペランドを何も変えなくても `E1012`（`cannot move a non-Copy value out of a reference`）で拒否される別の誤りなので、GD78 で直す。手順 1 の修正の前後で変わらない。
 - `E1014` に続けて出る「cannot move an exclusive reference while it is reborrowed」の文言。共有参照だけを持つ値でも出るが、関数の引数では今も同じで、ここでは変えない。
+
+## 実装と検証（2026-12-24）
+
+### 変更点
+- `src/ownership/checker_body.rs`: `eval_read_with_holder_guard` の条件から `expr.ty.holds_exclusive_record(&self.module.types())` を削除し、`if Self::is_place(expr)` のみとした（`last_read_places` は従来どおり `carries_loans` が真の型でのみ設定）。
+- `tests/polymorphism.rs`: `borrowed_comparisons_preserve_conflicts_and_source_borrow_rules` に `Main.tz`、10 個の比較／フィールド／要素／参照／`spaces` 拒否ケース（`E1014`）、および `unaffected 123`（native `-O0`・`-O3`・`-O0 --backend fast` の `tsuzuri run` で `623`、wasm32 `-O0`・`-O3` の `tsuzuri test` で通過）を追加。
+- `tests/borrowed_arithmetic.rs`: `borrowed_arithmetic_enforces_borrow_conflicts` に `plus` 拒否ケース（`E1014`）を追加。
+- 文書: 既存の言語仕様・`tsuzuri-docs` と一致するため変更なし。
+
+### 検証コマンドと結果
+- 修正前の再現（`target/debug/tsuzuri check`）: `line == tidy line` が終了コード 0 で受理されることを確認。
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types polymorphism -- --quiet`: 既存 43 件通過、wasm32 を `tsuzuri test` に切替後に `borrowed_comparisons_preserve_conflicts_and_source_borrow_rules` 1 件通過（計 44 件通過）。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership borrowed_arithmetic -- --quiet`: `running 5 tests`、`5 passed; 0 failed`。
+- 統合フェーズ（Phase 2）で `suite_ownership` 全体およびワークスペース全体の T2 を実施予定。

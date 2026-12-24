@@ -125,6 +125,25 @@ fn borrowed_arithmetic_enforces_borrow_conflicts() {
         ),
         "E1014",
     );
+
+    // GD64: left operand carrying function values must stay borrowed while evaluating RHS of `+`.
+    let gd64_plus = "\
+record Rule { name: string, accepts: i64 -> bool }
+instance Add<Rule> {
+    fn add a b = Rule { name: $\"{a.name}{b.name}\", accepts: a.accepts }
+}
+def make :: i64 -> Rule = \\n ->
+    Rule { name: $\"a rule name that is longer than the inline buffer {n}\", accepts: \\x -> x > 3 }
+def rename :: own Rule -> Rule = \\rule ->
+    Rule { name: strdup (String.trim (ref rule.name)), accepts: rule.accepts }
+export def plus :: i64 -> i64 = \\n ->
+    let rule = make n
+    let both = rule + rename rule
+    if both.name == $\"{(make n).name}{(make n).name}\" then 1 else 0
+";
+    let err = tsuzuri::analyze_with_edition(gd64_plus, tsuzuri::syntax::Edition::E2028)
+        .expect_err("gd64 plus");
+    assert_eq!(err.code, "E1014", "{err:?}");
 }
 
 #[test]
