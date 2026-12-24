@@ -406,3 +406,17 @@ fn trap_elem_borrow_oob =
     let p = ref mut xs[3]
     deref p
 
+def rec gb32_fill_refs :: ref i64 -> ref mut [ref i64..] -> unit = \x slots ->
+    if slots.length == 1 then Array.write 0 x slots
+    else
+        let half = slots.length / 2
+        gb32_fill_refs x (ref mut slots[0 ..< half])
+        gb32_fill_refs x (ref mut slots[half..])
+
+export def gb32_show_refs :: i64 -> i64 = \n ->
+    let zero = 0
+    let x = n + 41
+    let mut slots = [ref zero, ref zero, ref zero, ref zero]
+    gb32_fill_refs (ref x) (ref mut slots)
+    slots[0] + slots[3]
+

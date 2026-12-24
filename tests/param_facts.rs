@@ -141,18 +141,49 @@ def function_pointer :: ref (i64 -> i64) -> i64 = \value -> 0
 fn returned_and_stored_loans_and_callbacks_do_not_get_nocapture() {
     let source = r#"
 record View {r} { value: ref {r} i64 }
+record SliceBox {r} { buf: ref mut {r} [(i64 -> i64)..] }
 def identity :: ref i64 -> ref i64 = \value -> value
 def view {r} :: ref {r} i64 -> View {r} = \value -> View { value: value }
 def store {r s} :: ref {r} i64 -> ref mut {s} View {r} -> unit =
     \value target -> deref target = View { value: value }
 def callback :: (ref i64 -> i64) -> ref i64 -> i64 = \f value -> f value
+def slice_ref :: ref i64 -> ref mut [ref i64..] -> unit =
+    \value slots -> Array.write 0 value slots
+def slice_fn :: ref i64 -> ref mut [(i64 -> i64)..] -> unit =
+    \value table -> Array.write 0 (\x -> x + deref value) table
+def maybe_slice :: ref i64 -> Maybe<ref mut [ref i64..]> -> unit =
+    \value slots ->
+        match slots with
+        | Some target -> Array.write 0 value target
+        | None -> ()
+def record_slice {r} :: ref i64 -> SliceBox {r} -> unit =
+    \value box -> Array.write 0 (\x -> x + deref value) box.buf
+def slice_plain :: ref i64 -> ref mut [i64..] -> unit =
+    \value xs -> Array.write 0 (deref value) xs
 "#;
     for wasm in [false, true] {
         let ir = emit(source, wasm);
-        for name in ["identity", "view", "store", "callback"] {
+        for name in [
+            "identity",
+            "view",
+            "store",
+            "callback",
+            "slice_ref",
+            "slice_fn",
+            "maybe_slice",
+            "record_slice",
+        ] {
             assert!(!header(&ir, name).contains("nocapture"), "{name}");
         }
+        assert!(
+            header(&ir, "slice_plain").contains(
+                "ptr noalias nocapture noundef nonnull readonly align 8 dereferenceable(8)"
+            ),
+            "{}",
+            header(&ir, "slice_plain")
+        );
         assert!(!function(&ir, "callback").contains("!alias.scope"));
+        assert!(!function(&ir, "slice_fn").contains("!alias.scope"));
         assert!(!header(&ir, "store").contains("memory("));
         // A pointer-containing value is not unique merely because its descriptor slot is unique.
         assert!(

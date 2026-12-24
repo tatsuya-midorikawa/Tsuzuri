@@ -1644,28 +1644,11 @@ impl Type {
 
     /// Whether a value of this type holds a floating-point number (F15): a binary or decimal float, or a SIMD vector
     /// of them, reached through fields, payloads, elements and the targets of references, the elements of an
-    /// exclusive slice (`ref mut [f64..]`) included. `TypeContext::reaches` stops at a slice view for its other users,
-    /// so each view's element type is walked again here, once per distinct type.
+    /// exclusive slice (`ref mut [f64..]`) included.
     pub(crate) fn holds_float(&self, types: &TypeContext<'_>) -> bool {
-        let mut pending = vec![self.clone()];
-        let mut seen = BTreeSet::new();
-        while let Some(root) = pending.pop() {
-            if !seen.insert(root.clone()) {
-                continue;
-            }
-            let views = std::cell::RefCell::new(Vec::new());
-            let found = types.reaches(&root, |ty| {
-                if let Type::ArrayView(element) = ty {
-                    views.borrow_mut().push(element.as_ref().clone());
-                }
-                ty.is_float() || matches!(ty, Type::Simd(vector) if vector.element().is_float())
-            });
-            if found {
-                return true;
-            }
-            pending.extend(views.into_inner());
-        }
-        false
+        types.reaches_with_views(self, |ty| {
+            ty.is_float() || matches!(ty, Type::Simd(vector) if vector.element().is_float())
+        })
     }
 }
 
@@ -1677,6 +1660,32 @@ impl Type {
 pub struct TypeContext<'a> {
     pub records: &'a [CheckedRecord],
     pub unions: &'a [CheckedUnion],
+}
+
+impl TypeContext<'_> {
+    /// Like [`Self::reaches`], but also traverses the element types of exclusive slice views
+    /// (`Type::ArrayView`). `Type::reaches` stops at slice views for its other users.
+    pub(crate) fn reaches_with_views(&self, root: &Type, found: impl Fn(&Type) -> bool) -> bool {
+        let mut pending = vec![root.clone()];
+        let mut seen = BTreeSet::new();
+        while let Some(current) = pending.pop() {
+            if !seen.insert(current.clone()) {
+                continue;
+            }
+            let views = std::cell::RefCell::new(Vec::new());
+            let hit = self.reaches(&current, |ty| {
+                if let Type::ArrayView(element) = ty {
+                    views.borrow_mut().push(element.as_ref().clone());
+                }
+                found(ty)
+            });
+            if hit {
+                return true;
+            }
+            pending.extend(views.into_inner());
+        }
+        false
+    }
 }
 
 /// The qualified names of the record and union declarations by id, which `Type::display_with`
