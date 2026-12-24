@@ -3051,6 +3051,8 @@ pub struct FunctionOrigin {
     pub trusted: Option<u8>,
     /// A37/A38: generated method role of an `Index` or `IndexMut` instance.
     pub(crate) index_method: Option<IndexMethodKind>,
+    /// GC34: method of a user/std `Add`..`Pow`/`Neg` instance (operators pass `BorrowOperand`).
+    pub(crate) arithmetic_method: bool,
     /// A39: whether the module that wrote this function uses edition 2027+ parameter/field-borrow rules.
     pub(crate) field_borrows: bool,
     /// NS05: whether this function's body was handwritten by a user (including handwritten
@@ -3104,6 +3106,7 @@ impl FunctionOrigin {
             asserts: Asserts(0),
             trusted: None,
             index_method: None,
+            arithmetic_method: false,
             field_borrows: false,
             user_written_body: true,
             computation_builder: false,
@@ -3123,6 +3126,7 @@ impl FunctionOrigin {
             asserts: Asserts(0),
             trusted: None,
             index_method: None,
+            arithmetic_method: false,
             ..self
         }
     }
@@ -10144,6 +10148,7 @@ impl<'a> BodyCheckContext<'a> {
                     pure: function.pure,
                     pure_values: checker.pure_values,
                     index_method: self.classes.index_method(id),
+                    arithmetic_method: self.classes.arithmetic_method(id),
                     field_borrows: checker.read_conventions,
                     user_written_body: function.name.provenance == Provenance::User
                         || self.classes.has_user_written_body(id),

@@ -261,3 +261,391 @@ def main :: unit -> i32 = \\() ->
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gc34_operator_results_keep_operand_borrows_and_prove_contents() {
+    let reject_e2028 =
+        |name: &str, source: &str, codes: &[&str]| -> tsuzuri::diagnostic::DiagnosticData {
+            let error = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::E2028)
+                .err()
+                .unwrap_or_else(|| panic!("{name} accepted:\n{source}"))
+                .into_data();
+            assert!(
+                codes.contains(&error.code),
+                "{name}\n{source}\ngot {}: {} (expected {codes:?})",
+                error.code,
+                error.message
+            );
+            error
+        };
+    let step_prelude = "\
+record Step { run: (i64 -> i64) }
+instance Add<Step> {
+    fn add a b = Step { run: \\x -> { let first = a.run; let second = b.run; second (first x) } }
+}
+instance Neg<Step> {
+    fn neg a = Step { run: \\x -> { let first = a.run; -(first x) } }
+}
+def step :: i64 -> Step = \\k -> Step { run: \\x -> x + k }
+";
+    let step_reassigned = format!(
+        "{step_prelude}export def reassigned :: i64 -> i64 = \\n ->\n    let mut a = step 1\n    let b = step 10\n    let c = a + b\n    a = step 1000\n    let go = c.run\n    go n\n"
+    );
+    reject_e2028("reassigned", &step_reassigned, &["E1014"]);
+
+    let step_temporary = format!(
+        "{step_prelude}export def temporary :: i64 -> i64 = \\n ->\n    let c = step 1 + step 10\n    let go = c.run\n    go n\n"
+    );
+    let temp_err = reject_e2028("temporary", &step_temporary, &["E1013"]);
+    assert!(
+        temp_err
+            .help
+            .as_deref()
+            .is_some_and(|help| help.contains("own")),
+        "{temp_err:?}"
+    );
+
+    for (name, body, codes) in [
+        (
+            "chain_temp",
+            "export def f :: i64 -> i64 = \\n ->\n    let a = step 1\n    let b = step 10\n    let c = step 100\n    let r = a + b + c\n    let go = r.run\n    go n\n",
+            &["E1013"][..],
+        ),
+        (
+            "loop_accum",
+            "export def f :: i64 -> i64 = \\n ->\n    let mut all = step 0\n    for k in 1..=3 do all = all + step k\n    let go = all.run\n    go n\n",
+            &["E1013", "E1014"][..],
+        ),
+        (
+            "neg_temp",
+            "export def f :: i64 -> i64 = \\n ->\n    let c = -(step 1)\n    let go = c.run\n    go n\n",
+            &["E1013"][..],
+        ),
+        (
+            "method_temp",
+            "export def f :: i64 -> i64 = \\n ->\n    let c = Add.add (step 1) (step 10)\n    let go = c.run\n    go n\n",
+            &["E1013"][..],
+        ),
+        (
+            "return_local",
+            "def sum :: i64 -> Step = \\n ->\n    let a = step 1\n    let b = step n\n    a + b\n",
+            &["E1013"][..],
+        ),
+        (
+            "fold_method",
+            "export def f :: i64 -> i64 = \\n ->\n    let steps = [step 1, step 10]\n    let r = Array.fold Add.add (step 0) steps\n    let go = r.run\n    go n\n",
+            &["E1013"][..],
+        ),
+        (
+            "fn_val_add",
+            "export def f :: i64 -> i64 = \\n ->\n    let join: Step -> Step -> Step = Add.add\n    let a = step 1\n    let b = step 10\n    let go = (join a b).run\n    go n\n",
+            &["E1013"][..],
+        ),
+        (
+            "partial_add",
+            "export def f :: i64 -> i64 = \\n ->\n    let a = step 1\n    let b = step 10\n    let join = Add.add a\n    let go = (join b).run\n    go n\n",
+            &["E1013"][..],
+        ),
+        (
+            "array_elem_reassign",
+            "export def f :: i64 -> i64 = \\n ->\n    let mut xs = [step 1, step 10]\n    let c = xs[0] + xs[1]\n    xs = [step 100, step 200]\n    let go = c.run\n    go n\n",
+            &["E1014"][..],
+        ),
+        (
+            "record_field_reassign",
+            "record Pair { a: Step, b: Step }\nexport def f :: i64 -> i64 = \\n ->\n    let mut p = Pair { a: step 1, b: step 10 }\n    let c = p.a + p.b\n    p = Pair { a: step 100, b: step 200 }\n    let go = c.run\n    go n\n",
+            &["E1014"][..],
+        ),
+        (
+            "pipe_placeholder",
+            "export def f :: i64 -> i64 = \\n ->\n    let c = step 1 |> $ + step 10\n    let go = c.run\n    go n\n",
+            &["E1013"][..],
+        ),
+        (
+            "pipe_method",
+            "export def f :: i64 -> i64 = \\n ->\n    let c = step 1 |> Add.add (step 10)\n    let go = c.run\n    go n\n",
+            &["E1013"][..],
+        ),
+        (
+            "generic_combine",
+            "def combine :: Add<'a> => own 'a -> own 'a -> 'a = \\x y -> x + y\nexport def f :: i64 -> i64 = \\n ->\n    let c = combine (step 1) (step 10)\n    let go = c.run\n    go n\n",
+            &["E1013"][..],
+        ),
+        (
+            "fold_lambda",
+            "export def f :: i64 -> i64 = \\n ->\n    let steps = [step 1, step 10]\n    let r = Array.fold (\\x y -> x + y) (step 0) steps\n    let go = r.run\n    go n\n",
+            &["E1013"][..],
+        ),
+        (
+            "block_result",
+            "export def f :: i64 -> i64 = \\n ->\n    let c = { let a = step 1; let b = step 10; a + b }\n    let go = c.run\n    go n\n",
+            &["E1013"][..],
+        ),
+    ] {
+        reject_e2028(name, &format!("{step_prelude}{body}"), codes);
+    }
+
+    let wrapper = "\
+record Step { run: (i64 -> i64) }
+def plus :: ref Step -> ref Step -> Step = \\a b -> Step { run: \\x -> { let first = a.run; let second = b.run; second (first x) } }
+instance Add<Step> {
+    fn add a b = plus a b
+}
+def step :: i64 -> Step = \\k -> Step { run: \\x -> x + k }
+export def f :: i64 -> i64 = \\n ->
+    let c = step 1 + step 10
+    let go = c.run
+    go n
+";
+    reject_e2028("wrapper", wrapper, &["E1013"]);
+
+    let linked = "\
+record Node { next: Maybe<ref Node>, value: i64 }
+instance Mul<Node> {
+    fn mul a b = Node { next: Some b, value: a.value }
+}
+def follow :: ref Node -> i64 = \\node ->
+    match node.next with
+    | Some next -> next.value
+    | None -> 0
+export def linked :: i64 -> i64 = \\n ->
+    let a = Node { next: None, value: 1 }
+    let mut b = Node { next: None, value: n }
+    let c = a * b
+    b = Node { next: None, value: 7 }
+    follow (ref c)
+";
+    reject_e2028("linked", linked, &["E1014"]);
+
+    // Partial-copy `Parser`: `first` copied, `b` still captured -> E1013 on `times 10`.
+    let partial_parser = "\
+record Parser { run: (ref string -> i64) }
+instance Add<Parser> {
+    fn add a b =
+        let first = a.run
+        Parser { run: \\text -> first text + b.run text }
+}
+def times :: i64 -> Parser = \\k -> Parser { run: \\text -> text.length * k }
+export def f :: string -> i64 = \\s ->
+    let p = times 2 + times 10
+    let go = p.run
+    go (ref s)
+";
+    let pp_err = reject_e2028("partial_parser", partial_parser, &["E1013"]);
+    assert!(
+        pp_err
+            .help
+            .as_deref()
+            .is_some_and(|help| help.contains("own")),
+        "{pp_err:?}"
+    );
+    assert_eq!(
+        &partial_parser[pp_err.span.start..pp_err.span.end],
+        "times 10",
+        "{pp_err:?}"
+    );
+
+    // D1 `copied` helper rejected on temporaries, accepted when operands are `let`-bound.
+    let copied_temp = "\
+record Step { run: (i64 -> i64) }
+def copied :: ref Step -> ref Step -> Step = \\a b ->
+    let first = a.run
+    let second = b.run
+    Step { run: \\x -> second (first x) }
+instance Sub<Step> {
+    fn sub a b = copied a b
+}
+def step :: i64 -> Step = \\k -> Step { run: \\x -> x + k }
+export def f :: i64 -> i64 = \\n ->
+    let c = step 1 - step 10
+    let go = c.run
+    go n
+";
+    let copied_err = reject_e2028("copied_temp", copied_temp, &["E1013"]);
+    assert!(
+        copied_err
+            .help
+            .as_deref()
+            .is_some_and(|help| help.contains("own")),
+        "{copied_err:?}"
+    );
+    let copied_named = copied_temp.replace(
+        "    let c = step 1 - step 10",
+        "    let a = step 1\n    let b = step 10\n    let c = a - b",
+    );
+    tsuzuri::analyze_with_edition(&copied_named, tsuzuri::syntax::Edition::E2028)
+        .unwrap_or_else(|e| panic!("copied_named rejected: {e:?}"));
+
+    let run_4_modes = |name: &str, source: &str, expected: &str| {
+        let dir = std::env::temp_dir().join(format!(
+            "tsuzuri_gc34_{name}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Tsuzuri.toml"),
+            "[package]\nname = \"gc34\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("Main.tz"), source).unwrap();
+        for args in [
+            &["run"][..],
+            &["run", "-O0"][..],
+            &["run", "-O3"][..],
+            &["run", "-O0", "--backend", "fast"][..],
+        ] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(args)
+                .arg(&dir)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{name} {args:?}\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                expected,
+                "{name} {args:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    };
+
+    // Accepted program: `211 106 111 111 111 6`.
+    let accepted = "\
+record Step { run: (i64 -> i64) }
+record View { text: ref string }
+instance Add<Step> {
+    fn add a b = { let first = a.run; let second = b.run; Step { run: \\x -> second (first x) } }
+}
+instance Mul<Step> {
+    fn mul a b = Step { run: \\x -> { let first = a.run; let second = b.run; second (first x) } }
+}
+instance Add<View> {
+    fn add a b = View { text: if a.text.length < b.text.length then b.text else a.text }
+}
+def step :: i64 -> Step = \\k -> Step { run: \\x -> x + k }
+def view :: ref string -> View = \\text -> View { text: text }
+def length_of :: ref View -> i64 = \\v -> v.text.length
+def main :: Array<string> -> i32 = \\args ->
+    let n = 1 + args.length
+    let chain = (step n + step 10 + step 100).run
+    let mut all = step 0
+    for k in 1..=3 do all = all + step (k * n)
+    let total = all.run
+    let mut a = step n
+    let sum = a + step 10
+    a = step 1000
+    let kept = sum.run
+    let steps = [step n, step 10]
+    let folded = (Array.fold Add.add (step 0) steps).run
+    let b = step n
+    let c = step 10
+    let product = b * c
+    let named = product.run
+    let long = String.repeat 3 (ref \"ab\")
+    let short = String.repeat 2 (ref \"ab\")
+    let longest = view (ref long) + view (ref short)
+    do! IO.puts $\"{chain 100} {total 100} {kept 100} {folded 100} {named 100} {length_of (ref longest)}\"
+    0
+";
+    run_4_modes("accepted", accepted, "211 106 111 111 111 6");
+
+    // B: pre-specialization static borrow for `View` `+`, `(ref a) + (ref b)`, and `-a`.
+    let view_b = "\
+record View { text: ref string }
+instance Add<View> {
+    fn add a b = View { text: if a.text.length < b.text.length then b.text else a.text }
+}
+instance Neg<View> {
+    fn neg a = View { text: a.text }
+}
+def main :: Array<string> -> i32 = \\args ->
+    let s = String.repeat (3 + args.length) (ref \"ab\")
+    let t = String.repeat (2 + args.length) (ref \"ab\")
+    let a = View { text: ref s }
+    let b = View { text: ref t }
+    let c = a + b
+    do! IO.puts (str c.text.length)
+    0
+";
+    run_4_modes("view_add", view_b, "6");
+    run_4_modes(
+        "view_ref_add",
+        &view_b.replace("let c = a + b", "let c = (ref a) + (ref b)"),
+        "6",
+    );
+    run_4_modes(
+        "view_neg",
+        &view_b.replace("let c = a + b", "let c = -a"),
+        "6",
+    );
+
+    // D1 `Parser` and D2 `sum_of`: all 4 usages across 4 modes.
+    let parser_d1 = "\
+record Parser { run: (ref string -> i64) }
+instance Add<Parser> {
+    fn add a b =
+        let first = a.run
+        let second = b.run
+        Parser { run: \\text -> first text + second text }
+}
+def times :: i64 -> Parser = \\k -> Parser { run: \\text -> text.length * k }
+def combine_parsers :: i64 -> i64 -> Parser = \\a b -> times a + times b
+def main :: Array<string> -> i32 = \\args ->
+    let s = String.repeat (3 + args.length) (ref \"ab\")
+    let p1 = (times 2 + times 10).run
+    let mut all = times 0
+    for k in 1..=3 do all = all + times k
+    let p2 = all.run
+    let p3 = (combine_parsers 2 10).run
+    let ps = [times 2, times 10]
+    let p4 = (Array.fold Add.add (times 0) ps).run
+    do! IO.puts $\"{p1 (ref s)} {p2 (ref s)} {p3 (ref s)} {p4 (ref s)}\"
+    0
+";
+    run_4_modes("parser_d1", parser_d1, "72 36 72 72");
+    let parser_d2 = parser_d1.replace(
+        "instance Add<Parser> {\n    fn add a b =\n        let first = a.run\n        let second = b.run\n        Parser { run: \\text -> first text + second text }\n}",
+        "def sum_of :: own (ref string -> i64) -> own (ref string -> i64) -> (ref string -> i64) = \\f g -> \\text -> f text + g text\ninstance Add<Parser> {\n    fn add a b = Parser { run: sum_of a.run b.run }\n}",
+    );
+    run_4_modes("parser_d2", &parser_d2, "72 36 72 72");
+}
+
+#[test]
+fn gc34_curried_arithmetic_instance_borrows_rhs_operand() {
+    let curried = "\
+record Step { run: i64 -> i64 }
+instance Add<Step> {
+    fn add _a =
+        let k = 0
+        \\b -> Step { run: \\x -> b.run (x + k) }
+}
+";
+    let temp_rhs = format!(
+        "{curried}\
+let left = Step {{ run: \\x -> x + 1 }}
+let combined = left + Step {{ run: \\x -> x + 2 }}
+combined.run 10
+"
+    );
+    rejects(&temp_rhs, "E1013");
+
+    let replaced_rhs = format!(
+        "{curried}\
+let left = Step {{ run: \\x -> x + 1 }}
+let mut right = Step {{ run: \\x -> x + 2 }}
+let combined = left + right
+right = Step {{ run: \\x -> x + 3 }}
+combined.run 10
+"
+    );
+    rejects(&replaced_rhs, "E1014");
+}

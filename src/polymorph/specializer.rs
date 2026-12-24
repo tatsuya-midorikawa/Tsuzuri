@@ -1311,6 +1311,7 @@ impl Specializer<'_> {
             region_slots: None,
             origin: FunctionOrigin {
                 pure,
+                arithmetic_method: false,
                 ..self.current
             },
             name: format!("{}.{}.adapter.{id}", declaration.name, method_decl.name),
@@ -2887,6 +2888,7 @@ fn instantiate_body(
         // A20: an instance is checked against the attributes of its declaration.
         let asserts = function.origin.asserts;
         let index_method = function.origin.index_method;
+        let arithmetic_method = function.origin.arithmetic_method;
         let const_generic = function.origin.const_generic;
         function.origin = function.origin.generated(instance);
         function.origin.cpu = cpu;
@@ -2895,6 +2897,7 @@ fn instantiate_body(
         function.origin.pure = pure;
         function.origin.asserts = asserts;
         function.origin.index_method = index_method;
+        function.origin.arithmetic_method = arithmetic_method;
         function.origin.const_generic = const_generic;
     }
     for constraint in &function.constraints {

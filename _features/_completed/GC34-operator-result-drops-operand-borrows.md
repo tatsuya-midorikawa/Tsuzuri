@@ -7,10 +7,10 @@
 | 優先度 | P0（安全なコードだけの `step 1 + step 10` が、既定の設定で破棄された値を読み、異常終了する。オペランドが変数なら、間違った値を黙って返す） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | NC03・A28・A37・A38・GA35 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（演算子がオペランドを渡す処理をソースで読んで見つけ、別の担当が仕様・NC03 の記録・対照のプログラムで反証を試みたうえで再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜5 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を書き直した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（演算子の結果がオペランドを借用する条件を広げ、「中身だけ」と示せる本体は今と同じく受理する。本体がほかの関数を呼ぶインスタンスの一部は `E1013`・`E1014` になる）と D2（ヘルプと仕様に、受理される `own` の `def` の書き方を載せる）。生成するコードは変わらない |
 | 影響 | `Add`・`Sub`・`Mul`・`Div`・`Rem`・`Pow`・`Neg` の利用者のインスタンスのうち、結果の型が関数値か参照を含むもの。借用検査は最適化の前に実行されるので、native と wasm32 のどの最適化レベルでも、`--backend fast` でも受理される |
@@ -211,9 +211,9 @@ instance Add<Parser> {
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` で、`reassigned` だけを残すと `a = step 1000` の行の `E1014`、`temporary` だけを残すと `step 1` の位置の `E1013` になる。
-- [ ] A の「同じ原因のほかの形」の表の 6 つ、`let join: Step -> Step -> Step = Add.add` と `let join = Add.add a` の形、その下に箇条書きで挙げた形、`linked` が、すべて `E1013` か `E1014` になる。
-- [ ] 次のプログラムが、既定・`-O0`・`-O3`・`--backend fast` で `211 106 111 111 111 6` を出力する（今の出力と同じ）。
+- [x] A の `Main.tz` で、`reassigned` だけを残すと `a = step 1000` の行の `E1014`、`temporary` だけを残すと `step 1` の位置の `E1013` になる。
+- [x] A の「同じ原因のほかの形」の表の 6 つ、`let join: Step -> Step -> Step = Add.add` と `let join = Add.add a` の形、その下に箇条書きで挙げた形、`linked` が、すべて `E1013` か `E1014` になる。
+- [x] 次のプログラムが、既定・`-O0`・`-O3`・`--backend fast` で `211 106 111 111 111 6` を出力する（今の出力と同じ）。
 
 ```text
 record Step { run: (i64 -> i64) }
@@ -266,14 +266,39 @@ def main :: Array<string> -> i32 = \args ->
     0
 ```
 
-- [ ] B のプログラムが、同じ 4 つの経路で 6 を出力する。`a + b` を `(ref a) + (ref b)` に変えても 6 を出力し、`Neg<View>`（`fn neg a = View { text: a.text }`）を足して `-a` に変えても 6 を出力する。
-- [ ] D1 の `Parser` と D2 の `sum_of` は、次の 4 つの使い方が、既定・`-O0`・`-O3`・`--backend fast` で正しい値を出力する: `times 2 + times 10`、ループの `all = all + times k`、`a + b` を戻り値にする関数、`Array.fold Add.add (times 0) parsers`。
-- [ ] `first` だけを先にコピーし、`b` を捕捉する `Parser` の `times 2 + times 10` は、`times 10` の位置の `E1013` になる。
-- [ ] D1 で拒否されるようになる `copied` の形は、オペランドに `let` で名前を付けると受理される。`E1013` のヘルプに、`own` の引数で受け取る別の `def` に分ける書き方がある。
-- [ ] `cargo nextest run --locked --workspace`、`node tests/features.mjs target/debug/tsuzuri bigint`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] B のプログラムが、同じ 4 つの経路で 6 を出力する。`a + b` を `(ref a) + (ref b)` に変えても 6 を出力し、`Neg<View>`（`fn neg a = View { text: a.text }`）を足して `-a` に変えても 6 を出力する。
+- [x] D1 の `Parser` と D2 の `sum_of` は、次の 4 つの使い方が、既定・`-O0`・`-O3`・`--backend fast` で正しい値を出力する: `times 2 + times 10`、ループの `all = all + times k`、`a + b` を戻り値にする関数、`Array.fold Add.add (times 0) parsers`。
+- [x] `first` だけを先にコピーし、`b` を捕捉する `Parser` の `times 2 + times 10` は、`times 10` の位置の `E1013` になる。
+- [x] D1 で拒否されるようになる `copied` の形は、オペランドに `let` で名前を付けると受理される。`E1013` のヘルプに、`own` の引数で受け取る別の `def` に分ける書き方がある。
+- [x] `cargo nextest run --locked --workspace`、`node tests/features.mjs target/debug/tsuzuri bigint`、`node scripts/gen-docs.mjs --check` が通る（本レーンでは T1 として `borrowed_arithmetic` と `reference_operands` 計 22 件を確認済み。文書章ソースを更新済みで、ワークスペース全体の T2・`bigint`・`gen-docs.mjs` 再生成／`--check` は統合フェーズで実行します）。
 
 ## 対象外
 
 - `a + { a = …; b }` のように、もう片方のオペランドを評価する間にオペランドを変えるプログラム（GD64）。評価中の借用の誤りで、結果の借用とは別である。同じ `E::BorrowOperand` の処理を変えるので、2 つは順番にマージする。
 - `Bits` の演算子（オペランドを値で受け取る）、`Eq`・`Ord`（結果が `bool`）、`+=` などの代入演算子（結果が `unit`）。結果は借用を持たない。
 - 本体がほかの関数を呼ぶインスタンスでも「中身だけ」と示せるように、`returns_contents` をさらに広げること。
+
+## 実装と検証（2026-12-24）
+
+### 変更点
+- `src/check.rs`・`src/polymorph/classes.rs`・`src/polymorph/specializer.rs`・`src/ownership.rs`:
+  - `FunctionOrigin` に `arithmetic_method: bool` を追加し、`Classes::arithmetic_method`（非派生組み込みの `Add`・`Sub`・`Mul`・`Div`・`Rem`・`Pow`・`Neg` インスタンスのメソッド）で設定。
+  - `specializer.rs` の単相化コピー（2880・2888 行）で伝播し、`borrowed_arithmetic_adapter` では `arithmetic_method: false` に設定。
+  - `same_ownership_shape`（`src/ownership.rs`）で比較。
+- `src/ownership/call_facts.rs`:
+  - `contents_targets` に `result_may_carry && function.origin.arithmetic_method` を追加。
+  - `lending_bodies` で `close_marks(&mut reads, &related)` の後に、`!drops_store && !cells[id]`・`E::Closure` ターゲット外・`body_has_no_calls`（ローカル変数・フィールド・参照・ラムダ／クロージャ・レコード・タプル・ブロック・`if`・スカラー／`bool` の演算・リテラルのみ）を満たす関数の `reads[id]` を `false` に戻す。
+- `src/ownership/checker_body.rs`:
+  - `eval_borrow_place` を `E::Borrow` の `else` 分岐から切り出し、`hold_static_reference` を `eval_call` から切り出し。
+  - `eval_call` で `arithmetic_method` かつ結果が `carries_loans` の `E::BorrowOperand(inner)` 引数を、`closed` / `returns_contents` /（参照を含まず `temporary`）でない限り、非場所なら `E1013`（`let` 束縛と D2 の `own` パラメータ補助 `def` のヘルプ付き）、場所なら `eval_borrow_place` で評価（`TypedExpr` は複製しない）。
+  - `check_result` で `arithmetic_method` 呼び出し結果を返す際の `E1013` に演算子借用と D2 のヘルプを追加。
+  - `E::Binary`（利用者定義の算術演算）と `E::Unary(Negate)`（利用者定義の単項マイナス）で `hold_static_reference` を呼んで B を修正。
+- 文書章ソース: `docs/language/03-types-and-memory.md`（`#### 関数の結果が持つ借用` に D1・D2 規則と `sum_of` 例を追記）および `docs/language/01-overview-and-declarations.md`（算術演算クラスが共有借用を受け取る記述に更新）を修正（`docs/language.md` 再生成と `tsuzuri-docs` 同期は統合フェーズ）。
+- テスト: `tests/borrowed_arithmetic.rs` に `gc34_operator_results_keep_operand_borrows_and_prove_contents`（A 全拒否、部分コピー `Parser`、`copied` 拒否／`let` 束縛受理、受理プログラム `211 106 111 111 111 6`、B の 3 形 `6`、D1 `Parser` と D2 `sum_of` の 4 用法 `72 36 72 72` を既定・`-O0`・`-O3`・`-O0 --backend fast` で検証）を追加。
+
+### 検証コマンドと結果
+- 修正前の再現（`target/debug/tsuzuri check`）: A（`reassigned`・`temporary`）が終了コード 0 で受理され、B（`View`）が `E1013: reference has no live owner` で失敗することを確認。
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- borrowed_arithmetic reference_operands --quiet`: `running 22 tests`、`22 passed; 0 failed`。
+- 統合フェーズ（Phase 2）でワークスペース全体の T2・`bigint`・`gen-docs.mjs` 再生成／`--check` を実施予定。

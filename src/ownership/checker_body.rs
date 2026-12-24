@@ -757,7 +757,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 continue;
             }
             if task || !self.external.contains(&place.root) {
-                let diagnostic = error(
+                let mut diagnostic = error(
                     DiagnosticKind::TaskResultRetainsBorrow,
                     if task {
                         "the result of a tzroutine body cannot retain borrowed values"
@@ -766,6 +766,18 @@ impl<'a, 'run> Checker<'a, 'run> {
                     },
                     body.span,
                 );
+                if !task
+                    && matches!(
+                        &self.body.kind,
+                        E::Call(callee, _)
+                            if known_callee(self.module, callee)
+                                .is_some_and(|id| self.module.functions[id].origin.arithmetic_method)
+                    )
+                {
+                    diagnostic = diagnostic.with_help(
+                        "an operator result borrows its operands when its instance captures them; move the field reads into a helper 'def' taking 'own' parameters",
+                    );
+                }
                 return Err(if task {
                     diagnostic
                 } else {
@@ -10214,8 +10226,23 @@ impl<'a, 'run> Checker<'a, 'run> {
                         "the result of 'x[k]' borrows 'x'; bind the value with 'let' first, as in 'let base = ...', and index 'base'",
                     ));
                 }
+                // GC34: an arithmetic operator instance whose result may borrow this operand
+                // rejects temporary operands and borrows place operands (unless `closed`,
+                // `returns_contents`, or reference-free `temporary`).
+                let borrow_arith = known.is_some_and(|id| {
+                    self.module.functions[id].origin.arithmetic_method
+                        && expression.ty.carries_loans(&self.module.types())
+                        && !(index < self.module.functions[id].parameters.len()
+                            && self.facts.closed[id])
+                        && !self.facts.returns_contents(id, index)
+                        && (expression
+                            .ty
+                            .contains_stored_reference(&self.module.types())
+                            || !self.facts.temporary(id, index))
+                }) && matches!(argument.kind, E::BorrowOperand(_));
                 let mark = self.events.as_ref().map_or(0, |events| events.len());
-                let try_reserve = direct_arity.is_some_and(|count| index + 1 < count)
+                let try_reserve = !borrow_arith
+                    && direct_arity.is_some_and(|count| index + 1 < count)
                     && (matches!(argument.kind, E::Borrow(_, true))
                         || (matches!(
                             argument.kind,
@@ -10235,7 +10262,19 @@ impl<'a, 'run> Checker<'a, 'run> {
                 // A31: an argument that the callee may drop, and the temporaries of the argument,
                 // are reported at the call.
                 let site = self.drop_site.replace(expression.span);
-                let value = self.eval(argument, Use::Consume, &during);
+                let value = if borrow_arith && let E::BorrowOperand(inner) = &argument.kind {
+                    if !Self::is_place(inner) {
+                        self.approved_exclusive_callback = false;
+                        self.drop_site = site;
+                        self.reserving_mut_arg = false;
+                        return Err(self.borrow_of_temporary(inner).with_help(
+                            "an operator result borrows this operand; bind it with 'let' first, or move the field reads into a helper 'def' taking 'own' parameters",
+                        ));
+                    }
+                    self.eval_borrow_place(argument, inner, false, false, &during)
+                } else {
+                    self.eval(argument, Use::Consume, &during)
+                };
                 self.approved_exclusive_callback = false;
                 self.drop_site = site;
                 self.reserving_mut_arg = false;
@@ -10662,33 +10701,140 @@ impl<'a, 'run> Checker<'a, 'run> {
             result = if received { Value::default() } else { current };
             // A reference that no argument lent can only point at static data, which no call
             // result outlives (D11 Phase 2); a callee returns only borrows of its inputs.
-            if !received
-                && result.loans.is_empty()
-                && expression
-                    .ty
-                    .contains_stored_reference(&self.module.types())
-            {
-                let loan = self.loan(
-                    Place {
-                        root: STATIC_ROOT,
-                        fields: Vec::new(),
-                        through_drop: false,
-                        non_record_step: false,
-                        element_step: false,
-                    },
-                    false,
-                    BTreeSet::new(),
-                    expression.span,
-                );
-                result.hold([loan]);
-                for slot in result.regions.iter_mut().flat_map(|slots| slots.iter_mut()) {
-                    slot.insert(loan);
-                }
+            if !received {
+                self.hold_static_reference(&mut result, &expression.ty, expression.span);
             }
             result.closed_result =
                 std::array::from_fn(|index| self.callback_returns_closed(expression, index + 1));
         }
         self.held.truncate(start);
+        Ok(result)
+    }
+
+    fn hold_static_reference(&mut self, result: &mut Value, ty: &Type, span: Span) {
+        if result.loans.is_empty() && ty.contains_stored_reference(&self.module.types()) {
+            let loan = self.loan(
+                Place {
+                    root: STATIC_ROOT,
+                    fields: Vec::new(),
+                    through_drop: false,
+                    non_record_step: false,
+                    element_step: false,
+                },
+                false,
+                BTreeSet::new(),
+                span,
+            );
+            result.hold([loan]);
+            for slot in result.regions.iter_mut().flat_map(|slots| slots.iter_mut()) {
+                slot.insert(loan);
+            }
+        }
+    }
+
+    fn eval_borrow_place(
+        &mut self,
+        expression: &TypedExpr,
+        value: &TypedExpr,
+        mutable: bool,
+        reserve_this: bool,
+        during: &BTreeSet<usize>,
+    ) -> Result<Value, Diagnostic> {
+        let mut result = Value::default();
+        let key = std::ptr::from_ref(expression) as usize;
+        // A31: whether the places of this borrow are the parts that it borrows.
+        let exact = self.exact_place(value);
+        self.last_deref_all_through = false;
+        let places = if mutable {
+            self.shared_exclusive(value, expression.span)?;
+            self.exclusive_places(value, during)?
+        } else {
+            self.place(value, during)?
+        };
+        let reborrows_contents = self.checking_contents
+            && !mutable
+            && matches!(value.kind, E::Dereference(_))
+            && self.last_deref_all_through;
+        let borrow_key = (
+            expression.span.source,
+            expression.span.start,
+            expression.span.end,
+        );
+        for (place, via) in places {
+            if mutable
+                && let Some((leaves, seen)) = self.tuple_assign_stack.last_mut()
+                && leaves.contains(&borrow_key)
+            {
+                let mut tracked = place.clone();
+                if !tracked.fields.contains(&ELEMENT) {
+                    tracked.fields.push(ELEMENT);
+                }
+                if let Some((_, prev_span)) = seen.iter().find(|(prev, _)| {
+                    prev.overlaps(&tracked)
+                        && (!prev.fields.contains(&ELEMENT) || !tracked.fields.contains(&ELEMENT))
+                }) {
+                    let diagnostic = Diagnostic::of(
+                        DiagnosticKind::BorrowConflict,
+                        "cannot assign to duplicate or overlapping places in the same tuple assignment",
+                        expression.span,
+                    )
+                    .related(
+                        RelatedRole::Note,
+                        "first assigned here in the same tuple assignment",
+                        *prev_span,
+                    );
+                    self.report(&place, diagnostic)?;
+                    continue;
+                }
+                seen.push((tracked, expression.span));
+            }
+            self.access(
+                &place,
+                &via,
+                if mutable { Use::MutBorrow } else { Use::Borrow },
+                expression.span,
+            )?;
+            self.borrow_event(&place, via.is_empty(), mutable, expression.span);
+            if reborrows_contents {
+                for id in via {
+                    result.loans.insert(id);
+                    result.through.insert(id);
+                }
+                continue;
+            }
+            // The place of an exact borrow is of the borrowed value's type, as far as
+            // `place_type` reads it (unwrapping `Rc`/`Arc`, A34 `rcgetpart`).
+            let expected_ty = {
+                let mut ty = value.ty.clone();
+                while let Type::Shared(
+                    inner,
+                    crate::check::SharedKind::Rc | crate::check::SharedKind::Arc,
+                ) = ty
+                {
+                    ty = *inner;
+                }
+                without_views(&ty)
+            };
+            let typed = self.place_type(&place).is_none_or(|ty| ty == expected_ty);
+            let saved_via = reserve_this.then(|| via.clone());
+            let loan = self.loan(place, mutable, via, expression.span);
+            if let Some(saved_via) = saved_via {
+                self.reserved_loans.insert(loan);
+                self.just_reserved.push((loan, saved_via));
+            }
+            if exact && typed {
+                self.exact_loans.insert(loan);
+            }
+            result.loans.insert(loan);
+        }
+        if exact {
+            self.borrow_loans
+                .entry(key)
+                .or_default()
+                .extend(result.loans.iter().copied());
+        } else {
+            self.inexact_borrows.insert(key);
+        }
         Ok(result)
     }
 
@@ -11033,104 +11179,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         .or_default()
                         .insert(loan);
                 } else {
-                    // A31: whether the places of this borrow are the parts that it borrows.
-                    let exact = self.exact_place(value);
-                    self.last_deref_all_through = false;
-                    let places = if *mutable {
-                        self.shared_exclusive(value, expression.span)?;
-                        self.exclusive_places(value, &during)?
-                    } else {
-                        self.place(value, &during)?
-                    };
-                    let reborrows_contents = self.checking_contents
-                        && !*mutable
-                        && matches!(value.kind, E::Dereference(_))
-                        && self.last_deref_all_through;
-                    let borrow_key = (
-                        expression.span.source,
-                        expression.span.start,
-                        expression.span.end,
-                    );
-                    for (place, via) in places {
-                        if *mutable
-                            && let Some((leaves, seen)) = self.tuple_assign_stack.last_mut()
-                            && leaves.contains(&borrow_key)
-                        {
-                            let mut tracked = place.clone();
-                            if !tracked.fields.contains(&ELEMENT) {
-                                tracked.fields.push(ELEMENT);
-                            }
-                            if let Some((_, prev_span)) = seen.iter().find(|(prev, _)| {
-                                prev.overlaps(&tracked)
-                                    && (!prev.fields.contains(&ELEMENT)
-                                        || !tracked.fields.contains(&ELEMENT))
-                            }) {
-                                let diagnostic = Diagnostic::of(
-                                    DiagnosticKind::BorrowConflict,
-                                    "cannot assign to duplicate or overlapping places in the same tuple assignment",
-                                    expression.span,
-                                )
-                                .related(
-                                    RelatedRole::Note,
-                                    "first assigned here in the same tuple assignment",
-                                    *prev_span,
-                                );
-                                self.report(&place, diagnostic)?;
-                                continue;
-                            }
-                            seen.push((tracked, expression.span));
-                        }
-                        self.access(
-                            &place,
-                            &via,
-                            if *mutable {
-                                Use::MutBorrow
-                            } else {
-                                Use::Borrow
-                            },
-                            expression.span,
-                        )?;
-                        self.borrow_event(&place, via.is_empty(), *mutable, expression.span);
-                        if reborrows_contents {
-                            for id in via {
-                                result.loans.insert(id);
-                                result.through.insert(id);
-                            }
-                            continue;
-                        }
-                        // The place of an exact borrow is of the borrowed value's type, as far as
-                        // `place_type` reads it (unwrapping `Rc`/`Arc`, A34 `rcgetpart`).
-                        let expected_ty = {
-                            let mut ty = value.ty.clone();
-                            while let Type::Shared(
-                                inner,
-                                crate::check::SharedKind::Rc | crate::check::SharedKind::Arc,
-                            ) = ty
-                            {
-                                ty = *inner;
-                            }
-                            without_views(&ty)
-                        };
-                        let typed = self.place_type(&place).is_none_or(|ty| ty == expected_ty);
-                        let saved_via = reserve_this.then(|| via.clone());
-                        let loan = self.loan(place, *mutable, via, expression.span);
-                        if let Some(saved_via) = saved_via {
-                            self.reserved_loans.insert(loan);
-                            self.just_reserved.push((loan, saved_via));
-                        }
-                        if exact && typed {
-                            self.exact_loans.insert(loan);
-                        }
-                        result.loans.insert(loan);
-                    }
-                    if exact {
-                        self.borrow_loans
-                            .entry(key)
-                            .or_default()
-                            .extend(result.loans.iter().copied());
-                    } else {
-                        self.inexact_borrows.insert(key);
-                    }
+                    result = self.eval_borrow_place(expression, value, *mutable, reserve_this, &during)?;
                 }
             }
             E::Assign(place, value) => {
@@ -11972,6 +12021,26 @@ impl<'a, 'run> Checker<'a, 'run> {
                         result.absorb(&callee);
                     }
                     result.regions = None;
+                } else if matches!(
+                    operator,
+                    BinaryOp::Add
+                        | BinaryOp::Subtract
+                        | BinaryOp::Multiply
+                        | BinaryOp::Divide
+                        | BinaryOp::Remainder
+                        | BinaryOp::Power
+                ) && !matches!(
+                    left.ty,
+                    Type::Integer(..)
+                        | Type::Binary(_)
+                        | Type::Decimal(_)
+                        | Type::FixedPoint(..)
+                        | Type::Rational(_)
+                        | Type::Simd(_)
+                        | Type::String
+                        | Type::Utf8String
+                ) {
+                    self.hold_static_reference(&mut result, &expression.ty, expression.span);
                 }
             }
             E::Record(_) | E::RecordUpdate { .. } => {
@@ -12149,6 +12218,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 ) =>
             {
                 self.eval(value, Use::Read, &during)?;
+                self.hold_static_reference(&mut result, &expression.ty, expression.span);
             }
             E::Unary(_, value)
             | E::Cast(value)
