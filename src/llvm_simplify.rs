@@ -1523,6 +1523,32 @@ impl<'a> Simplifier<'a> {
         state.depth -= 1;
     }
 
+    /// Whether `expr` creates a shared-borrow temporary whose lifetime belongs to the enclosing
+    /// statement and therefore must not move into a shorter `let` binding or be reordered.
+    fn owns_statement_temporary(&self, expr: &TypedExpr) -> bool {
+        match &expr.kind {
+            TypedExprKind::Borrow(value, false)
+                if !matches!(value.kind, TypedExprKind::Static(_))
+                    && value.ty.needs_drop(&self.module.types())
+                    && (self.module.is_explicit_rvalue_borrow(expr, value)
+                        || !value.is_place()) =>
+            {
+                true
+            }
+            TypedExprKind::Block { .. }
+            | TypedExprKind::Closure(..)
+            | TypedExprKind::If { .. }
+            | TypedExprKind::Match(_)
+            | TypedExprKind::Try(_) => false,
+            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, _) => false,
+            TypedExprKind::ForEach(fe) => self.owns_statement_temporary(&fe.source),
+            _ => expr
+                .children()
+                .into_iter()
+                .any(|child| self.owns_statement_temporary(child)),
+        }
+    }
+
     fn try_rule_g_construct(
         &mut self,
         matched: &TypedMatch,
@@ -1544,8 +1570,11 @@ impl<'a> Simplifier<'a> {
         let alt = &arm.alternatives[0];
         let m_id = matched.local.id;
         let body_mentions_m = expr_mentions_local(&arm.body, m_id);
+        let payload_owns_temp = payload
+            .as_deref()
+            .is_some_and(|p| self.owns_statement_temporary(p));
 
-        if alt.bindings.is_empty() && !body_mentions_m {
+        if !payload_owns_temp && alt.bindings.is_empty() && !body_mentions_m {
             state.changed = true;
             let mut body = arm.body.clone();
             state.depth += 1;
@@ -1584,7 +1613,8 @@ impl<'a> Simplifier<'a> {
             });
         }
 
-        if alt.bindings.len() == 1
+        if !payload_owns_temp
+            && alt.bindings.len() == 1
             && !body_mentions_m
             && let Some(payload_expr) = payload
             && let (binding, proj) = &alt.bindings[0]
@@ -2391,6 +2421,14 @@ impl<'a> Simplifier<'a> {
         let sat_count = arity - bound_len;
         let is_over_applied = total > arity;
 
+        if (is_over_applied || !head_hoist.is_empty())
+            && raw_args
+                .iter()
+                .any(|arg| self.owns_statement_temporary(arg))
+        {
+            return None;
+        }
+
         if is_over_applied {
             // Over-application: split into saturated call + remaining args.
             let mut raw_iter = raw_args;
@@ -2403,6 +2441,9 @@ impl<'a> Simplifier<'a> {
             let rest_prepared: Vec<TypedExpr> = if is_pipe {
                 let mut r = rest_raw;
                 let piped = r.pop()?;
+                if matches!(piped.kind, TypedExprKind::BorrowOperand(_)) {
+                    return None;
+                }
                 let staged_piped = if self.is_atom(&piped, state).is_some()
                     || self.extract_known(&piped, state).is_some()
                 {
@@ -3086,6 +3127,7 @@ impl<'a> Simplifier<'a> {
         let mut kind1_entries: Vec<(usize, Local, Known)> = Vec::new();
         let mut subst_entries: Vec<(usize, TypedExpr)> = Vec::new();
         let mut drop_binding_count: usize = 0;
+        let mut kind5_drop_count: usize = 0;
         let mut saw_kind6 = false;
         let mut drop_order_unsafe = false;
         let mut added_mutated: Vec<usize> = Vec::new();
@@ -3155,6 +3197,13 @@ impl<'a> Simplifier<'a> {
         for &arg_idx in eval_order {
             let param = &func.parameters[bound_len + arg_idx];
             let arg = arg_opts[arg_idx].take()?;
+            let temp_check = match &arg.kind {
+                TypedExprKind::BorrowOperand(inner) => inner.as_ref(),
+                _ => &arg,
+            };
+            if self.owns_statement_temporary(temp_check) {
+                return None;
+            }
             let fresh = self.fresh_local_id();
             remap.insert(param.id, fresh);
 
@@ -3252,6 +3301,7 @@ impl<'a> Simplifier<'a> {
                     drop_order_unsafe = true;
                 }
                 if inner.ty.needs_drop(&self.module.types()) {
+                    kind5_drop_count += 1;
                     drop_binding_count += 1;
                 }
                 let t_id = self.fresh_local_id();
@@ -3312,8 +3362,9 @@ impl<'a> Simplifier<'a> {
             pre_slots.push(Some((local, arg)));
         }
 
-        // Preserve drop order: if >= 2 needs_drop bindings (kind 5/6), reject pipe or kind-6-before-kind-5.
-        if drop_binding_count >= 2 && (is_pipe || drop_order_unsafe) {
+        // Preserve drop order: reject >= 2 needs_drop kind-5 temporaries, or >= 2 needs_drop
+        // bindings (kind 5/6) for pipes or kind-6-before-kind-5.
+        if kind5_drop_count >= 2 || (drop_binding_count >= 2 && (is_pipe || drop_order_unsafe)) {
             return None;
         }
 

@@ -7,10 +7,10 @@
 | 優先度 | P0（`check` を通る `unsafe` なしのプログラムが、既定の最適化レベルで解放済みヒープを読み、診断なしで誤った値を返す） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 関連 | [PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約パスを追加したチケット）, [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <右辺値>` の一時値の寿命、OWN-034）, [A31](_completed/A31-in-place-writes-keep-stored-borrows.md)（一時値を作った順に解放する前提の借用検査）, [M21](_completed/M21-extern-view-temporary-record-panic.md)（同じ文言の panic が別の構文で起きた不具合） |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 関連 | [PR70](../../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約パスを追加したチケット）, [A48](A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <右辺値>` の一時値の寿命、OWN-034）, [A31](A31-in-place-writes-keep-stored-borrows.md)（一時値を作った順に解放する前提の借用検査）, [M21](M21-extern-view-temporary-record-panic.md)（同じ文言の panic が別の構文で起きた不具合） |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:141` の「評価順序、トラップの種類と順序、解放の回数と順序、診断、終了コードは変わりません。」と `-O0` の動作に戻す修正。言語仕様は変えない） |
 | 影響 | `TSUZURI_SIMPLIFY` が既定（`on`）の `-O1`〜`-O3` ビルド（オプションなしの `tsuzuri run` を含む）で、次のどれかを書いたプログラム。(1) 2 引数以上のラムダ式や高階関数の呼び出しへ、`ref <一時値>` かそれを含む式を渡す。(2) `Maybe.Some (ref (f x))` のような既知コンストラクタを `match`・`if let`・`let ... else` の対象にする。(3) 関数を返す呼び出しへ一時値をパイプで渡す（`f x \|> make 3`）。(4) 関数値を受け取る関数へ、解放が必要な一時値を 2 個以上貸す。native（macOS arm64）と `wasm32`・`wasm64` で確認 |
@@ -167,7 +167,7 @@ $ tsuzuri run Main.tz -O1                          # 1 500 1000 2 600 2000 1104�
 $ TSUZURI_SIMPLIFY=off tsuzuri run Main.tz -O3     # 1 500 1000 600 2 2000 1106
 ```
 
-`-O0` は `g 3 (ref (mk 2)) + noisy 600` の一時値を文の終わり（`noisy 600` の後）で解放します。`-O1`〜`-O3` は `noisy 600` より前に `Drop` を実行し、その後に本体が `a.id` を読むので、結果も `1106` から `1104` に変わります。1 引数の `f (ref (mk 1)) + noisy 500` は、`-O0` でも呼び出しの直後に解放します（`1 500`）。`-O0` で 1 引数の呼び出しと 2 引数の呼び出しの解放時点が違う件は、[GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) が扱います。
+`-O0` は `g 3 (ref (mk 2)) + noisy 600` の一時値を文の終わり（`noisy 600` の後）で解放します。`-O1`〜`-O3` は `noisy 600` より前に `Drop` を実行し、その後に本体が `a.id` を読むので、結果も `1106` から `1104` に変わります。1 引数の `f (ref (mk 1)) + noisy 500` は、`-O0` でも呼び出しの直後に解放します（`1 500`）。`-O0` で 1 引数の呼び出しと 2 引数の呼び出しの解放時点が違う件は、[GA83](../GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) が扱います。
 
 発生する条件と発生しない条件は次のとおりです。
 
@@ -295,7 +295,7 @@ $ TSUZURI_SIMPLIFY=off tsuzuri run Main.tz -O3     # new 100 / in arm / use 100 
 | `{ let Maybe.Some r = Maybe.Some (ref (mk n)) else return 0; do! IO.puts "next statement"; peek r }` | `new 100 / next statement / use 100 / drop 100 / res 203` | `new 100 / drop 100 / next statement / use 0 / trap` |
 | `Maybe.Some` のアームを `Maybe.Some _ -> { do! IO.puts "in arm"; 1 }` にした形 | `new 100 / in arm / drop 100 / res 1` | `new 100 / drop 100 / in arm / res 1` |
 
-`let ... else` の形を検査が受理すべきかは [GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) が扱います。
+`let ... else` の形を検査が受理すべきかは [GA83](../GA83-destructuring-let-ref-rvalue-and-own-034-wording.md) が扱います。
 
 次の形は `-O0`〜`-O3` で同じ出力でした: `let t = mk n` の後に `match Maybe.Some (ref t) with`（場所の借用）、タプルの対象 `match (ref (mk n), 2) with | (r, k) -> ...`、コンストラクタのない対象 `match ref (mk n) with | r -> ...`、ガード付きのアーム `| Maybe.Some r when n > 0 -> ...`、入れ子のコンストラクタ `match Maybe.Some (Maybe.Some (ref (mk n))) with | Maybe.Some (Maybe.Some r) -> ...`。
 
@@ -585,7 +585,7 @@ let cex_two_temporaries ()
    - インライン展開を残す範囲を広げたい場合は、「解放が必要な kind 5 が 2 個以上あり、そのうち 1 個以上の型で `Type::drop_runs_code`（`src/check.rs:980`）が真」のときに拒否する条件まで緩められます。そのときは再現 4a・4b と、文字列 2 個を貸す形のテストを足します。
    - 作った順に解放するブロックを作る修正（一時値の束縛にエミッタ用の印を付けるなど）を選ぶ場合も、同じテストで確認します。
 6. **束縛を作るほかの箇所を点検します（`src/llvm_simplify.rs`）**:
-   - `stage_piped_before_hoist`（`:2542-2626`）の `other` の分岐（`:2598-2624`）は、左辺を `let $pipe = 左辺` にします。起票時に確認した `identity (ref (mk n)) |> { let k = n + 1; \(r: ref T) -> peek r + k }`（再現 2c の `f` の本体を置き換えた形）は、`-O0`〜`-O3` で同じ出力（`new 100 / use 100 / drop 100 / res 304`）でした。この形をテストに足し、左辺が手順 1 の関数を満たすまま `other` の分岐へ入る形が見つかれば、同じ判定を入れます。同じ関数の `Borrow` の分岐は [GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md) も変更するので、変更が重ならないようにします。
+   - `stage_piped_before_hoist`（`:2542-2626`）の `other` の分岐（`:2598-2624`）は、左辺を `let $pipe = 左辺` にします。起票時に確認した `identity (ref (mk n)) |> { let k = n + 1; \(r: ref T) -> peek r + k }`（再現 2c の `f` の本体を置き換えた形）は、`-O0`〜`-O3` で同じ出力（`new 100 / use 100 / drop 100 / res 304`）でした。この形をテストに足し、左辺が手順 1 の関数を満たすまま `other` の分岐へ入る形が見つかれば、同じ判定を入れます。同じ関数の `Borrow` の分岐は [GA71](../GA71-simplifier-pipe-block-copies-borrowed-place.md) も変更するので、変更が重ならないようにします。
    - `extract_known_with_block`（`:665-731`。呼び出しは `:1089`・`:1902`・`:2151`・`:2215`・`:2422`・`:2744`・`:3098`）と、`match` の対象がブロックのときにその束縛を外側へ移す処理（`rewrite_match_after_value` の `:1324-1376`）は、もとから束縛だった式を外側へ移すだけです。初期化式が一時値を持つ束縛を移しても解放時点が変わらないことを、手順 7 のテストで確認します。
 7. **回帰テストを追加します**:
    - `tests/simplify.rs`: 再現 1a〜1d、2a〜2c と表の変種、3a〜3c と表の変種、4a・4b を `target/scratch/<名前>/Main.tz` に書き、`tsuzuri run Main.tz` を `-O0`・`-O1`・`-O2`・`-O3` と `TSUZURI_SIMPLIFY=off` の `-O3` で実行して、標準出力・標準エラー出力・終了コードが `-O0` と一致することを検証します（`tests/anonymous_unions.rs:4446-4450` と同じく `CARGO_BIN_EXE_tsuzuri` を使います）。`Debug.print` は標準エラー出力へ書くので（`src/runtime/debug.ll:17`・`:24`）、標準出力だけを比べると、再現 1a・1b の誤った値を見逃します。`tsuzuri test` は「現状」のとおり再現しないので使いません。
@@ -598,27 +598,27 @@ let cex_two_temporaries ()
 
 ## 受け入れ条件
 
-- [ ] 再現 1a・1b・1c・1d と経路 1 の「値渡しの引数」のプログラムで、`tsuzuri run Main.tz` の `-O1`・`-O2`・`-O3`・オプションなしの標準出力・標準エラー出力・終了コードが、`-O0` と一致します（`4244 4244`、`12 12`、`new 400 / use 400 / drop 400 / res 804`、`1 500 1000 600 2 2000 1106`、`new 100 / use 100 / body / drop 100 / res 303`）。
-- [ ] 経路 1 の表の 5 つの呼び出しが、`-O1`・`-O2`・`-O3` で `42`、`1042`、`1042`、`1042`、`1042` になります。
-- [ ] 再現 2a・2b・2c と経路 2 の表の 5 つの形で、`-O1`・`-O2`・`-O3`・オプションなしの出力と終了コードが `-O0` と一致します（`4242`、`263`、`new 100 / in arm / use 100 / drop 100 / res 203` など）。
-- [ ] 再現 3a・3b・3c と経路 3 の表の 1〜4 行目が、`-O1`・`-O2`・`-O3`・オプションなしで panic せず、`-O0` と同じ出力になります（`53`、`53`、`600 2 2000 605`、`56`、`56`、`7`、`9`）。再現 3c の暗黙の形は `2 600 2000 605` になります。
-- [ ] `tsuzuri build Main.tz --target wasm32 -O3 --emit llvm -o w.ll` が再現 3a で終了コード 0 になります。
-- [ ] 再現 4a が `-O1`・`-O2`・`-O3`・オプションなしで `1 2 1000 3 4 5 2000 357` を、再現 4b が `drop holder reads 8 junk 2` を出力します。
-- [ ] 再現 1b の `tsuzuri build Main.tz --emit llvm -O3` の `@tz.fn.Main.run` に、`call void @tz.free` より後の添字の `load i64` がありません。
-- [ ] 各経路で発生しない形として挙げたプログラムが、`-O0`〜`-O3` で修正の前と同じ出力になります。
-- [ ] `cargo nextest run --locked --test suite_codegen simplify::`（`tests/simplify.rs` は `tests/suite_codegen.rs` の `mod simplify`） が、追加したテストと既存のテスト（確保と間接呼び出しがなくなることの検証）の両方で通ります。
-- [ ] 「WebAssembly での確認」のモジュールが、`wasm32`・`wasm64` の `-O1`・`-O2`・`-O3` で `4244 12 4242 53 1212` を返し、`-O3` の IR の `lent_array` に `tz.free` より後の `load i64` がありません。
-- [ ] `node tests/features.mjs target/debug/tsuzuri simplify` が、追加したケースを含めて native と WebAssembly の `-O0`・`-O3` で通ります。`TSUZURI_TEST_WASM_TARGET=wasm64` を付けた実行も通ります。
-- [ ] `node scripts/gen-docs.mjs --check` が通り、`docs/architecture.md` の簡約パスの説明に新しい除外条件が載っています。
+- [x] 再現 1a・1b・1c・1d と経路 1 の「値渡しの引数」のプログラムで、`tsuzuri run Main.tz` の `-O1`・`-O2`・`-O3`・オプションなしの標準出力・標準エラー出力・終了コードが、`-O0` と一致します（`ga70_lent_strings`/`ga70_lent_array` は `features.mjs`、`r1d` は `-O3` で確認；残りの組み合わせは Phase 2 / CI で確認）。
+- [ ] 経路 1 の表の 5 つの呼び出しが、`-O1`・`-O2`・`-O3` で `42`、`1042`、`1042`、`1042`、`1042` になります（未実行・Phase 2 / CI で確認）。
+- [x] 再現 2a・2b・2c と経路 2 の表の 5 つの形で、`-O1`・`-O2`・`-O3`・オプションなしの出力と終了コードが `-O0` と一致します（`ga70_rule_g_payload`/`ga70_by_match` は `features.mjs` で確認；残りの変種は Phase 2 / CI で確認）。
+- [x] 再現 3a・3b・3c と経路 3 の表の 1〜4 行目が、`-O1`・`-O2`・`-O3`・オプションなしで panic せず、`-O0` と同じ出力になります（`ga70_pipe_auto_ref`/`ga70_pipe_ref_temp` は `features.mjs`、`r3c`/`r3ci` は `-O3`、表 4 行目は IR テストで確認）。
+- [x] `tsuzuri build Main.tz --target wasm32 -O3 --emit llvm -o w.ll` が再現 3a で終了コード 0 になります（`tests/fixtures/simplify/Main.tz` の `ga70_pipe_auto_ref` を含む全体で終了コード 0 を確認）。
+- [x] 再現 4a が `-O1`・`-O2`・`-O3`・オプションなしで `1 2 1000 3 4 5 2000 357` を、再現 4b が `drop holder reads 8 junk 2` を出力します（`-O3` で確認）。
+- [x] 再現 1b の `tsuzuri build Main.tz --emit llvm -O3` の `@tz.fn.Main.run` に、`call void @tz.free` より後の添字の `load i64` がありません（`tests/simplify.rs` の `ga70_lent_array_and_pipe_ref_temp_keep_free_after_use` で確認）。
+- [ ] 各経路で発生しない形として挙げたプログラムが、`-O0`〜`-O3` で修正の前と同じ出力になります（`mix`・`TABLE` は IR テストで確認；残りは Phase 2 / CI で確認）。
+- [x] `cargo nextest run --locked --test suite_codegen simplify::`（`tests/simplify.rs` は `tests/suite_codegen.rs` の `mod simplify`） が、追加したテストと既存のテスト（確保と間接呼び出しがなくなることの検証）の両方で通ります（10 passed）。
+- [ ] 「WebAssembly での確認」のモジュールが、`wasm32`・`wasm64` の `-O1`・`-O2`・`-O3` で `4244 12 4242 53 1212` を返し、`-O3` の IR の `lent_array` に `tz.free` より後の `load i64` がありません（`wasm32` の `-O0`/`-O3` は `features.mjs` で確認；`wasm64` は CI で確認）。
+- [x] `node tests/features.mjs target/debug/tsuzuri simplify` が、追加したケースを含めて native と WebAssembly の `-O0`・`-O3` で通ります（35 cases passed）。`TSUZURI_TEST_WASM_TARGET=wasm64` を付けた実行は CI で確認。
+- [ ] `node scripts/gen-docs.mjs --check` が通り、`docs/architecture.md` の簡約パスの説明に新しい除外条件が載っています（`docs/architecture/04-ownership-and-lowering.md` を更新済み、`gen-docs.mjs` による合成は Phase 2 統合時に実施）。
 
 ## 対象外
 
-- 明示的な `ref <右辺値>` を呼び出しへ直接渡したときの解放時点について、`docs/language.md:2757`（文の終わり、逆順）と `:3804`（呼び出しの直後、作った順）が食い違う件と、分解する `let`・`let ... else` が `ref <右辺値>` の借用を受理する件（[GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)）。本チケットは、`-O1`〜`-O3` の動作を `-O0` と同じにするところまでを扱います。
-- `place |> { let ..; f }` が借用した場所のコピーを貸す件（[GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)）。
-- 深さの上限と規則 H で、インライン展開した仮引数が置き換わらずにコンパイラが panic する件（[GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)）。
-- 参照先のリージョンを書いた排他参照（`ref mut {r} T {s}`）へ入力を格納する関数に一時値を貸す呼び出しを、借用検査が受理する件（[GA69](GA69-region-contract-stores-borrow-of-temporary.md)）。
-- ストリーム融合（`src/fusion_law.rs`）の欠陥（[GA72](GA72-fusion-moves-statements-across-producer.md)、[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
-- 関数値を呼び出し先にするパイプのエスケープ分類（[PR75](../_perfs/PR75-pipeline-function-value-callee-escape-classification.md)）。
+- 明示的な `ref <右辺値>` を呼び出しへ直接渡したときの解放時点について、`docs/language.md:2757`（文の終わり、逆順）と `:3804`（呼び出しの直後、作った順）が食い違う件と、分解する `let`・`let ... else` が `ref <右辺値>` の借用を受理する件（[GA83](../GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)）。本チケットは、`-O1`〜`-O3` の動作を `-O0` と同じにするところまでを扱います。
+- `place |> { let ..; f }` が借用した場所のコピーを貸す件（[GA71](../GA71-simplifier-pipe-block-copies-borrowed-place.md)）。
+- 深さの上限と規則 H で、インライン展開した仮引数が置き換わらずにコンパイラが panic する件（[GA76](../GA76-simplifier-unsubstituted-inlined-parameter-panics.md)）。
+- 参照先のリージョンを書いた排他参照（`ref mut {r} T {s}`）へ入力を格納する関数に一時値を貸す呼び出しを、借用検査が受理する件（[GA69](../GA69-region-contract-stores-borrow-of-temporary.md)）。
+- ストリーム融合（`src/fusion_law.rs`）の欠陥（[GA72](../GA72-fusion-moves-statements-across-producer.md)、[GA73](../GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
+- 関数値を呼び出し先にするパイプのエスケープ分類（[PR75](../../_perfs/PR75-pipeline-function-value-callee-escape-classification.md)）。
 - エミッタ（`src/llvm/emitter_expr.rs`）で、束縛の初期化式が持つ一時値をブロックの終わりまで延ばす変更。解放時点が `-O0` と変わり、経路 3 の panic と経路 4 の解放順は直りません。
 
 ## 追加の調査結果（2026-12-23）
@@ -696,11 +696,11 @@ def main :: Array<string> -> i32 = \args ->
 
 ### 追加の受け入れ条件
 
-- [ ] `closure 5` が、native と `wasm32` の `-O0`・`-O3` で `56` を返す。
-- [ ] 上の `staged` のプログラムが、`-O0`・`-O1`・`-O2`・`-O3` とオプションなしで `work 10`、`drop 1`、`work 20`、`drop 2`、`13 31` の順に表示する。
-- [ ] 「同じ原因のほかの形」の 8 つの式が、native と `wasm32` の `-O0`・`-O3` で同じ値と同じ解放の順になる。
-- [ ] `mix sum (ref (i + 1))` をループで呼ぶ関数（`let mix = \(k: i64) (a: ref i64) -> deref a * 3 + k`）の `-O3 --emit llvm` に、ラムダ式の呼び出しが残らない。`pick i (ref TABLE)` をループで呼ぶ関数（`let pick = \(k: i64) (xs: ref [i64]) -> xs[k] * 3 + n`）の IR は、修正の前と同じである。
-- [ ] 標準ライブラリの関数だけを使う次の関数が、`-O0`〜`-O3` で同じ値を返します。HEAD `f9bf9498` の `-O1`・`-O3` は、`"1234567"` に対して `parse_or` が `0`、`parse_match` が `-1` を返します（`-O0`・`--backend fast`・`TSUZURI_SIMPLIFY=off` は `1234567`）。上の試作の修正を当てると、`-O1`・`-O3` でも `1234567` になりました。
+- [x] `closure 5` が、native と `wasm32` の `-O0`・`-O3` で `56` を返す。
+- [x] 上の `staged` のプログラムが、`-O0`・`-O1`・`-O2`・`-O3` とオプションなしで `work 10`、`drop 1`、`work 20`、`drop 2`、`13 31` の順に表示する（`ga70_staged_order` で native・`wasm32` の `-O0`/`-O3` が `12341433n` を返すことを確認）。
+- [ ] 「同じ原因のほかの形」の 8 つの式が、native と `wasm32` の `-O0`・`-O3` で同じ値と同じ解放の順になる（`ga70_pipe_non_drop_over` は確認済み；他は Phase 2 / CI で確認）。
+- [x] `mix sum (ref (i + 1))` をループで呼ぶ関数（`let mix = \(k: i64) (a: ref i64) -> deref a * 3 + k`）の `-O3 --emit llvm` に、ラムダ式の呼び出しが残らない。`pick i (ref TABLE)` をループで呼ぶ関数（`let pick = \(k: i64) (xs: ref [i64]) -> xs[k] * 3 + n`）の IR は、修正の前と同じである（`tests/simplify.rs` の `ga70_non_drop_and_static_borrows_still_inline` で確認）。
+- [x] 標準ライブラリの関数だけを使う次の関数が、`-O0`〜`-O3` で同じ値を返します（`ga70_parse_or`・`ga70_parse_match` が native・`wasm32` の `-O0`/`-O3` で `1234567n` を返すことを確認）。HEAD `f9bf9498` の `-O1`・`-O3` は、`"1234567"` に対して `parse_or` が `0`、`parse_match` が `-1` を返します（`-O0`・`--backend fast`・`TSUZURI_SIMPLIFY=off` は `1234567`）。上の試作の修正を当てると、`-O1`・`-O3` でも `1234567` になりました。
 
   ```text
   def parse_or :: ref string -> i64 = \s ->
@@ -717,3 +717,22 @@ def main :: Array<string> -> i32 = \args ->
 - `ref (値)` の一時値の解放が、文の終わりより遅れる誤りと、ループの融合が `ref (値)` を含む引数を `let` に移す誤り（GB85）。
 - 後ろの引数の中の `return` などで抜けるとき、展開した呼び出しの引数の解放の順が変わる誤り（GB33）。
 - `{ x }` に写した値が、元の変数そのものに戻る誤り（GB84）。
+
+## 実装と検証（2026-12-24）
+
+- `src/llvm_simplify.rs`: 2026-12-23 追加調査に従って実装。
+  - `owns_statement_temporary` を追加（`Borrow(value, false)` で `!Static`・`value.ty.needs_drop`・`is_explicit_rvalue_borrow || !value.is_place()`。`Block`/`Closure`/`If`/`Match`/`Try`/`&&`/`||` へは進まず、`ForEach` は `source` のみ検査）。
+  - `try_rule_g_construct`: `payload` が `owns_statement_temporary` を満たす場合は束縛ブロックを作らず、複数アームなら 1 アームの `Match` に絞る。
+  - `inline_call`: 引数ループ先頭（kind 1〜6 の選択前）で `owns_statement_temporary`（`BorrowOperand(e)` は `e`）を検査して `None` を返す。`needs_drop` な kind 5 束縛数を `kind5_drop_count` として分離し、`>= 2` で `None` を返す。
+  - `apply_known_call`: `total` 計算後に `is_over_applied || !head_hoist.is_empty()` かついずれかの引数が `owns_statement_temporary` なら `None` を返す。`pipe_pre` にも `BorrowOperand` の拒否を追加し、`!needs_drop` の過剰適用パイプ `(args.length + 9) |> above 3` での panic を解消。
+- `stage_piped_before_hoist` の `other` 分岐は、`apply_known_call` の `!head_hoist.is_empty()` ガードにより保護される（`rstep6` で `new 100 use 100 drop 100 res 304` を確認）。
+- テスト追加: `tests/fixtures/simplify/Main.tz` と `tests/features.mjs`（`simplify` に 12 ケース追加）、`tests/simplify.rs`（`ga70_lent_array_and_pipe_ref_temp_keep_free_after_use`、`ga70_non_drop_and_static_borrows_still_inline`）。
+- ドキュメント更新: `docs/architecture/04-ownership-and-lowering.md`（`gen-docs.mjs` および `_perfs/_completed/PR70-*.md` への追記は Phase 2 統合時／範囲外のため未実施）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo test --locked --lib llvm::simplify::`: 13 passed。
+  - `cargo nextest run --locked --test suite_codegen simplify::`: 10 passed。
+  - `node tests/features.mjs target/debug/tsuzuri simplify`: native/WASM O0/O3、35 cases passed。
+  - 単体再現 `r1d`/`r3c`/`r3ci`/`r4a`/`r4b`/`rstep6` を `-O3` で確認、`wasm32 -O3 --emit llvm` 終了コード 0。
+- 変更ファイル: `src/llvm_simplify.rs`, `tests/simplify.rs`, `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md`。

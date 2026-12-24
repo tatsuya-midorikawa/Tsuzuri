@@ -328,3 +328,73 @@ def match_copy_local :: i64 -> i64 = \\n ->
         "unmutated !needs_drop copy match must simplify identically"
     );
 }
+
+#[test]
+fn ga70_lent_array_and_pipe_ref_temp_keep_free_after_use() {
+    let source = "\
+def mka :: i64 -> [i64] = \\n -> Array.init 4 (\\i -> i + n)
+
+def run_lent_array :: i64 -> i64 = \\n ->
+    let pick = \\(k: i64) (xs: ref [i64]) -> xs[k] + n
+    pick 2 (ref (mka 10))
+
+def run_pipe_ref_array :: i64 -> i64 = \\n ->
+    let mk = \\(k: i64) -> \\(r: ref [i64]) -> r[1] + k
+    ref (mka n) |> mk 3
+";
+    let module = analyze(source).expect("ga70 ir source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    let lent = function_body(&sim, "@tz.fn.Main.run_lent_array(");
+    if let Some(free_at) = lent.find("call void @tz.free(") {
+        let after_free = &lent[free_at..];
+        assert!(
+            !after_free.contains("load i64,"),
+            "run_lent_array must not load an element after tz.free:\n{lent}"
+        );
+    }
+    let pipe = function_body(&sim, "@tz.fn.Main.run_pipe_ref_array(");
+    let free_at = pipe
+        .find("call void @tz.free(")
+        .expect("run_pipe_ref_array must free the temporary array");
+    let call_at = pipe
+        .find("call fastcc i64")
+        .or_else(|| pipe.find("call i64"))
+        .expect("run_pipe_ref_array must call the returned closure");
+    assert!(
+        call_at < free_at,
+        "run_pipe_ref_array must free after calling the closure:\n{pipe}"
+    );
+}
+
+#[test]
+fn ga70_non_drop_and_static_borrows_still_inline() {
+    let source = "\
+const TABLE: [i64] = [1, 2, 3, 4]
+
+def sum_mix :: i64 -> i64 = \\n ->
+    let mix = \\(k: i64) (a: ref i64) -> deref a * 3 + k
+    let mut sum = 0
+    for i in 0 ..< n do
+        sum = mix sum (ref (i + 1))
+    sum
+
+def sum_table :: i64 -> i64 = \\n ->
+    let pick = \\(k: i64) (xs: ref [i64]) -> xs[k] * 3 + n
+    let mut sum = 0
+    for i in 0 ..< 4 do
+        sum = sum + pick i (ref TABLE)
+    sum
+";
+    let module = analyze(source).expect("ga70 inline preservation source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    let mix_body = function_body(&sim, "@tz.fn.Main.sum_mix(");
+    assert!(
+        !mix_body.contains("@tz.alloc(") && !mix_body.contains("$lambda"),
+        "sum_mix must inline non-drop ref (i + 1):\n{mix_body}"
+    );
+    let table_body = function_body(&sim, "@tz.fn.Main.sum_table(");
+    assert!(
+        !table_body.contains("@tz.alloc(") && !table_body.contains("$lambda"),
+        "sum_table must inline static ref TABLE:\n{table_body}"
+    );
+}
