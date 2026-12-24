@@ -1139,6 +1139,7 @@ impl<'a> Simplifier<'a> {
         let mut rewritten_result = self.rewrite(result, state);
 
         // Restore block-local environments AFTER Rule F cleanup so `is_pure_binding_init` sees them.
+        let had_bindings = !new_bindings.is_empty();
         let mut live = BTreeSet::new();
         collect_locals(&rewritten_result, &mut live);
         let mut kept_rev: Vec<(Local, TypedExpr)> = Vec::with_capacity(new_bindings.len());
@@ -1200,6 +1201,19 @@ impl<'a> Simplifier<'a> {
         }
 
         if kept.is_empty() {
+            if self.is_live_place(&rewritten_result, state) {
+                if had_bindings {
+                    state.changed = true;
+                }
+                return TypedExpr {
+                    kind: TypedExprKind::Block {
+                        bindings: kept,
+                        result: Box::new(rewritten_result),
+                    },
+                    ty,
+                    span,
+                };
+            }
             state.changed = true;
             return rewritten_result;
         }
@@ -1208,7 +1222,7 @@ impl<'a> Simplifier<'a> {
             && matches!(rewritten_result.kind, TypedExprKind::Local(id) if id == kept[0].0.id)
         {
             state.changed = true;
-            return kept.pop().unwrap().1;
+            return self.as_value(kept.pop().unwrap().1, state);
         }
 
         TypedExpr {
@@ -1221,25 +1235,71 @@ impl<'a> Simplifier<'a> {
         }
     }
 
+    /// Whether placing `expr` in a position that distinguishes places from values
+    /// would observe the underlying storage instead of the extracted/copied value.
+    fn is_live_place(&self, expr: &TypedExpr, state: &FnState) -> bool {
+        match field_place_path(expr) {
+            Some((root, _)) => {
+                state.mutated.contains(&root) || expr.ty.needs_drop(&self.module.types())
+            }
+            None => expr.is_place(),
+        }
+    }
+
+    fn as_value(&self, expr: TypedExpr, state: &FnState) -> TypedExpr {
+        if self.is_live_place(&expr, state) {
+            let ty = expr.ty.clone();
+            let span = expr.span;
+            TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings: Vec::new(),
+                    result: Box::new(expr),
+                },
+                ty,
+                span,
+            }
+        } else {
+            expr
+        }
+    }
+
+    fn is_guardless_non_drop_match(&self, matched: &TypedMatch) -> bool {
+        !matched.value.ty.needs_drop(&self.module.types())
+            && matched.arms.iter().all(|arm| {
+                arm.guard.is_none()
+                    && arm.alternatives.iter().all(|alt| {
+                        alt.steps
+                            .iter()
+                            .all(|step| is_effect_free_pattern_expr(step.expression()))
+                            && alt
+                                .bindings
+                                .iter()
+                                .all(|(_, expr)| is_effect_free_pattern_expr(expr))
+                    })
+            })
+    }
+
     fn fold_rule_f_block_match(
         &mut self,
         kept: &mut Vec<(Local, TypedExpr)>,
         rewritten_result: TypedExpr,
         state: &mut FnState,
     ) -> TypedExpr {
-        let Some((last_local, _)) = kept.last() else {
+        let Some((last_local, last_init)) = kept.last() else {
             return rewritten_result;
         };
         let last_id = last_local.id;
         if last_local.mutable || last_local.ty.needs_drop(&self.module.types()) {
             return rewritten_result;
         }
+        let init_is_live_place = self.is_live_place(last_init, state);
         let direct_match = matches!(
             &rewritten_result.kind,
             TypedExprKind::Match(m)
                 if matches!(m.value.kind, TypedExprKind::Local(id) if id == last_id)
                     && !match_arms_mention_local(&m.arms, last_id)
                     && m.local.id != last_id
+                    && (!init_is_live_place || self.is_guardless_non_drop_match(m))
         );
         if direct_match {
             let (_, last_init) = kept.pop().unwrap();
@@ -1272,6 +1332,7 @@ impl<'a> Simplifier<'a> {
                     if matches!(m.value.kind, TypedExprKind::Local(id) if id == last_id)
                         && !match_arms_mention_local(&m.arms, last_id)
                         && m.local.id != last_id
+                        && (!init_is_live_place || self.is_guardless_non_drop_match(m))
             )
         {
             let (_, last_init) = kept.pop().unwrap();
@@ -1326,6 +1387,7 @@ impl<'a> Simplifier<'a> {
             && bindings
                 .iter()
                 .all(|(l, _)| !l.ty.needs_drop(&self.module.types()))
+            && (!self.is_live_place(&result, state) || self.is_guardless_non_drop_match(&matched))
         {
             state.changed = true;
             let mut saved_known: Vec<(usize, Option<Known>)> = Vec::new();
@@ -1490,16 +1552,18 @@ impl<'a> Simplifier<'a> {
             body = self.rewrite(body, state);
             state.depth -= 1;
             let Some(payload_expr) = payload else {
-                body.ty = ty.clone();
-                return Some(body);
+                let mut res = self.as_value(body, state);
+                res.ty = ty.clone();
+                return Some(res);
             };
             let p_ty = payload_expr.ty.clone();
             let p_span = payload_expr.span;
             if !p_ty.needs_drop(&self.module.types())
                 && self.is_pure_binding_init(payload_expr, state)
             {
-                body.ty = ty.clone();
-                return Some(body);
+                let mut res = self.as_value(body, state);
+                res.ty = ty.clone();
+                return Some(res);
             }
             let fresh = self.fresh_local_id();
             let tmp = Local {
@@ -1550,7 +1614,7 @@ impl<'a> Simplifier<'a> {
                 }
             }
             state.depth += 1;
-            let mut body = self.rewrite(arm.body.clone(), state);
+            let body = self.rewrite(arm.body.clone(), state);
             state.depth -= 1;
             let unused_pure = !binding.mutable
                 && !expr_mentions_local(&body, binding.id)
@@ -1579,8 +1643,9 @@ impl<'a> Simplifier<'a> {
                 state.mutated.remove(&binding.id);
             }
             if unused_pure {
-                body.ty = ty.clone();
-                return Some(body);
+                let mut res = self.as_value(body, state);
+                res.ty = ty.clone();
+                return Some(res);
             }
             return Some(TypedExpr {
                 kind: TypedExprKind::Block {
@@ -1772,6 +1837,7 @@ impl<'a> Simplifier<'a> {
                     })
             }
             _ => {
+                let expr = self.as_value(expr, state);
                 let any_used = used_arm.iter().any(|&u| u);
                 let m = if any_used {
                     self.remap_outer_match(outer, expr, outer_ty, outer_span, state)
@@ -3394,7 +3460,7 @@ impl<'a> Simplifier<'a> {
         kept_rev.reverse();
         let rewritten_body = self.fold_rule_f_block_match(&mut kept_rev, rewritten_body, state);
         if kept_rev.is_empty() {
-            let mut res = rewritten_body;
+            let mut res = self.as_value(rewritten_body, state);
             res.ty = result_ty;
             return Some(res);
         }
@@ -3402,7 +3468,7 @@ impl<'a> Simplifier<'a> {
             && !kept_rev[0].0.mutable
             && matches!(rewritten_body.kind, TypedExprKind::Local(id) if id == kept_rev[0].0.id)
         {
-            let mut res = kept_rev.pop().unwrap().1;
+            let mut res = self.as_value(kept_rev.pop().unwrap().1, state);
             res.ty = result_ty;
             return Some(res);
         }
@@ -3706,6 +3772,50 @@ fn expr_mentions_local(expr: &TypedExpr, target: usize) -> bool {
             .children()
             .into_iter()
             .any(|c| expr_mentions_local(c, target))
+}
+
+fn is_effect_free_pattern_expr(expr: &TypedExpr) -> bool {
+    match &expr.kind {
+        TypedExprKind::Int(_)
+        | TypedExprKind::Float(_)
+        | TypedExprKind::Rational(_)
+        | TypedExprKind::String(_)
+        | TypedExprKind::ByteString(_)
+        | TypedExprKind::Bool(_)
+        | TypedExprKind::Unit
+        | TypedExprKind::Local(_)
+        | TypedExprKind::Static(_)
+        | TypedExprKind::Function(_)
+        | TypedExprKind::GenericFunction(..)
+        | TypedExprKind::Method(_)
+        | TypedExprKind::GenericInteger(..)
+        | TypedExprKind::GenericFloat(_)
+        | TypedExprKind::ConstParam(_) => true,
+        TypedExprKind::Borrow(inner, false)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::ReferenceOperand(inner)
+        | TypedExprKind::Cast(inner)
+        | TypedExprKind::Dereference(inner)
+        | TypedExprKind::Field(inner, _)
+        | TypedExprKind::Length(inner)
+        | TypedExprKind::StringLength(inner)
+        | TypedExprKind::UnionTag(inner)
+        | TypedExprKind::UnionPayload { value: inner, .. }
+        | TypedExprKind::Unary(_, inner)
+        | TypedExprKind::SaturatingIndex(inner) => is_effect_free_pattern_expr(inner),
+        TypedExprKind::Index(base, idx) => {
+            is_effect_free_pattern_expr(base) && is_effect_free_pattern_expr(idx)
+        }
+        TypedExprKind::Binary(op, lhs, rhs) if *op != BinaryOp::Pipe => {
+            is_effect_free_pattern_expr(lhs) && is_effect_free_pattern_expr(rhs)
+        }
+        TypedExprKind::Slice { value, start, end } => {
+            is_effect_free_pattern_expr(value)
+                && start.as_deref().is_none_or(is_effect_free_pattern_expr)
+                && end.as_deref().is_none_or(is_effect_free_pattern_expr)
+        }
+        _ => false,
+    }
 }
 
 fn match_arms_mention_local(arms: &[TypedMatchArm], target: usize) -> bool {

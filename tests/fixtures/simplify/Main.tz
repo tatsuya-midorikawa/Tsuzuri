@@ -138,3 +138,122 @@ export def trap_fn_before_arg :: i64
 fn trap_fn_before_arg =
     let mut log = 0
     (make_trapping_fn ()) (stamp (ref mut log) 9)
+
+union Gb84State = Gb84Running of i64 | Gb84Stopped
+union Gb84Order = Gb84Same | Gb84Reversed
+record Gb84Pair { a: i64, b: i64 }
+union Gb84Text {r} = Gb84Number of i64 | Gb84Word of ref {r} string
+record Gb84Token { digit: i64, log: Arc<Atomic<i64>> }
+
+instance Drop<Gb84Token> {
+    fn drop token =
+        let log = Arc.get (ref token.log)
+        Atomic.store log (Atomic.load log * 10 + token.digit)
+}
+
+def gb84_arrange :: own [i64] -> Gb84Order -> [i64] = \values order ->
+    match order with
+    | Gb84Same -> values
+    | Gb84Reversed -> Array.rev values
+
+def gb84_score :: ref [i64] -> i64 -> i64 = \xs extra -> xs[1] * 1000 + extra
+
+@inline(never)
+def gb84_store :: ref [i64] -> ref mut [i64] -> i64 = \source target ->
+    target[0] = 77
+    source[0] * 100 + target[0]
+
+def gb84_look :: ref Gb84Token -> i64 = \token -> token.digit
+
+export def gb84_total :: i64 -> i64 = \n ->
+    let mut queue = Array.init n (\i -> i + 1)
+    let mut sum = 0
+    for item in { queue } do
+        queue = Array.init n (\i -> 1000 + i)
+        sum = sum + item
+    sum
+
+export def gb84_step :: i64 -> i64 = \n ->
+    let mut state = Gb84Running n
+    let current = state
+    match current with
+    | Gb84Running k when { state = Gb84Stopped; k > 3 } -> k
+    | Gb84Running k -> 100 + k
+    | Gb84Stopped -> 200
+
+export def gb84_by_call :: i64 -> i64 = \n ->
+    let mut queue = Array.init n (\i -> i + 1)
+    let mut sum = 0
+    for item in gb84_arrange queue Gb84Same do
+        queue = Array.init n (\i -> 1000 + i)
+        sum = sum + item
+    sum
+
+export def gb84_selected :: i64 -> i64 = \n ->
+    let mut queue = Array.init n (\i -> i + 1)
+    let mut sum = 0
+    for item in (match Maybe.Some n with | Maybe.Some _ -> queue | Maybe.None -> [0]) do
+        queue = Array.init n (\i -> 1000 + i)
+        sum = sum + item
+    sum
+
+export def gb84_later :: i64 -> i64 = \n ->
+    let mut xs = Array.init n (\i -> i + 5)
+    gb84_score ({ xs }) ({ xs = Array.init n (\_ -> 7); 3 })
+
+export def gb84_lent :: i64 -> i64 = \n ->
+    let mut xs = Array.init n (\i -> i + 1)
+    gb84_store ({ xs }) (ref mut xs)
+
+export def gb84_subject :: i64 -> i64 = \n ->
+    let mut names: [|string|] = [|String.repeat n "ab", "second"|]
+    match { names } with
+    | head :: _ ->
+        names = [|String.repeat n "xyz"|]
+        if head == String.repeat n "ab" then 1 else 0
+    | [||] -> 2
+
+export def gb84_added :: i64 -> i64 = \n ->
+    let mut pair = Gb84Pair { a: n, b: 2 }
+    let before = pair.a
+    1000 + (match before with
+        | k when { pair.a = 50; k > 3 } -> k
+        | k -> 100 + k)
+
+export def gb84_element :: i64 -> i64 = \n ->
+    let mut xs = Array.init n (\_ -> n)
+    let before = xs[0]
+    match before with
+    | k when { xs[0] = 50; k > 3 } -> k
+    | k -> 100 + k
+
+export def gb84_word :: i64 -> i64 = \n ->
+    let text = String.repeat n "ab"
+    let mut token = Gb84Word (ref text)
+    let seen = token
+    match seen with
+    | Gb84Word t when { token = Gb84Number 4096; t.length > 3 } -> t.length
+    | Gb84Word t -> 1000 + t.length
+    | Gb84Number k -> 2000 + k
+
+export def gb84_drop_order :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let first = Gb84Token { digit: 1, log: Arc.share (ref log) }
+    let second = Maybe.Some (Gb84Token { digit: 2, log: Arc.share (ref log) })
+    let _ = { first } |> gb84_look
+    let after_pipe = Atomic.load (Arc.get (ref log))
+    let seen = match (if n < 5 then second else Maybe.None) with
+        | Maybe.Some _ -> 1
+        | Maybe.None -> 0
+    let after_match = Atomic.load (Arc.get (ref log))
+    after_pipe * 1000 + after_match * 10 + seen
+
+def (|Gb84Is|_|) :: i64 -> i64 -> bool = \v n -> n == v
+
+export def gb84_active_pattern :: i64 -> i64
+fn gb84_active_pattern n =
+    let mut x = n
+    let saved = x
+    match saved with
+    | Gb84Is (0 + { x = 50; 0 }) -> 1
+    | k -> k
