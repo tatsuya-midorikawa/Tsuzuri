@@ -890,20 +890,22 @@ def charge :: i32 -> i32 = \n ->
 def main :: unit -> i32 = \() -> 0
 "#;
     let root = project("gb05-fake", source);
-    let solver = root.join(if cfg!(windows) {
-        "fake-sat.cmd"
-    } else {
-        "fake-sat.sh"
-    });
-    if cfg!(windows) {
-        std::fs::write(&solver, "@echo off\r\necho sat\r\necho ()\r\n").unwrap();
-    } else {
+    #[cfg(windows)]
+    let solver = {
+        let path = root.join("fake-sat.cmd");
+        std::fs::write(&path, "@echo off\r\necho sat\r\necho ()\r\n").unwrap();
+        path
+    };
+    #[cfg(unix)]
+    let solver = {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::write(&solver, "#!/bin/sh\necho sat\necho '()'\n").unwrap();
-        let mut perms = std::fs::metadata(&solver).unwrap().permissions();
+        let path = root.join("fake-sat.sh");
+        std::fs::write(&path, "#!/bin/sh\necho sat\necho '()'\n").unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
         perms.set_mode(0o755);
-        std::fs::set_permissions(&solver, perms).unwrap();
-    }
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    };
     let (code, stdout, stderr) = prove(
         &["--function", "Main.charge", "--json"],
         &root,

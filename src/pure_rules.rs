@@ -339,6 +339,7 @@ fn under_applied(mut ty: &Type, arguments: usize) -> bool {
     matches!(ty, Type::Function(parameters, _) if arguments < parameters.len())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn closed_callable<'a>(
     expression: &'a TypedExpr,
     aliases: &BTreeMap<usize, &'a TypedExpr>,
@@ -347,12 +348,14 @@ fn closed_callable<'a>(
     nodes: &mut usize,
     maximum: usize,
     active: &mut Vec<&'a TypedExpr>,
+    bound_callbacks: Option<&mut Vec<&'a TypedExpr>>,
 ) -> Result<Option<Vec<CallTarget>>, LimitExceeded> {
     let staged =
         expression.ty.function_purity() == Some(true) || matches!(expression.ty, Type::Once(_));
     let mut pending = vec![(expression, 0usize, true, staged)];
     let mut local_aliases: BTreeMap<usize, &'a TypedExpr> = BTreeMap::new();
-    let mut locals = BTreeSet::new();
+    let mut locals: BTreeSet<(usize, usize, bool, bool)> = BTreeSet::new();
+    let mut bound_callbacks = bound_callbacks;
     let mut targets = Vec::new();
     while let Some((value, bound, direct, staged)) = pending.pop() {
         *nodes += 1;
@@ -409,7 +412,7 @@ fn closed_callable<'a>(
                 for capture in lam.captures.iter().filter(|capture| {
                     capture.ty.function_purity() == Some(false) && !trusted.contains(&capture.id)
                 }) {
-                    if !locals.insert(capture.id) {
+                    if !locals.insert((capture.id, 0, false, false)) {
                         continue;
                     }
                     let Some(value) = local_aliases
@@ -423,11 +426,13 @@ fn closed_callable<'a>(
             }
             K::Method(..) | K::TypeFunction(..) if templates => {}
             K::Local(id) if trusted.contains(id) || value.ty.function_purity() == Some(true) => {}
-            K::Local(id) if locals.insert(*id) => {
-                let Some(value) = local_aliases.get(id).or_else(|| aliases.get(id)) else {
-                    return Ok(None);
-                };
-                pending.push((value, bound, direct, staged));
+            K::Local(id) => {
+                if locals.insert((*id, bound, direct, staged)) {
+                    let Some(value) = local_aliases.get(id).or_else(|| aliases.get(id)) else {
+                        return Ok(None);
+                    };
+                    pending.push((value, bound, direct, staged));
+                }
             }
             K::Cast(value)
             | K::SaturatingIndex(value)
@@ -460,12 +465,16 @@ fn closed_callable<'a>(
                 pending.push((callee, bound + arguments.len(), direct, staged));
                 for argument in arguments {
                     if argument.ty.function_purity().is_some() {
-                        pending.push((
-                            argument,
-                            0,
-                            false,
-                            argument.ty.function_purity() == Some(true),
-                        ));
+                        if let Some(deferred_args) = bound_callbacks.as_deref_mut() {
+                            deferred_args.push(argument);
+                        } else {
+                            pending.push((
+                                argument,
+                                0,
+                                false,
+                                argument.ty.function_purity() == Some(true),
+                            ));
+                        }
                     }
                 }
             }
@@ -639,6 +648,7 @@ impl<'a> Scanner<'a> {
         pending: &mut Vec<&'a TypedExpr>,
         edges: &mut Vec<(usize, Span)>,
     ) -> Result<Option<Effect>, LimitExceeded> {
+        let mut bound_callbacks = Vec::new();
         let targets = closed_callable(
             callee,
             aliases,
@@ -647,6 +657,7 @@ impl<'a> Scanner<'a> {
             &mut self.nodes,
             self.limits.nodes,
             pending,
+            Some(&mut bound_callbacks),
         )?;
         let deferred = targets.as_ref().is_some_and(|targets| {
             !targets.is_empty()
@@ -674,7 +685,7 @@ impl<'a> Scanner<'a> {
         if let Some(targets) = targets {
             closed &= self.targets(targets, Some(argument_count), edges, span);
         }
-        for &argument in arguments {
+        for argument in bound_callbacks.into_iter().chain(arguments.iter().copied()) {
             if argument.ty.function_purity().is_some() {
                 if deferred {
                     continue;
@@ -687,6 +698,7 @@ impl<'a> Scanner<'a> {
                     &mut self.nodes,
                     self.limits.nodes,
                     pending,
+                    None,
                 )?;
                 call_effect = call_effect.or_else(|| builtin_effect_of(&targets));
                 closed &= targets.is_some();
@@ -815,6 +827,7 @@ impl<'a> Scanner<'a> {
                                 &mut self.nodes,
                                 self.limits.nodes,
                                 &mut pending,
+                                None,
                             )?;
                             closed &= targets.is_some_and(|targets| {
                                 self.targets(targets, None, &mut edges, argument.span)
@@ -947,6 +960,7 @@ impl<'a> Scanner<'a> {
                             &mut self.nodes,
                             self.limits.nodes,
                             &mut pending,
+                            None,
                         )?;
                         (!targets.is_some_and(|targets| {
                             self.targets(targets, None, &mut edges, expression.span)
@@ -1066,6 +1080,7 @@ impl<'a> Scanner<'a> {
             &mut self.nodes,
             self.limits.nodes,
             &mut pending,
+            None,
         )?;
         let mut edges = Vec::new();
         if !targets.is_some_and(|targets| self.targets(targets, None, &mut edges, expression.span))
@@ -1270,6 +1285,7 @@ pub(super) fn callback_variables<'a>(
             &mut scanner.nodes,
             LIMITS.nodes,
             &mut bodies,
+            None,
         )
         .map_err(|_| {
             Diagnostic::of(
@@ -1366,6 +1382,7 @@ fn validate_mode(module: &CheckedModule, limits: Limits, templates: bool) -> Vec
                                 &mut nodes,
                                 limits.nodes,
                                 &mut pending,
+                                None,
                             );
                             let mut edges = Vec::new();
                             let captures_closed = match targets {

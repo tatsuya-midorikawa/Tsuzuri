@@ -1247,6 +1247,13 @@ pure def show_all :: ref PureProbe -> ref PureWrap -> ref [(PureProbe * i64)] ->
     let dec: d128 = 4.0d128
     $"{(1i64, 2.5, "s", u8"u", big, dec, [1i64], Maybe.Some 1i64, ok, au)} {(1i64 == 2i64)} {(1i64 < 2i64)} {Hash.hash (ref (1i64, "s"))}"
 pure def build_io :: unit -> IO<unit> = \() -> IO.map (\value -> { Debug.print (ref value); () }) (IO.pure 1)
+pure def build_io_bound :: unit -> IO<unit> = \() ->
+    let mapper = IO.map (\value -> { Debug.print (ref value); () })
+    IO.pure 1 |> mapper
+def square :: i64 -> i64 = \x -> x * x
+pure def repeated_alias_arms :: i64 -> i64 = \n ->
+    let f = square
+    n |> (match n with | 0 -> f | _ -> f)
 "#,
     );
 }

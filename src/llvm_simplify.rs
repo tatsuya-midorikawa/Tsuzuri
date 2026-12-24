@@ -4113,7 +4113,8 @@ fn inspect_rule_h_tails(
                 && inspect_rule_h_tails(module, else_branch, types, ctor_tails, other_tails)
         }
         TypedExprKind::Match(m) => {
-            if m.local.ty.needs_drop(types)
+            if lends_temporary(module, &m.value, types)
+                || m.local.ty.needs_drop(types)
                 || m.arms.is_empty()
                 || m.arms.iter().any(|arm| arm.body.ty != expr.ty)
             {
@@ -4813,6 +4814,60 @@ def run2b :: i64 -> i64 = \\n ->
         let sim = run(&module, Options::default());
         assert!(sim.functions.iter().any(|f| f.name == "run1a"));
         assert!(sim.functions.iter().any(|f| f.name == "run2b"));
+    }
+
+    #[test]
+    fn gb85_rule_h_skips_inner_match_whose_subject_lends_temporary() {
+        let source = r#"
+record Guard { id: i64 }
+instance Drop<Guard> {
+    fn drop _g = ()
+}
+def rec work :: ref mut i64 -> i64 -> i64 = \log v ->
+    if v > 10 then work log (v - 1) else { deref log = deref log * 10 + v; 0 }
+def look :: Maybe<ref Guard> -> i64 = \m ->
+    match m with
+    | Maybe.Some g -> g.id
+    | Maybe.None -> 0
+def run_case :: bool -> i64 -> i64 = \flag n ->
+    let mut log = 0
+    let log_ref = ref mut log
+    let tag = {
+        if flag then
+            match Maybe.Some (ref (Guard { id: n })) with
+            | Maybe.Some g -> if look (Maybe.Some g) >= 0 then Result.Ok 1 else Result.Error 1
+            | Maybe.None -> Result.Error 0
+        else
+            Result.Error 0
+    }
+    let _ = match tag with
+        | Result.Ok _ -> work log_ref 2
+        | Result.Error _ -> 0
+    log
+"#;
+        let module = crate::analyze_current(source).expect("gb85 match subject source");
+        let sim = run(&module, Options::default());
+        let run_fn = sim
+            .functions
+            .iter()
+            .find(|f| f.name == "run_case")
+            .expect("run_case");
+        let types = module.types();
+        assert!(
+            has_kind(
+                &run_fn.body,
+                &|k| matches!(k, TypedExprKind::Match(m) if lends_temporary(&module, &m.value, &types))
+            ),
+            "expected inner match lending temporary Guard to remain in run_case"
+        );
+        assert!(
+            !has_kind(
+                &run_fn.body,
+                &|k| matches!(k, TypedExprKind::Match(m) if lends_temporary(&module, &m.value, &types)
+                && m.arms.iter().any(|arm| has_kind(&arm.body, &|inner| matches!(inner, TypedExprKind::Call(c, _) if matches!(&c.kind, TypedExprKind::Function(FunctionRef::User(id)) if module.functions[*id].name == "work")))))
+            ),
+            "Rule H moved work into a match whose subject lends a temporary"
+        );
     }
 
     fn has_expr(expr: &TypedExpr, pred: &impl Fn(&TypedExpr) -> bool) -> bool {
