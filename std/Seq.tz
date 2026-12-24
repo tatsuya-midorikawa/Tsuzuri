@@ -86,7 +86,7 @@ def filter :: Capture<'a> => own (ref 'a -> bool) -> own Seq<'a> -> Seq<'a> = \p
 /// ```tsuzuri run=[0,%201,%202]
 /// Seq.of_iter (Iter.range 0 3) |> Seq.to_array
 /// ```
-def of_iter :: Iterator<'it, 'a> => own 'it -> Seq<'a> = \iterator ->
+def of_iter :: (Iterator<'it, 'a>, Capture<'it>) => own 'it -> Seq<'a> = \iterator ->
     Seq.__state (\pair ->
         match pair with
         | (_env, it) ->

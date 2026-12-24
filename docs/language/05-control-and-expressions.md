@@ -870,7 +870,7 @@ let result = Seq.to_array selected
 - `Seq.unfold generator state` は、状態遷移関数 `state -> Maybe<('a * state)>` を繰り返し呼び出して無限または有限の列を生成します（状態変数 `state` にはクロージャの通常の `Capture` 制約が適用されます）。
 - `Seq.map transform sequence` は要素変換 `'a -> 'b` を、`Seq.filter predicate sequence` は述語関数 `ref 'a -> bool` を遅延適用します（シーケンス内に保存される入力要素型には `Capture` 制約が要求されます）。
 - `Seq.to_array` はシーケンス全体を消費し、内部で可変長 Vec に集約した後に固定長所有配列へと移送して返却します（無限シーケンスに対して呼び出した場合の停止性は保証されません）。
-- `Seq.of_iter iterator` は、任意の値型 `Iterator<'it, 'a>` を遅延 `Seq<'a>` へ変換します（PR71 Phase 4）。
+- `Seq.of_iter iterator` は、任意の値型 `Iterator<'it, 'a>` を遅延 `Seq<'a>` へ変換します（PR71 Phase 4）。反復子型 `'it` には `Capture` 制約が要求され、`Rc`・`Drop` 実装型・同期プリミティブなどを含む反復子は `E1005` で拒否されます（反復子を `for ... in iterator` で直接走査する場合は制約不要です）。
 - `Array.to_seqr` と `List.to_seqr` は各要素への共有借用参照を順次列挙する `Seq` を返し、要素が `Copy` なら値を列挙する `Array.to_seq` と `List.to_seq` も使えます。`Vec.iter`・`Map.iter`・`Set.iter`・`HashMap.iter`・`HashSet.iter`・`SmallVec.iter`・`Arena.iter`・`PriorityQueue.iter` は、それぞれ各モジュールの具体 `Iterator` レコード（`Vec.Iter<'a> { r }` 等）を返し、ヒープ確保なしで `for ... in` 走査できます（`Seq` が必要な場合は `Seq.of_iter` を使用します）。配列の `Array.iter` とリストの `List.iter` は F# と同じく各要素に関数を適用して `unit` を返す関数です。元のコンテナの生存期間および借用競合チェックは厳格に維持されます。
 - `List.to_seqr` と `List.to_seq` は、リストのリンクを 1 回走査して各要素への参照ポインタを格納した一時 Vec を内部で準備します。この前準備には計算量 $O(n)$ の時間と一時メモリを消費しますが、要素データ自身のディープコピーは発生しません（なお、前述のリストに対する直接の `for…in` ループであれば、このような一時メモリを一切消費せず直接走査可能です）。
 

@@ -1353,3 +1353,196 @@ test "for over collection iterators allocates zero heap memory" =
     .expect_err("user module must not call Seq.__state");
     assert_eq!(err.code, "E1022", "{}: {}", err.code, err.message);
 }
+
+#[test]
+fn gc79_seq_hidden_state_capture_check() {
+    let race_rc = r#"def owners :: ref Rc<i64> -> i64 -> Seq<i64> = \cell count ->
+    Seq.unfold (\state ->
+        match state with
+        | (mine, held, left) ->
+            if left == 0 then Maybe.None
+            else
+                let next = Vec.push_owned (Rc.share (ref mine)) held
+                Maybe.Some (1, (mine, next, left - 1))) (Rc.share cell, Vec.empty(), count)
+
+def total :: own Seq<i64> -> i64 = \items ->
+    let mut sum = 0
+    for x in items do sum += x
+    sum
+
+export def race :: i64 -> i64 = \count ->
+    let cell = Rc.new 7
+    let mine = owners (ref cell) count
+    let theirs = owners (ref cell) count
+    let done = Channel.make 1
+    let sender = Channel.share (ref done)
+    tzroutine { Channel.send (ref sender) (total theirs) }
+    let first = total mine
+    let second = Channel.recv (ref done) |> Maybe.or 0
+    if first == second then Rc.strong_count (ref cell) else -1
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts $"owners {race 400000}"
+    0"#;
+
+    let rejected = [
+        ("race_rc", race_rc, "capture_rc_in_function_value"),
+        (
+            "unfold_rc",
+            "let seq = Seq.unfold (\\state -> match state with | (cell, left) -> if left == 0 then Maybe.None else Maybe.Some (Rc.strong_count (ref cell), (cell, left - 1))) (Rc.new 7, 1)\nlet mut sum = 0\nfor x in seq do sum += x\nsum",
+            "capture_rc_in_function_value",
+        ),
+        (
+            "unfold_vec_rc",
+            "let seq = Seq.unfold (\\state -> match state with | (items, left) -> if left == 0 then Maybe.None else Maybe.Some (Vec.len (ref items), (items, left - 1))) (Vec.of_array [Rc.new 7], 1)\nlet mut sum = 0\nfor x in seq do sum += x\nsum",
+            "capture_rc_in_function_value",
+        ),
+        (
+            "of_iter_rc",
+            "record RcIter { cell: Rc<i64>, left: i64 }\ninstance Iterator<RcIter, i64> {\n    fn next self =\n        if self.left == 0 then Maybe.None\n        else\n            self.left = self.left - 1\n            Maybe.Some (Rc.strong_count (ref self.cell))\n}\nlet seq = Seq.of_iter (RcIter { cell: Rc.new 7, left: 1 })\nlet mut sum = 0\nfor x in seq do sum += x\nsum",
+            "capture_rc_in_function_value",
+        ),
+        (
+            "map_rc",
+            "let seq = Seq.map (\\cell -> Rc.strong_count (ref cell)) (Seq.once (Rc.new 7))\nlet mut sum = 0\nfor x in seq do sum += x\nsum",
+            "capture_rc_in_function_value",
+        ),
+        (
+            "filter_rc",
+            "let seq = Seq.filter (\\cell -> Rc.strong_count (ref (deref cell)) > 0) (Seq.once (Rc.new 7))\nlet mut sum = 0\nfor x in seq do sum += Rc.strong_count (ref x)\nsum",
+            "capture_rc_in_function_value",
+        ),
+        (
+            "unfold_drop_record",
+            "record Token { id: i64 }\ninstance Drop<Token> {\n    fn drop _self = ()\n}\nlet token = Token { id: 1 }\nlet seq = Seq.unfold (\\state -> match state with | (tok, left) -> if left == 0 then Maybe.None else Maybe.Some (tok.id, (tok, left - 1))) (token, 1)\nlet mut sum = 0\nfor x in seq do sum += x\nsum",
+            "capture_exclusive_in_reusable_function",
+        ),
+        (
+            "unfold_owned_fn",
+            "let g = \\() -> 1\nlet seq = Seq.unfold (\\state -> match state with | (f, left) -> if left == 0 then Maybe.None else Maybe.Some (Owned.call (ref f) (), (f, left - 1))) (Owned.function g, 1)\nlet mut sum = 0\nfor x in seq do sum += x\nsum",
+            "capture_exclusive_in_reusable_function",
+        ),
+        (
+            "unfold_mutex",
+            "let seq = Seq.unfold (\\state -> match state with | (m, left) -> if left == 0 then Maybe.None else Maybe.Some (Mutex.with_lock (ref m) (\\x -> deref x), (m, left - 1))) (Mutex.create 1, 1)\nlet mut sum = 0\nfor x in seq do sum += x\nsum",
+            "capture_sync_primitive_in_function_value",
+        ),
+        (
+            "unfold_atomic",
+            "let seq = Seq.unfold (\\state -> match state with | (a, left) -> if left == 0 then Maybe.None else Maybe.Some (Atomic.load (ref a), (a, left - 1))) (Atomic.create 1, 1)\nlet mut sum = 0\nfor x in seq do sum += x\nsum",
+            "capture_sync_primitive_in_function_value",
+        ),
+    ];
+
+    for (name, source, expected_kind) in rejected {
+        let error = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+            .expect_err(&format!(
+                "{name} must be rejected with E1005 ({expected_kind})"
+            ));
+        assert_eq!(
+            error.code, "E1005",
+            "{name}: {}: {}",
+            error.code, error.message
+        );
+        assert_eq!(
+            error.kind,
+            Some(expected_kind),
+            "{name}: {}: {}",
+            error.code,
+            error.message
+        );
+    }
+
+    let accepted_portable = r#"test "unfold with i64, string, and Arc states are accepted" =
+    let s_int = Seq.unfold (\n -> if n < 4 then Maybe.Some (n, n + 1) else Maybe.None) 0
+    let mut sum = 0
+    for x in s_int do sum += x
+
+    let s_str = Seq.unfold (\s -> if s.length < 3 then Maybe.Some (s.length, s + "a") else Maybe.None) ""
+    let mut len_sum = 0
+    for x in s_str do len_sum += x
+
+    let cell = Arc.new 42
+    let s_arc = Seq.unfold (\state ->
+        match state with
+        | (a, left) ->
+            if left == 0 then Maybe.None
+            else Maybe.Some (Arc.strong_count (ref a), (a, left - 1))) (Arc.share (ref cell), 2)
+    let mut arc_sum = 0
+    for x in s_arc do arc_sum += x
+
+    Test.is_true (sum == 6 && len_sum == 3 && arc_sum == 4 && Arc.strong_count (ref cell) == 1)
+
+test "Seq.of_iter over Vec.iter (ref v) is accepted" =
+    let v = Vec.of_array [3, 4, 5]
+    let mut sum = 0
+    for x in Seq.of_iter (Vec.iter (ref v)) do sum += deref x
+    Test.is_true (sum == 12)
+"#;
+    run_native_and_wasm(accepted_portable, 2);
+
+    let accepted_tzroutine = r#"def owners_arc :: ref Arc<i64> -> i64 -> Seq<i64> = \cell count ->
+    Seq.unfold (\state ->
+        match state with
+        | (mine, held, left) ->
+            if left == 0 then Maybe.None
+            else
+                let next = Vec.push_owned (Arc.share (ref mine)) held
+                Maybe.Some (1, (mine, next, left - 1))) (Arc.share cell, Vec.empty(), count)
+
+def total :: own Seq<i64> -> i64 = \items ->
+    let mut sum = 0
+    for x in items do sum += x
+    sum
+
+def race_arc :: i64 -> i64 = \count ->
+    let cell = Arc.new 7
+    let mine = owners_arc (ref cell) count
+    let theirs = owners_arc (ref cell) count
+    let done = Channel.make 1
+    let sender = Channel.share (ref done)
+    tzroutine { Channel.send (ref sender) (total theirs) }
+    let first = total mine
+    let second = Channel.recv (ref done) |> Maybe.or 0
+    if first == second then Arc.strong_count (ref cell) else -1
+
+test "Seq.unfold and Seq.map over i64 move into tzroutine" =
+    let seq =
+        Seq.unfold (\n -> if n < 5 then Maybe.Some (n, n + 1) else Maybe.None) 0
+        |> Seq.map (\n -> n * 10)
+    let done = Channel.make 1
+    let sender = Channel.share (ref done)
+    tzroutine { Channel.send (ref sender) (total seq) }
+    Test.is_true ((Channel.recv (ref done) |> Maybe.or (-1)) == 100)
+
+test "Arc race equivalent always leaves strong_count 1" =
+    for _i in 0 .. 3 do
+        Test.is_true (race_arc 500 == 1)
+"#;
+    let module =
+        tsuzuri::analyze_with_edition(accepted_tzroutine, tsuzuri::syntax::Edition::LATEST)
+            .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for optimization in [0, 3] {
+        let report = tsuzuri::driver::run_tests(
+            &module,
+            &tsuzuri::driver::TestOptions {
+                target: tsuzuri::driver::Target::Native,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!("Native -O{optimization}: {}: {}", error.code, error.message)
+        });
+        assert_eq!(report.results.len(), 2, "Native -O{optimization}");
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "Native -O{optimization} '{}': {:?}\n{}",
+                result.case.name,
+                result.failure,
+                result.output
+            );
+        }
+    }
+}
