@@ -9878,7 +9878,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         let res = self.eval(expr, Use::Read, during);
         let read_places = std::mem::replace(&mut self.last_read_places, prev_places);
         let value = res?;
-        if Self::is_place(expr) && expr.ty.holds_exclusive_record(&self.module.types()) {
+        if Self::is_place(expr) {
             for (place, via) in &read_places {
                 self.access(place, via, Use::Borrow, span)?;
                 if self.operand_guard_depth > 0 {
