@@ -760,3 +760,95 @@ fn a_function_of_wide_calls_still_gives_its_array_away_at_the_last_read() {
         }
     }
 }
+
+#[test]
+fn gd65_two_step_and_active_pattern_copy_view_stability() {
+    let source = r#"
+record Spec { title: string, args: [i64] }
+record Job { spec: Spec, priority: i64 }
+
+def priority :: own Job -> i64 = \j -> j.priority
+
+def (|Row|_|) :: ref [Job] -> i64 -> Maybe<ref Job> = \table key ->
+    if key >= 0 && key < table.length then Some (ref table[key]) else None
+
+def (|First|) :: ref [Job] -> i64 -> ref Job = \table _ -> ref table[0]
+
+def moved :: own Job -> i64 = \first ->
+    let { spec } = ref first
+    let { args } = spec
+    let _ = priority first
+    Array.sum args
+
+def replaced :: own [Job] -> own Job -> i64 = \jobs next ->
+    let mut table = jobs
+    let { spec } = table[0]
+    let { args } = spec
+    table[0] = next
+    Array.sum args
+
+def active_replaced :: own [Job] -> own [Job] -> i64 = \jobs next ->
+    let mut table = jobs
+    match 0 with
+    | Row (ref table) ({ spec }) ->
+        let { args } = spec
+        table = next
+        Array.sum args
+    | _ -> -1
+
+def active_first :: own [Job] -> own [Job] -> i64 = \jobs next ->
+    let mut table = jobs
+    match 0 with
+    | First (ref table) ({ spec }) ->
+        let { args } = spec
+        table = next
+        Array.sum args
+
+def two_lets :: own [Job] -> i64 = \jobs ->
+    let { spec } = jobs[0]
+    let { args } = spec
+    Array.sum args + jobs.length
+
+def recognized :: own [Job] -> i64 = \jobs ->
+    match 0 with
+    | Row (ref jobs) ({ spec }) ->
+        let { args } = spec
+        Array.sum args + jobs.length
+    | _ -> 0
+
+def other_changed :: own [Job] -> i64 -> i64 = \jobs n ->
+    let mut others = [n, n]
+    let { spec } = jobs[0]
+    let { args } = spec
+    others[0] = 7
+    Array.sum args + others[0]
+"#;
+    let module = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::E2027)
+        .unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    for (name, expected) in [
+        ("moved", 1),
+        ("replaced", 1),
+        ("active_replaced", 1),
+        ("active_first", 1),
+        ("two_lets", 0),
+        ("recognized", 0),
+        ("other_changed", 0),
+    ] {
+        for wasm in [false, true] {
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+            assert_eq!(
+                body(&ir, name)
+                    .replace("call nonnull ptr @tz.alloc", "call ptr @tz.alloc")
+                    .matches("call ptr @tz.alloc")
+                    .count(),
+                expected,
+                "{name} wasm={wasm}\n{}",
+                body(&ir, name)
+            );
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+            );
+        }
+    }
+}

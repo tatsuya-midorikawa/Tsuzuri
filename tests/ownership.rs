@@ -1082,6 +1082,77 @@ def local_literal_worklist :: i64 -> i64 = \_ ->
         todo = rest
     total
 
+union Token = | Word of string | Number of i64
+record Item { name: string, note: string }
+
+def item :: i64 -> Item = \i -> Item { name: str (i + 100), note: str (i + 1000) }
+
+def next_token :: own [|Token|] -> (string * [|Token|]) = \tokens ->
+    match tokens with
+    | token :: rest ->
+        match token with
+        | Word w -> (w, rest)
+        | Number n -> (str n, rest)
+    | _ -> ("", [||])
+
+def nested_name :: i64 -> i64 = \n ->
+    match new [|Item|] (n, \i -> item i) with
+    | first :: rest ->
+        let { name } = first
+        let mine = name
+        let left = rest
+        mine.length * 10 + left.length
+    | _ -> 0
+
+def nested_group :: i64 -> i64 = \n ->
+    match new [|[|string|]|] (n, \i -> [|str (i + 10), str i|]) with
+    | words :: rest ->
+        match words with
+        | word :: _ ->
+            let mine = word
+            let left = rest
+            mine.length * 10 + left.length
+        | _ -> 0
+    | _ -> 0
+
+def nested_tail :: i64 -> i64 = \n ->
+    match new [|Item|] (n, \i -> item i) with
+    | first :: rest ->
+        match rest with
+        | second :: _ ->
+            let mine = second
+            let other = first
+            mine.name.length * 10 + other.note.length
+        | _ -> 0
+    | _ -> 0
+
+def nested_three :: i64 -> i64 = \n ->
+    match new [|Maybe<Item>|] (n, \i -> Some (item i)) with
+    | first :: _ ->
+        match first with
+        | Some found ->
+            let { note } = found
+            let mine = note
+            mine.length
+        | None -> 0
+    | _ -> 0
+
+def nested_keep :: i64 -> i64 = \n ->
+    match new [|Item|] (n, \i -> item i) with
+    | first :: _ ->
+        let { name } = first
+        let length = name.length
+        let kept = first
+        kept.note.length * 10 + length
+    | _ -> 0
+
+def nested_look :: i64 -> i64 = \n ->
+    let items = new [|Item|] (n, \i -> item i)
+    let length = match items with
+        | first :: _ -> { let { name } = first; name.length }
+        | _ -> 0
+    length * 10 + items.length
+
 test "non-copy list moves" =
     let before = Alloc.snapshot ()
     let ok = {
@@ -1091,6 +1162,13 @@ test "non-copy list moves" =
             && read_only_keeps_subject [|"p", "qq"|] == 4
             && local_literal_head 0 == "alpha"
             && local_literal_worklist 0 == 14
+            && (match next_token [|Word "let", Word "x", Number 1|] with | (word, rest) -> word == "let" && rest.length == 2)
+            && nested_name 3 == 32
+            && nested_group 3 == 22
+            && nested_tail 3 == 34
+            && nested_three 3 == 4
+            && nested_keep 3 == 43
+            && nested_look 3 == 33
     }
     let delta = Alloc.since before
     assert ok
@@ -1173,5 +1251,46 @@ test "non-copy list moves" =
             Edition::E2027,
         )
         .is_ok()
+    );
+    // GD65 C: negative cases for two-step moves from list elements.
+    rejects_in(
+        "record Item { name: string, note: string }\ninstance Drop<Item> { fn drop _v = () }\ndef f :: own [|Item|] -> string = \\xs ->\n    match xs with\n    | first :: _ -> { let { name } = first; let mine = name; mine }\n    | _ -> \"\"\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    rejects_in(
+        "record Item { name: string, note: string }\ndef f :: ref [|Item|] -> string = \\xs ->\n    match xs with\n    | first :: _ -> { let { name } = first; let mine = name; mine }\n    | _ -> \"\"\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    rejects_in(
+        "record Item { name: string, note: string }\nrecord Bag { items: [|Item|] }\ndef f :: own Bag -> string = \\bag ->\n    match bag.items with\n    | first :: _ -> { let { name } = first; let mine = name; mine }\n    | _ -> \"\"\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    rejects_in(
+        "record Item { name: string, note: string }\ndef f :: own [Item] -> string = \\xs ->\n    let { name } = xs[0]\n    let mine = name\n    mine\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    rejects_in(
+        "record Item { name: string, note: string }\ndef f :: own [|Item|] -> (string * Item) = \\xs ->\n    match xs with\n    | first :: _ ->\n        let { name } = first\n        (name, first)\n    | _ -> (\"\", Item { name: \"\", note: \"\" })\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    rejects_in(
+        "record Item { name: string, note: string }\ndef f :: own [|Item|] -> (string * string) = \\xs ->\n    match xs with\n    | first :: _ ->\n        let { name } = first\n        let { name: other } = first\n        (name, other)\n    | _ -> (\"\", \"\")\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    rejects_in(
+        "record Item { name: string, note: string }\ndef f :: own [|Item|] -> (string * i64) = \\xs ->\n    let h = match xs with\n        | first :: _ -> { let { name } = first; let mine = name; mine }\n        | _ -> \"\"\n    (h, xs.length)\n0",
+        Edition::E2027,
+        "E1012",
+    );
+    rejects_in(
+        "record Item { name: string, note: string }\ndef take :: own string -> bool = \\s -> s.length > 0\ndef f :: own [|Item|] -> string = \\xs ->\n    match xs with\n    | first :: _ ->\n        match first with\n        | { name } when take name -> name\n        | _ -> \"\"\n    | _ -> \"\"\n0",
+        Edition::E2027,
+        "E1014",
     );
 }

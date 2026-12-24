@@ -215,3 +215,88 @@ def make_acc_updated :: own i64 -> Acc = \n ->
 export def compound_assign_move :: own i64 -> i64 = \n ->
     let acc = make_acc_updated n
     acc.xs[0] + acc.xs[2] * 10
+
+// GD65 A: two-step pattern bindings must trace through views to their owning root.
+record Spec { title: string, args: [i64] }
+record Job { spec: Spec, priority: i64 }
+record Grid { title: string, rows: [[i64]] }
+record Sheet { grid: Grid, page: i64 }
+record Rect { a: i64, b: i64, c: i64, d: i64, e: i64 }
+record Shape { title: string, rect: Rect }
+record Item { shape: Shape, page: i64 }
+
+def job :: i64 -> Job = \n ->
+    Job { spec: Spec { title: "add", args: new [i64] (n, \i -> i + 1) }, priority: 1 }
+
+def priority :: own Job -> i64 = \j -> j.priority
+
+def sheet :: i64 -> Sheet = \n ->
+    Sheet { grid: Grid { title: "sheet", rows: new [[i64]] (n, \i -> new [i64] (n, \k -> i * 10 + k)) }, page: 1 }
+
+def item :: i64 -> Item = \n ->
+    Item { shape: Shape { title: "box", rect: Rect { a: n, b: n, c: n, d: n, e: n } }, page: 1 }
+
+def total :: ref Rect -> i64 = \r -> r.a + r.b + r.c + r.d + r.e
+
+export def moved :: i64 -> i64 = \n ->
+    let first = job n
+    let { spec } = ref first
+    let { args } = spec
+    let _ = priority first
+    Array.sum args
+
+export def replaced :: i64 -> i64 = \n ->
+    let mut jobs = [job n, job 2]
+    let { spec } = jobs[0]
+    let { args } = spec
+    jobs[0] = job 1
+    Array.sum args
+
+export def first_column :: i64 -> i64 = \n ->
+    let mut sheets = [sheet n, sheet 1]
+    let mut log: Vec<[i64]> = Vec.empty()
+    let { grid } = sheets[0]
+    let { rows } = grid
+    let mut sum = 0
+    for row in rows do
+        sheets[0] = sheet 0
+        Vec.push (new [i64] (2 * n, \k -> k + 1)) log
+        sum = sum + row[0]
+    sum + log.length - n
+
+export def work_list :: i64 -> i64 = \n ->
+    let mut work: Vec<Job> = Vec.empty()
+    Vec.push (job n) work
+    let mut sum = 0
+    match work[0] with
+    | { spec } ->
+        match spec with
+        | { args } ->
+            for _ in args do Vec.push (job 1) work
+            for i in 0 ..< args.length do sum = sum + args[i]
+    sum
+
+export def map_value :: i64 -> i64 = \n ->
+    let mut jobs: HashMap<i64, Job> = HashMap.empty()
+    let _ = HashMap.insert_mut 7 (job n) jobs
+    let { spec } = HashMap.at 7 jobs
+    let { args } = spec
+    let _ = HashMap.insert_mut 7 (job 1) jobs
+    Array.sum args
+
+export def iterated :: i64 -> i64 = \n ->
+    let mut jobs = new [Job] (2, \_ -> job n)
+    let mut it = Iter.slice (ref jobs)
+    match Iter.next it with
+    | Some ({ spec }) ->
+        let { args } = spec
+        jobs = new [Job] (2, \_ -> job 1)
+        Array.sum args
+    | None -> -1
+
+export def large :: i64 -> i64 = \n ->
+    let mut items = [item n, item 0]
+    let { shape } = items[0]
+    let { rect } = shape
+    items[0] = item 1
+    total (ref rect)

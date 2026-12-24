@@ -1266,6 +1266,51 @@ struct ViewMeta<'a> {
     shared_ref_params: BTreeSet<usize>,
     mut_ref_params: BTreeSet<usize>,
     immutable_ref_aliases: BTreeMap<usize, &'a TypedExpr>,
+    origins: BTreeMap<usize, Vec<&'a TypedExpr>>,
+}
+
+fn push_origin<'a>(
+    origins: &mut BTreeMap<usize, Vec<&'a TypedExpr>>,
+    id: usize,
+    origin: &'a TypedExpr,
+) {
+    let list = origins.entry(id).or_default();
+    if let TypedExprKind::Local(root) = origin.kind
+        && list
+            .iter()
+            .any(|existing| matches!(existing.kind, TypedExprKind::Local(other) if other == root))
+    {
+        return;
+    }
+    list.push(origin);
+}
+
+fn projection_origin<'a>(expr: &'a TypedExpr, module: &CheckedModule) -> &'a TypedExpr {
+    let mut current = expr;
+    loop {
+        match &current.kind {
+            TypedExprKind::Local(_) => return current,
+            TypedExprKind::Borrow(inner, false)
+                if !module.is_explicit_rvalue_borrow(current, inner) =>
+            {
+                current = inner;
+            }
+            TypedExprKind::Borrow(inner, true)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::Slice { value: inner, .. }
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::ReferenceOperand(inner) => current = inner,
+            TypedExprKind::Field(base, _)
+            | TypedExprKind::UnionPayload { value: base, .. }
+            | TypedExprKind::Index(base, _)
+            | TypedExprKind::ListTail(base, _)
+                if is_llvm_place(current, module) =>
+            {
+                current = base;
+            }
+            _ => return expr,
+        }
+    }
 }
 
 fn is_packed_field_expr(expr: &TypedExpr, module: &CheckedModule) -> bool {
@@ -1758,7 +1803,11 @@ fn scrutinee_is_stable_for_arm(
             scrutinee_is_stable_for_arm(inner, arm, meta, module, depth + 1)
         }
         Local(id) => {
-            if meta.shared_ref_params.contains(id) {
+            if let Some(sources) = meta.origins.get(id) {
+                sources
+                    .iter()
+                    .all(|origin| scrutinee_is_stable_for_arm(origin, arm, meta, module, depth + 1))
+            } else if meta.shared_ref_params.contains(id) {
                 true
             } else if meta.mut_ref_params.contains(id) {
                 scrutinee_arm_is_read_only(arm, *id, meta, module, depth + 1)
@@ -1842,7 +1891,9 @@ fn collect_readonly_copy_views(
             }
         }
     }
+    let types = module.types();
     let mut immutable_ref_aliases: BTreeMap<usize, &TypedExpr> = BTreeMap::new();
+    let mut origins: BTreeMap<usize, Vec<&TypedExpr>> = BTreeMap::new();
     let mut matches: Vec<&crate::check::TypedMatch> = Vec::new();
     let mut stack = vec![&function.body];
     while let Some(expr) = stack.pop() {
@@ -1867,7 +1918,38 @@ fn collect_readonly_copy_views(
                     {}
                 }
             }
-            TypedExprKind::Match(m) => matches.push(m),
+            TypedExprKind::Match(m) => {
+                push_origin(&mut origins, m.local.id, &m.value);
+                for arm in &m.arms {
+                    for alt in &arm.alternatives {
+                        for step in &alt.steps {
+                            if let PatternStep::Bind(local, value) = step
+                                && local.ty.carries_loans(&types)
+                            {
+                                if let TypedExprKind::Call(_, args) = &value.kind {
+                                    for arg in args {
+                                        if arg.ty.carries_loans(&types) {
+                                            push_origin(&mut origins, local.id, arg);
+                                        }
+                                    }
+                                } else {
+                                    push_origin(&mut origins, local.id, value);
+                                }
+                            }
+                        }
+                        for (binding, projection) in &alt.bindings {
+                            if arm.views(binding, &types) {
+                                push_origin(
+                                    &mut origins,
+                                    binding.id,
+                                    projection_origin(projection, module),
+                                );
+                            }
+                        }
+                    }
+                }
+                matches.push(m);
+            }
             _ => {}
         }
         let _ = expr.try_for_each_child(&mut |child| {
@@ -1882,8 +1964,8 @@ fn collect_readonly_copy_views(
         shared_ref_params,
         mut_ref_params,
         immutable_ref_aliases,
+        origins,
     };
-    let types = module.types();
     let mut views = BTreeSet::new();
     for m in matches {
         for arm in &m.arms {
@@ -1893,7 +1975,7 @@ fn collect_readonly_copy_views(
             if first_alt.bindings.is_empty() {
                 continue;
             }
-            let mut stable: Option<bool> = None;
+            let mut stable: BTreeMap<usize, bool> = BTreeMap::new();
             for (binding, _) in &first_alt.bindings {
                 if arm.views(binding, &types)
                     || !is_copy_view_candidate(&binding.ty, module)
@@ -1901,8 +1983,20 @@ fn collect_readonly_copy_views(
                 {
                     continue;
                 }
-                let is_stable = *stable.get_or_insert_with(|| {
-                    scrutinee_is_stable_for_arm(&m.value, arm, &meta, module, 0)
+                let is_stable = arm.alternatives.iter().all(|alt| {
+                    let Some((_, proj)) = alt.bindings.iter().find(|(b, _)| b.id == binding.id)
+                    else {
+                        return false;
+                    };
+                    let origin = projection_origin(proj, module);
+                    match origin.kind {
+                        TypedExprKind::Local(root_id) => {
+                            *stable.entry(root_id).or_insert_with(|| {
+                                scrutinee_is_stable_for_arm(origin, arm, &meta, module, 0)
+                            })
+                        }
+                        _ => scrutinee_is_stable_for_arm(origin, arm, &meta, module, 0),
+                    }
                 });
                 if is_stable
                     && sibling_bindings_preserve_view(
