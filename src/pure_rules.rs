@@ -865,6 +865,59 @@ impl<'a> Scanner<'a> {
                             )?
                         }
                     }
+                    K::StructuralCompare(_, values) => {
+                        let mut found = None;
+                        for method in values.iter().skip(2) {
+                            let step = self.check_call(
+                                method,
+                                &[],
+                                2,
+                                expression.span,
+                                &aliases,
+                                &trusted,
+                                &mut pending,
+                                &mut edges,
+                            )?;
+                            found = found.or(step);
+                        }
+                        found
+                    }
+                    K::StructuralHash(values) | K::StructuralDisplay(values) => {
+                        let mut found = None;
+                        for method in values.iter().skip(1) {
+                            let step = self.check_call(
+                                method,
+                                &[],
+                                1,
+                                expression.span,
+                                &aliases,
+                                &trusted,
+                                &mut pending,
+                                &mut edges,
+                            )?;
+                            found = found.or(step);
+                        }
+                        found
+                    }
+                    K::Interpolated(interpolation) => {
+                        let mut found = None;
+                        for hole in &interpolation.holes {
+                            if let Some(method) = &hole.method {
+                                let step = self.check_call(
+                                    method,
+                                    &[],
+                                    if hole.custom { 2 } else { 1 },
+                                    expression.span,
+                                    &aliases,
+                                    &trusted,
+                                    &mut pending,
+                                    &mut edges,
+                                )?;
+                                found = found.or(step);
+                            }
+                        }
+                        found
+                    }
                     K::NewArray(_, initializer) | K::NewList(_, initializer) => self.check_call(
                         initializer,
                         &[],
@@ -918,10 +971,6 @@ impl<'a> Scanner<'a> {
                     | K::Static(_)
                     | K::Unary(..)
                     | K::Binary(..)
-                    | K::StructuralCompare(..)
-                    | K::StructuralHash(_)
-                    | K::StructuralDisplay(_)
-                    | K::Interpolated(_)
                     | K::If { .. }
                     | K::While { .. }
                     | K::ForRange { .. }

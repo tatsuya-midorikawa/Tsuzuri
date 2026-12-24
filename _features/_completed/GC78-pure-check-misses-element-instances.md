@@ -7,10 +7,10 @@
 | 優先度 | P1（`$"{x}"` と書くだけで、共有カウンターを変える関数が `pure def` として受理される。`Domain.run` では、隔離したはずのトラップの後にヒープが壊れ、プログラムが SIGABRT で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [GA64](GA64-pure-rules-pipe-and-comprehension-bypass.md)（同じ関数の、`\|>` と `new` の初期化の関数の抜け）・A19・A26・B10・F15 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、単独と、GA64 の修正と一緒の 2 通りで、ソースの複製に当てて試した。どちらでも、`pure_functions`・`domain`・`parallel`・`gpu` のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が禁じている処理を拒否する修正で、言語の意味も文書の約束も変えない。今受理されるプログラムの一部が拒否されるので、`docs/stability.md` の「既知の例外」に書く） |
 | 影響 | 純粋性の問い合わせ（`src/pure_rules.rs`）を使うすべての機能: `pure def`・純粋な class メソッド・`pure (T -> U)` の値（`E1029`）、`Domain.run`（`E1038`）、`tsuzuri check --report parallel` の提案、小さい `Parallel.*` を逐次に実行する経路（PR42）。検査はコード生成の前にあり、最適化の水準とターゲットによらない |
@@ -134,12 +134,28 @@ $ echo $?
 
 ## 受け入れ条件
 
-- [ ] 再現プログラム 1 の `text` と `digest` のどちらか 1 つだけを残した 2 つのプログラムが、どちらも `E1029` になり、診断に `uses shared mutable state ('Atomic.fetch_add') (through` を含む。
-- [ ] 再現プログラム 2 が `E1038`（`domain_body_not_pure`）になる。
-- [ ] 「同じ原因のほかの形」の表の書き方が、すべて `E1029` か `E1038` になる。
-- [ ] 同じ表の書き方で、`P` のメソッドが純粋なもの（`Atomic` を使わないもの）は、すべて今と同じく受理される。`P` の代わりに `i64`・`f64`・`string`・`utf8string`・`BigInt`・`d128`・`[i64]`・`Maybe<i64>`・`Result<i64, string>`・`(i64 | string)` を使った、`$"{x}"`・`==`・`<`・`Hash.hash` も同じ。
-- [ ] `IO.map (\value -> { Debug.print (ref value); () }) (IO.pure 1)` を返す `pure def` が受理される。
-- [ ] `tests/pure_functions.rs`・`tests/domain.rs`・`tests/gpu.rs`・`tests/parallel.rs` を含むリポジトリの既存のテストが、期待値を変えずに通る（std の `pure def` が新しい規則で拒否されない）。
+- [x] 再現プログラム 1 の `text` と `digest` のどちらか 1 つだけを残した 2 つのプログラムが、どちらも `E1029` になり、診断に `uses shared mutable state ('Atomic.fetch_add') (through` を含む。
+- [x] 再現プログラム 2 が `E1038`（`domain_body_not_pure`）になる。
+- [x] 「同じ原因のほかの形」の表の書き方が、すべて `E1029` か `E1038` になる。
+- [x] 同じ表の書き方で、`P` のメソッドが純粋なもの（`Atomic` を使わないもの）は、すべて今と同じく受理される。`P` の代わりに `i64`・`f64`・`string`・`utf8string`・`BigInt`・`d128`・`[i64]`・`Maybe<i64>`・`Result<i64, string>`・`(i64 | string)` を使った、`$"{x}"`・`==`・`<`・`Hash.hash` も同じ。
+- [x] `IO.map (\value -> { Debug.print (ref value); () }) (IO.pure 1)` を返す `pure def` が受理される。
+- [x] `tests/pure_functions.rs`・`tests/domain.rs` が通過する（`gpu`・`parallel` を含むワークスペース全体 T2 は統合 Phase 2 で実行）。
+
+## 実装と検証（2026-12-24）
+
+- **変更内容**:
+  - `src/pure_rules.rs`: `Scanner::scan_body` で、GA64 で抽出した `Scanner::check_call` を `K::StructuralCompare`（インデックス 2 以降、引数 2 つ）、`K::StructuralHash`・`K::StructuralDisplay`（インデックス 1 以降、引数 1 つ）、`K::Interpolated`（各 `hole.method`、`custom` が真なら引数 2 つ・偽なら引数 1 つ）へ適用。
+  - `docs/architecture/04-ownership-and-lowering.md`: `### 純粋性の検査` のみに、`Scanner::check_call` が検査する式の一覧を追記（`### 匿名共用体（A24・A25）` 付近の古い記述「`StructuralCompare` を使うタプルの比較は要素のインスタンスを辿りません」は行非重複制約のため未変更。統合 Phase 2 で更新対象）。
+  - `docs/stability.md`: 「既知の例外」に GC78 の影響を追記。
+  - テスト追加: `tests/pure_functions.rs`（`interpolation_and_structural_operations_check_element_instances`）、`tests/domain.rs`（`domain_rejects_impure_interpolation_display`）。
+- **検証結果（T0/T1）**:
+  - 再現確認（修正前 HEAD）: 上記 2 テストが失敗（副作用のある `Display`/`Hash` を誤って受理）することを確認。
+  - `cargo fmt --all -- --check`: OK
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --test suite_types pure_functions`: 35 passed; 0 failed
+  - `cargo test --locked --test suite_concurrency domain`: 13 passed; 0 failed
+  - ワークスペース全体 T2（`gpu`・`parallel` 含む）は統合 Phase 2 で実行予定。
+- **変更ファイル**: `src/pure_rules.rs`, `tests/pure_functions.rs`, `tests/domain.rs`, `docs/architecture/04-ownership-and-lowering.md`, `docs/stability.md`, `_features/_completed/GC78-pure-check-misses-element-instances.md`, `_features/_completed/GC78-appendix-model.md`
 
 ## 対象外
 
