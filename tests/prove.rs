@@ -693,3 +693,226 @@ def main :: unit -> i32 = \() -> 0
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn gb05_prove_translates_user_drop_traps_with_z3() {
+    if !z3() {
+        println!("skipped: z3 not found");
+        return;
+    }
+    let source = r#"record Meter { used: i32 }
+instance Drop<Meter> { fn drop m = assert (m.used <= 100) }
+record Room { meter: Meter, number: i32 }
+record Rate { by: i32 }
+instance Drop<Rate> { fn drop r = assert (100 / r.by < 1000) }
+union Mode = Idle | Busy
+instance Drop<Mode> { fn drop _m = assert false }
+record Quiet { id: i32 }
+instance Drop<Quiet> { fn drop _q = () }
+extern def close_fd :: i32 -> unit
+record Handle { fd: i32 }
+instance Drop<Handle> { fn drop h = close_fd h.fd }
+record Log { id: i32 }
+instance Drop<Log> { fn drop l = Debug.print (ref (str l.id)) }
+def eat :: own Meter -> i32 = \m -> m.used
+def (|Used|) :: i32 -> Meter = \n -> Meter { used: n }
+def (|Below|_|) :: i32 -> bool = \n -> (Meter { used: n }).used < 0
+
+def charge :: i32 -> i32 = \n ->
+    @ensures \r -> r == n
+    let m = Meter { used: n }
+    m.used
+
+def owned :: own Meter -> i32 = \_m ->
+    @ensures \r -> r == 1
+    1
+
+export def callee :: i32 -> i32 = \n ->
+    @ensures \r -> r == n
+    eat (Meter { used: n })
+
+export def temporary :: i32 -> i32 = \n ->
+    @ensures \r -> r == n
+    (Meter { used: n }).used
+
+export def field :: i32 -> i32 = \n ->
+    @ensures \r -> r == n
+    let _pair = (Room { meter: Meter { used: n }, number: 1 }, 2)
+    n
+
+export def branch :: i32 -> bool -> i32 = \n b ->
+    @ensures \r -> r == n
+    if b then
+        let _m = Meter { used: n }
+        n
+    else n
+
+export def pattern :: i32 -> i32 = \n ->
+    @ensures \r -> r == n
+    match n with
+    | Used m -> m.used
+
+export def division :: i32 -> i32 = \n ->
+    @ensures \r -> r == n
+    let _r = Rate { by: n }
+    n
+
+export def tag :: i32 -> i32 = \n ->
+    @ensures \r -> r == n
+    let _m = Mode.Idle
+    n
+
+def lost :: i32 -> bool -> Meter = \n b ->
+    @requires n > 0
+    let m = Meter { used: n }
+    if b then m else Meter { used: 1 }
+
+def small :: i32 -> i32 = \n ->
+    @requires n <= 100
+    @ensures \r -> r == n
+    let m = Meter { used: n }
+    m.used
+
+def peek :: ref Meter -> i32 -> i32 = \m n ->
+    @requires n > 0
+    @ensures \r -> r != 0
+    if m.used > 0 then m.used else n
+
+def quiet :: i32 -> i32 = \n ->
+    @ensures \r -> r == n
+    let q = Quiet { id: n }
+    q.id
+
+def make :: i32 -> Meter = \n ->
+    @requires n != 0
+    Meter { used: 100 / n }
+
+def wrap :: i32 -> Handle = \fd ->
+    @requires fd >= 0
+    Handle { fd: fd }
+
+def pick :: i32 -> bool -> Meter = \n b ->
+    @requires b || n <= 100
+    let m = Meter { used: n }
+    if b then m else Meter { used: 1 }
+
+def guarded :: bool -> i32 -> i32 = \ok n ->
+    @requires ok == (n <= 100)
+    match (ok, n) with
+    | (true, Used m) -> m.used
+    | _ -> 0
+
+def either :: i32 -> bool = \n ->
+    @requires n <= 101
+    match n with
+    | 101 | Below -> true
+    | _ -> false
+
+def logged :: i32 -> i32 = \n ->
+    @ensures \r -> r == n
+    let l = Log { id: n }
+    l.id
+
+def closed :: i32 -> i32 = \fd ->
+    @ensures \r -> r == fd
+    let h = Handle { fd: fd }
+    h.fd
+
+def main :: unit -> i32 = \() -> 0
+"#;
+    let root = project("gb05", source);
+
+    for (name, trap) in [
+        ("Main.charge", "assertion failed"),
+        ("Main.owned", "assertion failed"),
+        ("Main.callee", "assertion failed"),
+        ("Main.temporary", "assertion failed"),
+        ("Main.field", "assertion failed"),
+        ("Main.branch", "assertion failed"),
+        ("Main.pattern", "assertion failed"),
+        ("Main.division", "integer division by zero"),
+        ("Main.tag", "assertion failed"),
+        ("Main.lost", "assertion failed"),
+    ] {
+        let (code, stdout, stderr) = prove(&["--function", name], &root, None);
+        assert_eq!(code, 1, "{name}\n{stdout}{stderr}");
+        assert_eq!(
+            stdout.trim(),
+            format!("counterexample {name}"),
+            "{name}\n{stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("'the body' of '{name}' can fail: {name} "))
+                && stderr.contains(&format!(" traps: {trap}")),
+            "{name}\nstderr: {stderr}"
+        );
+    }
+
+    for name in [
+        "Main.small",
+        "Main.peek",
+        "Main.quiet",
+        "Main.make",
+        "Main.wrap",
+        "Main.pick",
+        "Main.guarded",
+        "Main.either",
+    ] {
+        let (code, stdout, stderr) = prove(&["--function", name], &root, None);
+        assert_eq!(code, 0, "{name}\n{stdout}{stderr}");
+        assert_eq!(stdout.trim(), format!("proved {name}"), "{name}\n{stderr}");
+    }
+
+    for (name, reason) in [
+        ("Main.logged", "a call of 'str'"),
+        ("Main.closed", "an extern call"),
+    ] {
+        let (code, stdout, stderr) = prove(&["--function", name], &root, None);
+        assert_eq!(code, 1, "{name}\n{stdout}{stderr}");
+        assert_eq!(
+            stdout.trim(),
+            format!("unsupported {name} ({reason})"),
+            "{name}\n{stderr}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn gb05_fake_solver_queries_drop_obligation_for_charge() {
+    let source = r#"record Meter { used: i32 }
+instance Drop<Meter> { fn drop m = assert (m.used <= 100) }
+def charge :: i32 -> i32 = \n ->
+    @ensures \r -> r == n
+    let m = Meter { used: n }
+    m.used
+def main :: unit -> i32 = \() -> 0
+"#;
+    let root = project("gb05-fake", source);
+    let solver = root.join(if cfg!(windows) {
+        "fake-sat.cmd"
+    } else {
+        "fake-sat.sh"
+    });
+    if cfg!(windows) {
+        std::fs::write(&solver, "@echo off\r\necho sat\r\necho ()\r\n").unwrap();
+    } else {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&solver, "#!/bin/sh\necho sat\necho '()'\n").unwrap();
+        let mut perms = std::fs::metadata(&solver).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&solver, perms).unwrap();
+    }
+    let (code, stdout, stderr) = prove(
+        &["--function", "Main.charge", "--json"],
+        &root,
+        Some(&solver),
+    );
+    let _ = std::fs::remove_dir_all(root);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("{\"kind\":\"trap_free\",\"result\":\"counterexample\"}"),
+        "{stdout}{stderr}"
+    );
+}

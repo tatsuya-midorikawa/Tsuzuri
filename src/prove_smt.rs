@@ -2,7 +2,7 @@
 //! Phase 5, appendix C of A21). Values are `Bool` and bit vectors only; traps are not values but
 //! obligations, each the condition under which the expression that may trap is reached and traps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::{
     Builtin, CheckedFunction, CheckedModule, FunctionRef, Type, TypeContext, TypedExpr,
@@ -16,6 +16,13 @@ pub(crate) const MAX_DEFINITIONS: usize = 50_000;
 /// How deep calls are inlined.
 const MAX_INLINE: usize = 8;
 
+/// Creation identifier of a value whose type has a user `Drop` (GB05).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DropId {
+    Known(usize),
+    Choice(String),
+}
+
 /// A value of the script: SMT-LIB terms, with the widths of bit vectors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Value {
@@ -23,6 +30,41 @@ pub(crate) enum Value {
     Bool(String),
     Bits(String, u16),
     Tuple(Vec<Value>),
+    Tracked(Box<Value>, DropId),
+}
+
+fn peel(mut value: &Value) -> &Value {
+    while let Value::Tracked(inner, _) = value {
+        value = inner;
+    }
+    value
+}
+
+fn collect_drops(value: &Value, known: &mut BTreeSet<usize>, choices: &mut Vec<String>) {
+    match value {
+        Value::Tracked(inner, DropId::Known(id)) => {
+            known.insert(*id);
+            collect_drops(inner, known, choices);
+        }
+        Value::Tracked(inner, DropId::Choice(term)) => {
+            choices.push(term.clone());
+            collect_drops(inner, known, choices);
+        }
+        Value::Tuple(elements) => {
+            for element in elements {
+                collect_drops(element, known, choices);
+            }
+        }
+        Value::Unit | Value::Bool(_) | Value::Bits(..) => {}
+    }
+}
+
+struct CreatedDrop {
+    id: usize,
+    value: Value,
+    ty: Type,
+    path: String,
+    span: Span,
 }
 
 /// Why a function cannot be proved: the English reason of appendix C.2 and C.3, and where.
@@ -110,6 +152,8 @@ pub(crate) struct Translator<'a> {
     next: usize,
     /// Inside the condition of a contract line: a division there is not supported.
     in_contract: bool,
+    drops: Vec<CreatedDrop>,
+    next_drop: usize,
 }
 
 type Translated = Result<Value, Unsupported>;
@@ -135,6 +179,8 @@ impl<'a> Translator<'a> {
             inlined: Vec::new(),
             next: 0,
             in_contract: false,
+            drops: Vec::new(),
+            next_drop: 0,
         }
     }
 
@@ -271,6 +317,122 @@ impl<'a> Translator<'a> {
         }
     }
 
+    fn track(&mut self, value: Value, ty: &Type, path: &str, span: Span) -> Translated {
+        if !ty.has_user_drop(&self.types) || !self.module.user_drops.contains_key(ty) {
+            return Ok(value);
+        }
+        let id = self.next_drop;
+        self.next_drop += 1;
+        self.drops.push(CreatedDrop {
+            id,
+            value: value.clone(),
+            ty: ty.clone(),
+            path: path.to_owned(),
+            span,
+        });
+        Ok(Value::Tracked(Box::new(value), DropId::Known(id)))
+    }
+
+    fn track_parameter(&mut self, value: Value, ty: &Type, span: Span) -> Translated {
+        match (value, ty) {
+            (value, Type::Reference(..)) => Ok(value),
+            (Value::Tuple(elements), Type::Tuple(types)) => Ok(Value::Tuple(
+                elements
+                    .into_iter()
+                    .zip(types.iter())
+                    .map(|(element, element_ty)| self.track_parameter(element, element_ty, span))
+                    .collect::<Result<Vec<_>, _>>()?,
+            )),
+            (Value::Tuple(elements), Type::Record(id, arguments)) => {
+                let fields = self.types.record_fields(*id, arguments);
+                let tracked = elements
+                    .into_iter()
+                    .zip(fields)
+                    .map(|(element, field_ty)| self.track_parameter(element, &field_ty, span))
+                    .collect::<Result<Vec<_>, _>>()?;
+                self.track(Value::Tuple(tracked), ty, "true", span)
+            }
+            (value, ty) => self.track(value, ty, "true", span),
+        }
+    }
+
+    fn expand_drop(
+        &mut self,
+        item: CreatedDrop,
+        drop_path: &str,
+        span: Span,
+    ) -> Result<(), Unsupported> {
+        let Some(&drop_fn) = self.module.user_drops.get(&item.ty) else {
+            return Ok(());
+        };
+        let start = self.drops.len();
+        let _ = self.inline_call(drop_fn, vec![item.value], drop_path, span)?;
+        self.drop_scope(start, &Value::Unit, span)
+    }
+
+    fn drop_scope(
+        &mut self,
+        start: usize,
+        escaping: &Value,
+        span: Span,
+    ) -> Result<(), Unsupported> {
+        if start >= self.drops.len() {
+            return Ok(());
+        }
+        let mut known = BTreeSet::new();
+        let mut choices = Vec::new();
+        collect_drops(escaping, &mut known, &mut choices);
+        if !choices.is_empty() {
+            return Ok(());
+        }
+        let tail = self.drops.split_off(start);
+        let mut to_drop = Vec::new();
+        for item in tail {
+            if known.contains(&item.id) {
+                self.drops.push(item);
+            } else {
+                to_drop.push(item);
+            }
+        }
+        for item in to_drop.into_iter().rev() {
+            let drop_path = item.path.clone();
+            let item_span = item.span;
+            self.expand_drop(item, &drop_path, item_span)?;
+        }
+        let _ = span;
+        Ok(())
+    }
+
+    /// Expands `Drop.drop` for every tracked value not returned from the function (GB05).
+    pub(crate) fn drop_remaining(
+        &mut self,
+        escaping: &Value,
+        span: Span,
+    ) -> Result<(), Unsupported> {
+        let mut known = BTreeSet::new();
+        let mut choices = Vec::new();
+        collect_drops(escaping, &mut known, &mut choices);
+        let tail = std::mem::take(&mut self.drops);
+        for item in tail.into_iter().rev() {
+            if known.contains(&item.id) {
+                continue;
+            }
+            let mut drop_path = item.path.clone();
+            let id_lit = literal(item.id as u128, 64);
+            for choice in &choices {
+                let not_returned = format!("(not (= {choice} {id_lit}))");
+                drop_path = if drop_path == "true" {
+                    self.boolean(not_returned, span)?
+                } else {
+                    self.boolean(format!("(and {drop_path} {not_returned})"), span)?
+                };
+            }
+            let item_span = item.span;
+            self.expand_drop(item, &drop_path, item_span)?;
+        }
+        Ok(())
+    }
+
     /// Binds the parameters of `function` to fresh constants `p0`, `p1`, ...
     pub(crate) fn parameters(&mut self, function: &CheckedFunction) -> Result<(), Unsupported> {
         for (index, parameter) in function.parameters.iter().enumerate() {
@@ -278,6 +440,7 @@ impl<'a> Translator<'a> {
                 .shape(&parameter.ty)
                 .map_err(|reason| unsupported(reason, parameter.span))?;
             let value = self.declare(&format!("p{index}"), &shape);
+            let value = self.track_parameter(value, &parameter.ty, parameter.span)?;
             self.environment.insert(parameter.id, value.clone());
             self.arguments.push((value, parameter.ty.clone()));
         }
@@ -319,12 +482,33 @@ impl<'a> Translator<'a> {
                     .map(|(a, b)| self.ite(condition, a, b, span))
                     .collect::<Result<_, _>>()?,
             ),
+            (Value::Tracked(a, id_a), Value::Tracked(b, id_b)) => {
+                let inner = self.ite(condition, *a, *b, span)?;
+                let id = if id_a == id_b {
+                    id_a
+                } else {
+                    let term_a = match id_a {
+                        DropId::Known(id) => literal(id as u128, 64),
+                        DropId::Choice(term) => term,
+                    };
+                    let term_b = match id_b {
+                        DropId::Known(id) => literal(id as u128, 64),
+                        DropId::Choice(term) => term,
+                    };
+                    DropId::Choice(self.define(
+                        &sort(64),
+                        format!("(ite {condition} {term_a} {term_b})"),
+                        span,
+                    )?)
+                };
+                Value::Tracked(Box::new(inner), id)
+            }
             _ => return Err(unsupported("an unresolved expression", span)),
         })
     }
 
     fn equal(&mut self, left: &Value, right: &Value, span: Span) -> Result<String, Unsupported> {
-        Ok(match (left, right) {
+        Ok(match (peel(left), peel(right)) {
             (Value::Unit, Value::Unit) => "true".into(),
             (Value::Bool(a), Value::Bool(b)) | (Value::Bits(a, _), Value::Bits(b, _)) => {
                 self.boolean(format!("(= {a} {b})"), span)?
@@ -396,11 +580,14 @@ impl<'a> Translator<'a> {
                 self.ite(&condition, then, otherwise, span)
             }
             K::Block { bindings, result } => {
+                let start = self.drops.len();
                 for (local, value) in bindings {
                     let value = self.translate(value, path)?;
                     self.environment.insert(local.id, value);
                 }
-                self.translate(result, path)
+                let result = self.translate(result, path)?;
+                self.drop_scope(start, &result, span)?;
+                Ok(result)
             }
             K::Match(m) => {
                 let (local, value, arms) = (&m.local, &m.value, &m.arms);
@@ -507,7 +694,7 @@ impl<'a> Translator<'a> {
                         *slot = value;
                     }
                 }
-                Ok(Value::Tuple(values))
+                self.track(Value::Tuple(values), &expression.ty, path, span)
             }
             K::RecordUpdate { base, fields } => {
                 if matches!(
@@ -516,7 +703,11 @@ impl<'a> Translator<'a> {
                 ) {
                     return Err(unsupported("a packed record", span));
                 }
-                let Value::Tuple(mut values) = self.translate(base, path)? else {
+                let mut base = self.translate(base, path)?;
+                while let Value::Tracked(inner, _) = base {
+                    base = *inner;
+                }
+                let Value::Tuple(mut values) = base else {
                     return Err(unsupported("an unresolved expression", span));
                 };
                 for (index, value) in fields {
@@ -533,10 +724,18 @@ impl<'a> Translator<'a> {
                     .map(|value| self.translate(value, path))
                     .collect::<Result<_, _>>()?,
             )),
-            K::Field(value, index) => match self.translate(value, path)? {
-                Value::Tuple(mut values) if *index < values.len() => Ok(values.swap_remove(*index)),
-                _ => Err(unsupported("an unresolved expression", span)),
-            },
+            K::Field(value, index) => {
+                let mut base = self.translate(value, path)?;
+                while let Value::Tracked(inner, _) = base {
+                    base = *inner;
+                }
+                match base {
+                    Value::Tuple(mut values) if *index < values.len() => {
+                        Ok(values.swap_remove(*index))
+                    }
+                    _ => Err(unsupported("an unresolved expression", span)),
+                }
+            }
             K::Borrow(value, false)
             | K::BorrowOperand(value)
             | K::Dereference(value)
@@ -570,12 +769,23 @@ impl<'a> Translator<'a> {
                 case_id,
                 payload: None,
                 ..
-            } => Ok(Value::Bits(literal(*case_id as u128, 32), 32)),
+            } => self.track(
+                Value::Bits(literal(*case_id as u128, 32), 32),
+                &expression.ty,
+                path,
+                span,
+            ),
             K::Construct {
                 payload: Some(_), ..
             }
             | K::UnionPayload { .. } => Err(unsupported("a union with a payload", span)),
-            K::UnionTag(value) => self.translate(value, path),
+            K::UnionTag(value) => {
+                let mut value = self.translate(value, path)?;
+                while let Value::Tracked(inner, _) = value {
+                    value = *inner;
+                }
+                Ok(value)
+            }
             K::StructuralCompare(operator, values) => match (operator, values.as_slice()) {
                 (BinaryOp::Equal | BinaryOp::NotEqual, [left, right]) => {
                     let left = self.translate(left, path)?;
@@ -751,6 +961,34 @@ impl<'a> Translator<'a> {
         }
     }
 
+    fn inline_call(&mut self, id: usize, values: Vec<Value>, path: &str, span: Span) -> Translated {
+        let function = &self.module.functions[id];
+        if self.inlined.contains(&id) {
+            return Err(unsupported("a recursive call", span));
+        }
+        if self.inlined.len() >= MAX_INLINE {
+            return Err(unsupported(
+                format!("a call deeper than {MAX_INLINE}"),
+                span,
+            ));
+        }
+        // The callee's locals are numbered in their own function, so they would overwrite
+        // the caller's: the callee sees only its parameters, and the caller's environment
+        // comes back whole.
+        let mut callee = BTreeMap::new();
+        for (parameter, value) in function.parameters.iter().zip(values) {
+            callee.insert(parameter.id, value);
+        }
+        let saved = std::mem::replace(&mut self.environment, callee);
+        self.inlined.push(id);
+        let outer = std::mem::replace(&mut self.in_contract, false);
+        let result = self.translate(&function.body, path);
+        self.in_contract = outer;
+        self.inlined.pop();
+        self.environment = saved;
+        result
+    }
+
     fn call(
         &mut self,
         callee: &TypedExpr,
@@ -762,37 +1000,17 @@ impl<'a> Translator<'a> {
         match &callee.kind {
             TypedExprKind::Function(FunctionRef::User(id)) => {
                 let function = &self.module.functions[*id];
-                if self.inlined.contains(id) {
-                    return Err(unsupported("a recursive call", span));
-                }
-                if self.inlined.len() >= MAX_INLINE {
-                    return Err(unsupported(
-                        format!("a call deeper than {MAX_INLINE}"),
-                        span,
-                    ));
-                }
                 if arguments.len() != function.parameters.len() {
                     return Err(unsupported("a function value", span));
                 }
+                let start = self.drops.len();
                 let values = arguments
                     .iter()
                     .map(|argument| self.translate(argument, path))
                     .collect::<Result<Vec<_>, _>>()?;
-                // The callee's locals are numbered in their own function, so they would overwrite
-                // the caller's: the callee sees only its parameters, and the caller's environment
-                // comes back whole.
-                let mut callee = BTreeMap::new();
-                for (parameter, value) in function.parameters.iter().zip(values) {
-                    callee.insert(parameter.id, value);
-                }
-                let saved = std::mem::replace(&mut self.environment, callee);
-                self.inlined.push(*id);
-                let outer = std::mem::replace(&mut self.in_contract, false);
-                let result = self.translate(&function.body, path);
-                self.in_contract = outer;
-                self.inlined.pop();
-                self.environment = saved;
-                result
+                let result = self.inline_call(*id, values, path, span)?;
+                self.drop_scope(start, &result, span)?;
+                Ok(result)
             }
             TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
                 let values = arguments
@@ -917,6 +1135,7 @@ pub(crate) fn constants(value: &Value, into: &mut Vec<String>) {
         Value::Unit => {}
         Value::Bool(term) | Value::Bits(term, _) => into.push(term.clone()),
         Value::Tuple(values) => values.iter().for_each(|value| constants(value, into)),
+        Value::Tracked(inner, _) => constants(inner, into),
     }
 }
 
