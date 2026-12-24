@@ -1314,6 +1314,28 @@ impl FunctionEmitter<'_, '_> {
                     _ => Vec::new(),
                 })
                 .collect(),
+            TypedExprKind::Index(value, index) if matches!(value.ty, Type::List(_)) => {
+                let TypedExprKind::Int(index) = index.kind else {
+                    return Vec::new();
+                };
+                let Ok(mut position) = usize::try_from(index) else {
+                    return Vec::new();
+                };
+                let mut list = value.as_ref();
+                while let TypedExprKind::ListTail(inner, skipped) = &list.kind {
+                    position += skipped;
+                    list = inner;
+                }
+                self.frame_of_place(list)
+                    .into_iter()
+                    .flat_map(|frame| match frame {
+                        Frame::List { mut elements, .. } if position < elements.len() => {
+                            elements.swap_remove(position)
+                        }
+                        _ => Vec::new(),
+                    })
+                    .collect()
+            }
             _ => Vec::new(),
         }
     }
