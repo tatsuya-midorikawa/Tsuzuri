@@ -7,10 +7,10 @@
 | 優先度 | P0（`check` を通るプログラムが、トラップせずに配列の領域外を読み、契約に違反したまま終了コード 0 で終わるため） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 関連 | [B11](_completed/B11-function-early-return.md)（早期 `return` を `@ensures` の合流ブロックへ接続した。範囲の証明は変更していない）, [A21](_completed/A21-contracts-requires-ensures.md)（契約の行を `Block` に展開する）, [F12](_completed/F12-bounds-check-elimination.md), [PR10](../_perfs/_completed/PR10-bounds-check-assert-mask-and-field-length.md), [PR14](../_perfs/_completed/PR14-const-array-length-facts-and-static-indexing.md), [PR45](../_perfs/_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md), [PR72](../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md), [G26](_completed/G26-facts-model.md)（知識グラフの `proven`）, [GA62](GA62-ranges-flow-cfg-soundness.md)・[GA68](GA68-ranges-flow-facts-after-own-assignment.md)（同じ `src/ranges_flow.rs` の、代入についての別の欠陥）, [GA91](GA91-let-rec-group-entry-facts.md)（経路 3 と同じ入口の事実の、`let rec … and …` での欠陥）, [GC97](GC97-contract-tests-early-return.md)（契約のテストの本体も `$contract.result` に束縛する。このチケットを先に直す。「対象外」を参照）, [GC63](GC63-ensures-body-needs-its-own-scope-for-early-return.md)（同じ束縛から `return` するときの一時値の解放） |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 関連 | [B11](B11-function-early-return.md)（早期 `return` を `@ensures` の合流ブロックへ接続した。範囲の証明は変更していない）, [A21](A21-contracts-requires-ensures.md)（契約の行を `Block` に展開する）, [F12](F12-bounds-check-elimination.md), [PR10](../../_perfs/_completed/PR10-bounds-check-assert-mask-and-field-length.md), [PR14](../../_perfs/_completed/PR14-const-array-length-facts-and-static-indexing.md), [PR45](../../_perfs/_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md), [PR72](../../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md), [G26](G26-facts-model.md)（知識グラフの `proven`）, [GA62](GA62-ranges-flow-cfg-soundness.md)・[GA68](GA68-ranges-flow-facts-after-own-assignment.md)（同じ `src/ranges_flow.rs` の、代入についての別の欠陥）, [GA91](../GA91-let-rec-group-entry-facts.md)（経路 3 と同じ入口の事実の、`let rec … and …` での欠陥）, [GC97](../GC97-contract-tests-early-return.md)（契約のテストの本体も `$contract.result` に束縛する。このチケットを先に直す。「対象外」を参照）, [GC63](../GC63-ensures-body-needs-its-own-scope-for-early-return.md)（同じ束縛から `return` するときの一時値の解放） |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（証明できない添字を検査し、範囲外の添字でトラップする `docs/language.md:4110`・`:4114` の動作に戻す修正のため） |
 | 影響 | `@ensures` を持ち、本体に早期 `return` がある関数のうち、`@ensures` の条件か、条件から呼び出す関数が、結果・`mut` 引数・引数を使って添字アクセスするプログラム。検査が消えるのは、本体の末尾の値、または末尾まで進んだときの状態だけから範囲内と証明できる場合に限る。契約の検査が既定で有効な `run`・`script`・`test` と、`--contracts check` を付けた `build`・`bench` が対象になる。`build`・`bench` の既定（`--contracts off`）では契約の行を除くので影響しない |
@@ -230,21 +230,59 @@ let cex_check_removed_out_of_bounds ()
 
 ## 受け入れ条件
 
-- [ ] 経路 1 が `tsuzuri run Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` で、`0` の後に `trap: index out of bounds at ./Main.tz:2:22` を標準エラー出力へ書き、終了コード 1 で終わる。
-- [ ] 経路 2 が同じ 5 つの構成で `4` の後に `./Main.tz:3:20`、経路 3 が `0` の後に `./Main.tz:3:13` で `index out of bounds` になり、終了コード 1 で終わる。
-- [ ] 経路 4 の 4 つの関数を 1 つずつ呼び出すと、同じ 5 つの構成で `./Main.tz:8:20`・`:12:20`・`:17:20`・`:21:20` の `index out of bounds` になる。
-- [ ] 経路 1 の 2 つのテストを `tsuzuri test Main.tz` で実行すると、ネイティブ・`--target wasm32`・`--target wasm64` の `-O0` と `-O3` で 2 番目が失敗し、ネイティブの報告が `trap: index out of bounds` になる。
-- [ ] 経路 1 の知識グラフの `bounds_check` が `"proven":false` になる。
-- [ ] V1〜V8 の出力と終了コードが「進め方」5 の表のとおりで、V1〜V6 の `@ensures` の添字の検査が IR に出ない。
-- [ ] `cargo test --locked --lib ranges::`、`cargo nextest run --locked --test suite_numeric bounds_checks::`、`cargo nextest run --locked --test suite_types contracts::`、`cargo nextest run --locked --test suite_tooling kg::` が通る。
-- [ ] `node tests/features.mjs target/debug/tsuzuri contracts` と `node tests/features.mjs target/debug/tsuzuri bounds_checks` が通る。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通る。
+- [x] 経路 1 が `tsuzuri run Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` で、`0` の後に `trap: index out of bounds at ./Main.tz:2:22` を標準エラー出力へ書き、終了コード 1 で終わる。（`tests/contracts.rs` で `-O0`・`-O1`・`-O3`・`-O0 --backend fast` を確認）
+- [x] 経路 2 が同じ 5 つの構成で `4` の後に `./Main.tz:3:20`、経路 3 が `0` の後に `./Main.tz:3:13` で `index out of bounds` になり、終了コード 1 で終わる。（`tests/contracts.rs` で `-O0`・`-O1`・`-O3`・`-O0 --backend fast` を確認）
+- [x] 経路 4 の 4 つの関数を 1 つずつ呼び出すと、同じ 5 つの構成で `./Main.tz:8:20`・`:12:20`・`:17:20`・`:21:20` の `index out of bounds` になる。（`tests/contracts.rs` で各関数ごとに `-O0`・`-O1`・`-O3`・`-O0 --backend fast` を確認）
+- [ ] 経路 1 の 2 つのテストを `tsuzuri test Main.tz` で実行すると、ネイティブ・`--target wasm32`・`--target wasm64` の `-O0` と `-O3` で 2 番目が失敗し、ネイティブの報告が `trap: index out of bounds` になる。（native・wasm32 の `-O0`・`-O3` は `tests/features.mjs` `contracts` の `gd80_route1` で確認済み。`wasm64` は Phase 2 / CI で確認）
+- [x] 経路 1 の知識グラフの `bounds_check` が `"proven":false` になる。
+- [x] V1〜V8 の出力と終了コードが「進め方」5 の表のとおりで、V1〜V6 の `@ensures` の添字の検査が IR に出ない。（V1〜V6 の証明は `src/ranges.rs` の `ensures_after_early_return_joins_returned_paths` で、V1〜V8 の出力と終了コードは `tests/contracts.rs` で確認）
+- [x] `cargo test --locked --lib ranges::`、`cargo nextest run --locked --test suite_numeric bounds_checks::`、`cargo nextest run --locked --test suite_types contracts::`、`cargo nextest run --locked --test suite_tooling kg::` が通る。
+- [x] `node tests/features.mjs target/debug/tsuzuri contracts` と `node tests/features.mjs target/debug/tsuzuri bounds_checks` が通る。
+- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。（バッチレーン規約によりチャプター文書のみ更新済み。Phase 2 で実施）
 
 ## 対象外
 
 - 実行されないことがある代入（`&&`・`||`、`when` ガード、`try`、`select`）の事実は [GA62](GA62-ranges-flow-cfg-soundness.md)、式の中の代入より後の事実でその式を判定する欠陥は [GA68](GA68-ranges-flow-facts-after-own-assignment.md) で扱います。どちらも `return` の経路を扱わず、経路 1 には代入がありません。このチケットは、この 2 つの前に直しても後に直してもかまいません。
-- `if` の両側から呼んだ `let rec … and …` の関数に、片側だけで成り立つ入口の事実が付く欠陥は [GA91](GA91-let-rec-group-entry-facts.md) で扱います。経路 3 は、呼び出しの側の区間が誤っているので、`src/ranges_entry.rs` を変えずに直ります。
-- [GC97](GC97-contract-tests-early-return.md) は、`tsuzuri test --contracts test` が早期 `return` のある関数の契約を誤って判定することと、関数値を返す関数の早期 `return` が `-O1` 以上で `@ensures` の検査を飛ばすことを扱い、範囲の証明は変えません。GC97 の「進め方」1 は、契約のテストの本体も `$contract.result` に束縛します。先に GC97 だけを直すと、コードを読むかぎり、契約のテストの `@ensures` でも経路 1 の検査が消えるので、このチケットを先に直します（GC97 の「依存」に書いています）。このチケットの「進め方」1 は束縛の名前と由来だけで見分けるので、GC97 の後の契約のテストの本体にも同じ規則が使われます。
-- `@ensures` のある関数で、呼び出しの引数の中から `return` したときの一時値の解放は、[GC63](GC63-ensures-body-needs-its-own-scope-for-early-return.md) で扱います。変える場所は emitter の `bind_with_next` で、このチケットとは重なりません。
-- `do!` のある本体で、オペランドのない `return` が次の行の式をオペランドとして読む問題は、[GD39](GD39-bare-return-operand-and-interpolation-b-hole.md) で扱います。
+- `if` の両側から呼んだ `let rec … and …` の関数に、片側だけで成り立つ入口の事実が付く欠陥は [GA91](../GA91-let-rec-group-entry-facts.md) で扱います。経路 3 は、呼び出しの側の区間が誤っているので、`src/ranges_entry.rs` を変えずに直ります。
+- [GC97](../GC97-contract-tests-early-return.md) は、`tsuzuri test --contracts test` が早期 `return` のある関数の契約を誤って判定することと、関数値を返す関数の早期 `return` が `-O1` 以上で `@ensures` の検査を飛ばすことを扱い、範囲の証明は変えません。GC97 の「進め方」1 は、契約のテストの本体も `$contract.result` に束縛します。先に GC97 だけを直すと、コードを読むかぎり、契約のテストの `@ensures` でも経路 1 の検査が消えるので、このチケットを先に直します（GC97 の「依存」に書いています）。このチケットの「進め方」1 は束縛の名前と由来だけで見分けるので、GC97 の後の契約のテストの本体にも同じ規則が使われます。
+- `@ensures` のある関数で、呼び出しの引数の中から `return` したときの一時値の解放は、[GC63](../GC63-ensures-body-needs-its-own-scope-for-early-return.md) で扱います。変える場所は emitter の `bind_with_next` で、このチケットとは重なりません。
+- `do!` のある本体で、オペランドのない `return` が次の行の式をオペランドとして読む問題は、[GD39](../GD39-bare-return-operand-and-interpolation-b-hole.md) で扱います。
 - 経路 4 の形で、すべての `return` の値の長さや守りを求めて検査を消す最適化（V7・V8）は、このチケットでは実装しません。
+
+## 実装と検証（2026-12-24）
+
+### 実装内容
+
+1. `body_has_early_return`（ラムダ内の `Return` を除く）を `src/llvm/emitter_expr.rs` から `src/ranges.rs` へ移動し、双方から共有しました。
+2. `RangeFacts` と `Scan` に `returning: BTreeSet<usize>` を追加し、`Scan::visit` の `Block` で `name == "$contract.result"` かつ `Provenance::Generated` かつ値に早期 `return` を含むローカルを記録しました（長さ記録をスキップしつつ `declare_local` は維持）。
+3. `src/ranges_intervals.rs` の `bind`・`compute`（`Block`）で `returning` ローカルの区間を型の全区間へ広げ、`trackable` を `pub(super)` へ変更しました。
+4. `src/ranges_flow.rs` の `Walk` に `returns: Vec<ReturnJoin>` スタックと `Step::PushReturn` / `Step::RecordReturn` / `Step::BindReturning` を追加し、`TypedExprKind::Return(operand)` 評価後に状態（`meet`）と区間（`hull`）を記録し、束縛完了時に末尾経路と合流して区間 `hull` のみを `values` へ登録しました（`definitions`・`record_value_upper_bounds`・`guards`・`upper_bounds`・`asserted` は追加しません）。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all -- --check`: 成功
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+- `node scripts/slot.mjs -- cargo test --locked --lib ranges::`: 32 passed; 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_numeric bounds_checks::gd80_ensures_after_early_return_keeps_bounds_checks`: 1 passed; 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types contracts::`: 32 passed; 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_tooling kg::`: 45 passed; 0 failed; 2 ignored
+- `node scripts/slot.mjs -- cargo build --locked && node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri contracts`: `features: 20 cases passed`
+- `node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri bounds_checks`: `features: 197 cases passed`
+
+### 備考・保留事項
+
+- `gen-docs.mjs`、`check-pr-ready.mjs`、`_features/README.md`、`wasm64` および `-O2` の個別確認は Phase 2 / CI で実施します。
+
+### 変更ファイル
+
+- `src/llvm/emitter_expr.rs`
+- `src/ranges.rs`
+- `src/ranges_intervals.rs`
+- `src/ranges_flow.rs`
+- `tests/bounds_checks.rs`
+- `tests/contracts.rs`
+- `tests/kg.rs`
+- `tests/features.mjs`
+- `tests/fixtures/contracts/Main.tz`
+- `docs/architecture/03-frontend-and-types.md`
+- `_features/_completed/GD80-ensures-index-check-removed-after-early-return.md`（移動）

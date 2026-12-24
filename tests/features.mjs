@@ -938,11 +938,19 @@ const suites = {
         ["sum_to", [10n], 55n], ["sum_to", [1000000n], 1000000n * 1000001n / 2n],
         ["at_least", [3n, 5n], 5n], ["at_least", [-2n, -9n], -2n], ["wrap_add", [max, 1n], wrap(max + 1n)],
         ["abs_diff", [9n, 4n], 5n], ["bump_first", [9n], 10n],
+        // GD80: in-range calls through functions with early `return` and `@ensures`.
+        ["gd80_route1", [1n], 0n], ["gd80_route2", [5n], 4n], ["gd80_route3", [1n], 0n],
+        ["gd80_route4_items", [0n], 3n], ["gd80_route4_boxed", [0n], 3n],
+        ["gd80_route4_slot", [0n], 0n], ["gd80_route4_visit", [1n], 5n],
       ];
     })(),
     traps: [
       ["clamp", [5n, 3n, 0n], "contract requires failed"], ["sum_to", [-1n], "contract requires failed"],
       ["abs_diff", [max, -1n], "contract ensures failed"], ["bump_first", [1n], "contract ensures failed"],
+      ["gd80_route1", [77n], "index out of bounds"], ["gd80_route2", [101n], "index out of bounds"],
+      ["gd80_route3", [77n], "index out of bounds"],
+      ["gd80_route4_items", [1n], "index out of bounds"], ["gd80_route4_boxed", [1n], "index out of bounds"],
+      ["gd80_route4_slot", [101n], "index out of bounds"], ["gd80_route4_visit", [101n], "index out of bounds"],
     ],
     trapKind: "contract requires failed",
     inspect(ir) {

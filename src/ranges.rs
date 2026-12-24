@@ -150,6 +150,27 @@ pub(crate) struct RangeFacts {
     loop_non_negative: Vec<(usize, usize, u16)>,
     /// Entry facts actually validated and applied to this function (PR72, read by audit mode).
     applied_entry: EntryFacts,
+    /// Generated `$contract.result` locals whose value contains an early `return` outside lambdas
+    /// (GD80).
+    returning: BTreeSet<usize>,
+}
+
+/// Whether `body` contains a `TypedExprKind::Return` outside lambda bodies.
+pub(crate) fn body_has_early_return(body: &TypedExpr) -> bool {
+    let mut stack = vec![body];
+    while let Some(expr) = stack.pop() {
+        match &expr.kind {
+            TypedExprKind::Return(_) => return true,
+            TypedExprKind::Lambda(..) => continue,
+            _ => {
+                let _ = expr.try_for_each_child(&mut |child| {
+                    stack.push(child);
+                    Ok(())
+                });
+            }
+        }
+    }
+    false
 }
 
 /// What `enter_condition` pushed, for `leave_condition` to remove again.
@@ -1144,6 +1165,8 @@ struct Scan {
     /// The `i64` locals, and the locals that a mutable borrow lends (PR15).
     integers: BTreeSet<usize>,
     lent: BTreeSet<usize>,
+    /// Generated `$contract.result` locals whose value contains an early `return` (GD80).
+    returning: BTreeSet<usize>,
 }
 
 impl Scan {
@@ -1271,7 +1294,12 @@ impl Scan {
             TypedExprKind::Block { bindings, .. } => {
                 for (local, value) in bindings {
                     self.declare_local(local);
-                    if let Some(length) = literal_length(module, value) {
+                    if local.name == "$contract.result"
+                        && local.provenance == crate::syntax::Provenance::Generated
+                        && body_has_early_return(value)
+                    {
+                        self.returning.insert(local.id);
+                    } else if let Some(length) = literal_length(module, value) {
                         self.literals.push((
                             Target {
                                 root: Root::Local(local.id),
@@ -1371,6 +1399,7 @@ impl Scan {
             tracked,
             fixed,
             steps: if intervals { intervals::STEP_BUDGET } else { 0 },
+            returning: self.returning,
             ..RangeFacts::default()
         };
         for (local, kind) in self.loops {
@@ -2386,6 +2415,60 @@ mod tests {
                 ("counted", &[true]),
                 ("chosen", &[true]),
                 ("if_sub", &[false]),
+            ],
+        );
+    }
+
+    #[test]
+    fn ensures_after_early_return_joins_returned_paths() {
+        let source = "def choose :: i64 -> i64 = \\n ->\n\
+                \x20   @ensures \\out -> [7, 8, 9, 11][out] == 7\n\
+                \x20   if n > 50 then return n\n\
+                \x20   0\n\
+            def at :: [i64] -> i64 -> i64 = \\xs mut i ->\n\
+                \x20   @requires xs.length >= 3\n\
+                \x20   @ensures \\_ -> xs[i] != 123456\n\
+                \x20   if i > 100 then return 0\n\
+                \x20   i = 0\n\
+                \x20   xs[i]\n\
+            def v1 :: i64 -> i64 = \\n ->\n\
+                \x20   @ensures \\out -> [7, 8, 9, 11][out] >= 7\n\
+                \x20   if n > 50 then return 3\n\
+                \x20   0\n\
+            def v2 :: i64 -> i64 = \\n ->\n\
+                \x20   @ensures \\out -> [7, 8, 9, 11][out] >= 7\n\
+                \x20   if n >= 0 && n < 4 then return n\n\
+                \x20   0\n\
+            def v3 :: i64 -> i64 = \\n ->\n\
+                \x20   @ensures \\out -> if out >= 0 && out < 4 then [7, 8, 9, 11][out] >= 7 else true\n\
+                \x20   if n > 50 then return n\n\
+                \x20   0\n\
+            def v4 :: i64 -> i64 = \\n ->\n\
+                \x20   @ensures \\out -> [7, 8, 9, 11][out] >= 7\n\
+                \x20   let clamp = \\x -> if x > 3 then return 3 else x\n\
+                \x20   (clamp n) &&& 3\n\
+            def v5 :: [i64] -> i64 -> i64 = \\xs mut i ->\n\
+                \x20   @requires xs.length >= 3\n\
+                \x20   @ensures \\_ -> xs[i] >= 0\n\
+                \x20   if i > 100 then\n\
+                \x20       i = 1\n\
+                \x20       return 0\n\
+                \x20   i = 0\n\
+                \x20   xs[i]\n\
+            def v6 :: i64 -> i64 = \\n ->\n\
+                \x20   @ensures \\out -> [7, 8, 9, 11][out] >= 7\n\
+                \x20   n &&& 3";
+        expect_verdicts(
+            source,
+            &[
+                ("choose", &[false]),
+                ("at", &[true, false]),
+                ("v1", &[true]),
+                ("v2", &[true]),
+                ("v3", &[true]),
+                ("v4", &[true]),
+                ("v5", &[true, true]),
+                ("v6", &[true]),
             ],
         );
     }

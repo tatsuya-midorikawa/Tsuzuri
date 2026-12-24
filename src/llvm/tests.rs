@@ -2896,4 +2896,28 @@ def unused :: i64 -> i64 = \\x ->\n\
             "expected owning non-Copy tail handoff to zero the moved subject slot:\n{f_ir}"
         );
     }
+
+    #[test]
+    fn windows_debug_write_preserves_free_context_argument() {
+        let ir = "\
+define internal void @tz.debug.write(%tz.utf8string %text, i32 %tz.context) nounwind {
+entry:
+  %data = extractvalue %tz.utf8string %text, 0
+  call void @tz.free(ptr %data, i32 %tz.context)
+  ret void
+bad:
+  %tz.trap.0 = add i32 %tz.context, 1
+  call void @tz.trap.report(i32 %tz.trap.0)
+  call void @llvm.trap()
+  unreachable
+}
+";
+        let (out, replaced) = super::replace_windows_debug_write(ir.to_string());
+        assert!(replaced);
+        assert!(out.contains(
+            "define internal void @tz.debug.write(%tz.utf8string %text, i32 %tz.context) nounwind {"
+        ));
+        assert!(out.contains("  call void @tz.free(ptr %data, i32 %tz.context)\n"));
+        assert!(!out.contains("  call void @tz.free(ptr %data)\n"));
+    }
 }

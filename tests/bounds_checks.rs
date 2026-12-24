@@ -4096,3 +4096,39 @@ for (const [name, fn] of [
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn gd80_ensures_after_early_return_keeps_bounds_checks() {
+    let route1 = r"export def choose :: i64 -> i64 = \n ->
+    @ensures \out -> [7, 8, 9, 11][out] == 7
+    if n > 50 then return n
+    0
+";
+    let route2 = r"export def at :: [i64] -> i64 -> i64 = \xs mut i ->
+    @requires xs.length >= 3
+    @ensures \_ -> xs[i] != 123456
+    if i > 100 then return 0
+    i = 0
+    xs[i]
+";
+    let route3 = r"@inline(never)
+def read :: i64 -> i32
+fn read k = [7, 8, 9, 11][k]
+
+export def choose :: i64 -> i64 = \n ->
+    @ensures \out -> read out == 7
+    if n > 50 then return n
+    0
+";
+    for (name, source, expected) in [
+        ("route1", route1, "[7, 8, 9, 11][out]"),
+        ("route2", route2, "xs[i]"),
+        ("route3", route3, "[7, 8, 9, 11][k]"),
+    ] {
+        let found = sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028));
+        assert!(
+            found.iter().any(|site| site == expected),
+            "{name}: expected {expected:?} in {found:?}"
+        );
+    }
+}
