@@ -68,6 +68,9 @@ enum Step<'a> {
     Loop(BTreeSet<usize>),
     /// A loop ends: assignments inside its body may have run zero times (PR45).
     EndLoop(BTreeSet<usize>),
+    /// Invalidate `mut_locals`, `windows`, and `floors` for locals that may have been assigned on
+    /// an earlier branch/alternative/try body (GA62).
+    Invalidate(BTreeSet<usize>),
     /// Body of a verified monobound binary search loop begins (PR45).
     EnterMonobound(MonoboundActive),
     /// Verified monobound binary search loop ends (PR45).
@@ -81,12 +84,20 @@ enum Step<'a> {
     /// The alternatives of an `if` or a `match` begin (PR15): each starts from the state here,
     /// and the code after them keeps what all of them leave.
     Fork,
-    /// The guard of a `match` arm has been computed: the next arm starts from the state here.
-    Guarded,
+    /// The guard of a `match` arm has been computed: the next arm starts from the meet of the
+    /// state before this arm and the state after its guard, minus any locals assigned by this
+    /// arm's tests, bindings, or guard (GA62).
+    Guarded(BTreeSet<usize>),
     /// One alternative ends and the next one begins.
     Next,
     /// The last alternative ends.
     Join,
+    /// Save the pre-`try` flow state before entering `try` so `finally` meets with mid-handler
+    /// throws invalidated by `body ∪ handler` assignments (GA62).
+    PushTry(BTreeSet<usize>),
+    /// Meet the current state after `try`/`with` with the saved pre-`try` state invalidated by
+    /// `body ∪ handler` assignments before visiting `finally` (GA62).
+    MeetTry,
 }
 
 /// Pre/post-loop facts of a mutable tracked `i64` local at the current program point (PR45).
@@ -180,6 +191,8 @@ struct Walk<'a, 'f> {
     allow_params: bool,
     /// Optional site fact recorder for PR72 entry-fact preprocessing.
     site_recorder: Option<&'f mut entry::SiteRecorder>,
+    /// Saved pre-`try` states and `body ∪ handler` assigned sets for `finally` joins (GA62).
+    try_states: Vec<(FlowState, BTreeSet<usize>)>,
 }
 
 /// Fills `facts.proven`, `facts.applied_entry`, and `facts.loop_non_negative` from the walk of
@@ -262,6 +275,7 @@ pub(super) fn prove(
             refuted_params: &mut refuted_params,
             allow_params,
             site_recorder: site_recorder.as_deref_mut(),
+            try_states: Vec::new(),
         };
         walk.run(body);
         let Walk {
@@ -431,6 +445,11 @@ impl<'a> Walk<'a, '_> {
                         self.mut_locals.remove(&id);
                     }
                 }
+                Step::Invalidate(assigned) => {
+                    let mut state = self.state();
+                    self.invalidate_state(&mut state, &assigned);
+                    self.restore(&state);
+                }
                 Step::EnterMonobound(active) => {
                     self.monobound_active.push(active);
                 }
@@ -507,9 +526,24 @@ impl<'a> Walk<'a, '_> {
                         merged: None,
                     });
                 }
-                Step::Guarded => {
+                Step::Guarded(assigned) => {
                     let state = self.state();
-                    self.forks.last_mut().expect("a match began").start = state;
+                    let fork = self.forks.last_mut().expect("a match began");
+                    let mut start = meet(Some(fork.start.clone()), state);
+                    for id in &assigned {
+                        start.mut_locals.remove(id);
+                    }
+                    for (window, (live, _)) in self.facts.windows.iter().zip(&mut start.windows) {
+                        if assigned.contains(&window.base) {
+                            *live = false;
+                        }
+                    }
+                    for (floor, live) in self.facts.floors.iter().zip(&mut start.floors) {
+                        if assigned.contains(&floor.base) {
+                            *live = false;
+                        }
+                    }
+                    fork.start = start;
                 }
                 Step::Next => {
                     let state = self.state();
@@ -521,6 +555,15 @@ impl<'a> Walk<'a, '_> {
                 Step::Join => {
                     let fork = self.forks.pop().expect("alternatives began");
                     let state = meet(fork.merged, self.state());
+                    self.restore(&state);
+                }
+                Step::PushTry(assigned) => {
+                    self.try_states.push((self.state(), assigned));
+                }
+                Step::MeetTry => {
+                    let (mut pre, assigned) = self.try_states.pop().expect("a try began");
+                    self.invalidate_state(&mut pre, &assigned);
+                    let state = meet(Some(pre), self.state());
                     self.restore(&state);
                 }
             }
@@ -551,6 +594,22 @@ impl<'a> Walk<'a, '_> {
             floor.live = live;
         }
         self.mut_locals.clone_from(&state.mut_locals);
+    }
+
+    fn invalidate_state(&self, state: &mut FlowState, assigned: &BTreeSet<usize>) {
+        for id in assigned {
+            state.mut_locals.remove(id);
+        }
+        for (window, (live, _)) in self.facts.windows.iter().zip(&mut state.windows) {
+            if assigned.contains(&window.base) {
+                *live = false;
+            }
+        }
+        for (floor, live) in self.facts.floors.iter().zip(&mut state.floors) {
+            if assigned.contains(&floor.base) {
+                *live = false;
+            }
+        }
     }
 
     /// Enters `condition` (`positive == true`) or its negation (`positive == false`), and, when
@@ -693,8 +752,11 @@ impl<'a> Walk<'a, '_> {
                 stack.push(Step::Fork);
                 stack.push(Step::Visit(condition));
             }
-            // An arm begins where the tests and guards of the arms before it left the windows; its
-            // body does not reach the next arm (PR15).
+            // An arm begins where the tests and guards of the arms before it left the windows,
+            // meeting the skipped and evaluated paths and clearing `mut_locals` of locals assigned
+            // in that arm's pattern tests, bindings, or guard; multi-alternative OR patterns also
+            // clear `mut_locals` of locals assigned in any alternative before the guard and body
+            // (PR15, GA62).
             TypedExprKind::Match(m) => {
                 stack.push(Step::Join);
                 for (index, arm) in m.arms.iter().enumerate().rev() {
@@ -708,17 +770,58 @@ impl<'a> Walk<'a, '_> {
                     if let Some(guard) = &arm.guard {
                         stack.push(Step::Enter(guard));
                     }
-                    stack.push(Step::Guarded);
+                    let mut arm_assigned = BTreeSet::new();
+                    let mut or_assigned = BTreeSet::new();
+                    let mut prior_assigned = Vec::new();
+                    let is_or = arm.alternatives.len() > 1;
+                    for alternative in &arm.alternatives {
+                        if is_or {
+                            prior_assigned.push(or_assigned.clone());
+                        }
+                        for step in &alternative.steps {
+                            let ids = assigned_locals(step.expression());
+                            if is_or {
+                                or_assigned.extend(ids.iter().copied());
+                            }
+                            arm_assigned.extend(ids);
+                        }
+                        for (_, value) in &alternative.bindings {
+                            let ids = assigned_locals(value);
+                            if is_or {
+                                or_assigned.extend(ids.iter().copied());
+                            }
+                            arm_assigned.extend(ids);
+                        }
+                    }
+                    if let Some(guard) = &arm.guard {
+                        arm_assigned.extend(assigned_locals(guard));
+                    }
+                    stack.push(Step::Guarded(arm_assigned));
                     if let Some(guard) = &arm.guard {
                         stack.push(Step::Visit(guard));
                     }
-                    for alternative in arm.alternatives.iter().rev() {
+                    if !or_assigned.is_empty() {
+                        stack.push(Step::Invalidate(or_assigned));
+                    }
+                    if is_or {
+                        stack.push(Step::Join);
+                    }
+                    for (alt_index, alternative) in arm.alternatives.iter().enumerate().rev() {
                         for (_, value) in alternative.bindings.iter().rev() {
                             stack.push(Step::Visit(value));
                         }
                         for step in alternative.steps.iter().rev() {
                             stack.push(Step::Visit(step.expression()));
                         }
+                        if is_or && alt_index > 0 {
+                            if !prior_assigned[alt_index].is_empty() {
+                                stack.push(Step::Invalidate(prior_assigned[alt_index].clone()));
+                            }
+                            stack.push(Step::Next);
+                        }
+                    }
+                    if is_or {
+                        stack.push(Step::Fork);
                     }
                 }
                 stack.push(Step::Fork);
@@ -841,20 +944,75 @@ impl<'a> Walk<'a, '_> {
                     stack.push(Step::CheckSite(expression));
                 }
             }
-            TypedExprKind::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right)
-                if self.self_tail.is_some_and(|plan| plan.has_jump_in(right)) =>
-            {
+            TypedExprKind::Binary(op @ (BinaryOp::And | BinaryOp::Or), left, right) => {
+                // Always fork/join so assignments on the short-circuited RHS cannot leak past the
+                // operator; keep `Enter(left)` scoped to `self_tail` jumps so existing IR and
+                // PR15 D12 `lexer` expectations stay unchanged (GA62).
+                let enter_left = self.self_tail.is_some_and(|plan| plan.has_jump_in(right));
                 stack.push(Step::Join);
-                stack.push(Step::Leave);
+                if enter_left {
+                    stack.push(Step::Leave);
+                }
                 stack.push(Step::Visit(right));
-                stack.push(if *op == BinaryOp::And {
-                    Step::Enter(left)
-                } else {
-                    Step::EnterElse(left)
-                });
+                if enter_left {
+                    stack.push(if *op == BinaryOp::And {
+                        Step::Enter(left)
+                    } else {
+                        Step::EnterElse(left)
+                    });
+                }
                 stack.push(Step::Next);
                 stack.push(Step::Fork);
                 stack.push(Step::Visit(left));
+            }
+            // Fork before the body so the handler starts from the pre-`try` state invalidated by
+            // `body_assigned` (preserving outer condition invalidations without trusting assertions
+            // after a potential mid-body throw). When `finally` exists, also meet with the pre-`try`
+            // state invalidated by `body_assigned ∪ handler_assigned` to cover mid-handler throws
+            // (GA62).
+            TypedExprKind::Try(t) => {
+                let body_assigned = assigned_locals(&t.body);
+                let handler_assigned = assigned_locals(&t.handler);
+                let has_finally = t.finally.is_some();
+                if let Some(finally) = &t.finally {
+                    stack.push(Step::Visit(finally));
+                    stack.push(Step::MeetTry);
+                }
+                stack.push(Step::Join);
+                stack.push(Step::Visit(&t.handler));
+                stack.push(Step::Invalidate(body_assigned.clone()));
+                stack.push(Step::Next);
+                stack.push(Step::Visit(&t.body));
+                stack.push(Step::Fork);
+                if has_finally {
+                    let mut both = body_assigned;
+                    both.extend(handler_assigned);
+                    stack.push(Step::PushTry(both));
+                }
+            }
+            // `select.rs` moves arm bodies into an outer `match`; here each arm evaluates its
+            // guard, then meets the guard-false (skip) path with the guard-true (`channel` +
+            // `send`) path in source order (GA62).
+            TypedExprKind::SelectWait(wait) => {
+                for arm in wait.arms.iter().rev() {
+                    if let Some(guard) = &arm.guard {
+                        stack.push(Step::Join);
+                        stack.push(Step::Leave);
+                        if let Some(send) = &arm.send {
+                            stack.push(Step::Visit(send));
+                        }
+                        stack.push(Step::Visit(&arm.channel));
+                        stack.push(Step::Enter(guard));
+                        stack.push(Step::Next);
+                        stack.push(Step::Fork);
+                        stack.push(Step::Visit(guard));
+                    } else {
+                        if let Some(send) = &arm.send {
+                            stack.push(Step::Visit(send));
+                        }
+                        stack.push(Step::Visit(&arm.channel));
+                    }
+                }
             }
             TypedExprKind::Binary(BinaryOp::Pipe, _, _) => {
                 if self.allow_params && self.self_tail.is_some_and(|plan| plan.is_jump(expression))

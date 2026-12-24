@@ -3549,3 +3549,550 @@ fn run xs i = if i >= 0 && i < xs.length then step xs i else 0
         );
     }
 }
+
+#[test]
+fn ga62_cfg_soundness_retains_bounds_checks_and_entry_facts() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "route1_short_and",
+            r"@inline(never)
+def read_short_and :: bool -> [i64] -> i64
+fn read_short_and flag xs =
+    let mut pos = 100
+    let _ = flag && { pos = 0; true }
+    xs[pos]
+export def run :: bool -> i64
+fn run flag =
+    let xs = new [i64](10, \i -> i + 1000)
+    read_short_and flag xs
+",
+            "xs[pos]",
+        ),
+        (
+            "route1_short_or",
+            r"@inline(never)
+def read_short_or :: bool -> [i64] -> i64
+fn read_short_or flag xs =
+    let mut pos = 100
+    let _ = flag || { pos = 0; false }
+    xs[pos]
+export def run :: bool -> i64
+fn run flag =
+    let xs = new [i64](10, \i -> i + 1000)
+    read_short_or flag xs
+",
+            "xs[pos]",
+        ),
+        (
+            "route2_match_guard",
+            r"@inline(never)
+def read_match_guard :: i64 -> [i64] -> i64
+fn read_match_guard tag xs =
+    let mut pos = 100
+    match tag with
+    | 0 when { pos = 0; false } -> 0
+    | _ -> xs[pos]
+export def run :: i64 -> i64
+fn run tag =
+    let xs = new [i64](10, \i -> i + 1000)
+    read_match_guard tag xs
+",
+            "xs[pos]",
+        ),
+        (
+            "route3_try",
+            r"@inline(never)
+def read_try :: [i64] -> i64
+fn read_try xs =
+    let mut pos = 100
+    let mut out = -1
+    let _ = try {
+        let _ = @checked (125i8 + 10i8);
+        pos = 0;
+        0
+    } with
+    | e is OverflowException -> { out = xs[pos]; e }
+    out
+export def run :: i64
+fn run =
+    let xs = new [i64](10, \i -> i + 1000)
+    read_try xs
+",
+            "xs[pos]",
+        ),
+        (
+            "route4_select",
+            r"@inline(never)
+def read_select :: bool -> Channel<i64> -> [i64] -> i64
+fn read_select flag ch xs =
+    let mut pos = 100
+    select
+    | send { pos = 0; 1 } to ch when flag -> ()
+    | default -> ()
+    xs[pos]
+export def run :: bool -> i64
+fn run flag =
+    let ch = Channel.make 1
+    let xs = new [i64](10, \i -> i + 1000)
+    read_select flag ch xs
+",
+            "xs[pos]",
+        ),
+        (
+            "between",
+            r"def (|Is|_|) :: i64 -> i64 -> bool = \v n -> n == v
+export def between :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    match k with
+    | Is (3 + { i = n; 0 }) & Is (4 + { i = 0; 0 }) -> 0
+    | _ -> xs[i]
+",
+            "xs[i]",
+        ),
+        (
+            "either",
+            r"def (|Is|_|) :: i64 -> i64 -> bool = \v n -> n == v
+export def either :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    match k with
+    | 1 | Is (2 + { i = 0; 0 }) -> xs[i]
+    | _ -> 0
+",
+            "xs[i]",
+        ),
+        (
+            "in_handler",
+            r"export def in_handler :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    let mut seen = 0i64
+    let _ = try { i = n; let t = @checked (k + 1i64); i = 0; t } with | e -> { seen = xs[i]; e }
+    seen
+",
+            "xs[i]",
+        ),
+        (
+            "handler_finally",
+            r"export def handler_finally :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    let mut seen = 0i64
+    let _ = try { let t = @checked (k + 1i64); t } with | e -> { i = n; let _ = @checked (k + 1i64); i = 0; e } finally { seen = xs[i] }
+    seen
+",
+            "xs[i]",
+        ),
+        (
+            "try_inside_condition",
+            r"export def try_cond :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    let mut seen = 0i64
+    if i >= 0 && i < xs.length then
+        let _ = try { i = n + 100; let t = @checked (k + 1i64); t } with | e -> { seen = xs[i]; e }
+    seen
+",
+            "xs[i]",
+        ),
+        (
+            "first",
+            r"export def first :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    let mut cap = 1000000i64
+    if i < (cap >>> { cap = 3; 0 }) && i >= 0 && xs[i] > 15 then 1 else 0
+",
+            "xs[i]",
+        ),
+        (
+            "try_body_assert_after_throw",
+            r"export def try_assert :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    let mut seen = 0i64
+    let _ = try { let t = @checked (k + 1i64); assert (i >= 0 && i < xs.length); t } with | e -> { seen = xs[i]; e }
+    seen
+",
+            "xs[i]",
+        ),
+        (
+            "or_pattern_assert_in_second_alt",
+            r"def (|Is|_|) :: i64 -> i64 -> bool = \v n -> n == v
+export def or_assert :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    match k with
+    | 1 | Is (2 + { assert (i >= 0 && i < xs.length); 0 }) -> xs[i]
+    | _ -> 0
+",
+            "xs[i]",
+        ),
+        (
+            "or_active_pattern_side_effect_in_first_alt",
+            r"def (|Is|_|) :: i64 -> i64 -> bool = \v n -> n == v
+export def or_active_effect :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    match 5i64 with
+    | Is (3 + { i = n; 0 }) | Is (0 + xs[i]) -> 1
+    | _ -> 0
+",
+            "xs[i]",
+        ),
+        (
+            "and_slice",
+            r"export def run :: i64 -> i64 = \k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 9i64
+    let _ = k > 0 && { i = 0; true }
+    let j = i
+    (ref xs[j..]).length
+",
+            "(ref xs[j..])",
+        ),
+        (
+            "and_lambda",
+            r"export def run :: i64 -> i64 = \k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 9i64
+    let _ = k > 0 && { i = 0; true }
+    let j = i
+    let f = \() -> xs[j]
+    f ()
+",
+            "xs[j]",
+        ),
+        (
+            "and_inner_fn",
+            r"@inline(never)
+def inner :: ref [i64] -> i64 -> i64 = \xs j -> xs[j]
+export def run :: i64 -> i64 = \k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 9i64
+    let _ = k > 0 && { i = 0; true }
+    inner (ref xs) i
+",
+            "xs[j]",
+        ),
+        (
+            "and_for_range",
+            r"export def run :: i64 -> i64 = \k ->
+    let xs = [10i64, 20, 30]
+    let mut m = 9i64
+    let _ = k > 0 && { m = xs.length; true }
+    let mut total = 0i64
+    for j in 0 ..< m do total = total + xs[j]
+    total
+",
+            "xs[j]",
+        ),
+    ];
+
+    for &(name, source, read) in cases {
+        let found = sites_in(source, TrapKind::BoundsCheck, Some(Edition::E2028));
+        assert!(
+            found.iter().any(|site| site == read),
+            "{name}: expected {read:?} in {found:?}"
+        );
+    }
+
+    let rejected: &[(&str, &str)] = &[
+        (
+            "route1_short_and",
+            r"@no_trap
+export def read_short_and :: bool -> i64 = \flag ->
+    let xs = [10i64, 20, 30]
+    let mut pos = 100i64
+    let _ = flag && { pos = 0; true }
+    xs[pos]
+",
+        ),
+        (
+            "route2_match_guard",
+            r"@no_trap
+export def read_match_guard :: i64 -> i64 = \tag ->
+    let xs = [10i64, 20, 30]
+    let mut pos = 100i64
+    match tag with
+    | 0 when { pos = 0; false } -> 0
+    | _ -> xs[pos]
+",
+        ),
+        (
+            "between",
+            r"def (|Is|_|) :: i64 -> i64 -> bool = \v n -> n == v
+@no_trap
+export def between :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    match k with
+    | Is (3 + { i = n; 0 }) & Is (4 + { i = 0; 0 }) -> 0
+    | _ -> xs[i]
+",
+        ),
+        (
+            "either",
+            r"def (|Is|_|) :: i64 -> i64 -> bool = \v n -> n == v
+@no_trap
+export def either :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    match k with
+    | 1 | Is (2 + { i = 0; 0 }) -> xs[i]
+    | _ -> 0
+",
+        ),
+    ];
+    for &(name, source) in rejected {
+        let error = tsuzuri::analyze_with_edition(source, Edition::E2028)
+            .expect_err(&format!("{name} must be rejected under @no_trap"));
+        assert_eq!(error.code, "E1031", "{name}: {}", error.message);
+    }
+
+    let accepted = r"@no_trap
+export def if_assign :: bool -> i64 = \go ->
+    let xs = [10i64, 20, 30]
+    let mut i = 100i64
+    if go then i = 0 else i = 2
+    xs[i]
+
+@no_trap
+export def guard_body :: i64 -> i64 = \k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 100i64
+    match k with
+    | 1 when { i = 0; true } -> xs[i]
+    | _ -> 0
+
+@no_trap
+export def and_left :: bool -> i64 = \go ->
+    let xs = [10i64, 20, 30]
+    let mut i = 100i64
+    let _ = { i = 1; true } && go
+    xs[i]
+
+@no_trap
+export def and_preserved :: bool -> i64 = \go ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    let _ = go && { i = 0; true }
+    xs[i]
+";
+    tsuzuri::analyze_with_edition(accepted, Edition::E2028)
+        .unwrap_or_else(|error| panic!("@no_trap failed: {}: {}", error.code, error.message));
+
+    // Runtime verification at -O0 and -O3 on native and wasm32 (routes 1-3 + addendum cases).
+    use std::process::Command;
+    let prog = r"def (|Is|_|) :: i64 -> i64 -> bool = \v n -> n == v
+
+@inline(never)
+def read_short_and :: bool -> [i64] -> i64
+fn read_short_and flag xs =
+    let mut pos = 100
+    let _ = flag && { pos = 0; true }
+    xs[pos]
+
+@inline(never)
+def read_match_guard :: i64 -> [i64] -> i64
+fn read_match_guard tag xs =
+    let mut pos = 100
+    match tag with
+    | 0 when { pos = 0; false } -> 0
+    | _ -> xs[pos]
+
+@inline(never)
+def read_try :: [i64] -> i64
+fn read_try xs =
+    let mut pos = 100
+    let mut out = -1
+    let _ = try {
+        let _ = @checked (125i8 + 10i8);
+        pos = 0;
+        0
+    } with
+    | e is OverflowException -> { out = xs[pos]; e }
+    out
+
+export def route1 :: bool -> i64 = \flag -> read_short_and flag (new [i64](10, \i -> i + 1000))
+export def route2 :: i64 -> i64 = \tag -> read_match_guard tag (new [i64](10, \i -> i + 1000))
+export def route3 :: i64 -> i64 = \_ -> read_try (new [i64](10, \i -> i + 1000))
+
+export def between :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    match k with
+    | Is (3 + { i = n; 0 }) & Is (4 + { i = 0; 0 }) -> 0
+    | _ -> xs[i]
+
+export def either :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    match k with
+    | 1 | Is (2 + { i = 0; 0 }) -> xs[i]
+    | _ -> 0
+
+export def in_handler :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    let mut seen = 0i64
+    let _ = try { i = n; let t = @checked (k + 1i64); i = 0; t } with | e -> { seen = xs[i]; e }
+    seen
+
+export def handler_finally :: i64 -> i64 -> i64 = \n k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 1i64
+    let mut seen = 0i64
+    let _ = try { let t = @checked (k + 1i64); t } with | e -> { i = n; let _ = @checked (k + 1i64); i = 0; e } finally { seen = xs[i] }
+    seen
+
+export def first :: i64 -> i64 = \n ->
+    let xs = [10i64, 20, 30]
+    let mut i = n
+    let mut cap = 1000000i64
+    if i < (cap >>> { cap = 3; 0 }) && i >= 0 && xs[i] > 15 then 1 else 0
+
+export def and_slice :: i64 -> i64 = \k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 9i64
+    let _ = k > 0 && { i = 0; true }
+    let j = i
+    (ref xs[j..]).length
+
+export def and_lambda :: i64 -> i64 = \k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 9i64
+    let _ = k > 0 && { i = 0; true }
+    let j = i
+    let f = \() -> xs[j]
+    f ()
+
+@inline(never)
+def inner :: ref [i64] -> i64 -> i64 = \xs j -> xs[j]
+export def and_inner :: i64 -> i64 = \k ->
+    let xs = [10i64, 20, 30]
+    let mut i = 9i64
+    let _ = k > 0 && { i = 0; true }
+    inner (ref xs) i
+";
+    let root = std::env::temp_dir().join(format!("tsuzuri-ga62-{}", std::process::id()));
+    let lib_dir = root.join("lib");
+    let native_dir = root.join("native");
+    let cache = root.join("cache");
+    std::fs::create_dir_all(&lib_dir).unwrap();
+    std::fs::create_dir_all(&native_dir).unwrap();
+    let lib_src = lib_dir.join("Main.tz");
+    std::fs::write(&lib_src, prog).unwrap();
+    let wasm_runner = r#"
+const fs = require("node:fs");
+const assert = require("node:assert/strict");
+const mod = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+const exp = new WebAssembly.Instance(mod).exports;
+assert.equal(exp.tz_route1(1), 1000n);
+assert.equal(exp.tz_between(1n, 5n), 20n);
+assert.equal(exp.tz_either(1n, 1n), 20n);
+assert.equal(exp.tz_in_handler(1n, 9223372036854775807n), 20n);
+assert.equal(exp.tz_first(1n), 1n);
+assert.equal(exp.tz_and_slice(1n), 3n);
+assert.equal(exp.tz_and_lambda(1n), 10n);
+assert.equal(exp.tz_and_inner(1n), 10n);
+for (const [name, fn] of [
+  ["route1", () => exp.tz_route1(0)],
+  ["route2", () => exp.tz_route2(1n)],
+  ["route3", () => exp.tz_route3(0n)],
+  ["between", () => exp.tz_between(100000n, 5n)],
+  ["either", () => exp.tz_either(100000n, 1n)],
+  ["in_handler", () => exp.tz_in_handler(100000n, 9223372036854775807n)],
+  ["handler_finally", () => exp.tz_handler_finally(100000n, 9223372036854775807n)],
+  ["first_9", () => exp.tz_first(9n)],
+  ["first_big", () => exp.tz_first(100000n)],
+  ["and_slice", () => exp.tz_and_slice(0n)],
+  ["and_lambda", () => exp.tz_and_lambda(0n)],
+  ["and_inner", () => exp.tz_and_inner(0n)],
+]) {
+  assert.throws(fn, WebAssembly.RuntimeError, name);
+}
+"#;
+    let runner_path = root.join("run_wasm.cjs");
+    std::fs::write(&runner_path, wasm_runner).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let wasm_out = root.join(format!("ga62{opt}.wasm"));
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", "--target", "wasm32", opt, "-o"])
+            .arg(&wasm_out)
+            .arg(&lib_src)
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm build {opt} failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new("node")
+            .arg(&runner_path)
+            .arg(&wasm_out)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "wasm run {opt} failed:\n{}\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    let exe_suffix = if cfg!(windows) { ".exe" } else { "" };
+    let native_prog = format!(
+        "{}\n@inline(never)\ndef read_select :: bool -> Channel<i64> -> [i64] -> i64\nfn read_select flag ch xs =\n    let mut pos = 100\n    select\n    | send {{ pos = 0; 1 }} to ch when flag -> ()\n    | default -> ()\n    xs[pos]\ndef route4 :: bool -> i64 = \\flag -> read_select flag (Channel.make 1) (new [i64](10, \\i -> i + 1000))\ndef main :: own [string] -> i32\nfn main args =\n    let k = args.length - 1\n    let m = ref args[k]\n    let out =\n        if m == \"ok\" then between 1 5 + either 1 1 + in_handler 1 9223372036854775807 + first 1\n        elif m == \"route1\" then route1 false\n        elif m == \"route2\" then route2 1\n        elif m == \"route3\" then route3 0\n        elif m == \"route4\" then route4 false\n        elif m == \"between\" then between 100000 5\n        elif m == \"either\" then either 100000 1\n        elif m == \"in_handler\" then in_handler 100000 9223372036854775807\n        elif m == \"handler_finally\" then handler_finally 100000 9223372036854775807\n        elif m == \"first9\" then first 9\n        elif m == \"first_big\" then first 100000\n        elif m == \"and_slice\" then and_slice 0\n        elif m == \"and_lambda\" then and_lambda 0\n        else and_inner 0\n    if out == 61 then 0i32 else 2i32\n",
+        prog.replace("export def ", "def ")
+    );
+    let native_src = native_dir.join("Main.tz");
+    std::fs::write(&native_src, native_prog).unwrap();
+    for opt in ["-O0", "-O3"] {
+        let bin = root.join(format!("ga62{opt}{exe_suffix}"));
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["build", opt, "--trap-info", "-o"])
+            .arg(&bin)
+            .arg(&native_src)
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "native build {opt} failed:\n{}\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&bin).arg("ok").output().unwrap();
+        assert_eq!(run.status.code(), Some(0), "native ok {opt} failed");
+        for mode in [
+            "route1",
+            "route2",
+            "route3",
+            "route4",
+            "between",
+            "either",
+            "in_handler",
+            "handler_finally",
+            "first9",
+            "first_big",
+            "and_slice",
+            "and_lambda",
+            "and_inner",
+        ] {
+            let run = Command::new(&bin).arg(mode).output().unwrap();
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                !run.status.success()
+                    && run.status.code() != Some(2)
+                    && stderr.contains("trap: index out of bounds at"),
+                "native trap {mode} {opt} did NOT hit bounds-check trap (status={:?}, stderr={stderr:?})",
+                run.status
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
