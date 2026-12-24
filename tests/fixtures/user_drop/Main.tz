@@ -101,6 +101,56 @@ fn loop_break =
         index = index + 1
     count
 
+record Watcher {r} { of: ref {r} Resource }
+
+instance Drop<Watcher> {
+    fn drop value = drop_log (100 + value.of.id)
+}
+
+record Counter {r} { of: ref {r} i64 }
+
+instance Drop<Counter> {
+    fn drop value = drop_log (100 + deref value.of)
+}
+
+private def resources :: own i64 -> Vec<Resource>
+fn resources count = Vec.of_array (Array.init count (\index -> resource (index + 1)))
+
+// GC59: temporary `for` sources must drop after body locals on `return` and exceptions.
+export def loop_return :: i64
+fn loop_return =
+    for item in [resource 1, resource 2] do
+        let _watcher = Watcher { of: ref item }
+        if item.id == 1 then return 7
+    0
+
+export def loop_return_vec :: i64
+fn loop_return_vec =
+    for item in resources 2 do
+        let _watcher = Watcher { of: ref item }
+        if item.id == 1 then return 7
+    0
+
+export def loop_return_numbers :: i64
+fn loop_return_numbers =
+    for item in [1, 2] do
+        let _counter = Counter { of: ref item }
+        if item == 1 then return 7
+    0
+
+export def loop_raise :: own i64 -> i64
+fn loop_raise limit =
+    let result = try {
+        for item in resources 2 do {
+            let _watcher = Watcher { of: ref item };
+            ignore (@checked (limit + item.id))
+        };
+        0
+    } with | e -> e
+    match result with
+    | Ok _ -> 0
+    | Error _ -> 7
+
 export def array :: i64
 fn array =
     let values = [resource 1, resource 2, resource 3]

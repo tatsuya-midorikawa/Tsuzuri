@@ -77,6 +77,11 @@ int main(int argc, char **argv) {
     reset(); assert(tz_reassign() == 2); EXPECT(1, 2);
     reset(); assert(tz_consume() == 7); EXPECT(7);
     reset(); assert(tz_loop_break() == 4); EXPECT(0, 1, 2, 3);
+    reset(); assert(tz_loop_return() == 7); EXPECT(101, 1, 2);
+    reset(); assert(tz_loop_return_vec() == 7); EXPECT(101, 1, 2);
+    reset(); assert(tz_loop_return_numbers() == 7); EXPECT(101);
+    reset(); assert(tz_loop_raise(0) == 0); EXPECT(101, 102, 1, 2);
+    reset(); assert(tz_loop_raise(9223372036854775807LL) == 7); EXPECT(101, 1, 2);
     reset(); assert(tz_array() == 3); EXPECT(1, 2, 3);
     reset(); assert(tz_map_remove() == 2);
     assert(atomic_load(&count) == 4 && atomic_load(&values[0]) == 2 && atomic_load(&values[1]) == 100);
