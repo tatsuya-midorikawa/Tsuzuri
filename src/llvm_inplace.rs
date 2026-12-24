@@ -255,6 +255,12 @@ impl Spot {
         inner.path.push(step);
         inner
     }
+
+    /// Whether this place and `other` share storage (same slot, one path prefixing the other).
+    pub(super) fn overlaps(&self, other: &Self) -> bool {
+        self.slot == other.slot
+            && (self.path.starts_with(&other.path) || other.path.starts_with(&self.path))
+    }
 }
 
 /// A direct call whose arguments have been evaluated.

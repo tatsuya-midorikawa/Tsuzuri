@@ -310,7 +310,7 @@ fn the_same_values_drop_in_the_same_order() {
                     .unwrap();
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 assert!(
-                    output.status.success() && stdout.contains("9 passed; 0 failed"),
+                    output.status.success() && stdout.contains("10 passed; 0 failed"),
                     "{mode} {target} {level}\n{stdout}\n{}",
                     String::from_utf8_lossy(&output.stderr)
                 );
@@ -353,4 +353,17 @@ fn unreachable_branch_does_not_share_its_slot() {
         "def f :: i64 -> own Bag -> i64 = \\n x ->\n    let c = if n == 2 then { return 0; x } else make n\n    sink c",
     );
     assert_eq!(slots(&kept, BAG), 2, "{kept}");
+}
+
+#[test]
+fn nested_part_of_meeting_slot_is_not_taken_over_and_disjoint_part_stays_forwarded() {
+    let [kept, _] = both(
+        "record Case { bag: Bag, more: Vec<i64> }\nrecord Outer { item: Case, rest: Case }\ndef f :: bool -> own Outer -> i64 = \\c outer ->\n    let Outer { item: item, rest: _ } = outer\n    let current =\n        if c then\n            let Case { bag: held, more: more } = item\n            Case { bag: make held.size, more: more }\n        else item\n    sink current.bag",
+    );
+    assert_eq!(slots(&kept, BAG), 1, "{kept}");
+
+    let [apart, _] = both(
+        "record Case { bag: Bag, more: Vec<i64> }\nrecord Two { left: Case, right: Case }\n@inline(never)\ndef shown_case :: own Case -> i64 = \\c -> sink c.bag\ndef f :: bool -> own Two -> i64 = \\c two ->\n    let Two { left: left, right: right } = two\n    let mut other = 0\n    let current =\n        if c then\n            let Case { bag: held, more: more } = right\n            other = shown_case left\n            Case { bag: make (held.size + 5), more: more }\n        else\n            other = shown_case right\n            left\n    sink current.bag + other",
+    );
+    assert_eq!(slots(&apart, BAG), 0, "{apart}");
 }
