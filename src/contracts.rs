@@ -1060,8 +1060,8 @@ fn property_test(
             ExprKind::Lambda(..) | ExprKind::Computation(..) => Ok(()),
             ExprKind::Return(inner) => {
                 let ret_span = expr.span;
-                let mut ret_val = inner.take().map_or_else(
-                    || Expr {
+                let mut ret_val = inner.take().map_or(
+                    Expr {
                         kind: ExprKind::Unit,
                         span: ret_span,
                         depth: 1,
