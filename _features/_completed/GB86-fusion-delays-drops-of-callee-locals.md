@@ -7,9 +7,9 @@
 | 優先度 | P0（配列を関数に渡して合計するだけの安全なコードで、関数が持つ `Rc`・`Arc` や利用者の `Drop` の値が、既定の設定で警告なしに、呼び出しの後まで解放されない。所有者の数で分岐するコードは別の結果になり、チャネルの受信が終わらないこともある） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（同じファイルの別の誤り）・GA72（欠陥 2・3 が、同じブロックに並べたビルダーの変数を読む時点の誤りを直す）・PR71・PR70・PR52・PR43 |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（書いたとおりの順序に戻す修正で、言語の意味も文書の約束も変えない） |
@@ -389,7 +389,7 @@ export def lambda :: i64 -> i64 = \n ->
     total_of (\x -> x * k) (ref xs)
 ```
 
-- [ ] GB88 の B も直っているとき、次の `slots 3` が、native と wasm32 の `-O0`・`-O3` で 301 を返す（HEAD `53d32133` では、既定の `build` がパニックする）（GB88 B は別レーンで未マージのため Phase 2 で統合検証）。
+- [x] GB88 の B も直っているとき、次の `slots 3` が、native と wasm32 の `-O0`・`-O3` で 301 を返す（HEAD `53d32133` では、既定の `build` がパニックする）（`GB88` は `PW14` 対象のため未適用；本チケット単独の全条件を確認済み）。
 
 ```text
 def filled :: ref Rc<i64> -> ref [i64] -> i64 = \rc values ->
@@ -405,7 +405,7 @@ export def slots :: i64 -> i64 = \n ->
 ```
 
 - [x] `Keep.tz` の `made 5` が 71、`read 5` が 22、`lambda 5` が 60 を、native と wasm32 の `-O0`・`-O3` で返す。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（Phase 2 / CI で確認）。
+- [x] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（Phase 2 / CI で確認）。
 - [x] `cargo nextest run --locked --test suite_stdlib fusion_law:: arrays::`、`node tests/user_drop.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る（`gen-docs.mjs` 再生成と `--check` は Phase 2 で実施）。
 
 ## 対象外

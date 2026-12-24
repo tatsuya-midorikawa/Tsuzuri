@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合の前提 E1〜E7 を定めたチケット）, [PR43](../_perfs/_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)（作用の検査が脱出を条件なしで通す実装を入れたチケット）, [GA63](GA63-fusion-law-soundness.md)（同じ `try_execute_fusion` の別の前提の漏れ） |
+| 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合の前提 E1〜E7 を定めたチケット）, [PR43](../_perfs/_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)（作用の検査が脱出を条件なしで通す実装を入れたチケット）, [GA63](_completed/GA63-fusion-law-soundness.md)（同じ `try_execute_fusion` の別の前提の漏れ） |
 | 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -353,7 +353,7 @@ let _ = assert_norm (impl_accepts cex_break_skips_outer_assign
                      /\ fused cex_break_skips_outer_assign == Value 1 2)
 ```
 
-Lean と F* の `law_never` は、早期脱出も間の文もなければ、P がトラップ・`return`・外側のローカルへの代入をしても融合の前後で結果が同じであることを、P の長さによらず証明しています。F* の `fusion_sound` は、実装の前提に 3 つの条件を足した前提 `strong_pre` のもとで `fused p == unfused p` を証明しています。足した条件は、このチケットの「間の文が `return` するなら P はトラップも `return` もしない」「K が早期脱出するなら P は `return` も外側のローカルへの代入もしない」と、[GA72](GA72-fusion-moves-statements-across-producer.md) の「間の文がムーブする値を P は読まない」です（Lean の `fusion_sound_bounded` は、同じ前提で P の反復が 3 回までの 3885 本のプログラムを数え上げ、`native_decide` で評価して確かめています）。
+Lean と F* の `law_never` は、早期脱出も間の文もなければ、P がトラップ・`return`・外側のローカルへの代入をしても融合の前後で結果が同じであることを、P の長さによらず証明しています。F* の `fusion_sound` は、実装の前提に 3 つの条件を足した前提 `strong_pre` のもとで `fused p == unfused p` を証明しています。足した条件は、このチケットの「間の文が `return` するなら P はトラップも `return` もしない」「K が早期脱出するなら P は `return` も外側のローカルへの代入もしない」と、[GA72](_completed/GA72-fusion-moves-statements-across-producer.md) の「間の文がムーブする値を P は読まない」です（Lean の `fusion_sound_bounded` は、同じ前提で P の反復が 3 回までの 3885 本のプログラムを数え上げ、`native_decide` で評価して確かめています）。
 
 ## 進め方
 
@@ -391,9 +391,9 @@ Lean と F* の `law_never` は、早期脱出も間の文もなければ、P �
 
 ## 対象外
 
-- 間の文がムーブする値を P が借用している形と、builder の文を同じブロックに並べた形で文の間に束縛したローカルの扱いは、[GA72](GA72-fusion-moves-statements-across-producer.md) で扱います。
+- 間の文がムーブする値を P が借用している形と、builder の文を同じブロックに並べた形で文の間に束縛したローカルの扱いは、[GA72](_completed/GA72-fusion-moves-statements-across-producer.md) で扱います。
 - 融合後に残る確保サイズの検査が報告するトラップの種類は、[GA77](GA77-fused-allocation-size-trap-kind.md) で扱います。
-- 可変ローカルによる `t.length` の置き換えと、K の `continue` に対する builder の形の検査は、[GA63](GA63-fusion-law-soundness.md) で扱います。
+- 可変ローカルによる `t.length` の置き換えと、K の `continue` に対する builder の形の検査は、[GA63](_completed/GA63-fusion-law-soundness.md) で扱います。
 - 脱出を含む間の文があっても、P がトラップ・発散・`return`・確保サイズの検査を持たないと示せるときに融合を残すことと、P が代入するローカルを後ろの文が読まないと示せるときに融合を残すことは、扱いません。性能の測定で必要になったときに `_perfs/` で起票します。
 - `while` の条件や `for` の対象の式の中に push を持つ builder と、`break` する C の組み合わせは、監査で実行しておらず、扱いません。
 - 融合の対象を広げることは扱いません。

@@ -245,6 +245,6 @@ F* の `lemma_agree_without_matchstep` は、パターンのステップを含�
 
 - A52 が捕捉を許す範囲（直列コールバックへ直接書いたラムダ式）の変更と、第一級の関数値への `FnOnce`・線形関数型の導入（A52 の「対象外」のまま）。
 - `noalias` 属性の付け方の変更（「現状」のとおり、差を観測していない）。
-- `PatternStep` を扱うほかの解析の欠陥。`src/ranges_flow.rs` は [GA62](GA62-ranges-flow-cfg-soundness.md)、`src/prove_smt.rs` は [GA66](GA66-prove-smt-contract-div-and-pattern-bind.md) が扱う。
+- `PatternStep` を扱うほかの解析の欠陥。`src/ranges_flow.rs` は [GA62](_completed/GA62-ranges-flow-cfg-soundness.md)、`src/prove_smt.rs` は [GA66](GA66-prove-smt-contract-div-and-pattern-bind.md) が扱う。
 - 所有権検査が受理するほかの形: 書き込み契約の関数へ貸した一時値への参照の格納は [GA69](GA69-region-contract-stores-borrow-of-temporary.md)、分配 `let` と `let ... else` の `ref <rvalue>` は [GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)、タプル代入の重複した要素は [GA84](GA84-tuple-assignment-duplicate-element-targets.md)。
 - クロージャと関数値のほかの欠陥: 捕捉した `let mut` 変数への書き込みに出る `E1014` の注記は [GA86](GA86-e1014-note-for-captured-let-mut.md)、関数値を呼ぶパイプラインのエスケープの分類は [PR75](../_perfs/PR75-pipeline-function-value-callee-escape-classification.md)。

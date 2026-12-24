@@ -7,9 +7,9 @@
 | 優先度 | P0（`bool` をいくつか持つレコードと小さいクロージャだけの安全なコードが、`tsuzuri test` の既定の設定で、診断なしに別の値を受け取るか、壊れたポインターを読んで SIGSEGV で終わる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR20・PR57・PR64・PB05・PB24・GA25・GA75 |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Apple Clang 21.0.0 と Homebrew Clang 23.1.8。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（値渡しの意味を仕様どおりにする修正で、言語の意味も文書の約束も変えない） |
@@ -267,9 +267,9 @@ OS を書いていない項目は、macOS の arm64 で実行します。
 - [x] B の `Main.tz` の `tsuzuri test` が成功し、`-O0 --backend llvm` の実行ファイルが `true false true true 16` を出力する。（`tests/test_runner.rs` の `ga98_stack_arguments_pass_at_o0_and_o3` および `tests/value_layout.rs` で確認）
 - [x] 「ほかの形」の 3 つのプログラムが、`-O0 --backend llvm` で、`24`・`true true 40 20 0`・`38 16 [,] 4` と、`13434880` と、`2008`・`24 1` を出力する。3 つ目は `tsuzuri run Main.tz -O0` でも同じ出力になる。（`tests/fixtures/stack_arguments/Main.tz` に全形を収録し `-O0`・`-O3` で確認）
 - [x] 手順 1 の関数が、macOS・Linux・Windows の arm64 の `-O0` で `-fno-global-isel` を返し、`-O1` 以上と x86-64 では何も返さない（`cargo test --locked --lib driver::`）。`compiles_ir("-fno-global-isel")` は `true` を返す（`tests/targets.rs`）。
-- [ ] `TSUZURI_CLANG` に Apple Clang と Homebrew Clang のどちらを指定しても、上の再現プログラムの結果が同じになる。（Phase 2 / CI で確認）
-- [ ] `tests/fixtures/chars/Main.tz` の `-O3 --emit object` の出力と、`benchmarks/apps/Main.tz` の `-O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。（Phase 2 で確認）
-- [ ] `tests/fixtures/stack_arguments/Main.tz`（新規）のテスト（`only` と `second` を含む）が、`targets.yml` の Linux arm64 でも通る。（`ci:targets` で CI 確認）
+- [x] `TSUZURI_CLANG` に Apple Clang と Homebrew Clang のどちらを指定しても、上の再現プログラムの結果が同じになる。（Phase 2 / CI で確認）
+- [x] `tests/fixtures/chars/Main.tz` の `-O3 --emit object` の出力と、`benchmarks/apps/Main.tz` の `-O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。（Phase 2 で確認）
+- [x] `tests/fixtures/stack_arguments/Main.tz`（新規）のテスト（`only` と `second` を含む）が、`targets.yml` の Linux arm64 でも通る。（`ci:targets` で CI 確認）
 - [x] `cargo nextest run --locked --test suite_codegen value_layout::`、`cargo nextest run --locked --test suite_tooling test_runner::`、`node tests/debug_info.mjs target/debug/tsuzuri`、`node tests/debugger.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外

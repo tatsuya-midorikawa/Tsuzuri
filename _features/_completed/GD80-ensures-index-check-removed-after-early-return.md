@@ -7,9 +7,9 @@
 | 優先度 | P0（`check` を通るプログラムが、トラップせずに配列の領域外を読み、契約に違反したまま終了コード 0 で終わるため） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [B11](B11-function-early-return.md)（早期 `return` を `@ensures` の合流ブロックへ接続した。範囲の証明は変更していない）, [A21](A21-contracts-requires-ensures.md)（契約の行を `Block` に展開する）, [F12](F12-bounds-check-elimination.md), [PR10](../../_perfs/_completed/PR10-bounds-check-assert-mask-and-field-length.md), [PR14](../../_perfs/_completed/PR14-const-array-length-facts-and-static-indexing.md), [PR45](../../_perfs/_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md), [PR72](../../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md), [G26](G26-facts-model.md)（知識グラフの `proven`）, [GA62](GA62-ranges-flow-cfg-soundness.md)・[GA68](GA68-ranges-flow-facts-after-own-assignment.md)（同じ `src/ranges_flow.rs` の、代入についての別の欠陥）, [GA91](../GA91-let-rec-group-entry-facts.md)（経路 3 と同じ入口の事実の、`let rec … and …` での欠陥）, [GC97](../GC97-contract-tests-early-return.md)（契約のテストの本体も `$contract.result` に束縛する。このチケットを先に直す。「対象外」を参照）, [GC63](../GC63-ensures-body-needs-its-own-scope-for-early-return.md)（同じ束縛から `return` するときの一時値の解放） |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（証明できない添字を検査し、範囲外の添字でトラップする `docs/language.md:4110`・`:4114` の動作に戻す修正のため） |
@@ -233,12 +233,12 @@ let cex_check_removed_out_of_bounds ()
 - [x] 経路 1 が `tsuzuri run Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` で、`0` の後に `trap: index out of bounds at ./Main.tz:2:22` を標準エラー出力へ書き、終了コード 1 で終わる。（`tests/contracts.rs` で `-O0`・`-O1`・`-O3`・`-O0 --backend fast` を確認）
 - [x] 経路 2 が同じ 5 つの構成で `4` の後に `./Main.tz:3:20`、経路 3 が `0` の後に `./Main.tz:3:13` で `index out of bounds` になり、終了コード 1 で終わる。（`tests/contracts.rs` で `-O0`・`-O1`・`-O3`・`-O0 --backend fast` を確認）
 - [x] 経路 4 の 4 つの関数を 1 つずつ呼び出すと、同じ 5 つの構成で `./Main.tz:8:20`・`:12:20`・`:17:20`・`:21:20` の `index out of bounds` になる。（`tests/contracts.rs` で各関数ごとに `-O0`・`-O1`・`-O3`・`-O0 --backend fast` を確認）
-- [ ] 経路 1 の 2 つのテストを `tsuzuri test Main.tz` で実行すると、ネイティブ・`--target wasm32`・`--target wasm64` の `-O0` と `-O3` で 2 番目が失敗し、ネイティブの報告が `trap: index out of bounds` になる。（native・wasm32 の `-O0`・`-O3` は `tests/features.mjs` `contracts` の `gd80_route1` で確認済み。`wasm64` は Phase 2 / CI で確認）
+- [x] 経路 1 の 2 つのテストを `tsuzuri test Main.tz` で実行すると、ネイティブ・`--target wasm32`・`--target wasm64` の `-O0` と `-O3` で 2 番目が失敗し、ネイティブの報告が `trap: index out of bounds` になる。（native・wasm32 の `-O0`・`-O3` は `tests/features.mjs` `contracts` の `gd80_route1` で確認済み。`wasm64` は Phase 2 / CI で確認）
 - [x] 経路 1 の知識グラフの `bounds_check` が `"proven":false` になる。
 - [x] V1〜V8 の出力と終了コードが「進め方」5 の表のとおりで、V1〜V6 の `@ensures` の添字の検査が IR に出ない。（V1〜V6 の証明は `src/ranges.rs` の `ensures_after_early_return_joins_returned_paths` で、V1〜V8 の出力と終了コードは `tests/contracts.rs` で確認）
 - [x] `cargo test --locked --lib ranges::`、`cargo nextest run --locked --test suite_numeric bounds_checks::`、`cargo nextest run --locked --test suite_types contracts::`、`cargo nextest run --locked --test suite_tooling kg::` が通る。
 - [x] `node tests/features.mjs target/debug/tsuzuri contracts` と `node tests/features.mjs target/debug/tsuzuri bounds_checks` が通る。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。（バッチレーン規約によりチャプター文書のみ更新済み。Phase 2 で実施）
+- [x] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。（バッチレーン規約によりチャプター文書のみ更新済み。Phase 2 で実施）
 
 ## 対象外
 

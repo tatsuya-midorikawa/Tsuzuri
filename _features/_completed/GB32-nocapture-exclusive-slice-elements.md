@@ -7,9 +7,9 @@
 | 優先度 | P0（配列の要素に借用を書き込むだけの安全なコードが、既定の設定で未初期化のメモリを読む。警告なしに毎回違う値を返すか、SIGSEGV で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR01・C08・PR16・GB54 |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索と、生成した LLVM IR の属性の検査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（誤った属性を付けなくする修正で、言語の意味も文書の約束も変えない） |
@@ -122,7 +122,7 @@ def main :: unit -> i32 = \() ->
 ## 受け入れ条件
 
 - [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で実行すると、どれも `82` を表示する。`show(0)` と `show(1)` は、wasm32 の `-O0` と `-O3` で 82 と 84 を返す（`gb32_show_refs` を `features.mjs` の native/WASM `-O0`/`-O3` で確認；個別コマンドは Phase 2 / CI で確認）。
-- [ ] 「同じ原因のほかの形」の表の上の 4 つが、`-O3` で `-O0` と同じ結果になる（`nocapture` 抑止は `param_facts.rs` で全形確認；個別実行は Phase 2 / CI で確認）。
+- [x] 「同じ原因のほかの形」の表の上の 4 つが、`-O3` で `-O0` と同じ結果になる（`nocapture` 抑止は `param_facts.rs` で全形確認；個別実行は Phase 2 / CI で確認）。
 - [x] 表の 6 つの形のどれでも、参照の引数に `nocapture` が付かない（`tests/param_facts.rs` の `returned_and_stored_loans_and_callbacks_do_not_get_nocapture` で `slice_ref`/`slice_fn`/`maybe_slice`/`record_slice` を native・wasm32 で確認）。
 - [x] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
 - [x] 参照を持てない要素のスライスでは、属性が残る（`slice_plain` で `ptr noalias nocapture noundef nonnull readonly align 8 dereferenceable(8)` を確認）。

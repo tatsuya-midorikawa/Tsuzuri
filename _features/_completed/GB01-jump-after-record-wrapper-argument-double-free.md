@@ -7,9 +7,9 @@
 | 優先度 | P0（仕様が例に挙げる `match … \| None -> return …` を後の引数に書いた安全なコードが、既定の設定で、生きている 2 つの配列に同じブロックを割り当てて別の値で計算を続けるか、スタックのメモリを解放して SIGABRT で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR55・B11・PR57 |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（一時値の一覧の操作を Lean 4 でモデルにし、実装と照らして A を見つけ、別の担当が最初から再現して確かめた。B は、A の修正を試すときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 2 のテストは、ソースの複製に当てて試し、`suite_codegen` の全テストが通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに 1 回だけ解放する修正で、言語の意味も文書の約束も変えない） |
@@ -328,7 +328,7 @@ test "by_raise 4" = assert (balanced (\n -> by_raise n) 4 15)
 - [x] 「同じ原因のほかの形」の表の、`closes_taken` と `closes_opened` を除く 15 個の関数が、`balanced` の検査を、引数 `3` と `4` の両方で、表の正しい値で通る（native と wasm32 の `-O0`・`-O3`）。
 - [x] `closes_taken 3` が `close 7` を、`closes_opened 3` が `close 8` を、それぞれちょうど 1 回表示する（既定、`-O0`、`-O0 --backend fast`）。（`Arc<Atomic<i64>>` カウンターにより、それぞれちょうど 1 回 `Drop` されることを native・wasm32 `-O0`・`-O3` で確認）
 - [x] A の `Main.tz` の `-O0` の IR で、`run` が `show` を呼ぶ命令が今と同じ `@tz.specialized.` の関数を呼び、`run` の中に `@tz.alloc` の呼び出しがない（コールバックの特殊化とスタックの環境が残る）。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。（Phase 2 で確認）
+- [x] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。（Phase 2 で確認）
 - [x] `cargo nextest run --locked --test suite_codegen call_specialization::` が通る。
 
 ## 対象外

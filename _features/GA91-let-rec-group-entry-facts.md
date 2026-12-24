@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [GA62](GA62-ranges-flow-cfg-soundness.md)（`src/ranges_flow.rs` の誤った事実が、同じ入口の事実に入る別の誤り）、PR72・PR70 |
+| 関連 | [GA62](_completed/GA62-ranges-flow-cfg-soundness.md)（`src/ranges_flow.rs` の誤った事実が、同じ入口の事実に入る別の誤り）、PR72・PR70 |
 | 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
@@ -193,4 +193,4 @@ export def both :: i64 -> i64 -> i64 = \i n ->
 ## 対象外
 
 - 手順 5 の、自分で範囲を確かめてからほかの関数を呼ぶ形の証明を残すこと。グループの中を反復して事実を求める必要があり、PR72 の D6 を変える。
-- `src/ranges_flow.rs` の `mut_locals` を使う証明の誤り。[GA62](GA62-ranges-flow-cfg-soundness.md) と GA68 で直す。GA62 の「進め方」5 は、誤った事実が `src/ranges_entry.rs` へ渡らないことを確かめるだけで、グループの関数の間の引き継ぎは扱わない。
+- `src/ranges_flow.rs` の `mut_locals` を使う証明の誤り。[GA62](_completed/GA62-ranges-flow-cfg-soundness.md) と GA68 で直す。GA62 の「進め方」5 は、誤った事実が `src/ranges_entry.rs` へ渡らないことを確かめるだけで、グループの関数の間の引き継ぎは扱わない。

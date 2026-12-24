@@ -7,9 +7,9 @@
 | 優先度 | P0（合計と要素数を `$"{s} {t.length}"` で出力するだけの普通のコードが、既定の設定でコンパイルできない。要素数を `ref` で渡すと、安全なコードが要素数をアドレスとして読む） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（欠陥 1 が、同じ置き換えの別の誤りを直す）・GA72・GA73・PR71・PR70・PR52 |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（融合のほかの不具合を確かめる途中で、手で書いたプログラムから見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（書いたとおりの結果に戻す修正で、言語の意味も文書の約束も変えない） |
@@ -191,7 +191,7 @@ A の置き換えのモデルと、B の反例、直した規則が仕様と同�
 - [x] B の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で `60` を表示する。
 - [x] `captured 3` が 9 を、native と wasm32 の `-O0`・`-O3` で返す。
 - [x] 正しい融合が残る。`tsuzuri build Main.tz -O3 --emit llvm -o main.ll` の IR で、A の 2 つのプログラムの `main` と、`prefixed`・`auto`・`literal`・`between`・`position`・`captured` の本体に、`@tz.alloc(` がない（HEAD `53d32133` でも、パニックする 1 つ目のプログラムを除いて 0 行）（`emit_test_ir` で全 9 関数を検証済み）。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（Phase 2 / CI で確認）。
+- [x] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（Phase 2 / CI で確認）。
 - [x] `cargo nextest run --locked --test suite_stdlib fusion_law:: arrays::` と `node scripts/gen-docs.mjs --check` が通る（`gen-docs.mjs` 再生成と `--check` は Phase 2 で実施）。
 
 ## 対象外

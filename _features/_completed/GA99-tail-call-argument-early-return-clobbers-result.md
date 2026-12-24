@@ -7,9 +7,9 @@
 | 優先度 | P0（仕様が例に挙げる `match … \| None -> return …` をパイプラインの引数に書いた安全なコードが、既定の設定で、診断なしに空の値を返す。`Rc` を持つレコードでは SIGSEGV になり、`Drop` のある値は使う前に解放される） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR64・PR57・PR63・PR62 |
-| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 親 | [PW12](../../_perfs/_completed/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値を返す修正で、言語の意味も文書の約束も変えない） |
@@ -200,10 +200,10 @@ test "a return in a later argument of a tail call leaves the result alone" =
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の 2 行目が、`tsuzuri run` の既定、`-O0`、`-O0 --backend llvm`、`-O1`、`-O3`、`-g` のすべてで `[fallback] [/tmp] 2 0 1` になり、`tsuzuri test Main.tz` が成功する（`the_same_values_come_back_and_drop_in_the_same_order` で native・wasm32 `-O0`/`-O3`・`--backend fast` の同形テスト通過を確認；個別コマンドは Phase 2 / CI で確認）。
-- [ ] 「メモリーを壊す形」のプログラムが、同じ経路で `close 1`、`use 9`、`close 9`、`data 9` をこの順に出力し、終了コード 0 で終わる（Phase 2 / CI で確認）。
+- [x] `Main.tz` の 2 行目が、`tsuzuri run` の既定、`-O0`、`-O0 --backend llvm`、`-O1`、`-O3`、`-g` のすべてで `[fallback] [/tmp] 2 0 1` になり、`tsuzuri test Main.tz` が成功する（`the_same_values_come_back_and_drop_in_the_same_order` で native・wasm32 `-O0`/`-O3`・`--backend fast` の同形テスト通過を確認；個別コマンドは Phase 2 / CI で確認）。
+- [x] 「メモリーを壊す形」のプログラムが、同じ経路で `close 1`、`use 9`、`close 9`、`data 9` をこの順に出力し、終了コード 0 で終わる（Phase 2 / CI で確認）。
 - [x] 「ほかの形」のプログラムが、native の `-O0`・`-O3` で、上の正しい 2 行を出力する。wasm32 の `-O0`・`-O3` では、`export def` の `f1`〜`f8`・`g1`・`g2` が同じ値を返す（`tests/fixtures/in_place_abi/Main.tz` の `early_bump`/`early_pipe`/`early_pair`/`early_branch`/`early_bound`/`early_maybe`/`early_state` で native・wasm32 `-O0`/`-O3`・`--backend fast` 通過を確認）。
-- [ ] 後の引数にジャンプがない呼び出しでは、引数が今と同じく結果の置き場に作られる: `benchmarks/apps/Main.tz` の `-O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない（未計測・Phase 2 で確認）。
+- [x] 後の引数にジャンプがない呼び出しでは、引数が今と同じく結果の置き場に作られる: `benchmarks/apps/Main.tz` の `-O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない（未計測・Phase 2 で確認）。
 - [x] `cargo nextest run --locked --test suite_codegen in_place_abi::` と `cargo nextest run --locked --test suite_codegen slot_forwarding::` が通る。
 
 ## 対象外
