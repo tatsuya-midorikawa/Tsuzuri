@@ -3442,6 +3442,13 @@ const suites = {
       // A29: a channel of Send dyn values on one thread. The receive arm of the select is the ready one (the channel
       // is full); it takes Square x, and the loop takes Rect x by 2, then Square (x + 1).
       ...[3n, -2n, 0n].map((x) => ["channel_ops", [x], x * x * 1000000n + 2n * x * 1000n + (x + 1n) * (x + 1n)]),
+      // GC56: curried dyn instances and default methods match the class declaration's parameter count.
+      ["rule_repro_direct", [0n], 400n], ["rule_repro_dyn", [0n], 400n],
+      ["rule_partial_fn", [20n], 60n], ["rule_generic", [20n], 60n],
+      ["rule_partial_call", [20n], 60n], ["rule_sum", [20n], 23n],
+      ["rule_make", [20n], 20n], ["rule_pass", [20n], 60n],
+      ["rule_default", [20n], 120n], ["rule_label", [20n], 1n],
+      ["rule_named", [20n], 60n], ["rule_lambda_body", [20n], 60n],
     ],
     // A29: a tzroutine sends the dyn value, which WebAssembly runs only with --wasm-feature jspi
     // (tests/tzroutine_wasm.mjs); the default WebAssembly module is the fixture above its "native only" line.

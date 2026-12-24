@@ -920,6 +920,15 @@ pub(in crate::check) fn dyn_layouts(
                     .is_ok_and(|sig| matches!(sig.parameters.first(), Some(Type::Reference(..))))
             })
             .collect();
+        layout.parameter_counts = list
+            .iter()
+            .map(|&(class_id, method_idx)| {
+                classes.declarations[class_id].methods[method_idx]
+                    .signature
+                    .as_ref()
+                    .map_or(1, |sig| sig.parameters.len())
+            })
+            .collect();
         slots.insert(key.clone(), list);
     }
     loop {

@@ -7346,9 +7346,12 @@ fn emit_dyn_tables(
             if adapters.insert(id) {
                 output.push_str(&dyn_adapter(
                     module,
+                    key,
+                    slot_idx,
                     id,
                     ty,
                     layout.by_reference[slot_idx],
+                    layout.parameter_counts[slot_idx],
                     builtins,
                     intrinsics,
                     globals,
@@ -7415,9 +7418,12 @@ fn emit_dyn_tables(
 #[allow(clippy::too_many_arguments)]
 fn dyn_adapter(
     module: &CheckedModule,
+    key: &crate::check::DynType,
+    slot_idx: usize,
     id: usize,
     stored_ty: &Type,
     by_reference: bool,
+    param_count: usize,
     builtins: &mut Builtins,
     intrinsics: &mut BTreeSet<String>,
     globals: &mut Globals,
@@ -7465,9 +7471,26 @@ fn dyn_adapter(
         adapter.instruction("call void @tz.free(ptr %data)");
         value
     };
+    let mut param_types = Vec::with_capacity(param_count);
+    let mut sig_ty = function.signature.as_type();
+    while param_types.len() < param_count {
+        let Type::Function(params, next) = sig_ty else {
+            panic!(
+                "dyn slot adapter expected {param_count} parameters, found {}",
+                param_types.len()
+            );
+        };
+        let take = (param_count - param_types.len()).min(params.len());
+        param_types.extend(params.iter().take(take).cloned());
+        sig_ty = if take == params.len() {
+            (*next).clone()
+        } else {
+            Type::function(params[take..].to_vec(), (*next).clone())
+        };
+    }
     let mut parameters = vec!["ptr %data".to_owned()];
     let mut values = vec![(receiver_type.clone(), receiver)];
-    for (index, ty) in function.signature.parameters.iter().enumerate().skip(1) {
+    for (index, ty) in param_types.iter().enumerate().skip(1) {
         parameters.push(format!("{} %a{index}", adapter.ty(ty)));
         values.push((ty.clone(), format!("%a{index}")));
     }
@@ -7481,6 +7504,29 @@ fn dyn_adapter(
         (value, ty) = adapter.apply_value(&value, &ty, Some((argument_type, argument)), false);
     }
     let result = adapter.ty(&ty);
+    if let Some(dispatch) = module.functions.iter().find(|candidate| {
+        matches!(candidate.body.kind, TypedExprKind::DynDispatch { slot, .. } if slot as usize == slot_idx)
+            && crate::llvm::concurrency::dyn_dispatch_vtable_key(candidate).as_ref() == Some(key)
+    }) {
+        assert_eq!(dispatch.signature.parameters.len(), param_count);
+        assert_eq!(
+            adapter.ty(&dispatch.signature.result),
+            result,
+            "dyn slot adapter return mismatch for {emitted_name}"
+        );
+        for (index, (expected, actual)) in dispatch.signature.parameters[1..]
+            .iter()
+            .zip(&param_types[1..])
+            .enumerate()
+        {
+            assert_eq!(
+                adapter.ty(expected),
+                adapter.ty(actual),
+                "dyn slot adapter parameter {} mismatch for {emitted_name}",
+                index + 1
+            );
+        }
+    }
     adapter.instruction(format!("ret {result} {value}"));
     adapter.auxiliary(&format!(
         "{result} @\"tz.dyn.slot.{emitted_name}\"({})",

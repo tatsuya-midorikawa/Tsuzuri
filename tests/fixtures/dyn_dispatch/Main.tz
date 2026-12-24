@@ -274,6 +274,101 @@ fn channel_ops x =
         total = total * 1000 + Shapes.Shape.area (ref shape)
     total
 
+// GC56: adapters match the class declaration's parameter count even when an instance binds fewer.
+record Discount { percent: i64 }
+record Factor { rate: i64 }
+
+def times :: i64 -> i64 -> i64 = \a b -> a * b
+def times20 :: i64 -> i64 = \n -> n * 20
+
+instance Shapes.Rule<Discount> {
+    fn price rule =
+        let rest = 100 - rule.percent
+        \amount -> amount * rest / 100
+    fn sum rule =
+        let k = rule.percent
+        \x y -> k + x + y
+    fn make rule =
+        let k = rule.percent
+        \() -> k
+    fn pass _rule f = f
+    fn label rule =
+        let prefix = $"rate {rule.percent}: "
+        \text -> $"{prefix}{text}"
+    fn named rule n = n * rule.percent
+    fn lambda_body rule = \n -> n * rule.percent
+}
+
+instance Shapes.Rule<Factor> {
+    fn price rule = times rule.rate
+    fn sum rule =
+        let k = rule.rate
+        \x y -> k + x + y
+    fn make rule =
+        let k = rule.rate
+        \() -> k
+    fn pass _rule f = f
+    fn label rule =
+        let prefix = $"rate {rule.rate}: "
+        \text -> $"{prefix}{text}"
+    fn named rule n = n * rule.rate
+    fn lambda_body rule = \n -> n * rule.rate
+}
+
+def apply_price :: Shapes.Rule<'a> => ref 'a -> i64 -> i64 = \rule n -> Shapes.Rule.price rule n
+
+export def rule_repro_direct :: i64 -> i64 = \n ->
+    let discount = Discount { percent: 20 + n }
+    Shapes.Rule.price (ref discount) 500
+
+export def rule_repro_dyn :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Discount { percent: 20 + n })
+    Shapes.Rule.price (ref rule) 500
+
+export def rule_partial_fn :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
+    Shapes.Rule.price (ref rule) 3
+
+export def rule_generic :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
+    apply_price (ref rule) 3
+
+export def rule_partial_call :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
+    let f = Shapes.Rule.price (ref rule)
+    f 3
+
+export def rule_sum :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
+    Shapes.Rule.sum (ref rule) 1 2
+
+export def rule_make :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
+    let f = Shapes.Rule.make (ref rule)
+    f ()
+
+export def rule_pass :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
+    let f = Shapes.Rule.pass (ref rule) times20
+    f 3
+
+export def rule_default :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
+    Shapes.Rule.def_price (ref rule) 3
+
+export def rule_label :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
+    let s = Shapes.Rule.label (ref rule) ("te" + "xt")
+    if s == "rate 20: text" then 1 else 0
+
+export def rule_named :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
+    Shapes.Rule.named (ref rule) 3
+
+export def rule_lambda_body :: i64 -> i64 = \n ->
+    let rule: dyn Shapes.Rule = Dyn.of (Factor { rate: n })
+    Shapes.Rule.lambda_body (ref rule) 3
+
 // native only: the exports below spawn a tzroutine, which WebAssembly runs only with --wasm-feature jspi.
 
 // A29: a tzroutine sends a Send dyn value through an unbuffered channel, and the caller receives it.

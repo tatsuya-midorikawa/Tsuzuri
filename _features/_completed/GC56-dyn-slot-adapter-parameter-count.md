@@ -7,10 +7,10 @@
 | 優先度 | P0（`fn price rule = times rule.percent` のような、仕様に書かれた形のインスタンスを `dyn` の値で呼ぶと、診断も出ずに、終了コード 0 で誤った数を返す。結果が文字列のメソッドは、不正な `free` で異常終了する） |
 | 規模 | S |
 | 依存 | GC61（先にマージする。理由は「進め方」1） |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A14・PM19・PR53 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（モデルの照合に使った実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様と設計文書のとおりの型に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | クラスのメソッドの引数のうち、最初のいくつかだけを名前で受け取るインスタンスと既定メソッドを、`dyn` の値で呼ぶコード。`-> (i64 -> i64)` のように結果の型を関数型で書いたメソッドは、その先の引数も数えるので、書いた引数をすべて名前で受け取っても壊れる。native の `-O0`〜`-O3`、`--backend fast`、wasm32。`tsuzuri check` は何も報告しない |
@@ -117,13 +117,30 @@ define internal %tz.closure @"tz.dyn.slot.Main.$instance.819.price"(ptr %data) n
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3` と、`tsuzuri build -O0 --backend fast` の実行ファイルで実行すると、`400` を 2 行出力して終了コード 0 で終わる。
-- [ ] 上の表の 8 つの形が、native と wasm32 の `-O0`・`-O3` で「正しい値」を返し、解放の漏れがない（`node tests/features.mjs target/debug/tsuzuri dyn_dispatch`）。
-- [ ] すべての引数を名前で受け取る形、本体がラムダ式で始まる形、結果の型を別名で書いた形が、今と同じ値（どれも 60）を返す。
-- [ ] 今ある `tests/fixtures/dyn_dispatch` のプログラムの `-O0` の LLVM IR が、フィクスチャを変える前のファイルで比べて、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_types dyn_dispatch::` が通る。
+- [x] 再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3` と、`tsuzuri build -O0 --backend fast` の実行ファイルで実行すると、`400` を 2 行出力して終了コード 0 で終わる。
+- [x] 上の表の 8 つの形が、native と wasm32 の `-O0`・`-O3` で「正しい値」を返し、解放の漏れがない（`node tests/features.mjs target/debug/tsuzuri dyn_dispatch`）。
+- [x] すべての引数を名前で受け取る形、本体がラムダ式で始まる形、結果の型を別名で書いた形が、今と同じ値（どれも 60）を返す。
+- [x] 今ある `tests/fixtures/dyn_dispatch` のプログラムの `-O0` の LLVM IR が、フィクスチャを変える前のファイルで比べて、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_types dyn_dispatch::` が通る。
 
 ## 対象外
 
 - `dyn` のメソッドの部分適用を作った時点では、インスタンスの本体の `let` は実行されず、残りの引数がそろったときに実行される。レコードへの直接の呼び出しでは部分適用のときに実行されるので、`let` の中がトラップするときの位置が違う。この修正では変えない。
 - `dyn` のメソッドへ渡すラムダ式の環境と、メソッドの部分適用が捕捉する値の解放（GC55）。別の原因である。上の表の `pass` に、`p` と `k` を捕捉するラムダ式 `\n -> n * p + k` を渡すプログラムには両方の誤りがある。ソースの複製では、この修正だけを当てると、値の代わりにアドレスを返していた呼び出しが二重解放で異常終了し、両方の修正を当てると正しい値になった。どちらを先にマージしてもよいが、このプログラムのテストは、後にマージする方に入れる。
+
+## 実装と検証（2026-12-24）
+
+- 実装:
+  - `src/check.rs` (`DynLayout`): クラス宣言のメソッドごとの引数数を保持する `parameter_counts: Vec<usize>` を追加。
+  - `src/polymorph/specializer.rs` (`dyn_layouts`): `by_reference` と同じ場所で `classes.declarations[class_id].methods[method_idx].signature.as_ref().map_or(1, |sig| sig.parameters.len())` を設定。
+  - `src/llvm.rs` (`emit_dyn_tables`, `dyn_adapter`): `layout.parameter_counts[slot_idx]`（および検証用の `key`・`slot_idx`）を `dyn_adapter` へ渡し、`function.signature.as_type()` から先頭 `param_count` 個の引数型を取り出してアダプター署名を作成。`function.parameters.len()` 個で実装を呼び、残りは既存の `apply_value(..., false)` ループで適用。さらに対応する `DynDispatch` 関数と LLVM 引数型・戻り値型が一致することを `assert_eq!` で検証。
+  - テスト: `tests/fixtures/dyn_dispatch/{Shapes.tt,Main.tz}`・`tests/features.mjs` (`dyn_dispatch`) に再現プログラムおよび表の 7 形＋既知の 2 形を追加（`type Step = i64 -> i64` は `.tt` が型エイリアス禁止・`.tz` が `class` 禁止のため、`tests/dyn_dispatch.rs` の `gc56_dyn_slot_adapter_matches_class_parameter_count` でアダプター署名検査とともに native/wasm32 `-O0`/`-O3` で実行検証）。
+  - 文書: `docs/architecture/03-frontend-and-types.md` の `### dyn 値` を更新（`docs/architecture.md` 全体の再生成は train 統合時に実施）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: exit 0
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: exit 0
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_types -- dyn_dispatch`: 31 passed
+  - `node tests/features.mjs target/debug/tsuzuri dyn_dispatch`: exit 0（`dyn_dispatch: native/WASM at O0/O3 passed`, `features: 70 cases passed`）
+  - 再現プログラムを既定・`-O0`・`-O3`・`--backend fast` で実行し、すべて `400` 2 行・終了コード 0 を確認（修正前は 2 行目がアドレス値）。
+  - フィクスチャ変更前の `tests/fixtures/dyn_dispatch/{Shapes.tt,Main.tz}` 退避コピーの `-O0` LLVM IR が修正前後でバイト一致することを確認。
+- 変更ファイル: `src/check.rs`, `src/polymorph/specializer.rs`, `src/llvm.rs`, `tests/dyn_dispatch.rs`, `tests/fixtures/dyn_dispatch/Shapes.tt`, `tests/fixtures/dyn_dispatch/Main.tz`, `tests/features.mjs`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GC56-dyn-slot-adapter-parameter-count.md`。
