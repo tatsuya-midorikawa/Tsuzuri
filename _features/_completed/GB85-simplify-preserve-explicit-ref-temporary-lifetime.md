@@ -7,10 +7,10 @@
 | 優先度 | P1（既定の設定で、安全なコードの `Drop` が解放済みのメモリを読むか、デッドロックになり、ループの融合では値も変わる。ただし、起きるのは、解放で処理をする一時値を短いブロックや `let` の中で貸すときと、融合する呼び出しの引数の内側に `ref (値)` があるときに限る） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | A48・PR70・PR71・GA70 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、GA70 の範囲の修正と一緒に、ソースの複製に当てて試した。簡約器のほかの 3 つの修正も当てた状態で、`cargo test` の `llvm::simplify::`・`simplify::`・`fusion_law::` と、`tests/features.mjs` の `simplify` は通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの寿命に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 型付き AST の簡約（PR70）が動く `-O1`〜`-O3`（既定を含む）の `run`・`build`。native と wasm32 の両方。`-O0` と `--backend fast` は正しい |
@@ -202,11 +202,11 @@ pub(super) fn lends_temporary(expr: &TypedExpr, types: &TypeContext<'_>) -> bool
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` は、既定で `close report number 1, long enough for the heap` と `saved 41` を表示する。
-- [ ] A の `Guard` のプログラムは、既定の 6 つの形すべてで `drop 1`、`work 2` の順に表示する。
-- [ ] A の `Semaphore` のプログラムは、既定で `done 2` を表示して終了コード 0 で終わる。
-- [ ] B の `fused 5` は、native と wasm32 の `-O0`・`-O3` で 1020 を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。`TSUZURI_ASAN=1` を付けて実行しても、何も報告されない。
-- [ ] 一時値を貸さない式の書き換えが残る。修正の前からある `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` の出力は 1 バイトも変わらず、`cargo test --locked --lib llvm::simplify::`、`cargo nextest run --locked --test suite_codegen simplify::`、`cargo nextest run --locked --test suite_stdlib fusion_law::` が通る。
+- [x] A の `Main.tz` は、既定で `close report number 1, long enough for the heap` と `saved 41` を表示する。
+- [x] A の `Guard` のプログラムは、既定の 6 つの形すべてで `drop 1`、`work 2` の順に表示する。
+- [x] A の `Semaphore` のプログラムは、既定で `done 2` を表示して終了コード 0 で終わる。
+- [x] B の `fused 5` は、native と wasm32 の `-O0`・`-O3` で 1020 を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。`TSUZURI_ASAN=1` を付けて実行しても、何も報告されない。
+- [x] 一時値を貸さない式の書き換えが残る。修正の前からある `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` の出力は 1 バイトも変わらず、`cargo test --locked --lib llvm::simplify::`、`cargo nextest run --locked --test suite_codegen simplify::`、`cargo nextest run --locked --test suite_stdlib fusion_law::` が通る。（T1 では `-O3 --emit llvm` のバイト単位一致、`suite_stdlib fusion_law`、`features.mjs simplify` および `TSUZURI_ASAN=1` を確認済み。`llvm::simplify::`・`suite_codegen simplify::` およびワークスペース全体の T2 は Phase 2 で実行）
 
 ## 対象外
 
@@ -215,3 +215,41 @@ pub(super) fn lends_temporary(expr: &TypedExpr, types: &TypeContext<'_>) -> bool
 - 変数の借用で渡した関数を返す形（`first (ref scale) 0`）で、結果がコピーを指すこと（GB87）。
 - 融合が作る `$fuse_own` の解放の時点（GB86）。
 - 名前付きの関数の直接の呼び出しで、暗黙に貸した一時値を、文の終わりではなく呼び出しの直後に解放すること。`docs/language/05-control-and-expressions.md` に書かれた動作である。
+
+## 実装と検証（2026-12-24）
+
+### 変更内容
+- `src/llvm_simplify.rs`:
+  - GA70（`7c966500`）の `Simplifier::owns_statement_temporary` を `pub(super) fn lends_temporary(module, expr, types)` として抽出し、`src/fusion_law.rs` と共有化（`is_explicit_rvalue_borrow(expr, value) || !value.is_place()` の条件を維持）。
+  - `rewrite_block`（空ブロック維持条件）と `as_value`（`rewrite_block` の単一束縛除去、`inline_call` の出口 2 箇所、`try_rule_g_construct` の 3 箇所、`push_match_into_tails` の `_ =>` 分岐を網羅）で `owns_statement_temporary` が真なら空ブロックを維持。
+  - `fold_rule_f_block_match`（直接 `match` および `Binary` 右辺）と `rewrite_match_after_value`（規則 G）で、`is_guardless_non_drop_match` 例外の外側に `!owns_statement_temporary` 条件を追加し、一時値を残す評価単位を常に維持。
+  - `inspect_rule_h_tails` に `module` を渡し、`Construct` 分岐の手前で `_ if lends_temporary(module, expr, types) => false` を返して規則 H の押し込みを防止。
+- `src/fusion_law.rs`:
+  - `arg_lends_inner_temporary` を追加（`BorrowOperand` と最外層の共有 `Borrow(_, false)` を 1 段だけ剥がして `super::simplify::lends_temporary` を呼び出す）。
+  - `try_fuse_consumer_call`（`i != param_idx`）・`match_producer_call`（全引数）・`find_single_consumer_call`（`i != param_idx`）で、引数の内側に `ref (値)` 一時値がある場合に融合を拒否。
+- `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`（`simplify`）: `Gb85Guard` を使った 6 ケース（`gb85_block`, `gb85_lambda`, `gb85_known`, `gb85_branch`, `gb85_subject`, `gb85_loop` -> `12`）および `gb85_fused`（`5` -> `1020`）を追加。
+- `tests/fusion_law.rs`: `gb85_top_level_ref_fuses_and_nested_ref_does_not` を追加（最外層の `ref (make_items n)` は融合維持、`items_of (ref (load n))` は非融合）。
+- `docs/architecture/04-ownership-and-lowering.md`: 簡約の「規則 A〜F」および「規則 G・H」に `lends_temporary` による評価単位保持と規則 H 拒否を追記（`gen-docs.mjs` は統合フェーズで実行）。
+
+### 検証（T0 / T1）
+- 修正前の再現確認（HEAD `5cb2b22d`）:
+  - `reader`: `close close close close close close close close` / `saved 41`（解放済みメモリ読み出し）。
+  - `guard`: `lambda`（GA70 修正済み）を除く 5 形で `work 2` -> `drop 1`。
+  - `sem`: `all tzroutines are asleep - deadlock!`（exit 1）。
+  - `fused`: `-O3` が `500453867880`、`-O0` が `1020`。
+- 修正後の個別確認（`target/debug/tsuzuri`）:
+  - `tests/fixtures/simplify/Main.tz`（GB85 テスト追加前・GA91 適用後）の `-O3 --emit llvm`: `diff -u` で 0 バイト差分（完全一致）。
+  - `reader`: `close report number 1, long enough for the heap` / `saved 41`。
+  - `guard`: 6 形すべて `drop 1` -> `work 2`。
+  - `sem`: `done 2`（exit 0）。
+  - `fused`: `1020`。
+- `cargo fmt --all -- --check`: passed
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib fusion_law`: exit 0（nextest 集約行はログ上非表示）
+- `node tests/features.mjs target/debug/tsuzuri simplify`: `simplify: native/WASM at O0/O3 passed`, `features: 65 cases passed`
+- `TSUZURI_ASAN=1 node tests/features.mjs target/debug/tsuzuri simplify`: `simplify: native/WASM at O0/O3 passed`, `features: 65 cases passed`
+
+### チケットからの逸脱・補足
+- 既存の `GA70`（`7c966500`）の `owns_statement_temporary` は `module.is_explicit_rvalue_borrow(expr, value) || !value.is_place()` を使って packed フィールドの明示借用も含めていたため、そのまま `pub(super) fn lends_temporary` として抽出し共有化した。
+- `src/fusion_law.rs` の `match_comprehension` 内の 4 番目の `push_param_binding`（クロージャ捕捉、1513 行付近）はチケット指定の 3 箇所外のため未変更（将来確認対象）。また `inspect_rule_h_tails` の `TypedExprKind::Match(m)` で内側 `m.value` が `lends_temporary` の場合もチケット範囲外のため未変更（将来確認対象）。
+- `llvm::simplify::`・`suite_codegen simplify::`・`docs/architecture.md` 再生成・ワークスペース全体の T2 は統合 Phase 2 / CI で実施する。

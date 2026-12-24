@@ -4101,6 +4101,13 @@ const suites = {
       ["cents", [-5n, 1n], 500n],
       ["item", [2n, 2n], 30n],
       ["item", [3n, 0n], 0n],
+      ["gb85_block", [1n], 12n],
+      ["gb85_lambda", [1n], 12n],
+      ["gb85_known", [1n], 12n],
+      ["gb85_branch", [1n], 12n],
+      ["gb85_subject", [1n], 12n],
+      ["gb85_loop", [1n], 12n],
+      ["gb85_fused", [5n], 1020n],
     ],
     traps: [
       ["trap_second_arg", []],

@@ -2145,3 +2145,37 @@ test "GC26 borrowed t.length and count-before-capture evaluation order" =
     }
     run_all_modes(source);
 }
+
+#[test]
+fn gb85_top_level_ref_fuses_and_nested_ref_does_not() {
+    let source = r#"
+record Row { id: i64, items: [i64] }
+def load :: i64 -> Row = \n -> Row { id: n, items: Array.init 40 (\i -> n + i) }
+def items_of :: ref Row -> ref [i64] = \row -> ref row.items
+def make_items :: i64 -> [i64] = \n -> Array.init 40 (\i -> n + i)
+
+@inline(never)
+def fuse_top_level_ref :: i64 -> i64 = \n ->
+    Array.map (\x -> x + 1) (ref (make_items n)) |> Array.fold (\sum x -> sum + x) 0
+
+@inline(never)
+def no_fuse_nested_ref :: i64 -> i64 = \n ->
+    Array.map (\x -> x + 1) (items_of (ref (load n))) |> Array.fold (\sum x -> sum + x) 0
+
+test "GB85 top-level ref fuses and nested ref preserves temporary lifetime" =
+    Test.equal (ref 1020i64) (ref (fuse_top_level_ref 5))
+    Test.equal (ref 1020i64) (ref (no_fuse_nested_ref 5))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    let top_body = fn_body(&ir, "fuse_top_level_ref");
+    assert!(
+        !top_body.contains("@tz.alloc("),
+        "fuse_top_level_ref must stay fused without @tz.alloc(:\n{top_body}"
+    );
+    let nested_body = fn_body(&ir, "no_fuse_nested_ref");
+    assert!(
+        nested_body.contains("@tz.fn.Array.map") || nested_body.contains("@tz.fn.Main.items_of"),
+        "no_fuse_nested_ref must not fuse across nested ref temporary:\n{nested_body}"
+    );
+    run_all_modes(source);
+}
