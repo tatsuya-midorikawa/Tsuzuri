@@ -536,6 +536,20 @@ fn is_sync_higher_order_builtin(builtin: Builtin) -> bool {
     )
 }
 
+/// Returns the vtable key targeted by a `DynDispatch` entry function's first parameter.
+pub(crate) fn dyn_dispatch_vtable_key(function: &CheckedFunction) -> Option<DynType> {
+    function.signature.parameters.first().and_then(|ty| {
+        let mut inner = ty;
+        while let Type::Reference(next, _) = inner {
+            inner = next;
+        }
+        match inner {
+            Type::Dyn(dyn_ty) => Some(dyn_ty.vtable_key()),
+            _ => None,
+        }
+    })
+}
+
 struct GraphBuilder<'a> {
     module: &'a CheckedModule,
     reachable: &'a BTreeSet<usize>,
@@ -717,17 +731,7 @@ impl<'a> GraphBuilder<'a> {
         slot: usize,
         expected_slots: usize,
     ) {
-        let dyn_key = function.signature.parameters.first().and_then(|ty| {
-            let mut inner = ty;
-            while let Type::Reference(next, _) = inner {
-                inner = next;
-            }
-            match inner {
-                Type::Dyn(dyn_ty) => Some(dyn_ty.vtable_key()),
-                _ => None,
-            }
-        });
-        if let Some(key) = dyn_key
+        if let Some(key) = dyn_dispatch_vtable_key(function)
             && let Some(tables) = self.vtable_slots.get(&key)
         {
             for table in tables {

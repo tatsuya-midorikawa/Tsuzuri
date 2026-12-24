@@ -1208,23 +1208,29 @@ pub(in crate::ownership) fn store_candidates(
                         .iter()
                         .any(|operand| types.reaches(&operand.ty, |ty| matches!(ty, Type::Dyn(_))));
                 }
-                E::DynDispatch { .. } => {
+                E::DynDispatch { slot, .. } => {
                     // The slot functions take the dispatch's parameters in the same order
                     // (`llvm::dyn_dispatch` passes them on), so their facts are the dispatch's.
-                    let targets: BTreeSet<usize> = module
-                        .vtables
-                        .values()
-                        .flatten()
-                        .copied()
-                        .filter(|slot| {
-                            module.functions[*slot].parameters.len() == function.parameters.len()
-                                && !matches!(
-                                    module.functions[*slot].body.kind,
+                    let targets: BTreeSet<usize> =
+                        crate::llvm::concurrency::dyn_dispatch_vtable_key(function)
+                            .map(|key| {
+                                module
+                                    .vtables
+                                    .iter()
+                                    .filter(|((table_key, _), _)| table_key == &key)
+                                    .filter_map(|(_, table)| table.get(*slot as usize).copied())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                    if targets.is_empty()
+                        || targets.iter().any(|&target| {
+                            module.functions[target].parameters.len() != function.parameters.len()
+                                || matches!(
+                                    module.functions[target].body.kind,
                                     E::DynDispatch { .. }
                                 )
                         })
-                        .collect();
-                    if targets.is_empty() {
+                    {
                         top[id] = true;
                     } else {
                         mentions[id].extend(&targets);
