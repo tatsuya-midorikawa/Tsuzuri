@@ -49,7 +49,7 @@ Tsuzuri は、C/C++・Rust・Zig を上回る**超高速**な実行、**超省�
 
 実装は Wave 単位で進めます。親チケットはその Wave の子チケットをすべて依存に持ち、次の Wave の子チケットは前の Wave の親チケットに依存します。
 Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了済みの `PW04` に依存します（`PW06` の D2）。Wave 8 の子チケットも、`PW07` ではなく完了済みの `PW04` に依存します。`PW07` に依存させると、Wave 7 の `PR71` が Wave 8 の `GA27` に依存しているので循環するためです（`PW08` の D2）。Wave 9 の子チケットは、`PW08` ではなく完了済みの `PW05` に依存します。Wave 5 の機能を直すか広げるチケットで、Wave 6〜8 の変更を前提にしないためです（`PW09` の D2）。Wave 10 の子チケットは、`PW09` ではなく完了済みの `PW08` に依存します。Wave 8 と同じコードの不具合の修正を、Wave 9 の完了まで待たないためです（`PW10` の D2）。Wave 11 の子チケットは、`PW10` ではなく完了済みの `PW06` に依存します。Wave 6 の統合で見つけた、無関係なコードの不具合の修正を、Wave 7 の完了まで待たないためです（`PW11` の D2）。Wave 12〜28 の子チケットは、どの Wave の親にも依存しません。「依存」に書いた子チケットどうしの順番のほかは、互いに独立した不具合・改善で、Wave ごとのバッチトレインでも 1 件ずつでも着地できるためです（`PW12` の D2。macOS CI 経過観察中で `blocked` の [G64](../_features/G64-macos-test-process-heap-corruption-abort.md) 1 件のみ Wave 外に置く）。
-子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35、GA36〜GA43、E33〜E38、GA44〜GA59、GA62〜GA99・GB01〜GB10・GB14〜GB99・GC01〜GC99・GD01〜GD99・GE01〜GE11）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)、[第12フェーズ（Wave 9）](#第12フェーズwave-9wave-5-の実装とレビューで見つけた問題の修正の実装方針2026-12-17)、[第13フェーズ（Wave 10）](#第13フェーズwave-10wave-8-の実装とレビューで見つけた問題の修正の実装方針2026-12-18)、[第14フェーズ（Wave 11）](#第14フェーズwave-11wave-6-の実装とレビューで見つけた問題の修正の実装方針2026-12-19)、[第15フェーズ（Wave 12〜28）](#第15フェーズwave-1228lean-4-と-f-の形式モデル検証で見つけた欠陥の修正の実装方針2026-12-24)にあります。
+子チケットの行は種類別の表（PX・PR・PM・PB）と [_features/README.md](../_features/README.md)（GA14〜GA24、E28〜E32、GA27〜GA35、GA36〜GA43、E33〜E38、GA44〜GA59、GA62〜GA99・GB01〜GB10・GB14〜GB99・GC01〜GC99・GD01〜GD99・GE01〜GE11、D33〜D34）にあり、方針は[第6フェーズ](#第6フェーズwave-03の実装方針2026-12-14)、[第7フェーズ（Wave 4）](#第7フェーズwave-4関数型プログラミング記述の汎用最適化標準ライブラリ改善の実装方針2026-12-16)、[第8フェーズ（Wave 5）](#第8フェーズwave-5パッケージの配布とマルチプラットフォーム対応の実装方針2026-12-17)、[第9フェーズ（Wave 6）](#第9フェーズwave-6所有値のコード生成の方式の変更の実装方針2026-12-17)、[第10フェーズ（Wave 7）](#第10フェーズwave-7名前と構文の形による特別扱いの一般化の実装方針2026-12-17)、[第11フェーズ（Wave 8）](#第11フェーズwave-8関数型の書き方の調査で見つけた不具合の修正の実装方針2026-12-17)、[第12フェーズ（Wave 9）](#第12フェーズwave-9wave-5-の実装とレビューで見つけた問題の修正の実装方針2026-12-17)、[第13フェーズ（Wave 10）](#第13フェーズwave-10wave-8-の実装とレビューで見つけた問題の修正の実装方針2026-12-18)、[第14フェーズ（Wave 11）](#第14フェーズwave-11wave-6-の実装とレビューで見つけた問題の修正の実装方針2026-12-19)、[第15フェーズ（Wave 12〜28）](#第15フェーズwave-1228lean-4-と-f-の形式モデル検証で見つけた欠陥の修正の実装方針2026-12-24)、[第16フェーズ（Wave 29）](#第16フェーズwave-29blood-横断ベンチマーク比較からの性能省メモリ単発増分検査の改善の実装方針2026-12-25)にあります。
 
 | ID | チケット | 優先 | 規模 | 依存 | 状態 |
 | --- | --- | --- | --- | --- | --- |
@@ -82,6 +82,7 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PW26 | [Wave 26: 標準ライブラリ（コレクション・直列化・正規表現・乱数・数値・`Tensor`・`Linalg`・`Fft`・`Gen`）の軽微な不具合を直す（P3 の 15 件の一括実装）](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) | P3 | XL | PR79, GC49, GC08, GC09, GC10, PR89, GB30, GC71, GD77, GB67, GB68, GB69, PR93, GD55, GE10 | todo |
 | PW27 | [Wave 27: CLI・キャッシュ・証明表示・整形と自動修正・LSP・MCP・知識グラフ・図出力・REPL の軽微な不具合を直す（P3 の 23 件の一括実装）](PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) | P3 | XL | GB29, GD33, GD16, GD09, GD10, GE06, GE07, GE09, GC51, PR81, GB78, GB79, GB80, GD12, GC52, GC53, GC54, GC92, GC93, GC94, GB77, GC95, GC96 | todo |
 | PW28 | [Wave 28: 言語仕様・設計文書・`explain`・組み込みガイド・リファレンス検査を実装と一致させる（P3 の 15 件の一括実装）](PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) | P3 | XL | GB73, GB83, GB74, GA88, GC06, GC07, GB76, GB81, GC72, GC91, GD13, GB71, GC12, GE11, PR90 | todo |
+| PW29 | [Wave 29: Blood `v0.0.22` 横断ベンチマーク比較から導出した性能・省メモリ・単発増分検査の改善（11 件）](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) | P1 | XL | PB55, PB56, PM30, PM31, PM32, PM33, PM34, PR98, PR99, D33, D34 | todo |
 
 ### PX. 計測基盤
 
@@ -196,6 +197,8 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PR95 | [`while let head :: tail = todo do` の本体で `todo = tail` と書いてリストを先頭から処理すると、1 要素ごとに残りのリストがすべて複製され、時間とメモリ確保が要素数の 2 乗で増える](PR95-list-tail-consumed-in-loops-copies-the-rest.md) | P2 | S | – | todo |
 | PR96 | [再帰型の `deriving (Ord)` の `<` と `deriving (Display)` の表示が、値の深さの 2 乗に比例する時間とメモリを使う](PR96-derived-order-and-display-quadratic-in-depth.md) | P2 | L | GC78 | todo |
 | PR97 | [変数を束縛する OR パターンが重なるたびに `tsuzuri check` の時間が候補の数だけ掛け合わされ、`let A n \| B n \| C n \| D n = … else return` を 7 行続けた正しい関数が `E1017` で拒否される](PR97-nested-or-patterns-exponential-ownership-check.md) | P2 | M | GD65 | todo |
+| PR98 | [範囲証明の拡張（長さエイリアス・`Bytes.find` 事後条件・4 分木ヒープ）、32-bit 除算縮小、および特化 `u64`/`i64` SWAR 整数解析](PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md) | P1 | M | – | todo |
+| PR99 | [`tsuzuri_tz_scope_run` のスタック一括確保、呼び出しスレッド計算参加、およびバッチ投入・並列起床（`tzr_wakep_n`）](PR99-tzroutine-scope-inline-caller-and-batch-multi-wakeup.md) | P2 | M | (GC19) | todo |
 
 ### PM. メモリと成果物サイズ
 
@@ -230,6 +233,11 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PM27 | [`File.reads` が ASCII のファイルの読み込みバッファを複写せずに文字列のバッファとして引き継ぎ、ピーク RSS を減らす](_completed/PM27-os-decode-ascii-buffer-adoption.md) | P3 | M | PW02, PM23, PM15 | done（2026-12-16。`File.reads` の 16 B 以上 ASCII ファイル（`> 15 B`、全バイト `< 0x80`、非共有）を `@tz.str.adopt_ascii_buffer` でゼロコピー引き継ぎ、`Os.decode` は不変。100 MiB ASCII 読み込みピーク RSS `201.8 → 101.8 MiB`［−100.0 MiB］・1 MiB `4.14 → 3.16 MiB`、ASan/UBSan + `--allocator counting` `live == 0` 検証済） |
 | PM28 | [共用体（`union`）の汎用再帰ニッチ探索（`bool`・内側タグ・複数 nullary）とペイロード内パディングへのタグ充填（PM01 拡張）](_completed/PM28-recursive-union-niche-and-padding-tag-packing.md) | P1 | L | PW03, PM01, PM18, (PR57) | done（2026-12-16。再帰ニッチ探索・`UnionLayout::TagInPadding`・DWARF/Natvis/KG 同期を実装、`Maybe<bool>` 1 B・`Visit` 12 B・`OnePassTrans` 16 B 達成） |
 | PM29 | [非エスケープな同期 CE サンク・クロージャ環境および局所小バッファのスタック昇格と小アロケータ対消滅（PM06・PM12 拡張）](_completed/PM29-non-escaping-ce-thunk-and-small-buffer-stack-promotion.md) | P1 | M | PW03, PR03, PM06, PM12, (PR55) | done（2026-12-16。型・所有権検査後の `src/llvm_ce_inline.rs` による `std::Maybe`/`Result` CE 直接下降、`Frame::Vec` スタック昇格、`heap-small-native.ll` `"alloc-family"="tz_small"` を実装） |
+| PM30 | [生成元から `String.join` / `Utf8String.join` へのストリーミング融合と出力バッファ直書込による一時文字列確保の全廃](PM30-streaming-string-join-producer-fusion.md) | P1 | M | – | todo |
+| PM31 | [`String.split` 遅延ループの `.length` 許容、非エスケープ小配列のスタックビュー化、および一時 `offsets_ptr` 除去](PM31-zero-copy-string-split-length-and-stack-views.md) | P1 | M | (PR92) | todo |
+| PM32 | [所有 `utf8string`（`%tz.utf8string`）の 15 バイトインライン SSO と無タグ `ref utf8string` 借用解決](PM32-utf8string-inline-sso-and-untagged-borrow.md) | P2 | M | – | todo |
+| PM33 | [`Array.sort_with` / `sort_by` の最終使用バッファ引き継ぎと単一スクラッチ `sort_*_mut`](PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md) | P2 | S | (PR77), (GB53) | todo |
+| PM34 | [純粋ヒープバッファの最終使用直後早期解放と添字複写 `new [T](n, \i -> src[i])` の `memcpy` 化](PM34-pure-heap-early-free-and-slice-copy-new-array.md) | P2 | M | – | todo |
 
 ### PB. ビルド速度
 
@@ -289,6 +297,8 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | PB52 | [E30 の範囲の規則のもとで、縮小解析が「root の宣言名を書く依存パッケージの本文は root に届きうる」として扱う規則（`Summary::reaching`、PB27 の Phase 3）を見直す（root と依存パッケージが同じ型の名前を宣言するだけで、依存パッケージの要約が使われない）](_completed/PB52-reduced-analysis-root-name-rule-under-package-scope.md) | P2 | M | PW05 | done（2026-12-21。Wave 9（PW09）。E30 リーク 5 件修正 + `RootNames::owns` 強化 + 単語一致規則解除。`--collide-pair` の `check-no-kg` 437.3 → 69.1 ms） |
 | PB53 | [`const def` の中の表で、要素を浅い値に置き換える代入（`table[i] = None` など）を繰り返すと、`tsuzuri check` の時間が要素数の 2 乗で増える](PB53-const-eval-quadratic-element-assignment.md) | P3 | S | – | todo |
 | PB54 | [要素が 1,024 個を超える固定長配列を持つ値を返すか、`Vec.push`・関数値・`dyn` のメソッドに渡すか、代入の右辺の `if` で選ぶか、その型に `Drop` を付けると、最適化ビルドの時間が数秒から 1 分以上になる](PB54-large-aggregates-compile-time.md) | P2 | L | GC32 | todo |
+| PB55 | [単発 CLI `tsuzuri check` の無変更時・前段入力キー短絡キャッシュ](PB55-pre-analysis-warm-check-short-circuit.md) | P1 | S | – | todo |
+| PB56 | [単発 CLI `tsuzuri check` のディスク永続ルート増分検査（関数本体編集）とルート KG 再利用](PB56-disk-persisted-root-incremental-check-and-kg-reuse.md) | P1 | L | PB55, GD18, GD19, (GC82) | todo |
 
 ## `_features` との関係
 
@@ -319,6 +329,16 @@ Wave 6 の子チケットは、利用者の指示で、`PW05` ではなく完了
 | [D10](../_features/_completed/D10-f16-hardware.md) f16 のハードウェア経路 | 数値型の演算経路は D10 |
 
 ## 推奨フェーズ
+
+### 第16フェーズ（Wave 29：Blood 横断ベンチマーク比較からの性能・省メモリ・単発増分検査の改善）の実装方針（2026-12-25）
+
+Blood `v0.0.22` との 10 言語・全 58 ワークロード・`build20`・`hello` の横断ベンチマーク比較（Apple M1 Max、`-O3 --cpu generic`、独立 3 試行、生データ `target/perf/blood-comparison/`）と、`src/`・`std/`・全既存チケットの重複監査から特定した非重複施策 **11 件**（`_perfs/` の `PB55`・`PB56`・`PM30`〜`PM34`・`PR98`・`PR99` と、`_features/` の `D33`・`D34`）を、独立した Wave 29（[PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md)）に束ねました（`PW12`〜`PW28` の 369 件の件数・構造は変更しません）。
+
+| Wave | 親 | 子チケット | 承認 |
+| --- | --- | --- | --- |
+| 29. Blood `v0.0.22` 横断ベンチマーク比較からの性能・省メモリ・単発増分検査の改善（11 件） | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) | [PB55](PB55-pre-analysis-warm-check-short-circuit.md)・[PB56](PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)・[PM30](PM30-streaming-string-join-producer-fusion.md)・[PM31](PM31-zero-copy-string-split-length-and-stack-views.md)・[PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md)・[PM33](PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md)・[PM34](PM34-pure-heap-early-free-and-slice-copy-new-array.md)・[PR98](PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md)・[PR99](PR99-tzroutine-scope-inline-caller-and-batch-multi-wakeup.md)・[D33](../_features/D33-integer-carrying-add-borrowing-sub-and-mul-wide.md)・[D34](../_features/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) | `PM32`（D1）・`D33`（D1）のみ要承認。ほか 9 件は不要 |
+
+- 5 本のファイル非重複レーン（① `PB55 → PB56`、② `PM30 → PM31 → PM32 → PM33 → PM34`、③ `PR98 → D33`、④ `D34`、⑤ `PR99`）で並列実装可能です。
 
 ### 第15フェーズ（Wave 12〜28：Lean 4 と F* の形式モデル検証で見つけた欠陥の修正）の実装方針（2026-12-24）
 
@@ -1224,6 +1244,8 @@ graph LR
 | PR80 | 承認済み（2026-12-24、D-75）: D1。同じ変数への代入の形で値全体の複製をなくし、`O(1)` の記載を残す。`clone`・`of_slice`・`of_array` の記載は `O(n + k)` に直す |
 | PR89 | 承認済み（2026-12-24、D-75）: D1。グループの範囲を、スレッドごとの配列ではなく共有する記録に持たせ、一致の範囲だけを読む。仕様の計算量の文を変えずに、実装が守る |
 | PR93 | 承認済み（2026-12-24、D-75）: D1。掛け算が減るときだけ、貪欲法の順を最も安い順に置き換え、その規則を仕様に書く。段の計算の無駄な複製を省き、どの形も今より遅くしない |
+| PM32 | D1: 64-bit ターゲットの所有 `utf8string` への 15B インライン SSO 導入（`wasm32` と外部 C ABI は不変） |
+| PB55・PB56・PM30・PM31・PM33・PM34・PR98・PR99 | なし（言語の意味・公開 API・外部 ABI を変えない内部最適化） |
 
 第2フェーズの 7 件（PB01・PB02・PR01・PM06・PM07・PR04・PR05）の `要承認` は 2026-10-14 の依頼で、第3フェーズの 8 件
 （PM01・PM05・PR03・PB03・PB04・PR06・PM08・PR02）の `要承認` は 2026-10-16 の全フェーズ実装の依頼で、第4フェーズの 7 件
