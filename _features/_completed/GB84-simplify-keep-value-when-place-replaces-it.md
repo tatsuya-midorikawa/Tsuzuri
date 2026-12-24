@@ -7,10 +7,10 @@
 | 優先度 | P0（走査する配列を `{ queue }` で取り出してから `queue` に代入する短い安全なコードが、既定の設定で解放済みのメモリを読む。仕様が早い解放のために勧める `{ s } \|> f` も、解放が関数の終わりまで遅れ、デッドロックになることがある） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR70・PR66・PM29・GA01・A57・A58・GA70・GA71 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。簡約器のほかの 3 つの修正も当てた状態で、`cargo test` の `llvm::simplify::`・`simplify::`・`fusion_law::` と、`tests/features.mjs` の `simplify` は通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値と解放の時点に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 型付き AST の簡約（PR70）が動く `-O1`〜`-O3`（既定を含む）の `run`・`build`。native と wasm32 の両方。`-O0`・`-Os`・`-Oz`・`-g` と `--backend fast` は正しい |
@@ -286,15 +286,31 @@ def run_ops :: ref [Op] -> i64 -> i64 = \ops n ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で `total 6` と `step 5` を表示する。
-- [ ] `total 3`、`step 5` と「同じ原因のほかの形」の 8 つの呼び出しは、native と wasm32 の `-O0`・`-O3` でコメントの値を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。`TSUZURI_ASAN=1` を付けて実行しても、何も報告されない。
-- [ ] `Guard` のプログラムは、既定で `use A`、`release A`、`after the stage`、`release B`、`seen 1` の順に表示する。
-- [ ] `DataChannel` のプログラムは、既定で `total 6` を表示して終了コード 0 で終わる。
-- [ ] 「進め方」1 の `run_ops` の `-O3 --emit llvm` の関数定義は、`let op = ops[pc]` を消して `match ops[pc] with` と書いた関数の定義と、1 行も違わない（今も違わない）。
-- [ ] 代入のない変数の書き換えが残る。修正の前からある `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` の出力は 1 バイトも変わらず、`cargo test --locked --lib llvm::simplify::` と `cargo nextest run --locked --test suite_codegen simplify::` が通る。
+- [x] `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で `total 6` と `step 5` を表示する。
+- [x] `total 3`、`step 5` と「同じ原因のほかの形」の 8 つの呼び出しは、native と wasm32 の `-O0`・`-O3` でコメントの値を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。`TSUZURI_ASAN=1` を付けて実行しても、何も報告されない。
+- [x] `Guard` のプログラムは、既定で `use A`、`release A`、`after the stage`、`release B`、`seen 1` の順に表示する。
+- [x] `DataChannel` のプログラムは、既定で `total 6` を表示して終了コード 0 で終わる。
+- [x] 「進め方」1 の `run_ops` の `-O3 --emit llvm` の関数定義は、`let op = ops[pc]` を消して `match ops[pc] with` と書いた関数の定義と、1 行も違わない（今も違わない）。
+- [x] 代入のない変数の書き換えが残る。修正の前からある `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` の出力は 1 バイトも変わらず、`cargo test --locked --lib llvm::simplify::` と `cargo nextest run --locked --test suite_codegen simplify::` が通る。
 
 ## 対象外
 
 - `ref (値)` の一時値の寿命が、同じ書き換えで変わること（GB85）。同じ 6 つの箇所に別の条件を足すので、1 つずつマージする。
 - パイプの左辺の借用が、変数のコピーの借用になること（GA71）。`stage_piped_before_hoist` の別の誤りである。
 - 渡した関数の借用が、展開したブロックの中のコピーを指すこと（GB87）。
+
+## 実装と検証（2026-12-24）
+
+- `src/llvm_simplify.rs`: `is_live_place`、`as_value`、`is_guardless_non_drop_match` を追加し、`rewrite_block`・`fold_rule_f_block_match`・`rewrite_match_after_value`・`try_rule_g_construct`・`push_match_into_tails`・`inline_call` の 6 箇所へ適用。`rewrite_block` で元から空のブロックを維持するだけの場合は `state.changed` を立てない。`match` の対象が `!needs_drop` かつ全アームに `when` ガードがない場合は例外として場所を直接検査する（`run_ops` の LLVM IR を維持）。
+- 副次修正: `try_rule_g_construct` の未使用 `mut`（`let body`）を除去。
+- テスト追加: `tests/fixtures/simplify/Main.tz` と `tests/features.mjs`（`simplify` に 11 ケース追加）、`tests/simplify.rs`（`gb84_immutable_non_drop_copy_and_run_ops_match_keep_direct_scrutinee`）。
+- ドキュメント更新: `docs/architecture/04-ownership-and-lowering.md`（`node scripts/gen-docs.mjs` による `docs/architecture.md` 反映は Phase 2 統合時に実施）。
+- 検証:
+  - 修正前後の既存 `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` 出力差分なし（`diff -u` でバイト一致）。
+  - `cargo fmt --all -- --check`: 通過。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo test --locked --lib llvm::simplify::`: 13 passed。
+  - `cargo nextest run --locked --test suite_codegen simplify::`: 8 passed。
+  - `node tests/features.mjs target/debug/tsuzuri simplify`: native/WASM O0/O3、23 cases passed（`TSUZURI_ASAN=1` 付きでも 23 cases passed）。
+  - `Main.tz`（`total 6` / `step 5`）を既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で確認、`Guard`（`use A` / `release A` / `after the stage` / `release B` / `seen 1`）および `DataChannel`（`total 6`、終了コード 0）を確認。
+- 変更ファイル: `src/llvm_simplify.rs`, `tests/simplify.rs`, `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GB84-simplify-keep-value-when-place-replaces-it.md`, `_features/_completed/GB84-appendix-model.md`。

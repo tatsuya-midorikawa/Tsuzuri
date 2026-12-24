@@ -249,3 +249,82 @@ def run_bound_maybe_ce :: own i64 -> own i64 -> i64 = \\acc v ->
         "simplified run_bound_maybe_ce must eliminate Maybe constructors:\n{maybe_body}"
     );
 }
+
+#[test]
+fn gb84_immutable_non_drop_copy_and_run_ops_match_keep_direct_scrutinee() {
+    let source = "\
+union Op = Push of i64 | Add of (i64 * i64 * i64 * i64 * i64) | Mul of (i64 * i64) | Jump of i64 | Halt
+
+@inline(never)
+def run_ops :: ref [Op] -> i64 -> i64 = \\ops n ->
+    let mut pc = 0
+    let mut acc = 1i64
+    let mut left = n
+    while left > 0 do
+        left -= 1
+        let op = ops[pc]
+        match op with
+        | Push k -> { acc = acc ^^^ k; pc += 1 }
+        | Add (a, b, c, d, e) -> { acc = (acc &&& 65535) + a + b + c + d + e; pc += 1 }
+        | Mul (a, b) -> { acc = (acc &&& 65535) * a + b; pc += 1 }
+        | Jump t -> pc = t
+        | Halt -> left = 0
+    acc
+
+@inline(never)
+def run_ops_direct :: ref [Op] -> i64 -> i64 = \\ops n ->
+    let mut pc = 0
+    let mut acc = 1i64
+    let mut left = n
+    while left > 0 do
+        left -= 1
+        match ops[pc] with
+        | Push k -> { acc = acc ^^^ k; pc += 1 }
+        | Add (a, b, c, d, e) -> { acc = (acc &&& 65535) + a + b + c + d + e; pc += 1 }
+        | Mul (a, b) -> { acc = (acc &&& 65535) * a + b; pc += 1 }
+        | Jump t -> pc = t
+        | Halt -> left = 0
+    acc
+
+def match_direct :: i64 -> i64 = \\n ->
+    let current = n * 2
+    match current with
+    | k when k > 3 -> k
+    | k -> 100 + k
+
+def match_empty_block :: i64 -> i64 = \\n ->
+    let current = n * 2
+    match { current } with
+    | k when k > 3 -> k
+    | k -> 100 + k
+
+def match_copy_local :: i64 -> i64 = \\n ->
+    let current = n * 2
+    let copy = current
+    match copy with
+    | k when k > 3 -> k
+    | k -> 100 + k
+";
+    let module = analyze(source).expect("gb84 source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    let run_ops = function_body(&sim, "@tz.fn.Main.run_ops(");
+    let run_ops_direct =
+        function_body(&sim, "@tz.fn.Main.run_ops_direct(").replace("run_ops_direct", "run_ops");
+    assert_eq!(
+        run_ops, run_ops_direct,
+        "guardless non-drop match over ops[pc] must match direct scrutinee IR"
+    );
+    let direct = function_body(&sim, "@tz.fn.Main.match_direct(");
+    let empty_block = function_body(&sim, "@tz.fn.Main.match_empty_block(")
+        .replace("match_empty_block", "match_direct");
+    let copy_local = function_body(&sim, "@tz.fn.Main.match_copy_local(")
+        .replace("match_copy_local", "match_direct");
+    assert_eq!(
+        direct, empty_block,
+        "unmutated !needs_drop {{ current }} match must simplify identically"
+    );
+    assert_eq!(
+        direct, copy_local,
+        "unmutated !needs_drop copy match must simplify identically"
+    );
+}
