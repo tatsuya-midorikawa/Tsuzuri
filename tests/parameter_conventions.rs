@@ -5842,3 +5842,336 @@ def main :: unit -> i32 = \\() ->
         }
     }
 }
+
+#[test]
+fn gd63_chosen_references_and_reread_kept_borrows_stay_live() {
+    // A: choosing between a reference read through a parameter and another reference parameter.
+    let a = "\
+record Note { r } { text: ref { r } string }
+def write_text :: ref [ref Note] -> ref Note -> ref mut [ref string..] -> unit = \\notes fallback out ->
+    let note = if notes.length > 0 then notes[0] else fallback
+    Array.write 0 note.text out
+def main :: unit -> i32 = \\() ->
+    let empty = \"(empty)\"
+    let fallback = Note { text: ref empty }
+    let mut lines = [ref empty]
+    if lines.length == 1 then
+        let title = String.repeat 4 (ref \"open file \")
+        let note = Note { text: ref title }
+        let notes = [ref note]
+        write_text (ref notes) (ref fallback) (ref mut lines[0..])
+    let other = String.repeat 4 (ref \"######### \")
+    do! IO.puts $\"{lines[0]} {other.length}\"
+    0
+";
+    rejects_at(a, "E1013", "assignment_extends_borrow", (10, 9));
+
+    let a_split = a.replace(
+        "    let note = if notes.length > 0 then notes[0] else fallback\n    Array.write 0 note.text out",
+        "    if notes.length > 0 then Array.write 0 notes[0].text out else Array.write 0 fallback.text out",
+    );
+    rejects_at(&a_split, "E1013", "assignment_extends_borrow", (9, 9));
+
+    // A: tuple, Maybe, array literal, loop assignment.
+    for (name, body) in [
+        (
+            "tuple",
+            "    let pair = (if notes.length > 0 then notes[0] else fallback, fallback)\n    match pair with | (note, _) -> Array.write 0 note.text out",
+        ),
+        (
+            "maybe",
+            "    let chosen = Maybe.Some (if notes.length > 0 then notes[0] else fallback)\n    match chosen with | Maybe.Some note -> Array.write 0 note.text out | Maybe.None -> ()",
+        ),
+        (
+            "array",
+            "    let both = [notes[0], fallback]\n    Array.write 0 both[0].text out",
+        ),
+        (
+            "loop_assign",
+            "    let mut note = fallback\n    for n in notes do\n        note = n\n    Array.write 0 note.text out",
+        ),
+    ] {
+        let src = a.replace(
+            "    let note = if notes.length > 0 then notes[0] else fallback\n    Array.write 0 note.text out",
+            body,
+        );
+        let err = check("2027", &src)
+            .err()
+            .unwrap_or_else(|| panic!("{name} accepted:\n{src}"));
+        assert_eq!(
+            (err.code, err.kind),
+            ("E1013", Some("assignment_extends_borrow")),
+            "{name}\n{src}\n{}",
+            err.message
+        );
+    }
+
+    // A: region mismatch (`text_of`), loop best (`longest` + `loop_best`), returned closure (`pick`).
+    let text_of = "\
+record Note { r } { text: ref { r } string }
+def text_of { r t } :: ref { r } [ref { r } Note { r }] -> ref { t } Note { t } -> ref { t } string = \\notes fallback ->
+    let note = if notes.length > 0 then notes[0] else fallback
+    note.text
+";
+    let text_of_err = check("2027", text_of).expect_err("text_of");
+    assert_eq!(
+        (text_of_err.code, text_of_err.kind),
+        ("E1013", Some("result_region_mismatch")),
+        "{text_of_err:?}"
+    );
+
+    let loop_best = "\
+record Note { r } { text: ref { r } string }
+def first_byte :: ref string -> i64 = \\text ->
+    let other = String.repeat 4 (ref \"######### \")
+    text[0] as i64 + other.length - 40
+def longest :: ref [ref Note] -> ref Note -> ref mut [ref string..] -> unit = \\notes first out ->
+    let mut best = first
+    for i in 0 ..< notes.length do
+        if notes[i].text.length > best.text.length then best = notes[i]
+    Array.write 0 best.text out
+export def loop_best :: i64 -> i64 = \\n ->
+    let empty = \"(empty)\"
+    let first = Note { text: ref empty }
+    let mut lines = [ref empty]
+    if n > 0 then
+        let title = String.repeat 4 (ref \"open file \")
+        let note = Note { text: ref title }
+        let notes = [ref note]
+        longest (ref notes) (ref first) (ref mut lines[0..])
+    first_byte lines[0]
+";
+    rejects_at(loop_best, "E1013", "assignment_extends_borrow", (15, 9));
+
+    let pick_result = "\
+def first_byte :: ref string -> i64 = \\text ->
+    let other = String.repeat 4 (ref \"######### \")
+    text[0] as i64 + other.length - 40
+def pick :: ref [ref (unit -> i64)] -> ref (unit -> i64) -> (unit -> i64) = \\commands fallback ->
+    let chosen = match commands.length with
+        | 0 -> fallback
+        | _ -> commands[0]
+    deref chosen
+def reader :: ref string -> (unit -> i64) = \\text -> (\\() -> first_byte text)
+export def result :: i64 -> i64 = \\n ->
+    let nothing = \\() -> 40
+    let mut act = \\() -> 40
+    if n > 0 then
+        let title = String.repeat 4 (ref \"open file \")
+        let command = reader (ref title)
+        let commands = [ref command]
+        act = pick (ref commands) (ref nothing)
+    act ()
+";
+    rejects_at(pick_result, "E1013", "assignment_extends_borrow", (14, 9));
+
+    // C: re-reading a borrow written through a `ref mut` parameter before `deref page = ...`.
+    let c = "\
+record Page { rows: [i64], sum: [unit -> i64] }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def turn :: ref mut Page -> i64 = \\page ->
+    let rows = ref page.rows
+    Array.write 0 (\\() -> rows[0] + rows[1]) (ref mut page.sum[0..])
+    let sum = page.sum[0]
+    deref page = Page { rows: [], sum: [\\() -> 0] }
+    let other = numbers 900
+    sum () + 0 * other[0]
+def main :: unit -> i32 = \\() ->
+    let mut page = Page { rows: numbers 1, sum: [\\() -> 0] }
+    do! IO.puts $\"{turn (ref mut page)}\"
+    0
+";
+    rejects_at(c, "E1014", "borrow_conflict", (7, 5));
+
+    for (name, src, at) in [
+        (
+            "c_array_copy",
+            c.replace(
+                "    let sum = page.sum[0]\n    deref page = Page { rows: [], sum: [\\() -> 0] }\n    let other = numbers 900\n    sum () + 0 * other[0]",
+                "    let sums = page.sum\n    deref page = Page { rows: [], sum: [\\() -> 0] }\n    let other = numbers 900\n    sums[0] () + 0 * other[0]",
+            ),
+            (7, 5),
+        ),
+        (
+            "c_record_copy",
+            c.replace(
+                "    let sum = page.sum[0]\n    deref page = Page { rows: [], sum: [\\() -> 0] }\n    let other = numbers 900\n    sum () + 0 * other[0]",
+                "    let old = deref page\n    deref page = Page { rows: [], sum: [\\() -> 0] }\n    let other = numbers 900\n    old.sum[0] () + 0 * other[0]",
+            ),
+            (7, 5),
+        ),
+        (
+            "c_record_update",
+            c.replace(
+                "    let sum = page.sum[0]\n    deref page = Page { rows: [], sum: [\\() -> 0] }\n    let other = numbers 900\n    sum () + 0 * other[0]",
+                "    let old = { deref page with rows = [] }\n    deref page = Page { rows: [], sum: [\\() -> 0] }\n    let other = numbers 900\n    old.sum[0] () + 0 * other[0]",
+            ),
+            (7, 5),
+        ),
+        (
+            "c_returned",
+            "\
+record Page { rows: [i64], sum: [unit -> i64] }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def read_sum :: ref mut Page -> (unit -> i64) = \\page ->
+    let rows = ref page.rows
+    Array.write 0 (\\() -> rows[0] + rows[1]) (ref mut page.sum[0..])
+    page.sum[0]
+def turn :: ref mut Page -> i64 = \\page ->
+    let sum = read_sum page
+    deref page = Page { rows: [], sum: [\\() -> 0] }
+    let other = numbers 900
+    sum () + 0 * other[0]
+".to_owned(),
+            (9, 5),
+        ),
+        (
+            "c_maybe",
+            "\
+record Page { rows: [i64], sum: [Maybe<unit -> i64>] }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def turn :: ref mut Page -> i64 = \\page ->
+    let rows = ref page.rows
+    Array.write 0 (Maybe.Some (\\() -> rows[0] + rows[1])) (ref mut page.sum[0..])
+    let sum = page.sum[0]
+    deref page = Page { rows: [], sum: [Maybe.None] }
+    let other = numbers 900
+    match sum with | Maybe.Some f -> f () + 0 * other[0] | Maybe.None -> 0
+".to_owned(),
+            (7, 5),
+        ),
+        (
+            "c_for_loop",
+            "\
+record Page { rows: [i64], sum: [unit -> i64] }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def turn :: ref mut Page -> i64 = \\page ->
+    let rows = ref page.rows
+    Array.write 0 (\\() -> rows[0] + rows[1]) (ref mut page.sum[0..])
+    let mut kept = \\() -> 0
+    for f in page.sum do
+        kept = f
+    deref page = Page { rows: [], sum: [\\() -> 0] }
+    let other = numbers 900
+    kept () + 0 * other[0]
+".to_owned(),
+            (9, 5),
+        ),
+        (
+            "c_in_loop",
+            "\
+record Page { rows: [i64], sum: [unit -> i64] }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def turn :: ref mut Page -> i64 = \\page ->
+    let mut i = 0
+    let mut total = 0
+    while i < 2 do
+        let rows = ref page.rows
+        Array.write 0 (\\() -> rows[0] + rows[1]) (ref mut page.sum[0..])
+        let sum = page.sum[0]
+        deref page = Page { rows: [], sum: [\\() -> 0] }
+        let other = numbers 900
+        total = total + sum () + 0 * other[0]
+        i = i + 1
+    total
+".to_owned(),
+            (10, 9),
+        ),
+    ] {
+        rejects_at(&src, "E1014", "borrow_conflict", at);
+        let _ = name;
+    }
+
+    // Accepted controls for A, B, C at -O0 and -O3.
+    let run_opt = |name: &str, opt: &str, source: &str| -> String {
+        let dir = std::env::temp_dir().join(format!(
+            "tsuzuri_gd63_{name}_{opt}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Tsuzuri.toml"),
+            "[package]\nname = \"gd63\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("Main.tz"), source).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", opt])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{name} {opt}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let ok_a = "\
+record Note { r } { text: ref { r } string }
+def write_text :: ref [ref Note] -> ref Note -> ref mut [ref string..] -> unit = \\notes fallback out ->
+    let note = if notes.length > 0 then notes[0] else fallback
+    Array.write 0 note.text out
+def main :: unit -> i32 = \\() ->
+    let empty = \"(empty)\"
+    let fallback = Note { text: ref empty }
+    let title = String.repeat 4 (ref \"open file \")
+    let note = Note { text: ref title }
+    let mut lines = [ref empty]
+    let notes = [ref note]
+    write_text (ref notes) (ref fallback) (ref mut lines[0..])
+    let other = String.repeat 4 (ref \"######### \")
+    do! IO.puts $\"{lines[0]} {other.length}\"
+    0
+";
+    let ok_b = "\
+record Hub { on: Mutex<[unit -> i64]> }
+def fire :: ref Rc<Hub> -> i64 = \\hub -> Mutex.with_lock (ref (Rc.get hub).on) (\\on -> on[0] ())
+def rec forward :: ref Rc<Hub> -> i64 -> Rc<Hub> = \\hub depth ->
+    if depth > 3 then route hub 0 else Rc.new (Hub { on: Mutex.create [\\() -> 1 + fire hub] })
+and route :: ref Rc<Hub> -> i64 -> Rc<Hub> = \\hub depth ->
+    if depth == 0 then Rc.share hub else forward hub depth
+def main :: unit -> i32 = \\() ->
+    let inner = Rc.new (Hub { on: Mutex.create [\\() -> 40] })
+    let mut hubs = [Rc.new (Hub { on: Mutex.create [\\() -> 0] })]
+    Array.write 0 (route (ref inner) 1) (ref mut hubs[0..])
+    do! IO.puts $\"{fire (ref hubs[0])}\"
+    0
+";
+    let ok_c_before = "\
+record Page { rows: [i64], sum: [unit -> i64] }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def turn :: ref mut Page -> i64 = \\page ->
+    let rows = ref page.rows
+    Array.write 0 (\\() -> rows[0] + rows[1]) (ref mut page.sum[0..])
+    let sum = page.sum[0]
+    let total = sum ()
+    deref page = Page { rows: [], sum: [\\() -> 0] }
+    let other = numbers 900
+    total + 0 * other[0]
+def main :: unit -> i32 = \\() ->
+    let mut page = Page { rows: numbers 1, sum: [\\() -> 0] }
+    do! IO.puts $\"{turn (ref mut page)}\"
+    0
+";
+    let ok_c_direct = ok_c_before.replace(
+        "    let sum = page.sum[0]\n    let total = sum ()",
+        "    let total = page.sum[0] ()",
+    );
+    for (name, src, expected) in [
+        ("ok_a", ok_a, "open file open file open file open file  40"),
+        ("ok_b", ok_b, "41"),
+        ("ok_c_before", ok_c_before, "3"),
+        ("ok_c_direct", ok_c_direct.as_str(), "3"),
+    ] {
+        for opt in ["-O0", "-O3"] {
+            assert_eq!(run_opt(name, opt, src), expected, "{name} {opt}");
+        }
+    }
+}

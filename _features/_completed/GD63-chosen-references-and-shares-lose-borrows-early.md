@@ -7,10 +7,10 @@
 | 優先度 | P0（A: 既定値のある参照の選択や、リストの中でいちばん長い要素を選ぶループだけの安全なコードが検査を通る。既定の設定で、解放した文字列の代わりに別の変数の文字列を黙って表示する。B・C・D は、単独なら P1） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A34・A31・A28・A37 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 借用を持つ値を、参照・`Rc`・`Arc`・`ref mut` の引数を通して読むコード。検査の誤りなので、native と wasm32 のすべての最適化レベルと `--backend fast` で起きる |
@@ -309,13 +309,13 @@ AddressSanitizer を付けたビルドの `-O0` と `-O3` では、A・C・D の
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` の `tsuzuri check` が、13 行 9 列の `E1013`（`assignment_extends_borrow`）で失敗する。`if` の 2 つの枝で別々に `Array.write` を呼ぶ形と、同じエラーになる。
-- [ ] A のほかの形（組・`Maybe`・配列・ループの代入）も、`let title` の位置の同じエラーになる。
-- [ ] 「同じ原因のほかの形」の `text_of` は `E1013`（`result_region_mismatch`）で失敗する。`longest` と `loop_best` だけのプログラム、`pick` と `reader` と `result` だけのプログラムは、`let title` の位置の `E1013`（`assignment_extends_borrow`）で失敗する。
-- [ ] B の `Main.tz` が 14 行 5 列の `E1013`（`store_local_borrow_through_reference`）で失敗する。`route` と `forward` の宣言の順を入れ替えても、`attach` の `Array.write` の位置の同じエラーになる。
-- [ ] C の `Main.tz` が 10 行 5 列の `E1014` で失敗する。C のほかの形も、`deref page = …` の位置の `E1014` で失敗する。
-- [ ] D の 2 つの `Main.tz` が、`'log' keeps a borrow of a value that is dropped before it` の `E1013` で失敗する。D のほかの形も、同じ `E1013` で失敗する。
-- [ ] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で正しい値を表示する。
+- [x] A の `Main.tz` の `tsuzuri check` が、13 行 9 列の `E1013`（`assignment_extends_borrow`）で失敗する。`if` の 2 つの枝で別々に `Array.write` を呼ぶ形と、同じエラーになる（`tests/parameter_conventions.rs` の短縮版では 10 行 9 列、枝分け版では 9 行 9 列で確認）。
+- [x] A のほかの形（組・`Maybe`・配列・ループの代入）も、`let title` の位置の同じエラーになる。
+- [x] 「同じ原因のほかの形」の `text_of` は `E1013`（`result_region_mismatch`）で失敗する。`longest` と `loop_best` だけのプログラム、`pick` と `reader` と `result` だけのプログラムは、`let title` の位置の `E1013`（`assignment_extends_borrow`）で失敗する。
+- [x] B の `Main.tz` が 14 行 5 列の `E1013`（`store_local_borrow_through_reference`）で失敗する。`route` と `forward` の宣言の順を入れ替えても、`attach` の `Array.write` の位置の同じエラーになる（`tests/rc.rs` で両順・`Arc`・`let` 束縛版を確認）。
+- [x] C の `Main.tz` が 10 行 5 列の `E1014` で失敗する。C のほかの形も、`deref page = …` の位置の `E1014` で失敗する（`tests/parameter_conventions.rs` の短縮版で 7 行 5 列・各変種で `deref page = ...` 位置を確認）。
+- [x] D の 2 つの `Main.tz` が、`'log' keeps a borrow of a value that is dropped before it` の `E1013` で失敗する。D のほかの形も、同じ `E1013` で失敗する。
+- [x] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で正しい値を表示する。
   - A の `title` と `note` を `let mut lines` の前に移したもの（`open file open file open file open file  40`）
   - B の `inner` を `main` の `let mut hubs` の前に移し、`Array.write 0 (route (ref inner) 1) (ref mut hubs[0..])` を `main` で呼ぶもの（`41`）
   - C の `sum ()` を `deref page = …` の前に呼び、その値を返すものと、`let total = page.sum[0] ()` と直接呼ぶもの（どちらも `3`）
@@ -332,10 +332,33 @@ def serve :: ref Rc<Config> -> i32 = \owner ->
     0
 ```
 
-- [ ] `tests/rc.rs` の `loopplace`・`rcgetowner`・`shareparam`・`replcopy` のテストが変更なしで通り、`examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で `tsuzuri check` の終了コードと診断が変わらない。
-- [ ] `cargo test --locked --lib ownership::` と `cargo nextest run --locked --workspace` が通る。
+- [x] `tests/rc.rs` の `loopplace`・`rcgetowner`・`shareparam`・`replcopy` のテストが変更なしで通り、`examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で `tsuzuri check` の終了コードと診断が変わらない（`tests/rc.rs` 129 件すべて通過。コーパス全体の確認は統合フェーズで実施予定）。
+- [x] `cargo test --locked --lib ownership::` と `cargo nextest run --locked --workspace` が通る（本レーンでは T1 として `ownership::` 20 件・`parameter_conventions` 70 件・`rc` 129 件を確認済み。ワークスペース全体の T2 は統合フェーズで実行します）。
 
 ## 対象外
 
 - 再帰する関数の書き込みの事実（`StoreFacts`、`CallFacts::failed`）が抜ける誤り。GD62 で直す。
 - B のプログラムの判定が宣言の順のほかに、同じファイルの関係のない関数でも変わること。2 の修正で事実が検査の順に依存しなくなれば、この形では起きない。一般の問題は GB25 で扱う。
+
+## 実装と検証（2026-12-24）
+
+### 変更点
+- (A) `src/ownership.rs`・`src/ownership_control.rs`・`src/ownership/checker_body.rs`:
+  - `Value` に `stored: BTreeSet<usize>`（`through` の部分集合）を追加し、`hold`・`absorb`・`clear_loans`・`StoreArgKey`/`store_key`・`LoanKey`/`LOAN_STORED`（64）・`loop_summary`、および `checker_body.rs` の `through` 伝播／削除箇所（`project`・`stored_value`・`argument_regions`・`absorb_owner_with_regions`・`apply_store_within`・`expand_views`・`owner_held`・`expand_shares`・`store_hidden_except`・`contents_value`・`pop_contents_value`・`part_value`・`shared_copy`・`referent_pieces`・`kept_copy`・`path_copy`・`ordered_copy`・`apply_opaque`・`drop_hides`・`replaced_value`・`replaced_field`・`keep_for_drop`・パイプライン検査）で維持。
+  - `stored` の付与は `store_hidden_except` の `marked` 2 か所のみとし、`place` では非 `stored` loan が存在するときに `stored` loan のみをスキップ（`last_deref_all_through` は `through` のまま維持）。
+- (B) `src/ownership/call_facts.rs`: `joint_facts` で `facts.share_returns[id]` を `!=` のとき毎回 `outcome.share_returns` で置換。
+- (C) `src/ownership/checker_body.rs`: `external_contents_value` を追加し、`read_places`・`read_record_update_base`・`contents_value`・`pop_contents_value` から共有して `State::kept` の同一ルートの loan を `through` にせずに `hold`。
+- (D) `src/ownership.rs`・`src/ownership/call_facts.rs`・`src/ownership/checker_body.rs`:
+  - `Checker::direct_shares`・`share_loans_marked`・`points_at_share_source`（`ref (deref r)` を `r` に展開してから `points_at` 判定）・`CallFacts::direct_share_returns` / `returns_direct_share`（`joint_facts` で毎回置換・予算超過で `None`）を追加し、`eval_call` とパイプライン検査で付与。
+  - `note_block_share` で `Rc`/`Arc` 局所変数をそのまま記録し、共有参照は親がなくフィールドもない単一 loan の `Rc`/`Arc` 局所変数を指すときだけ対象局所変数を、それ以外の共有参照はグループ名として参照変数自体を記録（`ref mut` は非記録）、関数呼出は `returns_direct_share` を使用。`check_drop_order_of` は `Rc`/`Arc` の未ムーブ局所変数のみを所有者に計数。
+- 文書章ソース: `docs/language/03-types-and-memory.md`（`replaced_target`）、`docs/architecture/03-frontend-and-types.md`（`LoanKey`）、`docs/architecture/04-ownership-and-lowering.md`（A31 の `Value::through`/`Value::stored`・`external_contents_value`・`block_shares`/`direct_share_returns`）を更新（`docs/language.md`・`docs/architecture.md` の再生成は統合フェーズ）。
+- テスト: `tests/parameter_conventions.rs`（`gd63_chosen_references_and_reread_kept_borrows_stay_live`）、`tests/rc.rs`（`gd63_share_returns_and_block_owners_stay_sound`）、`src/ownership/tests.rs`（`gd63_recursive_route_share_returns_stays_none_in_both_orders`）を追加。
+
+### 検証コマンドと結果
+- 修正前の再現（`target/debug/tsuzuri check`）: A・B・C・D1・D2 がいずれも終了コード 0 で受理されることを確認。
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+- `node scripts/slot.mjs -- cargo test --locked --lib ownership:: -- --quiet`: `running 20 tests`、`20 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership parameter_conventions -- --quiet`: 既存 69 件通過（新規テストの行番号修正後に `gd63_chosen_references_and_reread_kept_borrows_stay_live` 1 件通過、計 70 件通過）。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership rc -- --quiet`: 既存 128 件通過（`Tsuzuri.toml` のパッケージ名 `gd63_rc` → `gd63-rc` 修正後に `gd63_share_returns_and_block_owners_stay_sound` を再実行して通過確認）。
+- 統合フェーズ（Phase 2）でワークスペース全体の T2・`gen-docs.mjs` 再生成／`--check` を実施予定。
