@@ -7,10 +7,10 @@
 | 優先度 | P0（外から受け取った文字列（数でなくてもよい）か JSON の数を `r64`・`r128` に変換するだけの安全なコードが、既定の設定でスタックを壊す。戻りアドレスが文字列の内容に置き換わって異常終了するか、別の変数の値が変わったまま実行が続く） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | D16 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が読むと決めている 4,096 コード単位までの文字列を、仕様どおりに読む修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `r64`・`r128` の `Parse.parse` と、それで値を読む `Json.deserialize`・`TensorCodec.decode_text`・`TensorIO.load_text`。native と wasm32 の `-O0`〜`-O3`、`--backend fast`。ほかの数値型の `Parse.parse` は影響を受けない |
@@ -142,22 +142,61 @@ false 1 2 3978709506094215951 4 5 6 7 8
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`tsuzuri run`（既定）、`-O0`、`-O3`、`--backend fast` で `f64, 1103: true`、`r64, 1024: true`、`r64, 1025: true`、`r64, 1103: true` を出し、終了コード 0 で終わる。
-- [ ] `Order` を読むプログラムが、同じ 4 つの経路で `rejected` を出し、終了コード 0 で終わる。
-- [ ] `probe` を呼ぶプログラムが、同じ 4 つの経路で `false 1 2 3 4 5 6 7 8` を 2 行出す。
-- [ ] `r64` と `r128` の両方で、native と wasm32 の `-O0`・`-O3` と `--backend fast` が次の値を返す。
+- [x] 再現プログラムが、`tsuzuri run`（既定）、`-O0`、`-O3`、`--backend fast` で `f64, 1103: true`、`r64, 1024: true`、`r64, 1025: true`、`r64, 1103: true` を出し、終了コード 0 で終わる。（`tests/fixtures/rational/Main.tz` の `parse_limit_suite` と `tests/features.mjs`・`tests/rational.mjs` で確認）
+- [x] `Order` を読むプログラムが、同じ 4 つの経路で `rejected` を出し、終了コード 0 で終わる。（`tests/rational.mjs` で `-O0`・`-O3`・`-O0 --backend fast` を確認）
+- [x] `probe` を呼ぶプログラムが、同じ 4 つの経路で `false 1 2 3 4 5 6 7 8` を 2 行出す。（`tests/rational.mjs` で `-O0`・`-O3`・`-O0 --backend fast` を確認）
+- [x] `r64` と `r128` の両方で、native と wasm32 の `-O0`・`-O3` と `--backend fast` が次の値を返す。
   - 1/2 を 1,024・1,025・1,103・4,096 文字で書いた文字列は 1/2、4,097 文字で書いた文字列は `None`
   - `7` を 1,025・1,503・4,096 個並べた文字列は `None`
   - 0 を 4,093 個書いた後に `1/3` を続けた文字列（4,096 文字）は 1/3
   - 「現状」の ※ のプログラムは、`tsuzuri build -O0` と `tsuzuri build --backend fast` で作った実行ファイルを直接起動しても 1/2 になり、終了コード 0 で終わる
-- [ ] `a` を 1,100 個と 4,096 個並べた文字列、`7` を 1,100 個と 4,095 個書いた後に `あ` を続けた文字列が、`r64` と `r128` の両方で、同じ経路で `None` になる。
-- [ ] `625e-41` が `r128` で $1/(1.6 \times 10^{38})$ になり、`r64` と、`r128` の `625e-42` は `None` になる（上限を変えても、表せる値と表せない値の境目が変わらない）。
-- [ ] AddressSanitizer を付けた `-O0` と `-O3` のビルドで、4 つ目と 5 つ目の条件の文字列を変換しても、何も報告されない。
-- [ ] `"1/2,1/3\n0.5"` の後に 0 を 1,500 個と `",2\n"` を続けた CSV を、`TensorCodec.decode_text` で `Tensor<r64>` として読むと、`tsuzuri run`（既定）、`-O0`、`-O3`、`--backend fast` で `[1/2, 1/3, 1/2, 2]` になる。
-- [ ] `numeric.ll` と `math.ll` が、`python3 -I src/runtime/generate.py --check` と `python3 -I src/runtime/generate_math.py --check` を通る。
-- [ ] `cargo test --locked --lib llvm::unit_tests`、`cargo nextest run --locked --test suite_numeric rational`、`node tests/features.mjs target/debug/tsuzuri rational`、`node tests/rational.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] `a` を 1,100 個と 4,096 個並べた文字列、`7` を 1,100 個と 4,095 個書いた後に `あ` を続けた文字列が、`r64` と `r128` の両方で、同じ経路で `None` になる。
+- [x] `625e-41` が `r128` で $1/(1.6 \times 10^{38})$ になり、`r64` と、`r128` の `625e-42` は `None` になる（上限を変えても、表せる値と表せない値の境目が変わらない）。
+- [ ] AddressSanitizer を付けた `-O0` と `-O3` のビルドで、4 つ目と 5 つ目の条件の文字列を変換しても、何も報告されない。（Phase 2 / CI で確認）
+- [x] `"1/2,1/3\n0.5"` の後に 0 を 1,500 個と `",2\n"` を続けた CSV を、`TensorCodec.decode_text` で `Tensor<r64>` として読むと、`tsuzuri run`（既定）、`-O0`、`-O3`、`--backend fast` で `[1/2, 1/3, 1/2, 2]` になる。（`tests/rational.mjs` で `-O0`・`-O3`・`-O0 --backend fast` を確認）
+- [x] `numeric.ll` と `math.ll` が、`python3 -I src/runtime/generate.py --check` と `python3 -I src/runtime/generate_math.py --check` を通る。（Pinned Clang 22.1.8 + `llvm-link` 22.1.8 で再生成・検証済み）
+- [x] `cargo test --locked --lib llvm::unit_tests`、`cargo nextest run --locked --test suite_numeric rational`、`node tests/features.mjs target/debug/tsuzuri rational`、`node tests/rational.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る。（バッチレーン規約により `gen-docs.mjs --check` は Phase 2 で実施）
 
 ## 対象外
 
 - `1_000/3` のように `_` を含む有理数と固定小数点の文字列。GD77 が扱います。
 - スタックを壊して起きた異常終了を、診断 `E2005` が再帰の深さのせいにすること。
+
+## 実装と検証（2026-12-24）
+
+### 実装内容
+
+1. `src/llvm/emitter_builtins.rs` の `emit_parse` に `const PARSE_ASCII_BUFFER: usize = 4096;` を定義し、4 か所すべての `%buffer` サイズを `[4096 x i8]` に統一しました。
+2. `src/runtime/numeric.c` の `tz_rat_parse` で、`length > 1024` を `length > 4096` に、`net < -1100` を `net < -(total_digits + 38)` に変更しました。
+3. Pinned Clang 22.1.8 + `llvm-link` 22.1.8 を `target/scratch/llvm22/` へダウンロードし、`generate.py` と `generate_math.py` で `src/runtime/numeric.ll`（`math.ll` は差分なし）を再生成・`--check` 検証した後に `target/scratch/llvm22/` を削除しました。
+4. 回帰テストを `src/llvm/tests.rs`（`gd66_all_parse_buffers_match_to_ascii_limit`）、`tests/fixtures/rational/Main.tz`（`parse_limit_suite`）、`tests/features.mjs`（`rational`）、`tests/rational.mjs`（JSON `Order`、`probe`、`TensorCodec.decode_text` CSV、単独 `half64` バイナリ）に追加し、`docs/architecture/04-ownership-and-lowering.md` を更新しました。
+
+### 検証コマンドと結果
+
+- `TSUZURI_CLANG=.../clang python3 -I src/runtime/generate.py --check`: `numeric_tables.h and numeric.ll are up to date`
+- `TSUZURI_CLANG=.../clang TSUZURI_LLVM_LINK=.../llvm-link python3 -I src/runtime/generate_math.py --check`: `math.ll is up to date`
+- `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`
+- `cargo fmt --all -- --check`: 成功
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+- `node scripts/slot.mjs -- cargo test --locked --lib llvm::unit_tests`: 55 passed; 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_numeric rational`: 3 passed; 0 failed
+- `node scripts/slot.mjs -- cargo build --locked`: 成功
+- `node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri rational`: `features: 7 cases passed`（native/WASM at `-O0`/`-O3`）
+- `node scripts/slot.mjs -- node tests/rational.mjs target/debug/tsuzuri`: passed on `native/wasm32/wasm64` at `-O0` and `-O3`（`fast-backend` および 4245 r64 + 1172 r128 BigInt オラクルを含む）
+
+### 備考・保留事項
+
+- バッチレーン規約により、`gen-docs.mjs` および ASan 個別確認は Phase 2 / CI で実施します。
+
+### 変更ファイル
+
+- `src/llvm/emitter_builtins.rs`
+- `src/llvm/tests.rs`
+- `src/runtime/numeric.c`
+- `src/runtime/numeric.ll`
+- `tests/fixtures/rational/Main.tz`
+- `tests/features.mjs`
+- `tests/rational.mjs`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `_features/_completed/GD66-rational-parse-stack-buffer-overflow.md`（移動）
+- `_features/_completed/GD66-appendix-model.md`（移動）

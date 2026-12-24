@@ -2898,6 +2898,48 @@ def unused :: i64 -> i64 = \\x ->\n\
     }
 
     #[test]
+    fn gd66_all_parse_buffers_match_to_ascii_limit() {
+        let source = r#"
+def parse_all :: ref string -> bool = \s ->
+    let a: Maybe<f16> = Parse.parse s
+    let b: Maybe<f32> = Parse.parse s
+    let c: Maybe<f64> = Parse.parse s
+    let d: Maybe<f128> = Parse.parse s
+    let e: Maybe<d32> = Parse.parse s
+    let f: Maybe<d64> = Parse.parse s
+    let g: Maybe<d128> = Parse.parse s
+    let h: Maybe<fix64<2>> = Parse.parse s
+    let i: Maybe<fix128<2>> = Parse.parse s
+    let j: Maybe<r64> = Parse.parse s
+    let k: Maybe<r128> = Parse.parse s
+    Maybe.is_some (ref a) && Maybe.is_some (ref b) && Maybe.is_some (ref c)
+        && Maybe.is_some (ref d) && Maybe.is_some (ref e) && Maybe.is_some (ref f)
+        && Maybe.is_some (ref g) && Maybe.is_some (ref h) && Maybe.is_some (ref i)
+        && Maybe.is_some (ref j) && Maybe.is_some (ref k)
+export def run :: ref string -> bool = \s -> parse_all s
+"#;
+        let module = crate::analyze(source).unwrap();
+        let ir = emit(&module, Entry::Library).unwrap();
+        let mut count = 0usize;
+        for chunk in ir.split("\ndefine ").skip(1) {
+            let header = chunk.lines().next().unwrap_or("");
+            if header.contains("@tz.builtin.parse.") {
+                count += 1;
+                let body = chunk.split("\n}\n").next().unwrap_or(chunk);
+                assert!(
+                    body.contains("%buffer = alloca [4096 x i8], align 16"),
+                    "parse helper buffer must be 4096 bytes:\ndefine {header}\n{body}"
+                );
+                assert!(
+                    !body.contains("%buffer = alloca [1024 x i8]"),
+                    "parse helper must not use 1024-byte buffer:\ndefine {header}\n{body}"
+                );
+            }
+        }
+        assert_eq!(count, 11, "expected all 11 Parse helpers in IR");
+    }
+
+    #[test]
     fn windows_debug_write_preserves_free_context_argument() {
         let ir = "\
 define internal void @tz.debug.write(%tz.utf8string %text, i32 %tz.context) nounwind {

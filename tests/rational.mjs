@@ -650,6 +650,73 @@ try {
     verifyWasmOracle("wasm32", 0, ["--backend", "fast"]);
   }
 
+  // 6. GD66: long rational JSON numbers, stack probe, TensorCodec CSV, and standalone 1025-char binary
+  {
+    const ext = process.platform === "win32" ? ".exe" : "";
+    const gd66Dir = join(dir, "gd66");
+    mkdirSync(gd66Dir);
+    writeFileSync(
+      join(gd66Dir, "Main.tz"),
+      [
+        "record Order { price: r64 } deriving (Decode)",
+        "",
+        "def probe :: i64 -> string = \\n ->",
+        "    let (a, b, c, d) = (Int.abs (n + 1), Int.abs (n + 2), Int.abs (n + 3), Int.abs (n + 4))",
+        "    let (e, f, g, h) = (Int.abs (n + 5), Int.abs (n + 6), Int.abs (n + 7), Int.abs (n + 8))",
+        "    let value: Maybe<r64> = Parse.parse (ref (String.repeat n \"7\"))",
+        "    $\"{Maybe.is_some (ref value)} {a - n} {b - n} {c - n} {d - n} {e - n} {f - n} {g - n} {h - n}\"",
+        "",
+        "def main :: Array<string> -> i32 = \\args ->",
+        "    let text = \"{\\\"price\\\": 1\" + String.repeat 2000 \"0\" + \"}\"",
+        "    let order: Result<Order, Json.Error> = Json.deserialize (ref (Utf8String.of_str (ref text)))",
+        "    match order with",
+        "    | Ok _ -> do! IO.puts \"accepted\"",
+        "    | Error _ -> do! IO.puts \"rejected\"",
+        "    do! IO.puts (probe (args.length + 1024))",
+        "    do! IO.puts (probe (args.length + 1064))",
+        "    let csv = \"1/2,1/3\\n0.5\" + String.repeat (1500 + args.length) \"0\" + \",2\\n\"",
+        "    let csv_u8 = Utf8String.of_str (ref csv)",
+        "    let parsed: Result<Tensor<r64>, TensorCodec.Error> = TensorCodec.decode_text (TensorCodec.csv ()) (ref csv_u8)",
+        "    match parsed with",
+        "    | Ok t ->",
+        "        let vals = Tensor.to_array t",
+        "        let ok = vals.length == 4 && vals[0] == 1r64 / 2r64 && vals[1] == 1r64 / 3r64 && vals[2] == 1r64 / 2r64 && vals[3] == 2r64",
+        "        do! IO.puts $\"csv {ok}\"",
+        "    | Error _ -> do! IO.puts \"csv false\"",
+        "    0",
+        "",
+      ].join("\n"),
+    );
+    const expected = "rejected\nfalse 1 2 3 4 5 6 7 8\nfalse 1 2 3 4 5 6 7 8\ncsv true\n";
+    for (const extra of [["-O0"], ["-O3"], ["-O0", "--backend", "fast"]]) {
+      const res = run(bin, ["run", gd66Dir, "--no-cache", ...extra]);
+      assert.equal(res.status, 0, `gd66 ${extra.join(" ")}:\n${res.stderr}`);
+      assert.equal(res.stdout, expected, `gd66 ${extra.join(" ")}`);
+    }
+
+    const half64Dir = join(dir, "gd66-half64");
+    mkdirSync(half64Dir);
+    writeFileSync(
+      join(half64Dir, "Main.tz"),
+      [
+        "export def half64 :: i64 -> i64 = \\n ->",
+        "    let s = \"0.5\" + String.repeat n \"0\"",
+        "    let r: Maybe<r64> = Parse.parse (ref s)",
+        "    match r with | Some v -> if v == 1r64 / 2r64 then 1 else 2 | None -> 0",
+        "def main :: Array<string> -> i32 = \\args ->",
+        "    if half64 (1022 + args.length) == 1 then 0i32 else 1i32",
+        "",
+      ].join("\n"),
+    );
+    for (const [label, extra] of [["o0", ["-O0"]], ["fast", ["-O0", "--backend", "fast"]]]) {
+      const exe = join(dir, `half64-${label}${ext}`);
+      const b = run(bin, ["build", half64Dir, "--no-cache", ...extra, "-o", exe]);
+      assert.equal(b.status, 0, `half64 build ${label}:\n${b.stderr}`);
+      const r = run(exe, []);
+      assert.equal(r.status, 0, `half64 run ${label}:\n${r.stderr}`);
+    }
+  }
+
   const r64Vectors = fractions.length * fractions.length * 5 + unreduced64Chains.length * 4;
   const r128Vectors = fractions128.length * fractions128.length * 4 + unreduced128Chains.length * 4;
   console.log(`rational: zero-alloc, fixture, traps, fast-backend, and ${r64Vectors} r64 + ${r128Vectors} r128 BigInt oracle vectors passed on native/${wasmTargets.join("/")} at -O0 and -O3`);

@@ -1228,6 +1228,9 @@ pub(in crate::llvm) fn emit_character_conversion(
 }
 
 /// Entry-block buffer allocation paired with [`integer_text_in_buffer`].
+/// Maximum ASCII code-unit length accepted by `@tz.string.to_ascii` (GD66).
+const PARSE_ASCII_BUFFER: usize = 4096;
+
 pub(in crate::llvm) const INTEGER_TEXT_BUFFER: &str = "  %buffer = alloca [40 x i8], align 16\n";
 
 /// The IR that writes the decimal text of the integer `value` (of `bits` bits) into a new 40-byte
@@ -1612,7 +1615,7 @@ pub(in crate::llvm) fn emit_parse(
             body,
             "{extract_text}\
                %slot = alloca {value_type}, align 16\n\
-               %buffer = alloca [4096 x i8], align 16\n\
+               %buffer = alloca [{PARSE_ASCII_BUFFER} x i8], align 16\n\
                %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
                br i1 %ascii, label %parse, label %none\nparse:\n\
                {count}\
@@ -1642,7 +1645,7 @@ pub(in crate::llvm) fn emit_parse(
             "{extract_text}\
                %lo_slot = alloca i64, align 8\n\
                %hi_slot = alloca i64, align 8\n\
-               %buffer = alloca [4096 x i8], align 16\n\
+               %buffer = alloca [{PARSE_ASCII_BUFFER} x i8], align 16\n\
                %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
                br i1 %ascii, label %parse, label %none\nparse:\n\
                {count}\
@@ -1683,7 +1686,7 @@ pub(in crate::llvm) fn emit_parse(
                %nhi_slot = alloca i64, align 8\n\
                %dlo_slot = alloca i64, align 8\n\
                %dhi_slot = alloca i64, align 8\n\
-               %buffer = alloca [1024 x i8], align 16\n\
+               %buffer = alloca [{PARSE_ASCII_BUFFER} x i8], align 16\n\
                %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
                br i1 %ascii, label %parse, label %none\nparse:\n\
                {count}\
@@ -1698,7 +1701,7 @@ pub(in crate::llvm) fn emit_parse(
             body,
             "{extract_text}\
                %slot = alloca {value_type}, align 16\n\
-               %buffer = alloca [4096 x i8], align 16\n\
+               %buffer = alloca [{PARSE_ASCII_BUFFER} x i8], align 16\n\
                %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
                br i1 %ascii, label %parse, label %none\nparse:\n\
                {count}\
