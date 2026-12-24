@@ -7,9 +7,9 @@
 | 優先度 | P0（A: 既定値のある参照の選択や、リストの中でいちばん長い要素を選ぶループだけの安全なコードが検査を通る。既定の設定で、解放した文字列の代わりに別の変数の文字列を黙って表示する。B・C・D は、単独なら P1） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/_completed/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A34・A31・A28・A37 |
-| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 親 | [PW13](../../_perfs/_completed/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |

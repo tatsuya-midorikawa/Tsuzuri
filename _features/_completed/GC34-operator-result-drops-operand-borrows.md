@@ -7,9 +7,9 @@
 | 優先度 | P0（安全なコードだけの `step 1 + step 10` が、既定の設定で破棄された値を読み、異常終了する。オペランドが変数なら、間違った値を黙って返す） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/_completed/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | NC03・A28・A37・A38・GA35 |
-| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 親 | [PW13](../../_perfs/_completed/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（演算子がオペランドを渡す処理をソースで読んで見つけ、別の担当が仕様・NC03 の記録・対照のプログラムで反証を試みたうえで再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜5 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を書き直した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（演算子の結果がオペランドを借用する条件を広げ、「中身だけ」と示せる本体は今と同じく受理する。本体がほかの関数を呼ぶインスタンスの一部は `E1013`・`E1014` になる）と D2（ヘルプと仕様に、受理される `own` の `def` の書き方を載せる）。生成するコードは変わらない |

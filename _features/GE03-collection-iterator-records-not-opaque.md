@@ -240,7 +240,7 @@ native の `-O0`・`-O1`・`-O2`・`-O3` と `-O0 --backend fast` で、終了�
 ## 対象外
 
 - `docs/language/05-control-and-expressions.md` の `HashMap.iter`・`HashSet.iter`・`PriorityQueue.iter`・`Arena.iter` の説明で、戻り値の型が `Seq` のままになっている不一致（[GC07](GC07-language-reference-contradictions.md)）。
-- `Seq.of_iter` に渡した反復子が `Rc` を持つとき、その列を別の tzroutine へ渡しても拒否されない不具合（[GC79](GC79-seq-hidden-state-capture-check.md)）。
+- `Seq.of_iter` に渡した反復子が `Rc` を持つとき、その列を別の tzroutine へ渡しても拒否されない不具合（[GC79](_completed/GC79-seq-hidden-state-capture-check.md)）。
 - ほかのモジュールの `private` な共用体のケース名と同じ名前のアクティブパターンが `E1022` になる不具合（[GB46](GB46-private-case-hides-own-active-pattern.md)）。
 - `Arena` の要素へのブラケット形の書き込みで、キーの評価中にベースへガードが置かれない不具合（[GD88](GD88-arena-bracket-write-without-base-guard.md)）。
 - 修飾名が別のモジュールの `private` 宣言に解決される不具合（[GD83](GD83-dotted-type-lookup-reaches-private-nested-module.md)）。

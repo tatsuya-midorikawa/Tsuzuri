@@ -616,7 +616,7 @@ let cex_two_temporaries ()
 - 明示的な `ref <右辺値>` を呼び出しへ直接渡したときの解放時点について、`docs/language.md:2757`（文の終わり、逆順）と `:3804`（呼び出しの直後、作った順）が食い違う件と、分解する `let`・`let ... else` が `ref <右辺値>` の借用を受理する件（[GA83](../GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)）。本チケットは、`-O1`〜`-O3` の動作を `-O0` と同じにするところまでを扱います。
 - `place |> { let ..; f }` が借用した場所のコピーを貸す件（[GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)）。
 - 深さの上限と規則 H で、インライン展開した仮引数が置き換わらずにコンパイラが panic する件（[GA76](../GA76-simplifier-unsubstituted-inlined-parameter-panics.md)）。
-- 参照先のリージョンを書いた排他参照（`ref mut {r} T {s}`）へ入力を格納する関数に一時値を貸す呼び出しを、借用検査が受理する件（[GA69](../GA69-region-contract-stores-borrow-of-temporary.md)）。
+- 参照先のリージョンを書いた排他参照（`ref mut {r} T {s}`）へ入力を格納する関数に一時値を貸す呼び出しを、借用検査が受理する件（[GA69](GA69-region-contract-stores-borrow-of-temporary.md)）。
 - ストリーム融合（`src/fusion_law.rs`）の欠陥（[GA72](GA72-fusion-moves-statements-across-producer.md)、[GA73](../GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
 - 関数値を呼び出し先にするパイプのエスケープ分類（[PR75](../../_perfs/PR75-pipeline-function-value-callee-escape-classification.md)）。
 - エミッタ（`src/llvm/emitter_expr.rs`）で、束縛の初期化式が持つ一時値をブロックの終わりまで延ばす変更。解放時点が `-O0` と変わり、経路 3 の panic と経路 4 の解放順は直りません。
