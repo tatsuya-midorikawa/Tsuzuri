@@ -1531,3 +1531,267 @@ test "GA90 cast traps preserved" =
     run_all_modes(source);
     run_native_modes(trap_source);
 }
+
+#[test]
+fn ga92_fusion_reference_elements_and_loan_carrying_new() {
+    let source = r#"
+record Item { id: i64, price: i64 }
+record User { name: string }
+record Point { x: i64, y: i64 }
+record View {r} { cell: ref {r} i64, index: i64 }
+
+@inline(never)
+def picked_for :: i64 -> i64 = \n ->
+    let items = new [Item](n, \i -> Item { id: i, price: (i + 1) * 10 })
+    let r = ref items
+    let picked = new [ref Item](n, \i -> ref r[n - 1 - i])
+    let mut total = 0
+    for it in picked do
+        total = total + it.price
+    total
+
+@inline(never)
+def ref_i64_array :: i64 -> i64 = \n ->
+    let xs = new [i64](n, \i -> i + 1)
+    let r = ref xs
+    let refs = new [ref i64](n, \i -> ref r[i])
+    let mut s = 0
+    for p in refs do
+        s = s + deref p
+    s
+
+@inline(never)
+def ref_i64_list :: i64 -> i64 = \n ->
+    let xs = new [i64](n, \i -> i + 1)
+    let r = ref xs
+    let refs = new [| ref i64 |](n, \i -> ref r[i])
+    let mut s = 0
+    for p in refs do
+        s = s + deref p
+    s
+
+@inline(never)
+def ref_string_array :: i64 -> i64 = \n ->
+    let ss = new [string](n, \_ -> "12345678901234567890")
+    let r = ref ss
+    let refs = new [ref string](n, \i -> ref r[i])
+    let mut s = 0
+    for w in refs do
+        s = s + w.length
+    s
+
+@inline(never)
+def ref_vec_array :: i64 -> i64 = \n ->
+    let vs = new [Vec<i64>](n, \_ -> Vec.of_array [1, 2])
+    let r = ref vs
+    let refs = new [ref Vec<i64>](n, \i -> ref r[i])
+    let mut s = 0
+    for v in refs do
+        s = s + v.length
+    s
+
+@inline(never)
+def push_mut_refs :: i64 -> i64 = \n ->
+    let items = new [Item](n, \i -> Item { id: i, price: (i + 1) * 10 })
+    let r = ref items
+    let mut b = Vec.empty()
+    for i in 0 ..< n do
+        if i % 2 == 0 then
+            Vec.push_mut (ref r[i]) (ref mut b)
+    let picked = Vec.to_array b
+    let mut total = 0
+    for it in picked do
+        total = total + it.price
+    total
+
+@inline(never)
+def map_ref_names :: i64 -> i64 = \n ->
+    let users = new [User](n, \_ -> User { name: "abcdef" })
+    let names = Array.map (\u -> ref u.name) (ref users)
+    let mut total = 0
+    for name in names do
+        total = total + name.length
+    total
+
+@inline(never)
+def map_same_refs :: i64 -> i64 = \n ->
+    let xs = new [i64](n, \i -> i + 1)
+    let same = \v -> v
+    let refs = Array.map same (ref xs)
+    let mut total = 0
+    for p in refs do
+        total = total + deref p
+    total
+
+@inline(never)
+def filter_refs :: i64 -> i64 = \n ->
+    let xs = new [i64](n, \i -> i + 1)
+    let r = ref xs
+    let refs = new [ref i64](n, \i -> ref r[i])
+    let big = Array.filter (\p -> deref p > 3) (ref refs)
+    let mut total = 0
+    for p in big do
+        total = total + deref p
+    total
+
+@inline(never)
+def fold_picked :: i64 -> i64 = \n ->
+    let items = new [Item](n, \i -> Item { id: i, price: (i + 1) * 10 })
+    let r = ref items
+    let picked = new [ref Item](n, \i -> ref r[n - 1 - i])
+    picked |> Array.fold (\sum it -> sum + it.price) 0
+
+@inline(never)
+def collect_refs_direct :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> (i + 1) * 10)
+    let r = ref t
+    let refs = new [ref i64](t.length, \i -> ref r[i])
+    deref refs[0] * 1000 + deref refs[n - 1]
+
+def cells :: ref [i64] -> [ref i64] = \xs -> new [ref i64](xs.length, \i -> ref xs[i])
+@inline(never)
+def collect_refs_fn :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> (i + 1) * 10)
+    let refs = cells (ref t)
+    deref refs[0] * 1000 + deref refs[n - 1]
+
+@inline(never)
+def collect_field_refs :: i64 -> i64 = \n ->
+    let points = new [Point](n, \i -> Point { x: (i + 1) * 10, y: i })
+    let p = ref points
+    let refs = new [ref i64](points.length, \i -> ref p[i].x)
+    deref refs[0] * 1000 + deref refs[n - 1]
+
+def x_of :: ref Point -> ref i64 = \point -> ref point.x
+@inline(never)
+def collect_x_of :: i64 -> i64 = \n ->
+    let points = new [Point](n, \i -> Point { x: (i + 1) * 10, y: i })
+    let p = ref points
+    let refs = new [ref i64](points.length, \i -> x_of (ref p[i]))
+    deref refs[0] * 1000 + deref refs[n - 1]
+
+def reader :: ref i64 -> (unit -> i64) = \p -> (\() -> deref p)
+@inline(never)
+def collect_closures :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> (i + 1) * 10)
+    let r = ref t
+    let fns = new [unit -> i64](t.length, \i -> reader (ref r[i]))
+    fns[0] () * 1000 + fns[n - 1] ()
+
+@inline(never)
+def collect_containers :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> (i + 1) * 10)
+    let r = ref t
+    let pairs = new [(i64 * ref i64)](t.length, \i -> (i, ref r[i]))
+    let views = new [View](t.length, \i -> View { cell: ref r[i], index: i })
+    let opts = new [Maybe<ref i64>](t.length, \i -> Maybe.Some (ref r[i]))
+    let arrs = new [[ref i64]](t.length, \i -> [ref r[i]])
+    let (_, p0) = pairs[0]
+    let (_, p1) = pairs[n - 1]
+    let o0 = match opts[0] with | Maybe.Some p -> deref p | Maybe.None -> 0
+    let o1 = match opts[n - 1] with | Maybe.Some p -> deref p | Maybe.None -> 0
+    let a = deref p0 * 1000 + deref p1
+    let b = deref views[0].cell * 1000 + deref views[n - 1].cell
+    let c = o0 * 1000 + o1
+    let d = deref arrs[0][0] * 1000 + deref arrs[n - 1][0]
+    if a == b && b == c && c == d then a else -1
+
+@inline(never)
+def collect_mapped_field_refs :: i64 -> i64 = \n ->
+    let xs = new [i64](n, \i -> i + 1)
+    let points = Array.map (\v -> Point { x: v * v, y: v }) (ref xs)
+    let p = ref points
+    let refs = new [ref i64](points.length, \i -> ref p[i].x)
+    deref refs[0] * 1000 + deref refs[n - 1]
+
+// Kept fusion functions
+@inline(never)
+def last_first :: i64 -> i64 = \n ->
+    let items = new [Item](n, \i -> Item { id: i, price: (i + 1) * 10 })
+    let r = ref items
+    let picked = new [ref Item](n, \i -> ref r[n - 1 - i])
+    let mut total = 0
+    for it in picked do
+        total = total + it.price
+    total
+
+@inline(never)
+def chain :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> (i + 1) * 10)
+    let r = ref t
+    let refs = new [ref i64](t.length, \i -> ref r[i])
+    let mut s = 0
+    for p in refs do
+        s = s + deref p
+    s
+
+@inline(never)
+def reads :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> (i + 1) * 10)
+    let r = ref t
+    let u = new [i64](t.length, \i -> deref (ref r[i]) + 1)
+    u[0] * 1000 + u[n - 1]
+
+@inline(never)
+def pairs :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> (i + 1) * 10)
+    let r = ref t
+    let u = new [(i64 * i64)](t.length, \i -> (i, r[i]))
+    let (a, b) = u[n - 1]
+    a * 1000 + b
+
+test "GA92 reference elements and loan-carrying NewArray" =
+    Test.equal (ref 150i64) (ref (picked_for 5))
+    Test.equal (ref 15i64) (ref (ref_i64_array 5))
+    Test.equal (ref 15i64) (ref (ref_i64_list 5))
+    Test.equal (ref 100i64) (ref (ref_string_array 5))
+    Test.equal (ref 10i64) (ref (ref_vec_array 5))
+    Test.equal (ref 90i64) (ref (push_mut_refs 5))
+    Test.equal (ref 30i64) (ref (map_ref_names 5))
+    Test.equal (ref 15i64) (ref (map_same_refs 5))
+    Test.equal (ref 9i64) (ref (filter_refs 5))
+    Test.equal (ref 150i64) (ref (fold_picked 5))
+    Test.equal (ref 10050i64) (ref (collect_refs_direct 5))
+    Test.equal (ref 10050i64) (ref (collect_refs_fn 5))
+    Test.equal (ref 10050i64) (ref (collect_field_refs 5))
+    Test.equal (ref 10050i64) (ref (collect_x_of 5))
+    Test.equal (ref 10050i64) (ref (collect_closures 5))
+    Test.equal (ref 10050i64) (ref (collect_containers 5))
+    Test.equal (ref 1025i64) (ref (collect_mapped_field_refs 5))
+    Test.equal (ref 150i64) (ref (last_first 5))
+    Test.equal (ref 150i64) (ref (chain 5))
+    Test.equal (ref 11051i64) (ref (reads 5))
+    Test.equal (ref 4050i64) (ref (pairs 5))
+"#;
+    let isolated_builder = r#"
+@inline(never)
+def builder_collect_refs :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    for i in 0 ..< n do
+        Vec.push_mut ((i + 1) * 10) (ref mut b)
+    let t = Vec.to_array b
+    let r = ref t
+    let refs = new [ref i64](t.length, \i -> ref r[i])
+    deref refs[0] * 1000 + deref refs[n - 1]
+
+test "GA92 isolated builder collecting refs" =
+    Test.equal (ref 10050i64) (ref (builder_collect_refs 5))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    assert_eq!(
+        fn_body(&ir, "last_first").matches("@tz.alloc(").count(),
+        1,
+        "last_first should allocate only items:\n{}",
+        fn_body(&ir, "last_first")
+    );
+    for name in ["chain", "reads", "pairs"] {
+        let body = fn_body(&ir, name);
+        assert_eq!(
+            body.matches("@tz.alloc(").count(),
+            0,
+            "{name} must stay fused without @tz.alloc(:\n{body}"
+        );
+    }
+    run_all_modes(source);
+    run_all_modes(isolated_builder);
+}
