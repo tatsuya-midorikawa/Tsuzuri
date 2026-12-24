@@ -232,8 +232,10 @@ pub(in crate::ownership) struct CallFacts {
     /// as one of them.
     pub(in crate::ownership) dyn_types: BTreeSet<crate::check::DynType>,
     pub(in crate::ownership) dyn_targets: BTreeSet<crate::check::DynType>,
-    /// A31: by function, whether its body does not check (`joint_facts`): the program is
-    /// rejected there, so a call of it stores nothing more for its callers to report.
+    /// A31: by function, whether the latest `check_facts` pass for its body failed; cleared on
+    /// budget exhaustion and asserted all-false when `check_functions_precomputed_with_list_moves`
+    /// succeeds (GD62). Callers always apply `stores.top` via `apply_opaque` regardless of this
+    /// flag.
     pub(in crate::ownership) failed: Vec<bool>,
     /// A31: by function, what the result of a complete call of it may hold that shares a hidden
     /// environment (`owner_facts`); computed once some function value owns its cell
@@ -1295,8 +1297,11 @@ pub(in crate::ownership) fn store_candidates(
 ///   callback) breaks that. A check whose result holds a loan revokes the closed result, which then
 ///   goes through the retention facts like any other.
 ///
-/// Every fact only grows (closed only goes false), so the iteration ends. A change of a function's
-/// facts requeues the functions that name it. The store facts decide three flags of the module
+/// Store facts grow while `contents_returns` refines downward from its conservative initial value
+/// (`joint_facts`); a failing check returns only the stores recorded before failure rather than
+/// `top`, and `failed` records only the latest check of each body so callers never skip `top`
+/// (GD62). A change of a function's facts requeues the functions that name it. The store facts
+/// decide three flags of the module
 /// (`sink_flags`: whether some function value stores into what its environment reaches, whether
 /// one owns the cell that it writes, whether some function keeps a shared reference parameter),
 /// which widen what a call of a function value that the check does not see may store; when one
@@ -1593,14 +1598,15 @@ pub(in crate::ownership) fn joint_facts(
     let mut budget =
         budget.unwrap_or(checked.len() * RETENTION_CHECKS_PER_FUNCTION + RETENTION_EXTRA_CHECKS);
     let mut exhausted = false;
-    // The bodies that do not check (`CallFacts::failed`): the program is rejected, so what they
-    // would store (`top`) tells the sink flags nothing, and no other body gets a diagnostic for it.
-    // The sink flags (`sink_flags`) come from the store facts and widen what the checks store, so
-    // the fixed point is taken again when they rise; they only rise.
+    // `sink_flags` reads only `StoreFacts`: a failing check returns the stores recorded before it
+    // failed rather than `top`, so `top` represents only budget exhaustion or unknown dyn dispatch
+    // (GD62). The sink flags widen what checks store, so the fixed point is taken again when they
+    // rise; they only rise.
     loop {
         while let Some(id) = work.pop_front() {
             if budget == 0 {
                 exhausted = true;
+                facts.failed.fill(false);
                 // The functions still to check, and every function whose facts were computed from
                 // theirs, keep all their arguments' loans, store anything and return what they may.
                 // The others were checked under the facts that their callees have now, so they stay a
@@ -1645,7 +1651,7 @@ pub(in crate::ownership) fn joint_facts(
                 facts.closed[id] && revocable(id),
                 growth,
             );
-            facts.failed[id] |= outcome.failed;
+            facts.failed[id] = outcome.failed;
             let mut changed = false;
             if retention.contains(&id) {
                 let old = facts.retained[id].as_deref().expect("a computed function");
@@ -1735,7 +1741,7 @@ pub(in crate::ownership) fn joint_facts(
             // functions recorded judged their arguments by the types of their time: every
             // argument may now hold an owner or be a place to store into, and every dyn type
             // may be one.
-            let found = sink_flags(module, &facts.stores, &facts.failed);
+            let found = sink_flags(module, &facts.stores);
             facts.owned_types.extend(found.owned_types);
             facts.sink_types.extend(found.sink_types);
             for stores in &mut facts.stores {
@@ -1755,7 +1761,7 @@ pub(in crate::ownership) fn joint_facts(
             facts.dyn_targets = facts.dyn_types.clone();
             break;
         }
-        let found = sink_flags(module, &facts.stores, &facts.failed);
+        let found = sink_flags(module, &facts.stores);
         let flags = (
             found.sinks || found.owned || facts.sinks,
             found.owned || facts.owned_sinks,
@@ -1778,8 +1784,7 @@ pub(in crate::ownership) fn joint_facts(
             facts.self_borrow_paths.clone(),
             facts.self_borrow_any,
         );
-        let (self_types, self_paths, self_any) =
-            self_borrow_types(module, &facts.stores, &facts.failed);
+        let (self_types, self_paths, self_any) = self_borrow_types(module, &facts.stores);
         for (ty, ordered) in self_types {
             *facts.self_borrow_types.entry(ty).or_insert(true) &= ordered;
         }
@@ -1855,13 +1860,12 @@ pub(in crate::ownership) fn joint_facts(
 /// shared_some` of an entry `(p, Part::Value, p)`) or a `ref T` one (the entry itself), with
 /// whether every such entry is ordered (`StoreFacts::ordered`) and the places of the borrowed
 /// parts (`StoreFacts::self_paths`), and whether a function that may store anything
-/// (`StoreFacts::top`, not one that does not check) may do so for any type
-/// (`CallFacts::self_borrow_types`).
+/// (`StoreFacts::top`, representing budget exhaustion or unknown dyn dispatch) may do so for any
+/// type (`CallFacts::self_borrow_types`).
 #[allow(clippy::type_complexity)]
 pub(in crate::ownership) fn self_borrow_types(
     module: &CheckedModule,
     stores: &[StoreFacts],
-    failed: &[bool],
 ) -> (
     BTreeMap<Type, bool>,
     BTreeMap<Type, BTreeSet<Vec<usize>>>,
@@ -1870,14 +1874,13 @@ pub(in crate::ownership) fn self_borrow_types(
     let mut found: BTreeMap<Type, bool> = BTreeMap::new();
     let mut places: BTreeMap<Type, BTreeSet<Vec<usize>>> = BTreeMap::new();
     let mut any = false;
-    for (id, (function, facts)) in module.functions.iter().zip(stores).enumerate() {
+    for (function, facts) in module.functions.iter().zip(stores) {
         let target = |index: usize| match function.parameters.get(index).map(|p| &p.ty) {
             Some(Type::Reference(target, exclusive)) => Some((without_views(target), *exclusive)),
             _ => None,
         };
         if facts.top {
-            any |= !failed.get(id).copied().unwrap_or(false)
-                && (0..function.parameters.len()).any(|index| target(index).is_some());
+            any |= (0..function.parameters.len()).any(|index| target(index).is_some());
             continue;
         }
         for &(from, part, to) in &facts.stores {
@@ -1954,50 +1957,44 @@ pub(in crate::ownership) type SinkSite = (bool, bool, Vec<Type>);
 /// those of the sinks and of the function values that hold one in the same way. A bound value that
 /// names a function holds nothing. The dyn types whose methods may store or give back a place to
 /// store into are `dyn_targets` (`CallFacts::dyn_targets`).
-pub(in crate::ownership) fn sink_flags(
-    module: &CheckedModule,
-    stores: &[StoreFacts],
-    failed: &[bool],
-) -> SinkFlags {
+pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFacts]) -> SinkFlags {
     let types = module.types();
     // A function keeps a shared reference parameter when it stores the parameter's own loan, or
     // hands a value that holds it (not the reference itself, which the function value gets as a
     // parameter of its own) to a function value, which may store that value.
-    let references =
-        module
-            .functions
-            .iter()
-            .zip(stores)
-            .enumerate()
-            .any(|(id, (function, facts))| {
-                let reference = |from: &usize| {
-                    matches!(
-                        function
-                            .parameters
-                            .get(*from)
-                            .map(|parameter| &parameter.ty),
-                        Some(Type::Reference(_, false))
-                    )
-                };
-                (facts.top && !failed[id])
-                    || facts
-                        .stores
-                        .iter()
-                        .any(|(from, part, _)| *part == Part::Value && reference(from))
-                    || facts
-                        .hidden
-                        .iter()
-                        .any(|(from, part)| *part == Part::Value && reference(from))
-                    || facts.calls.iter().any(|call| {
-                        call.arguments.iter().any(|source| {
-                            !source.lent
-                                && source
-                                    .parameters
-                                    .iter()
-                                    .any(|(from, part)| *part == Part::Value && reference(from))
-                        })
+    let references = module
+        .functions
+        .iter()
+        .zip(stores)
+        .any(|(function, facts)| {
+            let reference = |from: &usize| {
+                matches!(
+                    function
+                        .parameters
+                        .get(*from)
+                        .map(|parameter| &parameter.ty),
+                    Some(Type::Reference(_, false))
+                )
+            };
+            facts.top
+                || facts
+                    .stores
+                    .iter()
+                    .any(|(from, part, _)| *part == Part::Value && reference(from))
+                || facts
+                    .hidden
+                    .iter()
+                    .any(|(from, part)| *part == Part::Value && reference(from))
+                || facts.calls.iter().any(|call| {
+                    call.arguments.iter().any(|source| {
+                        !source.lent
+                            && source
+                                .parameters
+                                .iter()
+                                .any(|(from, part)| *part == Part::Value && reference(from))
                     })
-            });
+                })
+        });
     let (mut sinks, mut owned) = (false, false);
     // The types of the function values that own the cell that they write, and of those that
     // may hold a function value in their environment, which may be such an owner.
@@ -2033,7 +2030,7 @@ pub(in crate::ownership) fn sink_flags(
         // what it gets where its own arguments reach or where its environment does, and the latter
         // is a site of its own; a bound function value is stored into only by its own code, which
         // is a site of its own too, and this value holds it (the holders below).
-        let sink = (facts.top && !failed[id])
+        let sink = facts.top
             || !facts.hidden.is_empty()
             || facts.stores.iter().any(|(_, _, to)| *to < count)
             || facts.calls.iter().any(|call| {
@@ -2334,7 +2331,7 @@ pub(in crate::ownership) fn sink_flags(
     for ((key, _), slots) in &module.vtables {
         if slots.iter().any(|&slot| {
             stores.get(slot).is_none_or(|facts| {
-                (facts.top && !failed[slot])
+                facts.top
                     || !facts.stores.is_empty()
                     || !facts.calls.is_empty()
                     || !facts.hidden.is_empty()
@@ -3208,15 +3205,16 @@ pub(in crate::ownership) struct FactsOutcome {
     pub(in crate::ownership) stores: StoreFacts,
     /// The closed result is revoked: the result holds a loan.
     pub(in crate::ownership) revoke: bool,
-    /// The body does not check: the program is rejected, whatever the facts become.
+    /// The latest check of the body failed; the program is rejected unless a later iteration
+    /// under refined facts succeeds.
     pub(in crate::ownership) failed: bool,
 }
 
 /// One check of the body of function `id` under `facts`, for `joint_facts`: the parameters whose
 /// loans its result holds (`retention`; `None` when the body does not check, when its result holds
 /// a loan of its own locals, or when it lends a way to write or makes an opaque call,
-/// `lending_bodies`), its store facts (`stores`; `top` when it does not check), and whether its
-/// result holds a loan (`revocable`).
+/// `lending_bodies`), its store facts (`stores`; when the body fails, only the stores recorded
+/// before failure rather than `top`, GD62), and whether its result holds a loan (`revocable`).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ownership) fn check_facts(
     module: &CheckedModule,
@@ -3268,219 +3266,251 @@ pub(in crate::ownership) fn check_facts(
     let mut recovered = Vec::new();
     let rvalue_temps =
         collect_rvalue_borrow_locals(module, function.parameters.iter(), &function.body);
-    let mut checker = start_checker(
-        module,
-        function.parameters.iter(),
-        &function.body,
-        &rvalue_temps,
-        infer,
-        facts,
-        function.is_once,
-        user_drop,
-        facts.contract(module, id),
-        &mut recovered,
-        None,
-        None,
-    );
-    checker.checking_contents = contents;
-    checker.drops_stop_reads = drops_stop;
-    checker.growth_stats = growth.map(|stats| (id, stats));
-    checker.collect_drops();
-    if stores {
-        checker.stores = Some(StoreFacts::default());
-    }
-    let evaluated = checker
-        .eval_function_body(&function.body)
-        .map(|(result, _)| result);
-    let result = match evaluated {
-        Ok(result) if checker.recovered.is_empty() && checker.deferred.is_empty() => result,
-        _ => {
-            return FactsOutcome {
-                retained: None,
-                share_returns: None,
-                contents_returns: None,
-                stores: StoreFacts::top(),
-                revoke: revocable,
-                failed: true,
-            };
+    let mut last_stores = StoreFacts::default();
+    let (outcome, _) = check_with_list_moves(|forced_consuming| {
+        recovered.clear();
+        let mut checker = start_checker(
+            module,
+            function.parameters.iter(),
+            &function.body,
+            &rvalue_temps,
+            infer,
+            facts,
+            function.is_once,
+            user_drop,
+            facts.contract(module, id),
+            &mut recovered,
+            None,
+            None,
+        );
+        checker.forced_consuming_list = forced_consuming.clone();
+        checker.checking_contents = contents;
+        checker.drops_stop_reads = drops_stop;
+        checker.growth_stats = growth.map(|stats| (id, stats));
+        checker.collect_drops();
+        if stores {
+            checker.stores = Some(StoreFacts::default());
         }
-    };
-    let found = checker.stores.take().unwrap_or_default();
-    let revoke = revocable
-        && result
-            .loans
-            .iter()
-            .any(|loan| !is_static_root(checker.loans[*loan].place.root));
-    let roots: BTreeMap<usize, usize> = function
-        .parameters
-        .iter()
-        .enumerate()
-        .map(|(index, parameter)| (usize::MAX - parameter.id, index))
-        .collect();
-    // A34 (`shareparam`): identify parameters whose loans appear in the returned `Rc`/`Arc` value
-    // exclusively as `Loan::share` (e.g. `fn dup r = Rc.share r`).
-    let share_returns = if !infer
-        && matches!(
-            function.signature.result,
-            Type::Shared(
-                _,
-                crate::check::SharedKind::Rc | crate::check::SharedKind::Arc
-            )
-        )
-        && !result.loans.is_empty()
-        && result.loans.iter().all(|loan| {
-            let root = checker.loans[*loan].place.root;
-            roots.contains_key(&root) || is_static_root(root)
-        }) {
-        let mut has_share = vec![false; function.parameters.len()];
-        let mut has_non_share = vec![false; function.parameters.len()];
-        for &loan_id in &result.loans {
-            let loan = &checker.loans[loan_id];
-            if let Some(&index) = roots.get(&loan.place.root) {
-                if loan.share && loan.place.fields.is_empty() {
-                    has_share[index] = true;
-                } else {
-                    has_non_share[index] = true;
-                }
+        let evaluated = checker
+            .eval_function_body(&function.body)
+            .and_then(|(result, _)| match checker.deferred.first() {
+                Some(deferred) => Err(deferred.clone()),
+                None => Ok(result),
+            });
+        let retry = std::mem::take(&mut checker.retry_consuming_list);
+        let found = checker.stores.take().unwrap_or_default();
+        last_stores = found.clone();
+        let result = match evaluated {
+            Ok(result) if checker.recovered.is_empty() => result,
+            Ok(_) => {
+                return (
+                    Ok(FactsOutcome {
+                        retained: None,
+                        share_returns: None,
+                        contents_returns: None,
+                        stores: found,
+                        revoke: revocable,
+                        failed: true,
+                    }),
+                    BTreeSet::new(),
+                );
             }
-        }
-        let flags: Box<[bool]> = has_share
-            .into_iter()
-            .zip(has_non_share)
-            .map(|(s, ns)| s && !ns)
-            .collect();
-        flags.iter().any(|&f| f).then_some(flags)
-    } else {
-        None
-    };
-    let contents_returns = if contents
-        && result.loans.iter().all(|loan| {
-            let root = checker.loans[*loan].place.root;
-            roots.contains_key(&root) || is_static_root(root)
-        }) {
-        let types = module.types();
-        let dropped = checker.dropped.as_ref();
-        let mut flags = vec![false; function.parameters.len()];
-        for (index, parameter) in function.parameters.iter().enumerate() {
-            let carries = match &parameter.ty {
-                Type::Reference(target, false) => {
-                    shared_contents
-                        && target.carries_loans(&types)
-                        && !target.reaches_exclusive(&types)
-                }
-                Type::Reference(target, true) => {
-                    mut_contents
-                        && (target.carries_loans(&types) || (infer && target.contains_unknown()))
-                        && !target.reaches_exclusive(&types)
-                }
-                _ => false,
-            };
-            let param_root = usize::MAX - parameter.id;
-            let mut reaches_param = false;
-            let mut all_contents = true;
-            let mut pending: Vec<(usize, bool)> = result
+            Err(err) => return (Err(err), retry),
+        };
+        let revoke = revocable
+            && result
                 .loans
                 .iter()
-                .map(|&l| (l, result.through.contains(&l)))
-                .collect();
-            if facts.drops_write
-                && let Some(dropped_set) = dropped
-            {
-                let mut_contents_safe = matches!(&parameter.ty, Type::Reference(_, true))
-                    && !found.top
-                    && !found.hidden.contains(&(index, Part::Value));
-                if !mut_contents_safe {
-                    for &l in dropped_set {
-                        pending.push((l, false));
+                .any(|loan| !is_static_root(checker.loans[*loan].place.root));
+        let roots: BTreeMap<usize, usize> = function
+            .parameters
+            .iter()
+            .enumerate()
+            .map(|(index, parameter)| (usize::MAX - parameter.id, index))
+            .collect();
+        // A34 (`shareparam`): identify parameters whose loans appear in the returned `Rc`/`Arc` value
+        // exclusively as `Loan::share` (e.g. `fn dup r = Rc.share r`).
+        let share_returns = if !infer
+            && matches!(
+                function.signature.result,
+                Type::Shared(
+                    _,
+                    crate::check::SharedKind::Rc | crate::check::SharedKind::Arc
+                )
+            )
+            && !result.loans.is_empty()
+            && result.loans.iter().all(|loan| {
+                let root = checker.loans[*loan].place.root;
+                roots.contains_key(&root) || is_static_root(root)
+            }) {
+            let mut has_share = vec![false; function.parameters.len()];
+            let mut has_non_share = vec![false; function.parameters.len()];
+            for &loan_id in &result.loans {
+                let loan = &checker.loans[loan_id];
+                if let Some(&index) = roots.get(&loan.place.root) {
+                    if loan.share && loan.place.fields.is_empty() {
+                        has_share[index] = true;
+                    } else {
+                        has_non_share[index] = true;
                     }
                 }
             }
-            let mut seen = BTreeSet::new();
-            while let Some((loan_id, is_through)) = pending.pop() {
-                if !seen.insert((loan_id, is_through)) {
-                    continue;
+            let flags: Box<[bool]> = has_share
+                .into_iter()
+                .zip(has_non_share)
+                .map(|(s, ns)| s && !ns)
+                .collect();
+            flags.iter().any(|&f| f).then_some(flags)
+        } else {
+            None
+        };
+        let contents_returns = if contents
+            && result.loans.iter().all(|loan| {
+                let root = checker.loans[*loan].place.root;
+                roots.contains_key(&root) || is_static_root(root)
+            }) {
+            let types = module.types();
+            let dropped = checker.dropped.as_ref();
+            let mut flags = vec![false; function.parameters.len()];
+            for (index, parameter) in function.parameters.iter().enumerate() {
+                let carries = match &parameter.ty {
+                    Type::Reference(target, false) => {
+                        shared_contents
+                            && target.carries_loans(&types)
+                            && !target.reaches_exclusive(&types)
+                    }
+                    Type::Reference(target, true) => {
+                        mut_contents
+                            && (target.carries_loans(&types)
+                                || (infer && target.contains_unknown()))
+                            && !target.reaches_exclusive(&types)
+                    }
+                    _ => false,
+                };
+                let param_root = usize::MAX - parameter.id;
+                let mut reaches_param = false;
+                let mut all_contents = true;
+                let mut pending: Vec<(usize, bool)> = result
+                    .loans
+                    .iter()
+                    .map(|&l| (l, result.through.contains(&l)))
+                    .collect();
+                if facts.drops_write
+                    && let Some(dropped_set) = dropped
+                {
+                    let mut_contents_safe = matches!(&parameter.ty, Type::Reference(_, true))
+                        && !found.top
+                        && !found.hidden.contains(&(index, Part::Value));
+                    if !mut_contents_safe {
+                        for &l in dropped_set {
+                            pending.push((l, false));
+                        }
+                    }
                 }
-                let loan = &checker.loans[loan_id];
-                if loan.place.root == param_root {
-                    reaches_param = true;
-                    let is_slot_target = checker
-                        .slots
-                        .get(&(param_root, 0))
-                        .is_some_and(|slot| slot.target.contains(&loan_id));
-                    let valid_place = loan.place.fields.is_empty() && !loan.share;
-                    if !(carries && valid_place && (is_through || is_slot_target)) {
-                        all_contents = false;
-                        break;
+                let mut seen = BTreeSet::new();
+                while let Some((loan_id, is_through)) = pending.pop() {
+                    if !seen.insert((loan_id, is_through)) {
+                        continue;
+                    }
+                    let loan = &checker.loans[loan_id];
+                    if loan.place.root == param_root {
+                        reaches_param = true;
+                        let is_dropped = checker
+                            .slots
+                            .get(&(param_root, 0))
+                            .is_some_and(|slot| slot.target.contains(&loan_id));
+                        let valid_place = loan.place.fields.is_empty() && !loan.share;
+                        if !(carries && valid_place && (is_through || is_dropped)) {
+                            all_contents = false;
+                            break;
+                        }
+                        for &parent in &loan.parents {
+                            pending.push((parent, is_through));
+                        }
+                        continue;
                     }
                     for &parent in &loan.parents {
-                        pending.push((parent, is_through));
+                        pending.push((parent, false));
                     }
-                    continue;
                 }
-                for &parent in &loan.parents {
-                    pending.push((parent, false));
+                if !reaches_param || all_contents {
+                    flags[index] = true;
                 }
             }
-            if !reaches_param || all_contents {
-                flags[index] = true;
+            flags.iter().any(|&f| f).then_some(flags.into_boxed_slice())
+        } else {
+            None
+        };
+        if !retention {
+            return (
+                Ok(FactsOutcome {
+                    retained: None,
+                    share_returns,
+                    contents_returns,
+                    stores: found,
+                    revoke,
+                    failed: false,
+                }),
+                BTreeSet::new(),
+            );
+        }
+        if result.loans.iter().any(|loan| {
+            let root = checker.loans[*loan].place.root;
+            !roots.contains_key(&root) && !is_static_root(root)
+        }) {
+            return (
+                Ok(FactsOutcome {
+                    retained: None,
+                    share_returns,
+                    contents_returns,
+                    stores: found,
+                    revoke,
+                    failed: false,
+                }),
+                BTreeSet::new(),
+            );
+        }
+        let mut retained = if infer {
+            hidden_parameters(module, function)
+        } else {
+            vec![false; function.parameters.len()]
+        };
+        // A value that the body drops, or hands to a callee that may drop it, runs its `Drop.drop`,
+        // which may store what the value holds in a cell inside it that the result reaches as well
+        // (`drop_runs_code`): the parameters whose loans such a value holds are retained.
+        let dropped = checker.dropped.take().unwrap_or_default();
+        let mut pending: Vec<usize> = result.loans.iter().chain(&dropped).copied().collect();
+        let mut seen = BTreeSet::new();
+        while let Some(loan) = pending.pop() {
+            if !seen.insert(loan) {
+                continue;
             }
+            let loan = &checker.loans[loan];
+            if let Some(index) = roots.get(&loan.place.root) {
+                retained[*index] = true;
+            }
+            pending.extend(&loan.parents);
         }
-        flags.iter().any(|&f| f).then_some(flags.into_boxed_slice())
-    } else {
-        None
-    };
-    if !retention {
-        return FactsOutcome {
-            retained: None,
-            share_returns,
-            contents_returns,
-            stores: found,
-            revoke,
-            failed: false,
-        };
-    }
-    if result.loans.iter().any(|loan| {
-        let root = checker.loans[*loan].place.root;
-        !roots.contains_key(&root) && !is_static_root(root)
-    }) {
-        return FactsOutcome {
-            retained: None,
-            share_returns,
-            contents_returns,
-            stores: found,
-            revoke,
-            failed: false,
-        };
-    }
-    let mut retained = if infer {
-        hidden_parameters(module, function)
-    } else {
-        vec![false; function.parameters.len()]
-    };
-    // A value that the body drops, or hands to a callee that may drop it, runs its `Drop.drop`,
-    // which may store what the value holds in a cell inside it that the result reaches as well
-    // (`drop_runs_code`): the parameters whose loans such a value holds are retained.
-    let dropped = checker.dropped.take().unwrap_or_default();
-    let mut pending: Vec<usize> = result.loans.iter().chain(&dropped).copied().collect();
-    let mut seen = BTreeSet::new();
-    while let Some(loan) = pending.pop() {
-        if !seen.insert(loan) {
-            continue;
-        }
-        let loan = &checker.loans[loan];
-        if let Some(index) = roots.get(&loan.place.root) {
-            retained[*index] = true;
-        }
-        pending.extend(&loan.parents);
-    }
-    FactsOutcome {
-        retained: Some(retained.into_boxed_slice()),
-        share_returns,
-        contents_returns,
-        stores: found,
-        revoke,
-        failed: false,
-    }
+        (
+            Ok(FactsOutcome {
+                retained: Some(retained.into_boxed_slice()),
+                share_returns,
+                contents_returns,
+                stores: found,
+                revoke,
+                failed: false,
+            }),
+            BTreeSet::new(),
+        )
+    });
+    outcome.unwrap_or(FactsOutcome {
+        retained: None,
+        share_returns: None,
+        contents_returns: None,
+        stores: last_stores,
+        revoke: revocable,
+        failed: true,
+    })
 }
 
 /// Whether `body` hands to other code a way to write into a place that its values reach: an

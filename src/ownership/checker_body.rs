@@ -5786,6 +5786,17 @@ impl<'a, 'run> Checker<'a, 'run> {
         'a: 'e,
     {
         let facts: &CallFacts = self.facts;
+        // GA27 / GD62: when a standard-library specialization itself failed ownership checking,
+        // `instance_call_site` reports that std error at the user call site with a note; skip
+        // applying partial store facts at the user call site during the final diagnostic pass so
+        // the call does not also receive a duplicate partial-store error.
+        if self.stores.is_none()
+            && !self.in_std
+            && facts.failed.get(id) == Some(&true)
+            && self.module.functions[id].origin.module == crate::check::ModuleOrigin::Std
+        {
+            return;
+        }
         let Some(stores) = facts.stores.get(id) else {
             return;
         };
@@ -5799,10 +5810,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             return;
         }
         if stores.top {
-            // A body that does not check is reported there.
-            if facts.failed.get(id) != Some(&true) {
-                self.apply_opaque(None, arguments, span, false, Some(named));
-            }
+            self.apply_opaque(None, arguments, span, false, Some(named));
             return;
         }
         for &(from, part, to) in &stores.stores {
@@ -10495,6 +10503,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 lends_mutable,
                 captures: captured,
                 field_borrows: self.field_borrows,
+                in_std: self.in_std,
                 ..Contract::default()
             },
             self.recovered,
