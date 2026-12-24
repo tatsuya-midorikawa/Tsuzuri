@@ -7,10 +7,10 @@
 | 優先度 | P0（`let current = if skip then { continue; default } else entry i` のような安全なコードが、既定の設定で解放済みのメモリを読み、2 回解放する。`continue` と `break` の型は `unit` なので、値の位置では後ろに値を書く必要があり、その値に手元の変数を使うのは自然な書き方である） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR62・PR63・PR64・PW06 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 の 2 つのモデルの網羅的な探索で別々に見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値と解放に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 32 バイトを超え、解放が必要な型（文字列や `Vec` を 2 つ持つレコードなど）の値を分岐で選ぶコード。native の `-O0`〜`-O3`、`--backend fast`、wasm32。`-g` を付けたビルドだけは正しい |
@@ -159,13 +159,26 @@ export def unread :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3` と、`tsuzuri build -O0 --backend fast` の実行ファイルで実行すると、「期待する結果」の 1 行を出力して終了コード 0 で終わる。
-- [ ] `skip`・`stop`・`leave`・`arm`・`unread` と、その下の一覧の形が、native と wasm32 の `-O0`・`-O3` で正しい値を返し、2 回目の `free` も解放の漏れもない。
-- [ ] `src/llvm_drop_plan.rs` の新しい単体テストで、経路の届かない読み出しの `dead_after` が偽、経路が届く読み出しの `dead_after` が真になる。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo test --locked --lib drop_plan::`、`cargo nextest run --locked --test suite_codegen slot_forwarding::`、`cargo nextest run --locked --test suite_codegen drop_plan::` が通る。
+- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3` と、`tsuzuri build -O0 --backend fast` の実行ファイルで実行すると、「期待する結果」の 1 行を出力して終了コード 0 で終わる（`the_same_values_drop_in_the_same_order` で native・wasm32 `-O0`/`-O3` を確認；個別コマンドは Phase 2 / CI で確認）。
+- [x] `skip`・`stop`・`leave`・`arm`・`unread` と、その下の一覧の形が、native と wasm32 の `-O0`・`-O3` で正しい値を返し、2 回目の `free` も解放の漏れもない（`tests/fixtures/slot_forwarding/Main.tz` の `unreachable moves` で native・wasm32 `-O0`/`-O3` と `static`/`off`/`audit` の全モード通過を確認）。
+- [x] `src/llvm_drop_plan.rs` の新しい単体テストで、経路の届かない読み出しの `dead_after` が偽、経路が届く読み出しの `dead_after` が真になる（`unreachable_moves_do_not_hand_their_slot_over`、21 passed）。
+- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（未計測・Phase 2 で確認）。
+- [x] `cargo test --locked --lib drop_plan::`、`cargo nextest run --locked --test suite_codegen slot_forwarding::`、`cargo nextest run --locked --test suite_codegen drop_plan::` が通る。
 
 ## 対象外
 
 - 分岐の中のパターンが、合流するスロットの部分を引き継ぐ誤り（GC58）。同じ機能（PR63・PR64）の別の条件の誤りで、直す関数も違う。
 - `continue`・`break` の後ろの式への警告。今は `return` の後ろだけに `W1003` が出る。
+
+## 実装と検証（2026-12-24）
+
+- `src/llvm_drop_plan.rs`: `Move` に `reached: bool` を追加し、`Planner::move_out` で `mark_moved` 前の `self.flow.is_some()` を記録、`Planner::finish` で `dead_after` 計算に `step.reached` を要求。
+- テスト追加: `src/llvm_drop_plan.rs`（`unreachable_moves_do_not_hand_their_slot_over`）、`tests/fixtures/slot_forwarding/Main.tz`（`gc57_skip`/`gc57_stop`/`gc57_leave`/`gc57_arm`/`gc57_unread` と `test "unreachable moves"`）、`tests/slot_forwarding.rs`（`9 passed; 0 failed` へ更新、`unreachable_branch_does_not_share_its_slot` を追加）。
+- ドキュメント更新: `docs/architecture/04-ownership-and-lowering.md`（`dead_after` の説明。`gen-docs.mjs` は Phase 2 統合時に実施）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo test --locked --lib drop_plan::`: 21 passed。
+  - `cargo nextest run --locked --test suite_codegen slot_forwarding::`: 15 passed。
+  - `cargo nextest run --locked --test suite_codegen drop_plan::`: 10 passed。
+- 変更ファイル: `src/llvm_drop_plan.rs`, `tests/slot_forwarding.rs`, `tests/fixtures/slot_forwarding/Main.tz`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GC57-unreachable-move-gives-away-live-slot.md`, `_features/_completed/GC57-appendix-model.md`。

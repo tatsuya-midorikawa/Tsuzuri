@@ -179,6 +179,8 @@ struct Move {
     bit: u64,
     /// The place of the move among the moves and exits in the order of evaluation.
     order: u32,
+    /// Whether any control-flow path reaches this move.
+    reached: bool,
     dead_after: bool,
 }
 
@@ -521,7 +523,8 @@ impl<'a> Planner<'a> {
             .values_mut()
             .chain(self.plan.bindings.values_mut())
         {
-            step.dead_after = step.path.is_empty()
+            step.dead_after = step.reached
+                && step.path.is_empty()
                 && shared
                     .get(&step.root)
                     .is_none_or(|moves| moves & step.bit == 0);
@@ -683,6 +686,7 @@ impl<'a> Planner<'a> {
             path: path.clone(),
             bit,
             order: self.order,
+            reached: self.flow.is_some(),
             dead_after: false,
         };
         self.mark_moved(root, path, bit);
@@ -2395,5 +2399,24 @@ def both :: i64 -> (Vec<i64> * Vec<i64>) = \\n -> (make n, make (n + 1))
         ));
         assert!(case.is_static("old"));
         assert!(!vacant(&case, "old", "next"));
+    }
+
+    #[test]
+    fn unreachable_moves_do_not_hand_their_slot_over() {
+        let after_continue = Case::new(
+            "def f :: i64 -> own Vec<i64> -> i64 = \\n v ->\n    let mut total = 0\n    for i in 1 ..= n do\n        let w = if i == 2 then { continue; v } else Vec.empty()\n        total = total + Vec.len (ref w)\n    total + Vec.len (ref v)",
+        );
+        assert!(after_continue.is_static("v"));
+        assert!(!after_continue.dead_after("continue; v", "v"));
+        let after_wildcard = Case::new(
+            "def f :: i64 -> own Vec<i64> -> i64 = \\n v ->\n    let w = match n with\n        | k -> Vec.push_owned k (Vec.empty())\n        | _ -> v\n    Vec.len (ref w) + Vec.len (ref v)",
+        );
+        assert!(after_wildcard.is_static("v"));
+        assert!(!after_wildcard.dead_after("_ -> v", "v"));
+        let reachable = Case::new(
+            "def f :: bool -> own Vec<i64> -> i64 = \\c v ->\n    let w = if c then Vec.push_owned 1 v else v\n    Vec.len (ref w)",
+        );
+        assert!(reachable.is_static("v"));
+        assert!(reachable.dead_after("else v", "v"));
     }
 }

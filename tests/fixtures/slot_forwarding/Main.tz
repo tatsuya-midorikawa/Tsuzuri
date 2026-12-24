@@ -251,3 +251,48 @@ test "loops and copies" =
     check 9021030 9213 (\log -> rounds log 3)
     check 127 0 (\_ -> copied 1)
     check 186 0 (\_ -> copied 0)
+
+def gc57_skip :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let spare = bag log 9
+    let mut sum = 0
+    for i in 1 ..= n do
+        let c = if i == 2 then { continue; spare } else bag log i
+        sum += c.size
+    sum + spare.size * 1000
+
+def gc57_stop :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let spare = bag log 9
+    let mut sum = 0
+    for i in 1 ..= n do
+        let c = match i with
+            | 2 -> { break; spare }
+            | _ -> bag log i
+        sum += c.size
+    sum + spare.size * 1000
+
+def gc57_leave :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let spare = bag log 9
+    let c = if n == 2 then { return 0; spare } else bag log n
+    c.size + spare.size * 1000
+
+def gc57_arm :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let spare = bag log 9
+    let c = match n with
+        | k -> bag log k
+        | _ -> spare
+    c.size + spare.size * 1000
+
+def gc57_unread :: ref Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let spare = bag log 9
+    let mut sum = 0
+    for i in 1 ..= n do
+        let c = if i == 2 then { continue; spare } else bag log i
+        sum += c.size
+    sum
+
+test "unreachable moves" =
+    check 9004 139 (\log -> gc57_skip log 3)
+    check 9001 19 (\log -> gc57_stop log 3)
+    check 9003 39 (\log -> gc57_leave log 3)
+    check 9003 39 (\log -> gc57_arm log 3)
+    check 4 139 (\log -> gc57_unread log 3)
