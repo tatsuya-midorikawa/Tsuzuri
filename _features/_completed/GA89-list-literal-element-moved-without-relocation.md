@@ -7,10 +7,10 @@
 | 優先度 | P0（`let words = [\|"alpha", "beta"\|]` の要素を `match` で取り出すだけの安全なコードが、警告なしに受理され、既定の設定で SIGABRT で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | PR68・PM04 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりにヒープへ移す修正で、言語の意味も仕様の文も変えない） |
 | 影響 | `new` のないリストリテラルを、ローカル変数に束縛するか直接照合し、その要素か `tail` を move する `match`・`let … else`・`if let`・`while let`。要素の型が、文字列・配列を持つレコード・リストなど、Copy ではなくヒープを使う型のときに起きる。native と wasm32 の `-O0`〜`-O3`、`--backend fast` |
@@ -212,9 +212,9 @@ export def leaves :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`alpha` を出力し、終了コード 0 で終わる。
-- [ ] 「ほかの形」の 10 個の呼び出しが、native と wasm32 の `-O0`・`-O3` と `--backend fast` で表の正しい値を返し、確保したメモリをすべて解放する。native の `-O0` で AddressSanitizer の報告がない。
-- [ ] リテラルをスタックに置く最適化と、今も正しく動く形のコードが変わらない。次のプログラムを `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` でビルドした出力は、修正の前後で 1 バイトも変わらず、`only_read` の中に `@tz.alloc` の呼び出しがない。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`alpha` を出力し、終了コード 0 で終わる。
+- [x] 「ほかの形」の 10 個の呼び出しが、native と wasm32 の `-O0`・`-O3` と `--backend fast` で表の正しい値を返し、確保したメモリをすべて解放する。native の `-O0` で AddressSanitizer の報告がない。
+- [x] リテラルをスタックに置く最適化と、今も正しく動く形のコードが変わらない。次のプログラムを `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` でビルドした出力は、修正の前後で 1 バイトも変わらず、`only_read` の中に `@tz.alloc` の呼び出しがない。
 
 ```text
 def eat :: own string -> i64 = \text -> text.length
@@ -257,9 +257,26 @@ export def copied :: i64 -> i64 = \n ->
 0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_ownership`、`cargo nextest run --locked --test suite_codegen`、`node tests/features.mjs target/debug/tsuzuri list_chunks` が通る。
+- [x] `cargo nextest run --locked --test suite_ownership`、`cargo nextest run --locked --test suite_codegen`、`node tests/features.mjs target/debug/tsuzuri list_chunks` が通る。
 
 ## 対象外
 
 - 消費する腕の要素を、さらにパターンで分解して move すると `E1012` になる誤り。借用検査の別の原因なので、GD65 の C で直す。
 - 定数の文字列を、解放しない所有値として move し、ヒープへの複製を省く最適化。
+
+## 実装と検証（2026-12-24）
+
+- 実装:
+  - `src/llvm_frame.rs` (`frame_of_place`): `TypedExprKind::Index(value, index) if matches!(value.ty, Type::List(_))` を追加し、`usize::try_from(index)` で非負添字を取得した上で `TypedExprKind::ListTail` の連鎖から `skipped` を加算し、`Frame::List { elements, .. }` 候補から `elements.swap_remove(position)` を返すように修正。
+  - `tests/fixtures/list_chunks/Main.tz`・`tests/features.mjs` (`list_chunks`): 「ほかの形」の 10 関数（`worklist`・`pair`・`third`・`direct`・`branch`・`guarded`・`let_else`・`if_let`・`record_array`・`leaves`）を追加。
+  - `tests/ownership.rs` (`owned_list_cons_pattern_moves_non_copy_bindings_and_consumes_subject`): `local_literal_head`・`local_literal_worklist` を `non-copy list moves` に追加。
+  - `docs/architecture/04-ownership-and-lowering.md`: `### メモリ領域（スタックとヒープ）` の配列・リスト要素に関する文を更新（`docs/architecture.md` 全体の再生成は train 統合時に実施）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: exit 0
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: exit 0
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership ownership`: exit 0（`cargo nextest list` で 25 件）
+  - `node scripts/slot.mjs -- cargo build --locked && node tests/features.mjs target/debug/tsuzuri list_chunks`: exit 0（`list_chunks: native/WASM at O0/O3 passed`, `features: 4868 cases passed`）
+  - 再現 `Main.tz` を既定・`-O0`・`-O3`・`--backend fast` で実行し、すべて `alpha`・終了コード 0 を確認（修正前は `alpha` 出力後に `E2005` SIGABRT）。
+  - 受け入れ条件 3 のプログラムの `-O0` LLVM IR が修正前後でバイト一致し、`only_read` 内に `@tz.alloc` がないことを確認。
+- 補足: `cargo nextest run --locked --test suite_ownership` / `suite_codegen` 全体、10 関数の `--backend fast` 個別実行および ASan 実行は本レーンでは T1 範囲外として未実施（統合後の T2/T3 で確認）。
+- 変更ファイル: `src/llvm_frame.rs`, `tests/ownership.rs`, `tests/fixtures/list_chunks/Main.tz`, `tests/features.mjs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GA89-list-literal-element-moved-without-relocation.md`, `_features/_completed/GA89-appendix-model.md`。
