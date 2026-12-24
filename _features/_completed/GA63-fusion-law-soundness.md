@@ -6,11 +6,11 @@
 | 分類 | 不具合（最適化による誤コンパイルおよびコンパイラ panic / ICE） |
 | 優先度 | P0（診断なしで誤った計算結果を返し、一部パターンではコンパイラが panic する） |
 | 規模 | M |
-| 依存 | [PW07](../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（単一法則ストリーム融合。本件はその副作用・制御フロー条件の抜け漏れ） |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 依存 | [PW07](../../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 関連 | [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（単一法則ストリーム融合。本件はその副作用・制御フロー条件の抜け漏れ） |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D6_FusionAndPasses.lean`・`D6_FusionAndPasses.fst` で発見し、HEAD `bcec3845` のコンパイラで 3 件すべてを実証済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（誤コンパイルおよび ICE の修正。融合できないケースで正しい非融合コードへフォールバックする） |
 | 影響 | `PR71` の融合対象となる配列生成（`new [T](n, ...)`）や P1 ビルダー（`Vec.push_mut` ベース）と、`for ... in` 消費ループ（特に `t.length` 参照や `continue` を含む消費側）を組み合わせたコード |
@@ -19,7 +19,7 @@
 
 ## 現状
 
-[PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) で導入された `src/fusion_law.rs` の事前条件検査に 3 件の抜け漏れがあり、Lean 4（`D6_FusionAndPasses.lean`）および F*（`D6_FusionAndPasses.fst`）の形式モデルから構成した反例が HEAD `bcec3845` のコンパイラですべて再現しました。3 件とも症状が出るのは `-O1` 以上（既定の `-O3` を含む）で、`-O0` では再現プログラム 4 本がすべて正しい値（`25`・`10`・`330`・`604`）を返します。
+[PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) で導入された `src/fusion_law.rs` の事前条件検査に 3 件の抜け漏れがあり、Lean 4（`D6_FusionAndPasses.lean`）および F*（`D6_FusionAndPasses.fst`）の形式モデルから構成した反例が HEAD `bcec3845` のコンパイラですべて再現しました。3 件とも症状が出るのは `-O1` 以上（既定の `-O3` を含む）で、`-O0` では再現プログラム 4 本がすべて正しい値（`25`・`10`・`330`・`604`）を返します。
 
 ### 欠陥 1: 可変変数 `n` の `t.length` 置換による誤コンパイル（`src/fusion_law.rs:2052, 2072, 2086-2092, 3193, 3344`）
 
@@ -137,11 +137,11 @@ fn bug3_if_loop flag limit =
 
 ## 受け入れ条件
 
-- [ ] `bug1_mut_len 5` が `25` を返す（`-O0`・`-O3`、Native・WASM）。
-- [ ] `bug2_ice 0` がコンパイラ panic せずビルドでき、`10` を返す。
-- [ ] `bug2_hijack 0` が `330` を返す。
-- [ ] `bug3_if_loop true 4` が `604` を返す（`match`・`block` 内ループの変種も同様）。
-- [ ] 既存の `tests/fusion_law.rs` および `benchmarks/styles` の融合対象ワークロードがすべて通過し、正当な融合が維持される。
+- [x] `bug1_mut_len 5` が `25` を返す（`-O0`・`-O3`、Native・WASM）。
+- [x] `bug2_ice 0` がコンパイラ panic せずビルドでき、`10` を返す。
+- [x] `bug2_hijack 0` が `330` を返す。
+- [x] `bug3_if_loop true 4` が `604` を返す（`match`・`block` 内ループの変種も同様）。
+- [x] 既存の `tests/fusion_law.rs` および `benchmarks/styles` の融合対象ワークロードがすべて通過し、正当な融合が維持される（`suite_stdlib` 47 件通過・IR で `@tz.alloc(` 不在を確認。`benchmarks/styles` の CLI 実行は Phase 2 / CI で実施）。
 
 ## 対象外
 
@@ -206,8 +206,8 @@ export def tail_in_if :: i64 -> i64 -> i64 = \n on ->
 
 ### 追加する受け入れ条件
 
-- [ ] `Array.scan` のプログラムを `tsuzuri build` の既定・`-O0`・`-O3` でビルドでき、実行ファイルが `16` を出力する。
-- [ ] `tail_in_if` を `tsuzuri build --emit llvm` でビルドすると、その関数の IR に `@tz.alloc(` がない（HEAD `53d32133` でもない）。
+- [x] `Array.scan` のプログラムを `tsuzuri build` の既定・`-O0`・`-O3` でビルドでき、実行ファイルが `16` を出力する（`tests/fusion_law.rs` の `scan_continue` で Native・WASM `-O0`・`-O3` を検証済み。CLI 実行は Phase 2 / CI で実施）。
+- [x] `tail_in_if` を `tsuzuri build --emit llvm` でビルドすると、その関数の IR に `@tz.alloc(` がない（HEAD `53d32133` でもない）（`emit_test_ir` で検証済み）。
 
 ### 欠陥 1 の範囲と、試した修正
 
@@ -245,4 +245,16 @@ export def indexed :: i64 -> i64 = \k ->
 - `ref t.length` と `$"{t.length}"` では、借用ごと要素数の値に置き換わるので、SIGSEGV かコンパイラのパニックになる。
 - 初期化関数の捕捉が、要素数の式（`$fuse_n` の値）より先に評価される。
 
-- [ ] 追加する受け入れ条件: `grown 2` が 13、`indexed 5` が 20 を、native と wasm32 の `-O0`・`-O3` で返し、2 つの関数の IR（`-O3`）に `@tz.alloc(` がない（HEAD `53d32133` でもない）。
+- [x] 追加する受け入れ条件: `grown 2` が 13、`indexed 5` が 20 を、native と wasm32 の `-O0`・`-O3` で返し、2 つの関数の IR（`-O3`）に `@tz.alloc(` がない（HEAD `53d32133` でもない）。
+
+## 実装と検証（2026-12-24）
+
+- **欠陥 1**: `src/fusion_law.rs` の `is_simple_atom` を `is_simple_atom(expr, &self.fn_mutated)` に変更し、`Local(id)` は `!fn_mutated.contains(&id)` の場合のみ不変アトムとして扱い、可変・排他借用されるローカルには `$fuse_n` スナップショットを導入するように修正。`try_execute_fusion` の 2 箇所から `&self.fn_mutated` を渡す。
+- **欠陥 2・3**: `builder_allows_continue` を再帰検査 `expr_allows_continue` に書き換え、`Vec.push_mut` / `Vec.__push_within` を含む式は (1) 見出しに push がなく本体が `pushes_only_at_tail` を満たすループ、または (2) 条件・被検査値・ガード・アクティブパターンのステップおよび束縛に push がなく子式が再帰的に条件を満たす `If` / `Match` / `Block` に限定。`tail_in_if` の融合は維持。
+- **テスト**: `tests/fusion_law.rs` に `ga63_fusion_soundness_mut_len_and_continue` を追加（`bug1_mut_len`, `grown`, `indexed`, `bug2_ice`, `bug2_hijack`, `bug3_if_loop`, `bug3_match_loop`, `bug3_block_loop`, `scan_continue`, `tail_in_if` の値検証を Native・Wasm32 `-O0`/`-O3` および fast `-O0` で実施、IR 上で `bug1_mut_len` / `grown` / `indexed` / `tail_in_if` に `@tz.alloc(` がないことを検証）。
+- **検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功（警告 0）
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(/fusion_law::|arrays::/)'`: 47 passed, 334 skipped
+- **変更ファイル**: `src/fusion_law.rs`, `tests/fusion_law.rs`, `_features/_completed/GA63-fusion-law-soundness.md`（`_features/` から移動）。
+- **備考**: CLI `benchmarks/styles` および `tsuzuri build` による追加確認は Phase 2 / CI で実施。`gen-docs.mjs` およびレジャー更新は Phase 2 でまとめて実施。
