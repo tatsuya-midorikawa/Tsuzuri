@@ -777,9 +777,11 @@ impl<'a> FusionCtx<'a> {
 
             // Create fresh local IDs for all consumer parameters.
             let mut prod_start = 0usize;
-            let mut prod_len = 0usize;
+            let mut last_start = 0usize;
+            let mut last_len = 0usize;
             let mut prod_wrapped = false;
             for (i, param) in c_params.iter().enumerate() {
+                let iter_start = setup_bindings.len();
                 let fresh =
                     self.fresh_local(&param.name, param.ty.clone(), param.mutable, param.span);
                 param_map.insert(param.id, fresh.id);
@@ -787,7 +789,7 @@ impl<'a> FusionCtx<'a> {
                     mutated.insert(fresh.id);
                 }
                 if i == param_idx {
-                    prod_start = setup_bindings.len();
+                    prod_start = iter_start;
                     let t_val = match (&param.ty, &arg_expr.ty) {
                         (Type::Reference(_, false), ty) if !matches!(ty, Type::Reference(..)) => {
                             let val_local = self.fresh_local(
@@ -818,7 +820,6 @@ impl<'a> FusionCtx<'a> {
                     if let Some(t_local) = t_val {
                         setup_bindings.push((t_local, arg_expr.clone()));
                     }
-                    prod_len = setup_bindings.len() - prod_start;
                 } else {
                     let arg = args[i].clone();
                     let is_mut = fresh.mutable;
@@ -832,16 +833,21 @@ impl<'a> FusionCtx<'a> {
                         local_aliases.insert(fresh_id, alias.unwrap_or(arg));
                     }
                 }
+                if i + 1 == c_params.len() {
+                    last_start = iter_start;
+                    last_len = setup_bindings.len() - iter_start;
+                }
             }
 
-            // Order setup bindings cleanly: for `Call`, non-producer args in left-to-right order
-            // before producer; for `Pipe`, producer first then partial args.
-            let t_setup_idx = if is_pipe {
-                let prod_items: Vec<_> = setup_bindings
-                    .drain(prod_start..prod_start + prod_len)
-                    .collect();
-                setup_bindings.splice(0..0, prod_items);
-                0
+            // Order setup bindings cleanly: for `Call`, left-to-right; for `Pipe`, last argument
+            // (`lhs`) first, then partial arguments in left-to-right order.
+            let t_setup_idx = if is_pipe && last_start > 0 && last_len > 0 {
+                setup_bindings.rotate_left(last_start);
+                if prod_start == last_start {
+                    0
+                } else {
+                    prod_start + last_len
+                }
             } else {
                 prod_start
             };
@@ -993,7 +999,7 @@ impl<'a> FusionCtx<'a> {
         if let TypedExprKind::Call(callee, args) = &expr.kind
             && let TypedExprKind::Function(FunctionRef::User(fn_id)) = callee.kind
         {
-            return self.match_producer_call(fn_id, args, elem_ty, expr.span, aliases);
+            return self.match_producer_call(fn_id, args, elem_ty, expr.span, aliases, false);
         }
         if let TypedExprKind::Binary(BinaryOp::Pipe, lhs, rhs) = &expr.kind
             && let Some((callee, partial)) = pipe_call_parts(rhs)
@@ -1001,7 +1007,7 @@ impl<'a> FusionCtx<'a> {
         {
             let mut args = partial.to_vec();
             args.push((**lhs).clone());
-            return self.match_producer_call(fn_id, &args, elem_ty, expr.span, aliases);
+            return self.match_producer_call(fn_id, &args, elem_ty, expr.span, aliases, true);
         }
         None
     }
@@ -1013,6 +1019,7 @@ impl<'a> FusionCtx<'a> {
         elem_ty: &Type,
         span: Span,
         aliases: &BTreeMap<usize, TypedExpr>,
+        is_pipe: bool,
     ) -> Option<Producer> {
         let (body, params) = self.expand_fn_for_fusion(fn_id, 0)?;
         if params.len() != args.len() {
@@ -1027,7 +1034,11 @@ impl<'a> FusionCtx<'a> {
         let mut arg_bindings: Vec<(Local, TypedExpr)> = Vec::new();
         let mut inline_subs: Vec<(usize, TypedExpr)> = Vec::new();
         let mut local_aliases = aliases.clone();
-        for (param, arg) in params.iter().zip(args.iter()) {
+        let mut last_start = 0usize;
+        for (i, (param, arg)) in params.iter().zip(args.iter()).enumerate() {
+            if i + 1 == args.len() {
+                last_start = arg_bindings.len();
+            }
             let fresh = self.fresh_local(&param.name, param.ty.clone(), param.mutable, param.span);
             param_map.insert(param.id, fresh.id);
             if param.mutable {
@@ -1050,6 +1061,9 @@ impl<'a> FusionCtx<'a> {
                     local_aliases.insert(fresh_id, alias);
                 }
             }
+        }
+        if is_pipe && last_start > 0 && last_start < arg_bindings.len() {
+            arg_bindings.rotate_left(last_start);
         }
         let mut body = body;
         ce_inline::remap_expr(&mut body, &mut param_map, self.next_local, &mut mutated);
@@ -1576,7 +1590,11 @@ impl<'a> FusionCtx<'a> {
         let mut arg_bindings: Vec<(Local, TypedExpr)> = Vec::new();
         let mut local_aliases = aliases.clone();
         let mut t_replacement: Option<TypedExpr> = None;
+        let mut last_start = 0usize;
         for (i, (param, arg)) in c_params.iter().zip(args.iter()).enumerate() {
+            if i + 1 == args.len() {
+                last_start = arg_bindings.len();
+            }
             if i == param_idx {
                 let rep = match (&param.ty, t_ty) {
                     (Type::Reference(_, false), ty) if !matches!(ty, Type::Reference(..)) => {
@@ -1622,7 +1640,9 @@ impl<'a> FusionCtx<'a> {
                 }
             }
         }
-        let _ = is_pipe;
+        if is_pipe && last_start > 0 && last_start < arg_bindings.len() {
+            arg_bindings.rotate_left(last_start);
+        }
         let mut remapped = c_body;
         ce_inline::remap_expr(&mut remapped, &mut param_map, self.next_local, &mut mutated);
         if let Some(rep) = t_replacement {
