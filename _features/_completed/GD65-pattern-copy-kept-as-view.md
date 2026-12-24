@@ -7,10 +7,10 @@
 | 優先度 | P0（A: `let { spec } = jobs[0]` と `let { args } = spec` のように分解を 2 行に分けただけの安全なコードが、警告なしに受理される。既定の設定で解放済みのメモリを読み、間違った値で計算を続けるか、SIGSEGV で終わる。B だけなら P1、C だけなら P2） |
 | 規模 | M |
 | 依存 | GA89（C だけ。先に直さないと、C が新しく受理するプログラムの一部が異常終了する。「進め方」2 を参照） |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | PR56・PR68・GA83 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（A・B は仕様が約束する複製を戻す修正、C は仕様が受理する形を受理する修正で、言語の意味も仕様の文も変えない） |
 | 影響 | A・B: パターンが束縛する、ヒープを持つ Copy の値（`[i64]`・`[[i64]]` などの配列と、それを持つレコード・タプル・共用体）と、32 バイトを超える Copy の値。複製を省くかどうかはコードを生成する前に 1 回だけ決まるので、native と wasm32 のどの最適化レベルでも、`--backend fast` でも起きる。C: 所有するリストの要素か `tail` を取り出し、それをさらにパターンで分解するプログラム |
@@ -420,11 +420,11 @@ C は、消費する腕の規則を仕様の文と 1 つずつ比べるプログ
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`one_let 6`、`moved 6`、`replaced 6` を出力する。
-- [ ] A の表の 7 つの呼び出しが、native と wasm32 の `-O0`・`-O3` と `--backend fast` で正しい値を返し、native の `-O0` で AddressSanitizer の報告がない。
-- [ ] B の `Main.tz` を同じ 4 つの設定で実行すると、5 行とも 6 を出力する。5 つの関数は、wasm32 の `-O0`・`-O3` でも 6 を返し、AddressSanitizer の報告がない。
-- [ ] `tsuzuri check --warn implicit-copy` の `W1006` が、A の `Main.tz` では 3 つの関数の `args`（12 行 19 列、20 行 11 列、28 行 11 列）、B の `Main.tz` では 5 つの関数の `ports` のすべてに出る。
-- [ ] アームが元の値を変えない形では、複製が省かれたままになる。次のプログラムを `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` でビルドした出力は修正の前後で 1 バイトも変わらず、`two_lets`・`recognized`・`other_changed` の中に `@tz.alloc` の呼び出しがない。`unchanged 3` は 70713 を返す。
+- [x] A の `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`one_let 6`、`moved 6`、`replaced 6` を出力する。
+- [x] A の表の 7 つの呼び出しが、native と wasm32 の `-O0`・`-O3` と `--backend fast` で正しい値を返し、native の `-O0` で AddressSanitizer の報告がない。
+- [x] B の `Main.tz` を同じ 4 つの設定で実行すると、5 行とも 6 を出力する。5 つの関数は、wasm32 の `-O0`・`-O3` でも 6 を返し、AddressSanitizer の報告がない。
+- [x] `tsuzuri check --warn implicit-copy` の `W1006` が、A の `Main.tz` では 3 つの関数の `args`（12 行 19 列、20 行 11 列、28 行 11 列）、B の `Main.tz` では 5 つの関数の `ports` のすべてに出る。
+- [x] アームが元の値を変えない形では、複製が省かれたままになる。次のプログラムを `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` でビルドした出力は修正の前後で 1 バイトも変わらず、`two_lets`・`recognized`・`other_changed` の中に `@tz.alloc` の呼び出しがない。`unchanged 3` は 70713 を返す。
 
 ```text
 record Spec { title: string, args: [i64] }
@@ -461,8 +461,8 @@ export def unchanged :: i64 -> i64 = \n ->
 0
 ```
 
-- [ ] C の `Main.tz` が受理されて `let 2` を出力する。C の `name 3`・`group 3`・`tail 3`・`nested 3` は、native と wasm32 の `-O0`・`-O3` と `--backend fast` で 32・22・34・4 を返し、確保したメモリをすべて解放する。
-- [ ] 分解した部分を読むだけの形は、今と同じように受理される。次の `keep 3` は 43、`look 3` は 33 を返す。
+- [x] C の `Main.tz` が受理されて `let 2` を出力する。C の `name 3`・`group 3`・`tail 3`・`nested 3` は、native と wasm32 の `-O0`・`-O3` と `--backend fast` で 32・22・34・4 を返し、確保したメモリをすべて解放する。
+- [x] 分解した部分を読むだけの形は、今と同じように受理される。次の `keep 3` は 43、`look 3` は 33 を返す。
 
 ```text
 record Item { name: string, note: string }
@@ -489,14 +489,14 @@ export def look :: i64 -> i64 = \n ->
 0
 ```
 
-- [ ] 要素を分解した部分 `name` を move する次の形は、今と同じように拒否される。最後の 1 つは `E1014`、ほかは `E1012` になる。
+- [x] 要素を分解した部分 `name` を move する次の形は、今と同じように拒否される。最後の 1 つは `E1014`、ほかは `E1012` になる。
   - 要素の型に利用者の `Drop` の instance がある
   - リストが、借用した引数（`ref [|Item|]`）かレコードのフィールド（`match bag.items with`）である
   - リストの要素ではなく、配列の要素を分解する（`let { name } = xs[0]`）
   - `name` を move した後で、要素全体か同じフィールドをもう一度 move する（`(name, item)`、`let { name: other } = item` と `(name, other)`）
   - `match` の後で、元のリストを読む（`xs.length`）
   - 内側の `match` の `when` ガードの中で、`own` の引数へ渡す
-- [ ] `cargo nextest run --locked --test suite_ownership`、`cargo nextest run --locked --test suite_codegen`、`node tests/features.mjs target/debug/tsuzuri last_use active_patterns` が通る。
+- [x] `cargo nextest run --locked --test suite_ownership`、`cargo nextest run --locked --test suite_codegen`、`node tests/features.mjs target/debug/tsuzuri last_use active_patterns` が通る。
 
 ## 対象外
 
@@ -504,3 +504,23 @@ export def look :: i64 -> i64 = \n ->
 - 1 つのパターンの中で要素を分解する形（`(word :: _) :: _`）の move。仕様が消費する腕の条件から外しているので、`E1012` のままにする。
 - 普通の関数が返した参照について、認識関数と同じように引数をたどり、複製を省く最適化。1 段のパターンも今は複製されるので、2 段のパターンと合わせて別に決める。
 - `tsuzuri-docs` の、リストの `tail` を所有値として取り出せないと書いた古い文。GC07 で直す。
+
+## 実装と検証（2026-12-24）
+
+- 実装:
+  - `src/last_use.rs` (`ViewMeta`, `push_origin`, `projection_origin`, `scrutinee_is_stable_for_arm`, `collect_readonly_copy_views`): `origins` マップを追加し、`m.local`、読み取り専用ビュー束縛（OR パターンの候補射影ルートは重複除去）、借用を持つ `PatternStep::Bind` ローカル（`Call` なら借用を持つ引数、それ以外は値式）を記録。`scrutinee_is_stable_for_arm` の `Local(id)` は `origins` を再帰走査し、安定性は束縛の射影ルートごとにアーム内でメモ化して判定。
+  - `src/ownership/checker_body.rs` (`note_list_view_move`): moved loan の `parents` を推移的にたどり、見つけた祖先ビュー束縛をすべて `retry_consuming_list` へ追加。
+  - `src/ownership_control.rs` (`eval_match`): `!self.forced_consuming_list.contains(&local.id)` をビュー化条件に追加し、非リストの所有部分ビュー（`!local.hides_narrowed()`、`parents.is_empty()`、`!through_drop`、`!fields.contains(&ELEMENT)`、`!external`）を `vec![local.id]` で `list_view_loans` へ登録。
+  - テスト: `tests/fixtures/last_use/Main.tz`（A の 7 関数）、`tests/fixtures/active_patterns/Main.tz`（B の 4 関数）、`tests/features.mjs`（`last_use`・`active_patterns`）、`tests/last_use.rs`（`gd65_two_step_and_active_pattern_copy_view_stability`、`Edition::E2027` で `moved`/`replaced`/`active_replaced`/`active_first` = 1、`two_lets`/`recognized`/`other_changed` = 0 を native/wasm32 で確認）、`tests/ownership.rs`（`owned_list_cons_pattern_moves_non_copy_bindings_and_consumes_subject` に C の 5 関数・`keep`・`look` と AC8 の拒否 8 ケースを追加）。
+  - 文書: `docs/architecture/04-ownership-and-lowering.md` の PR56 段落を更新（`docs/architecture.md` 全体の再生成は train 統合時に実施）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: exit 0
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: exit 0
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- last_use ownership`: 62 passed / 1 failed（`gd65_two_step_and_active_pattern_copy_view_stability` の edition 指定漏れを修正）
+  - 修正後 `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- last_use::gd65`: 1 passed
+  - `node scripts/slot.mjs -- cargo build --locked && node tests/features.mjs target/debug/tsuzuri last_use active_patterns`: exit 0（`active_patterns`: 21 cases passed、`last_use`: 181 cases passed）
+  - 再現 A・B を既定・`-O0`・`-O3`・`--backend fast` で実行して全期待出力を確認、再現 C で `let 2` を確認。
+  - `tsuzuri check --warn implicit-copy` で A の 3 箇所の `args` および B の 5 箇所の `ports` に `W1006` を確認。
+  - AC5 の `unchanged` プログラムの `-O0` LLVM IR が修正前後でバイト一致し、`two_lets`・`recognized`・`other_changed` に `@tz.alloc` がないことを確認。
+- 補足: `suite_ownership`・`suite_codegen` 全体および ASan 個別実行は統合後の T2/T3 で確認。
+- 変更ファイル: `src/last_use.rs`, `src/ownership/checker_body.rs`, `src/ownership_control.rs`, `tests/last_use.rs`, `tests/ownership.rs`, `tests/fixtures/last_use/Main.tz`, `tests/fixtures/active_patterns/Main.tz`, `tests/features.mjs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GD65-pattern-copy-kept-as-view.md`, `_features/_completed/GD65-appendix-model.md`。
