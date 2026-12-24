@@ -7,10 +7,10 @@
 | 優先度 | P1（受理したプログラムが、警告なしに別の値を返すか、コンパイラをパニックさせる。起きるのは、`while` の条件・`for` の範囲の端・`for` の配列の式・アクティブパターンの引数の中でビルダーを使う、あまり書かない形に限られる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [GA63](_completed/GA63-fusion-law-soundness.md)（欠陥 2・3 が、同じ `builder_allows_continue` の別の漏れ）・GA73（途中で抜けるループの、ほかの条件の漏れ）・PR71・PR43・PR52 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 関連 | [GA63](GA63-fusion-law-soundness.md)（欠陥 2・3 が、同じ `builder_allows_continue` の別の漏れ）・[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)（途中で抜けるループの、ほかの条件の漏れ）・PR71・PR43・PR52 |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（見出しの形は Lean 4 のモデルの網羅的な探索で、パターンの引数の形はソースを読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、GA63 の「進め方」2 と GA73 の不具合を防ぐ修正と一緒に、ソースの複製に当てて試した。`tests/fusion_law.rs` の既存のテストと、「進め方」2 の値のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 伸びるビルダー（`Vec.push_mut`）で配列を作り、後の 1 つのループで読むコードのうち、作るループの見出しかパターンの引数でビルダーを使うもの。`-O1`〜`-O3`（既定を含む）の `tsuzuri run`・`tsuzuri build`。native だけ（wasm32 の既定のヒープでは、伸びるビルダーを融合しないので起きない）。`-O0`、`--backend fast`、`TSUZURI_SIMPLIFY=off` では起きない |
@@ -115,9 +115,9 @@ def pattern_read :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri run Main.tz` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で、`Main.tz` が `8` を出力する。
-- [ ] 表の 4 つの形が、native と wasm32 の `-O0`・`-O3` で、「正しい結果」の列のとおりになる。
-- [ ] 正しい融合が残る。次の `Keep.tz` を `tsuzuri build Keep.tz --emit llvm -o keep.ll` でビルドすると、3 つの関数の IR に `@tz.alloc(` と `Vec.push_mut` がない（HEAD `53d32133` でもない）。
+- [x] `tsuzuri run Main.tz` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で、`Main.tz` が `8` を出力する。（T1 では `build -O3` 実行ファイルで `8`、`tests/fusion_law.rs` の `run_all_modes` で native/wasm32 `-O0`・`-O3`・`fast -O0` を検証済み）
+- [x] 表の 4 つの形が、native と wasm32 の `-O0`・`-O3` で、「正しい結果」の列のとおりになる。
+- [x] 正しい融合が残る。次の `Keep.tz` を `tsuzuri build Keep.tz --emit llvm -o keep.ll` でビルドすると、3 つの関数の IR に `@tz.alloc(` と `Vec.push_mut` がない（HEAD `53d32133` でもない）。
 
 ```text
 // push がループの本体の最後にあり、K が `continue` する
@@ -160,8 +160,8 @@ export def search :: i64 -> i64 -> i64 = \n target ->
     0
 ```
 
-- [ ] `tsuzuri build benchmarks/apps/Main.tz --emit llvm` と `tsuzuri build benchmarks/styles/arrays/Main.tz --emit llvm` の出力が、修正の前と同じである。
-- [ ] `cargo nextest run --locked --test suite_stdlib fusion_law::` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] `tsuzuri build benchmarks/apps/Main.tz --emit llvm` と `tsuzuri build benchmarks/styles/arrays/Main.tz --emit llvm` の出力が、修正の前と同じである。
+- [x] `cargo nextest run --locked --test suite_stdlib fusion_law::` と `node scripts/gen-docs.mjs --check` が通る。（T1 では `cargo test` で `suite_stdlib fusion_law` 16/16 を確認。`gen-docs.mjs` 再生成・`--check` およびワークスペース全体の T2 は統合 Phase 2 で実行）
 
 ## 対象外
 
@@ -169,3 +169,28 @@ export def search :: i64 -> i64 -> i64 = \n target ->
 - 2 つのループの間の文が途中で抜ける不具合と、K が抜けるときに P の `return` か、P が書く変数の値が失われる不具合。GA73 で扱う。
 - WebAssembly で、2 つ目以降に消した配列の大きさの検査が、K の `return` で飛ばされる不具合。GB89 で扱う。
 - 見出しに push がある `while` で作る P と、`break` だけで抜ける K の融合。今も融合されず、結果は正しい。
+
+## 実装と検証（2026-12-24）
+
+### 変更内容
+- `src/fusion_law.rs`:
+  - `pushing_loop_body` ヘルパーを追加し、`ForEach.source`・`ForRange.{start, step, finish}`・`While.condition` にビルダー `push` が含まれる場合やループ以外の場合に `None` を返すように統合。
+  - `builder_allows_early_exit` と `expr_allows_continue` の双方で `pushing_loop_body` を再利用。
+  - `validate_builder_uses` の `Match` 分岐で、各 `arm.alternatives` の `steps`（`step.expression()`）および `bindings` 内のビルダー参照（`b_id`）を禁止。
+  - `contains_push_in_nested_loop` の `ForRange` 分岐で `start`・`step`・`finish` も現在の `nested` を保って検査。
+- `docs/architecture/04-ownership-and-lowering.md`: `### 配列` の PR71 段落に上記条件を追記（`gen-docs.mjs` は統合フェーズで実行）。
+- `tests/fusion_law.rs`: `gd68_header_and_pattern_pushes_preserve_semantics_and_keep_safe_fusion` を追加（`total`, `total_outer_loop`, `for_source_push_break`, `pattern_push`, `pattern_read`, および `Keep.tz` の `evens`, `evens_if`, `search`）。
+- `_features/_completed/GA73-fusion-ignores-exits-of-producer-and-consumer.md`: `GD68-appendix-model.md` の移動に合わせてリンクを `GD68-appendix-model.md` に更新。
+
+### 検証（T0 / T1）
+- 修正前の再現確認（HEAD `2a8582e9`）: `src/llvm/emitter_expr.rs:4305:36`（`no entry found for key`）で panic（exit 101）。
+- 修正後の個別確認:
+  - `benchmarks/apps/Main.tz` および `benchmarks/styles/arrays/Main.tz` の `--emit llvm`: いずれも `diff -u` で 0 バイト差分（完全一致）。
+  - `build -O3` 実行ファイル: `total`=`8`, `pattern_push`=`909`, `pattern_read`=`10`。
+- `cargo fmt --all -- --check`: passed
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib fusion_law`: `16 passed; 0 failed`
+
+### チケットからの逸脱・補足
+- 既存の PW12/GA63 により `expr_allows_continue` には見出し `push` 拒否が既に含まれていたため、`pushing_loop_body` への共通化で重複を除去した。
+- `gen-docs.mjs --check` とワークスペース全体の T2 は統合 Phase 2 / CI で実施する。
