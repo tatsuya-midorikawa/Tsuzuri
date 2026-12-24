@@ -371,7 +371,7 @@ let lemma_no_field_false_note_is_capture (via_empty: bool) (l: wf_local)
 
 ## 対象外
 
-- 捕捉した変数への書き込みを `E1014` で拒否する規則（`docs/language.md:1394`）と、直列コールバックに直接書いたラムダが外側の `let mut` へ書ける規則（OWN-036）は変えません。直列コールバックの解析が `match` のパターンにあるアクティブパターンの呼び出しを調べない欠陥は [GA74](GA74-serial-callback-analysis-skips-active-pattern-steps.md) が扱います。
+- 捕捉した変数への書き込みを `E1014` で拒否する規則（`docs/language.md:1394`）と、直列コールバックに直接書いたラムダが外側の `let mut` へ書ける規則（OWN-036）は変えません。直列コールバックの解析が `match` のパターンにあるアクティブパターンの呼び出しを調べない欠陥は [GA74](_completed/GA74-serial-callback-analysis-skips-active-pattern-steps.md) が扱います。
 - `let mut` のレコードのフィールドへの複合代入が `E1014`・`E1012` で拒否される欠陥と、その help が原因と合わない点は [GA81](GA81-compound-assignment-to-let-mut-record-field.md) が扱います。
 - 主のメッセージ（`mutable access requires 'let mut' or an exclusive reference ...`）の文言は変えません。
 - `tzroutine` の本体に合わせた help の文言は扱いません。`tzroutine` の本体は引数を取らないので、`pass it by 'ref mut' as an argument instead` はそのままでは使えません。フィールドを経由する経路は、HEAD でも `tzroutine` の本体にこの help を出します（再現 1d の 4 行目を、レコード `p` のフィールドへの `p.x = p.x + n` に替えた形で確認しました）。このチケットは 2 つの経路の出力をそろえるところまでを扱い、`tzroutine` 用の文言は別に判断します。

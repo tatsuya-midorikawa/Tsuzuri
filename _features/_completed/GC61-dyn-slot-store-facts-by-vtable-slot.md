@@ -7,9 +7,9 @@
 | 優先度 | P1（受理されたプログラムが、既定の設定で解放済みのメモリを読む。起きるのは、`ref mut` のスライスへ参照を格納する `dyn` のメソッドを、引数の一部だけを名前で受け取るインスタンスで実装したときに限る） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/_completed/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A31・A14 |
-| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 親 | [PW13](../../_perfs/_completed/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（GC56 の検証で見つけ、別の担当が反証を試みて、修正前のコンパイラでも起きることを確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様に書かれた規則どおりに検査する修正で、言語の意味を変えない。拒否が増える範囲は「進め方」3 のとおりで、分からない事実を「すべて」と扱う今の規則に含まれる） |

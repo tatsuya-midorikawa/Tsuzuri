@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | –（案 A・案 C に決まったので、[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の修正を待たずに実装できます） |
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <rvalue>` の一時スロットと OWN-034 を追加したチケット。決定 D1 が呼び出しの一時値の経路を残した）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解する `let` を 1 アームの `match` へ下げたチケット）, [B15](_completed/B15-let-else-diverging-guard-binding.md)（`let ... else` を 2 アームの `match` へ下げたチケット）, [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)（`-O1`〜`-O3` で `let ... else` と単一ケース union の対象の一時値を本体より先に解放する欠陥）, [GA69](GA69-region-contract-stores-borrow-of-temporary.md)（呼び出しの一時値への参照を格納する関数を検査が受理する欠陥） |
+| 関連 | [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（`ref <rvalue>` の一時スロットと OWN-034 を追加したチケット。決定 D1 が呼び出しの一時値の経路を残した）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解する `let` を 1 アームの `match` へ下げたチケット）, [B15](_completed/B15-let-else-diverging-guard-binding.md)（`let ... else` を 2 アームの `match` へ下げたチケット）, [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)（`-O1`〜`-O3` で `let ... else` と単一ケース union の対象の一時値を本体より先に解放する欠陥）, [GA69](_completed/GA69-region-contract-stores-borrow-of-temporary.md)（呼び出しの一時値への参照を格納する関数を検査が受理する欠陥） |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -566,10 +566,10 @@ let cex_lifetime_two_calls ()
 ## 対象外
 
 - `-O1`〜`-O3` で、簡約パスが `let ... else`・`if let`・`match` の既知コンストラクタのペイロードや呼び出しの引数を `let` 束縛へ移し、一時値を本体より先に解放する欠陥: [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)。本チケットは、検査が何を受理するかと、`-O0` での解放の時点を扱います。
-- 書き込み契約の関数が、呼び出しの一時値への参照を別の引数の先へ格納し、呼び出し元が解放後に読む欠陥: [GA69](GA69-region-contract-stores-borrow-of-temporary.md)。呼び出しの一時値が呼び出しの直後に解放される動作は、本チケットの案 C では変えません。
+- 書き込み契約の関数が、呼び出しの一時値への参照を別の引数の先へ格納し、呼び出し元が解放後に読む欠陥: [GA69](_completed/GA69-region-contract-stores-borrow-of-temporary.md)。呼び出しの一時値が呼び出しの直後に解放される動作は、本チケットの案 C では変えません。
 - 明示的な `match`・`if let`・`while let`、`for` のパターン、ラムダ式の仮引数のパターンの対象にある一時スロットの寿命。アームの終わりまで生かす今の動作（`tests/borrow_syntax.rs:566-568`）を変えません。
 - パイプラインの左辺に書いた `ref expr`（`ref e |> f`）と、同じ呼び出し `f (ref e)` の解放の時点をそろえる変更。本チケットは、今の動作を文書に書くところまでを扱います。
-- 所有権検査が受理するほかの形: アクティブパターンの認識関数を通したコールバックの複製は [GA74](GA74-serial-callback-analysis-skips-active-pattern-steps.md)、タプル代入の重複した要素は [GA84](GA84-tuple-assignment-duplicate-element-targets.md)。
+- 所有権検査が受理するほかの形: アクティブパターンの認識関数を通したコールバックの複製は [GA74](_completed/GA74-serial-callback-analysis-skips-active-pattern-steps.md)、タプル代入の重複した要素は [GA84](GA84-tuple-assignment-duplicate-element-targets.md)。
 - 完了チケット A48 の `:38` の括弧書きの訂正。完了チケットは履歴なので書き換えず、本チケットの文書の修正で規則を定めます。
 
 ## 追加の調査結果（2026-12-23）

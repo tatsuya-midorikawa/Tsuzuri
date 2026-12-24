@@ -7,9 +7,9 @@
 | 優先度 | P1（警告なしに受理される安全なコードが、既定の設定で解放済みのメモリを読むか、アロケーターの検査で異常終了する。起きるのは、`Rc` を持つ値を `Seq` の状態か要素にして、その列を別の tzroutine へ渡すプログラムだけ） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/_completed/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | PR71・NS08・C10・C19 |
-| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 親 | [PW13](../../_perfs/_completed/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`Capture` の制約は `Seq.unfold`・`Seq.map`・`Seq.filter` の仕様にあり、2026-12-21 のコミット `53734c7d` の前は `Seq.of_iter` でも検査されていた。その検査を戻す） |
