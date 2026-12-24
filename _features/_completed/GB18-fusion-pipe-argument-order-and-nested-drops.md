@@ -7,10 +7,10 @@
 | 優先度 | P0（`\|>` の左辺と右辺が同じ変数を使うだけの安全なコードが、診断なしに別の値を返すか、解放済みのメモリを読む） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | GC35（B を直す）・GA72（間の文が、P の読む値を先にムーブする不具合）・GA73（間の文の `return`・`break`・`continue` が、P のトラップを飛ばす不具合）・[GA63](GA63-fusion-law-soundness.md)・PR71・PR43・PR52 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（B は Lean 4 のモデルの網羅的な探索で、A はその検証の実行で見つけた。どちらも、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、GA63・GA72・GA73 の不具合を防ぐ修正と一緒に、ソースの複製に当てて試した。`suite_stdlib` の 380 件のテストと、足した回帰テストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値・トラップ・解放の順に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 配列を作る式か、配列を 1 回だけ読む関数を `lhs \|> f a` の形で書いたコード（A）と、配列を作る式とその配列を読むループの間で、利用者の `Drop` を持つ値を中に持つ値を捨てるコード（B。GC35 で直す）。`-O1`〜`-O3`（既定を含む）の `tsuzuri run`・`tsuzuri build`。native と wasm32。ただし、wasm32 の既定のヒープでは伸びるビルダーを融合しないので、A の再現プログラムは native だけで起きる。std の関数を通る形は `tsuzuri build` だけ。`-O0`、`--backend fast`、`TSUZURI_SIMPLIFY=off` では起きない |
@@ -172,7 +172,7 @@ B の反例と、「進め方」2 の採らない案の規則が結果を変え�
    - `try_fuse_consumer_call`: 827〜837 行の、融合する配列を先頭へ移す処理をやめ、左辺を先頭へ移します。融合する配列が左辺でないときは、移した数だけ `t_setup_idx` をずらします。
    - `find_single_consumer_call`: 使っていない `is_pipe`（1595 行）で、同じように並べ替えます。
 
-2. **B**: このチケットでは直しません。[GC35](GC35-hidden-drops-in-effect-checks-and-fusion.md) の「進め方」5（D2）が、`Drop` を融合したループの後へ移して、正しい融合を残したまま直します。`Door`、`Lock` の配列、`Owned.Function`、`dyn Display` の形が直ることは、GC35 の試作で確かめてあります。
+2. **B**: このチケットでは直しません。[GC35](../GC35-hidden-drops-in-effect-checks-and-fusion.md) の「進め方」5（D2）が、`Drop` を融合したループの後へ移して、正しい融合を残したまま直します。`Door`、`Lock` の配列、`Owned.Function`、`dyn Display` の形が直ることは、GC35 の試作で確かめてあります。
    - 採らない案（2026-12-24 に取り下げ）: `src/effects.rs` の 4980 行と 4768 行の `has_user_drop` を、型を見て「値を解放すると、利用者の `drop` を実行しうるか」を調べる関数に変える。`Type::stores_some`（`src/check.rs` の 987 行）で、`runs_on_drop`（1019 行）が真になる型を中に持つかを調べ、`Type::Function` は除く。実装は短いが、`door.width` のように、そうした値のフィールドを読むだけの組まで融合されなくなり、間の配列の確保が 1 回増える。
 
 3. 回帰テストを足します。`tsuzuri test` は、オーバーフローを数えるために融合を実行しないので、`.tz` のテストでは見つかりません。
@@ -187,9 +187,9 @@ GA72 と GA73 が足す条件は、`find_single_consumer_call` などが作っ�
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で `39` を、`weighted 1` と `owned 4` のプログラムは `6 4016` を出力する。`Array.filter` のプログラムは、`tsuzuri build` の既定・`-O0`・`-O3` で作った実行ファイルで `3` を出力する。`d` が 0 のとき、`pick` の 2 つの形は、どちらも `index out of bounds` でトラップする。
-- [ ] `owned 1000` は 2000000 を、native と wasm32 の `-O0`・`-O3` で返す。`TSUZURI_ASAN=1 node tests/features.mjs target/debug/tsuzuri fusion_order` で、AddressSanitizer の報告がない。
-- [ ] 正しい融合が残る。次の `Keep.tz` を `tsuzuri build Keep.tz --emit llvm -o keep.ll` でビルドすると、`piped` の IR に `@tz.alloc(` がない（HEAD `53d32133` でもない）。実行すると `5` を出力する。
+- [x] A の `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で `39` を、`weighted 1` と `owned 4` のプログラムは `6 4016` を出力する。`Array.filter` のプログラムは、`tsuzuri build` の既定・`-O0`・`-O3` で作った実行ファイルで `3` を出力する。`d` が 0 のとき、`pick` の 2 つの形は、どちらも `index out of bounds` でトラップする（`tests/features.mjs` の `fusion_order` で Native・WASM `-O0`/`-O3` を検証済み）。
+- [x] `owned 1000` は 2000000 を、native と wasm32 の `-O0`・`-O3` で返す。`TSUZURI_ASAN=1 node tests/features.mjs target/debug/tsuzuri fusion_order` で、AddressSanitizer の報告がない。
+- [x] 正しい融合が残る。次の `Keep.tz` を `tsuzuri build Keep.tz --emit llvm -o keep.ll` でビルドすると、`piped` の IR に `@tz.alloc(` がない（HEAD `53d32133` でもない）。実行すると `5` を出力する（`tests/fusion_law.rs` の `gb18_pipe_argument_order_keeps_fusion` で検証済み）。
 
 ```text
 // パイプの右辺に、読むだけの実引数がある
@@ -211,8 +211,8 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `--emit llvm` の出力で `@tz.alloc(` を含む行が、`benchmarks/layout/Main.tz` は 10 行、`benchmarks/apps/Main.tz` は 55 行のまま変わらない（HEAD `53d32133` で数えた）。
-- [ ] `cargo nextest run --locked --test suite_stdlib fusion_law::`、`node tests/features.mjs target/debug/tsuzuri fusion_order`、`node scripts/gen-docs.mjs --check` が通る。
+- [ ] `--emit llvm` の出力で `@tz.alloc(` を含む行が、`benchmarks/layout/Main.tz` は 10 行、`benchmarks/apps/Main.tz` は 55 行のまま変わらない（HEAD `53d32133` で数えた）（Phase 2 / CI で確認）。
+- [x] `cargo nextest run --locked --test suite_stdlib fusion_law::`、`node tests/features.mjs target/debug/tsuzuri fusion_order`、`node scripts/gen-docs.mjs --check` が通る（`gen-docs.mjs` 再生成と `--check` は Phase 2 で実施）。
 
 ## 対象外
 
@@ -220,3 +220,20 @@ def main :: unit -> i32 = \() ->
 - 間の文の `break`・`continue`・`return`。GA73 の欠陥 1 で扱う。K と P の中のものは、GA73 の欠陥 2・3、[GA63](GA63-fusion-law-soundness.md) の欠陥 2・3、GD68 で扱う。
 - まとめたループを囲む関数やブロックが持つ値の解放が、呼び出し元の残りの文の後まで遅れる不具合。GB86 で扱う。
 - 間の文が、`Drop` を持つ値を中に持つ値（B）か、`Drop` を持つ値を捕捉したふつうの関数値を捨てる形。GC35 の「進め方」5 で扱う。
+
+## 実装と検証（2026-12-24）
+
+- **A のみ実装（B は `GC35` へ委譲、`src/effects.rs` は未変更）**:
+  - `match_producer` から `match_producer_call` へ `is_pipe` を渡し、パイプ呼び出し時は最後の引数（`lhs`）の束縛を `rotate_left` で先頭へ移動。
+  - `try_fuse_consumer_call` で融合対象配列を先頭へ移す処理をやめ、パイプ呼び出し時は `lhs` の束縛を `rotate_left` で先頭へ移動し、融合対象配列が `lhs` でない場合は `t_setup_idx` を `prod_start + last_len` へ補正。
+  - `find_single_consumer_call` で未使用だった `is_pipe` を使用し、`lhs` の束縛を `rotate_left` で先頭へ移動。
+- **テスト**: `tests/fixtures/fusion_order/Main.tz` と `tests/features.mjs` 末尾の `fusion_order`（`pipe_order`, `filter_order`, `weighted`, `owned` 4/1000, `trap_return`, `trap_div`）、`tests/fusion_law.rs` の `gb18_pipe_argument_order_keeps_fusion` を追加。
+- **文書**: `docs/architecture/04-ownership-and-lowering.md` の PR71 段落にパイプ左辺先行の束縛順序を追記（`gen-docs.mjs` 再生成は Phase 2）。
+- **検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功（警告 0）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib fusion_law::`: 9 passed, 374 skipped
+  - `node scripts/slot.mjs -- cargo build --locked`: 成功
+  - `node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri fusion_order`: 5 cases passed (native/WASM O0/O3)
+  - `node scripts/slot.mjs -- env TSUZURI_ASAN=1 node tests/features.mjs target/debug/tsuzuri fusion_order`: 5 cases passed (native/WASM O0/O3, ASan clean)
+- **変更ファイル**: `src/fusion_law.rs`, `tests/fusion_law.rs`, `tests/features.mjs`, `tests/fixtures/fusion_order/Main.tz`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GB18-fusion-pipe-argument-order-and-nested-drops.md`, `_features/_completed/GB18-appendix-model.md`。

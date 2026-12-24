@@ -1,0 +1,82 @@
+def next_inc :: ref mut i64 -> [i64] = \c ->
+    deref c = deref c + 1
+    [1, 2, 3]
+
+def below :: i64 -> ref [i64] -> [i64] = \limit xs ->
+    let mut b = Vec.empty()
+    for x in xs do
+        if x < limit then Vec.push_mut (x + limit) (ref mut b)
+    Vec.to_array b
+
+export def pipe_order :: i64 -> i64 = \start ->
+    let mut c = start
+    let t = next_inc (ref mut c) |> below c
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s
+
+export def filter_order :: i64 -> i64 = \start ->
+    let mut c = start
+    next_inc (ref mut c) |> Array.filter (\x -> x < c) |> Array.sum
+
+def next_ten :: ref mut i64 -> [i64] = \c ->
+    deref c = deref c + 10
+    [1, 2, 3]
+
+def below_plain :: i64 -> ref [i64] -> [i64] = \limit xs ->
+    let mut b = Vec.empty()
+    for x in xs do
+        if x < limit then Vec.push_mut x (ref mut b)
+    Vec.to_array b
+
+def weigh :: own [i64] -> i64 -> i64 = \t k ->
+    let mut s = 0
+    for y in t do
+        s = s + y * k
+    s
+
+export def weighted :: i64 -> i64 = \n ->
+    let mut c = n
+    c |> weigh (below_plain 100 (next_ten (ref mut c)))
+
+def vec_len :: own Vec<i64> -> i64 = \v -> Vec.len (ref v)
+
+def total :: ref Vec<i64> -> i64 = \v ->
+    let mut s = 0
+    for x in v do
+        s = s + x
+    s
+
+def sum3 :: ref [i64] -> i64 -> i64 -> i64 = \t a b ->
+    let mut s = a * 1000 + b
+    for y in t do
+        s = s + y
+    s
+
+export def owned :: i64 -> i64 = \n ->
+    let v = Vec.of_array (new [i64](n, \i -> i + 1))
+    let t = new [i64](n, \i -> i)
+    total (ref v) |> sum3 (ref t) (vec_len v)
+
+def pick :: ref [i64] -> i64 -> [i64] = \xs idx ->
+    [xs[idx], 1, 2]
+
+def shift :: i64 -> ref [i64] -> [i64] = \k xs ->
+    new [i64](xs.length, \i -> xs[i] + k)
+
+export def trap_return :: i64 -> i64 = \d ->
+    let xs = [10, 20, 30]
+    let t = pick (ref xs) 7 |> shift (if d == 0 then return -1 else d)
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s
+
+export def trap_div :: i64 -> i64 = \d ->
+    let xs = [10, 20, 30]
+    let t = pick (ref xs) 7 |> shift (100 / d)
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s
