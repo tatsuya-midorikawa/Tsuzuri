@@ -257,3 +257,107 @@ fn gb84_active_pattern n =
     match saved with
     | Gb84Is (0 + { x = 50; 0 }) -> 1
     | k -> k
+def ga70_mks :: i64 -> string = \n -> String.repeat (n + 20) "ab"
+def ga70_mka :: i64 -> [i64] = \n -> Array.init 4 (\i -> i + n)
+
+export def ga70_lent_strings :: i64 -> i64
+fn ga70_lent_strings n =
+    let f = \(a: ref string) (b: ref string) -> String.len a * 100 + String.len b + n
+    f (ref (ga70_mks 1)) (ref (ga70_mks 2))
+
+export def ga70_lent_array :: i64 -> i64
+fn ga70_lent_array n =
+    let pick = \(k: i64) (xs: ref [i64]) -> xs[k] + n
+    pick 2 (ref (ga70_mka 10))
+
+record Ga70User { id: i64, name: string }
+def ga70_load :: i64 -> Ga70User = \n -> Ga70User { id: n, name: "user-" + str n }
+def ga70_note :: i64 -> i64 = \n -> { let text = "note-" + str n; text.length }
+
+export def ga70_rule_g_payload :: i64 -> i64
+fn ga70_rule_g_payload n =
+    match Maybe.Some (ref (ga70_load n)) with
+    | Maybe.Some user -> { let k = ga70_note n; user.id + k - k }
+    | Maybe.None -> 0 - 1
+
+record Ga70H { data: [i64] }
+def ga70_mkh :: i64 -> i64 -> Ga70H = \len n -> Ga70H { data: Array.init len (\i -> n + i) }
+def ga70_view :: ref Ga70H -> ref [i64] = \h -> ref h.data[0..]
+def ga70_clobber :: i64 -> i64 -> [i64] = \len n -> Array.init len (\i -> 9000 + i + n)
+
+export def ga70_by_match :: i64 -> i64 -> i64
+fn ga70_by_match len n =
+    match Maybe.Some (ga70_view (ref (ga70_mkh len n))) with
+    | Maybe.Some s -> { let j = ga70_clobber len n; s[0] + s[len - 1] + j[0] - j[0] }
+    | Maybe.None -> 0
+
+export def ga70_pipe_auto_ref :: i64 -> i64
+fn ga70_pipe_auto_ref n =
+    let mk = \(k: i64) -> \(r: ref string) -> String.len r + k
+    ga70_mks n |> mk 3
+
+export def ga70_pipe_ref_temp :: i64 -> i64
+fn ga70_pipe_ref_temp n =
+    let mk = \(k: i64) -> \(r: ref string) -> String.len r + k
+    ref (ga70_mks n) |> mk 3
+
+def ga70_above :: i64 -> (ref i64 -> bool) = \limit ->
+    let twice = limit * 2
+    \n -> deref n > twice
+
+export def ga70_pipe_non_drop_over :: i64 -> i64
+fn ga70_pipe_non_drop_over n =
+    if (n + 9) |> ga70_above 3 then 1 else 0
+
+record Ga70Drop { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Ga70Drop> {
+    fn drop d =
+        let log = Arc.get (ref d.log)
+        Atomic.store log (Atomic.load log * 10 + d.id)
+}
+def ga70_pp :: (i64 -> i64) -> Ga70Drop -> Ga70Drop -> i64 = \g a b -> g (a.id * 10 + b.id)
+
+export def ga70_two_lent :: i64 -> i64
+fn ga70_two_lent n =
+    let log = Arc.new (Atomic.create 0)
+    let log_ref = ref log
+    let mk = \id -> Ga70Drop { id, log: Arc.share log_ref }
+    let seen = ga70_pp (\v -> v + n) (mk 1) (mk 2)
+    let order = Atomic.load (Arc.get log_ref)
+    seen * 100 + order
+
+def ga70_first :: ref (i64 -> i64) -> i64 -> ref (i64 -> i64) = \action _ -> action
+
+export def ga70_closure :: i64 -> i64
+fn ga70_closure n =
+    let m = n + 1
+    (deref (ga70_first (ref (\x -> x * n + m)) 0)) 10
+
+def ga70_staged :: i64 -> (ref Ga70Drop -> i64) = \k ->
+    let next = k + 1
+    \row -> row.id + next
+
+def ga70_noisy :: ref Arc<Atomic<i64>> -> i64 -> i64 -> i64 = \log_ref tag k ->
+    let log = Arc.get log_ref
+    Atomic.store log (Atomic.load log * 10 + tag)
+    k
+
+export def ga70_staged_order :: i64 -> i64
+fn ga70_staged_order n =
+    let log = Arc.new (Atomic.create 0)
+    let log_ref = ref log
+    let mk = \id -> Ga70Drop { id, log: Arc.share log_ref }
+    let a = ga70_staged n (ref (mk 2)) + ga70_noisy log_ref 1 10
+    let b = ({ let k = n * 2; \(id: i64) (r: ref Ga70Drop) -> r.id + id + k }) 7 (ref (mk 4)) + ga70_noisy log_ref 3 20
+    let order = Atomic.load (Arc.get log_ref)
+    order * 10000 + a * 100 + b
+
+export def ga70_parse_or :: i64 -> i64
+fn ga70_parse_or _ =
+    Maybe.or 0 (Bytes.parse_i64 (Utf8String.as_bytes (ref (Utf8String.of_str "1234567"))))
+
+export def ga70_parse_match :: i64 -> i64
+fn ga70_parse_match _ =
+    match Bytes.parse_i64 (Utf8String.as_bytes (ref (Utf8String.of_str "1234567"))) with
+    | Some v -> v
+    | None -> -1
