@@ -1,0 +1,11 @@
+def mkarr :: i64 -> [i64] = \n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+def set_direct {r s} :: ref {s} [i64] -> ref mut {r} Direct {s} -> unit = \t c -> { c.slot = t; }
+
+let base = mkarr 100
+let mut cell = Direct { slot: ref base }
+set_direct (ref (mkarr 1)) (ref mut cell)
+do! IO.puts $"{cell.slot[0]}"
+
+// rule: OWN-034
+// expect: check-error E1013 line=7

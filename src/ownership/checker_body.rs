@@ -2785,7 +2785,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         value: &Value,
     ) -> BTreeSet<usize> {
         if slots.is_some_and(|slots| slots.targets.get(index) == Some(&true)) {
-            return if slot == 0 {
+            return if slot == 0 || matches!(argument.kind, E::BorrowOperand(_)) {
                 value.loans.clone()
             } else {
                 self.target_loans(&value.loans)
@@ -2834,6 +2834,16 @@ impl<'a, 'run> Checker<'a, 'run> {
                 for (input, input_slots) in slots.parameters.iter().enumerate() {
                     for (input_slot, region) in input_slots.iter().enumerate() {
                         if region.is_some_and(|region| regions.contains(&region)) {
+                            if matches!(
+                                &arguments[input].kind,
+                                E::BorrowOperand(inner) if !Self::is_place(inner)
+                            ) && matches!(
+                                function.parameters[input].ty,
+                                Type::Reference(_, false)
+                            ) && (!slots.targets[input] || input_slot == 0)
+                            {
+                                return Err(Self::temporary_borrow_stored(span));
+                            }
                             stored.loans.extend(self.input_slot_loans(
                                 Some(slots),
                                 input,

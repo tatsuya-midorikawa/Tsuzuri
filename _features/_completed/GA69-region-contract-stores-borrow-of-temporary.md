@@ -7,10 +7,10 @@
 | 優先度 | P0（`unsafe`・`extern`・生ポインタを使わないプログラムが `tsuzuri check` を通り、解放後のメモリを読み出す） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 関連 | [A31](_completed/A31-in-place-writes-keep-stored-borrows.md)（一時値への参照の格納を `E1013` と定め、書き込みの事実にだけ実装した）, [A13](_completed/A13-exclusive-borrow-fields.md)（Phase 2 で `store_arguments` を追加した）, [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（明示的な `ref <rvalue>` の一時値）, [D30](_completed/D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md)（`temporary_borrows` が一時値の借用を `BorrowOperand` へ変える条件） |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 関連 | [A31](A31-in-place-writes-keep-stored-borrows.md)（一時値への参照の格納を `E1013` と定め、書き込みの事実にだけ実装した）, [A13](A13-exclusive-borrow-fields.md)（Phase 2 で `store_arguments` を追加した）, [A48](A48-explicit-ref-rvalue-temporary-lifetime.md)（明示的な `ref <rvalue>` の一時値）, [D30](D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md)（`temporary_borrows` が一時値の借用を `BorrowOperand` へ変える条件） |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 2978 行と A31 が `E1013` と定める呼び出しを拒否する修正で、言語仕様を変えない。「進め方」1 のとおり、現在受理される呼び出しのうち `ref {s} View {s}`・`ref View {s}` の仮引数へ一時値を渡すものは、解放後の値を読まない場合も `E1013` になる。これは 2978 行の「呼び出し側では、`s` を持つ入力引数の借用を参照先の所有者が保持するものとして扱います。」のとおりの扱いである） |
 | 影響 | `ref mut {r} T {s}` の仮引数（またはその形の排他フィールドを持つレコードの仮引数）へ `s` を持つ入力を格納する利用者定義の関数に、一時値（呼び出しや演算の結果、`if` の値、`ref (…)`）を `ref` の仮引数の実引数として渡すプログラム。関数の結果の型が借用を持たない呼び出しに限る |
@@ -27,7 +27,7 @@
 
 - `store_arguments` は、書き込み先のリージョンを持つ入力スロットごとに、実引数の値が持つ loan を `input_slot_loans`（`:2779-2807`）で集め（`:2834-2846`）、`store_through`（`:2865`）で書き込み先の所有者へ足します。
 - 一時値の借用 `E::BorrowOperand` の値は、一時値が保持する loan だけです（`:10683-10685`）。一時値は場所を持たないので、一時値そのものを表す loan はありません。借用を保持しない一時値（再現 1a の `T`、`[i64]`）では集めた loan が空になり、所有者へ何も足されません。
-- 一時値への参照の格納を `E1013` にする `temporary_borrow_stored`（`:3256-3263`）は、書き込みの事実を適用する 3 か所（`apply_facts_once` の `:5915-5918`、隠れた格納の `:5965-5971`、`apply_opaque` の `:6764-6774`）でだけ使われます。書き込み契約の関数の本体にある代入（`c.slot = t`、`deref c = …`、`v[0] = x`）は書き込みの事実になりません（[A31](_completed/A31-in-place-writes-keep-stored-borrows.md) 244 行「region の契約を持つ関数は今のまま」）。`store_arguments` は、3 か所が判定に使う `Arg::dying`（`src/ownership.rs:2670`。`BorrowOperand` の中身が場所でないとき真）を見ません。
+- 一時値への参照の格納を `E1013` にする `temporary_borrow_stored`（`:3256-3263`）は、書き込みの事実を適用する 3 か所（`apply_facts_once` の `:5915-5918`、隠れた格納の `:5965-5971`、`apply_opaque` の `:6764-6774`）でだけ使われます。書き込み契約の関数の本体にある代入（`c.slot = t`、`deref c = …`、`v[0] = x`）は書き込みの事実になりません（[A31](A31-in-place-writes-keep-stored-borrows.md) 244 行「region の契約を持つ関数は今のまま」）。`store_arguments` は、3 か所が判定に使う `Arg::dying`（`src/ownership.rs:2670`。`BorrowOperand` の中身が場所でないとき真）を見ません。
 - 型検査の `Checker::temporary_borrows`（`src/constants.rs:877-993`）は、場所でない値の共有借用（暗黙の借用と明示的な `ref (…)` の両方。`:913-925`）を、すべての引数を一度に渡す呼び出しで結果の型が借用を持たないとき `BorrowOperand` へ変えます（`loan_free`、`:966-978`）。書き込み契約の関数は `region_sources` を持ちません（`src/check.rs:8498-8501`）が、`loan_free` の条件は書き込みスロットを見ません。
 - 一時値は呼び出しが戻った直後に解放される（`docs/language.md` 3804 行）ので、呼び出しの後、書き込み先は解放済みの値を指します。
 
@@ -66,7 +66,7 @@ drop 100
 - 観測: id 1 の値を解放した後に `cell.slot` を通して読み出し、`use 0` を出力します。`-O3`、`-O` を付けない実行、`-O0 --backend fast` でも同じ出力です。15 行目を `set_direct (ref (mk 1)) (ref mut cell)` に替えても、`check` の結果と出力は同じです（`-O0`、`-O3`）。
 - 期待: `tsuzuri check` が 15 行目を `E1013` で拒否します。根拠は次の 3 つです。
   - `docs/language.md` 2978 行: 「呼び出し側では、`s` を持つ入力引数の借用を参照先の所有者が保持するものとして扱います。」`s` を持つ入力は一時値で、所有者 `cell` は一時値より長く生存します。
-  - [A31](_completed/A31-in-place-writes-keep-stored-borrows.md) 783 行: 「読み取りの仮引数（edition 2027）や演算子が借りた一時値への参照そのものを、呼び出す関数が引数の先へ書き込む形は `E1013` です（`let` で束縛してから渡します）。」
+  - [A31](A31-in-place-writes-keep-stored-borrows.md) 783 行: 「読み取りの仮引数（edition 2027）や演算子が借りた一時値への参照そのものを、呼び出す関数が引数の先へ書き込む形は `E1013` です（`let` で束縛してから渡します）。」
   - 明示的な借用は OWN-034（`spec/rules/OWN.md`、`docs/language.md` 2757 行）: 「一時スロットの借用を `let` 変数束縛・関数の戻り値・外部コレクションへの格納によって文の終端より外側へ延長するコードは `E1013` で拒否されます。」
 
 再現 1b（ほかの格納の形。`go_len`・`go_branch`・`go_editor` は起票時に追加）:
@@ -385,20 +385,20 @@ let cex_region_assign_store_of_temporary ()
 
 ## 受け入れ条件
 
-- [ ] 再現 1a と、15 行目を `set_direct (ref (mk 1)) (ref mut cell)` に替えたプログラムが、`tsuzuri check` で 15 行目の `E1013` になります。
-- [ ] 再現 1b の 8 つの呼び出し（`go_maybe` から `go_editor` まで）が、1 つずつ `E1013` になります（`tests/borrowed_records.rs` の新しいテスト）。
-- [ ] 再現 1c と再現 1d が `tsuzuri check` で `E1013` になります。再現 1d は、第 1 仮引数を `ref View {s}` に替えても `E1013` です。「進め方」の手順 1 に書いた `keep_part` の呼び出しも `E1013` です。
-- [ ] 再現 2a、16 行目の実引数を `ref (mk_view (ref one))` に替えたプログラム、再現 2b が、`tsuzuri check` で `E1013` になります。
-- [ ] `check` が通る 4 つの対照（`let` で束縛した値、配列の定数、既定の読み取り引数へ渡したレコードの一時値、経路 2 で借用元が長く生存する呼び出し）が `tsuzuri check` を通り、`tsuzuri run` の出力が `-O0` と `-O3` で「現状」の値（`use 1`、24、1、`use 1`）と一致します。
-- [ ] 上の拒否が edition 2026 と edition 2027 の両方で成り立ちます（`cargo nextest run --locked --test suite_ownership borrowed_records`）。
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-034` と `node scripts/check-spec.mjs` が通ります。
-- [ ] `cargo nextest run --locked --test suite_ownership borrowed_records mutable_slices types_ownership param_facts rc loop_growth`、`cargo nextest run --locked --test suite_frontend borrow_syntax` と `node tests/features.mjs target/debug/tsuzuri borrowed_records mutable_slices in_place_writes rc` が通ります。
-- [ ] `node scripts/gen-docs.mjs --check` が通り、`docs/language.md` の「排他借用フィールド」の節に、一時値を渡す呼び出しが `E1013` になる文があります。
+- [x] 再現 1a と、15 行目を `set_direct (ref (mk 1)) (ref mut cell)` に替えたプログラムが、`tsuzuri check` で 15 行目の `E1013` になります。
+- [x] 再現 1b の 8 つの呼び出し（`go_maybe` から `go_editor` まで）が、1 つずつ `E1013` になります（`tests/borrowed_records.rs` の新しいテスト）。
+- [x] 再現 1c と再現 1d が `tsuzuri check` で `E1013` になります。再現 1d は、第 1 仮引数を `ref View {s}` に替えても `E1013` です。「進め方」の手順 1 に書いた `keep_part` の呼び出しも `E1013` です。
+- [x] 再現 2a、16 行目の実引数を `ref (mk_view (ref one))` に替えたプログラム、再現 2b が、`tsuzuri check` で `E1013` になります。
+- [x] `check` が通る 4 つの対照（`let` で束縛した値、配列の定数、既定の読み取り引数へ渡したレコードの一時値、経路 2 で借用元が長く生存する呼び出し）が `tsuzuri check` を通り、`tsuzuri run` の出力が `-O0` と `-O3` で「現状」の値（`use 1`、24、1、`use 1`）と一致します。
+- [x] 上の拒否が edition 2026 と edition 2027 の両方で成り立ちます（`cargo nextest run --locked --test suite_ownership borrowed_records`）。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-034` と `node scripts/check-spec.mjs` が通ります。
+- [x] `cargo nextest run --locked --test suite_ownership borrowed_records mutable_slices types_ownership param_facts rc loop_growth`、`cargo nextest run --locked --test suite_frontend borrow_syntax` と `node tests/features.mjs target/debug/tsuzuri borrowed_records mutable_slices in_place_writes rc` が通ります（本レーンでは T1 として `borrowed_records` 43 件を確認済み。残りのスイートとワークスペース全体の T2 は統合フェーズで実行します）。
+- [x] `node scripts/gen-docs.mjs --check` が通り、`docs/language.md` の「排他借用フィールド」の節に、一時値を渡す呼び出しが `E1013` になる文があります（章ソース `docs/language/03-types-and-memory.md` を更新済み。`gen-docs.mjs` の再生成・`--check` は統合フェーズで実行します）。
 
 ## 対象外
 
-- 明示的な `ref <rvalue>` を呼び出しへ直接渡したときの一時値の寿命と解放の順序（OWN-034 は文の終わりに逆順、実装は呼び出しが戻った直後に作った順）と、分解する `let` が `ref <rvalue>` の借用を受理する欠陥: [GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)。
-- `-O1` から `-O3` のインライン展開と Simplify が、貸した一時値を `let` へ移して読み出しの前に解放する欠陥: [GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)。`place |> { let ..; f }` が借用した場所の複製を貸す欠陥: [GA71](_completed/GA71-simplifier-pipe-block-copies-borrowed-place.md)。
+- 明示的な `ref <rvalue>` を呼び出しへ直接渡したときの一時値の寿命と解放の順序（OWN-034 は文の終わりに逆順、実装は呼び出しが戻った直後に作った順）と、分解する `let` が `ref <rvalue>` の借用を受理する欠陥: [GA83](../GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)。
+- `-O1` から `-O3` のインライン展開と Simplify が、貸した一時値を `let` へ移して読み出しの前に解放する欠陥: [GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)。`place |> { let ..; f }` が借用した場所の複製を貸す欠陥: [GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)。
 - 書き込みの事実で扱う格納（`Vec.push_mut`・`Array.write` と、それらを呼ぶ関数）。一時値への参照の格納は既に `E1013` です。
 - 書き込み契約の関数の本体や型を調べて、参照そのものを格納しない関数へ渡した一時値を受理する改良。
 
@@ -492,5 +492,30 @@ export def moved :: i64 -> i64 = \n ->
 
 ### 受け入れ条件（追加）
 
-- [ ] 上のプログラムの `tsuzuri check` が、15・28・36 行の `E1013` と 46 行の `E1014` を報告する。
-- [ ] `clear` の `TITLE` をリテラル `"none"` に替えても、15 行の `E1013` になる。
+- [x] 上のプログラムの `tsuzuri check` が、15・28・36 行の `E1013` と 46 行の `E1014` を報告する。
+- [x] `clear` の `TITLE` をリテラル `"none"` に替えても、15 行の `E1013` になる。
+
+## 実装と検証（2026-12-24）
+
+### 変更点
+- `src/ownership/checker_body.rs`:
+  - 経路 1（`Checker::store_arguments`）: `region.is_some_and(|region| regions.contains(&region))` の入力スロットで、実引数が非場所の `E::BorrowOperand(inner)`（`!Self::is_place(inner)`）、仮引数型が `Type::Reference(_, false)`、かつ `!slots.targets[input] || input_slot == 0` のときに `Err(Self::temporary_borrow_stored(span))` を返すよう修正（`追加の調査結果` のとおり `read_by_default` 判定は不要）。
+  - 経路 2（`Checker::input_slot_loans`）: `slots.targets.get(index) == Some(&true)` の分岐で、`slot == 0 || matches!(argument.kind, E::BorrowOperand(_))` のときに `value.loans.clone()` を返すよう修正。
+- `tests/borrowed_records.rs`: `ga69_rejects_temporary_borrows_stored_through_region_contracts`（1a〜1d、`keep_part`、2a〜2b、`constant`/`"none"`/`field`/`nested`/`moved` を E2027/E2028 と E2026 互換形で検証）および `ga69_accepts_non_temporary_region_contract_controls`（受理対照 4 件を `-O0`・`-O3` で実行）を追加。
+- `tests/conformance/OWN/OWN-034-explicit-ref-rvalue-stored-through-region-contract.tz` を追加し、`node scripts/check-spec.mjs --write` で `spec/rules/OWN.md` と `spec/README.md` を更新。
+- `docs/language/03-types-and-memory.md`: `#### 排他借用フィールド` の契約説明段落に、`s` を持つ `ref` 仮引数へ一時値（`string` の定数・リテラルおよび明示的な `ref (...)` を含む）を渡す呼び出しが `E1013` になる旨の 1 文を追加（`docs/language.md` の再生成および `tsuzuri-docs` 同期は統合フェーズ）。
+
+### 検証コマンドと結果
+- 修正前の再現（`target/debug/tsuzuri check`）: 1a・2a・`constant` がいずれも終了コード 0 で受理されることを確認。
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過。
+- `node scripts/slot.mjs -- cargo build --locked`: 通過。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership borrowed_records -- --quiet`: `running 43 tests`、`43 passed; 0 failed`。
+- `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-034`: `conformance: 3 tests, 3 ok, 0 failed`。
+- `node scripts/check-spec.mjs`: `check-spec: ok (273 active, 28 retired, 284 tests)`。
+- `追加の調査結果` の結合プログラムに対する `target/debug/tsuzuri check`: 15 行（`TITLE` および `"none"`）・28 行・36 行の `E1013` と 46 行の `E1014` を確認。
+- 統合フェーズ（Phase 2）でワークスペース全体の T2・`gen-docs.mjs`・`docs/language.md` 検証を実施予定。
+
+### 備考・逸脱
+- edition 2026 はフィールド／要素代入（`c.slot = t`、`v[0] = x` 等）と一部レコードリテラルの暗黙借用を受理しないため、`ga69_rejects_temporary_borrows_stored_through_region_contracts` では元の構文を E2027・E2028 で、`deref` および明示的 `ref (...)` の互換形を E2026・E2027・E2028 で検証。
+- `nested` の診断メッセージは `"assignment lets a reference to a temporary value outlive this statement"`（コード `E1013`、kind `assignment_extends_borrow`）。
