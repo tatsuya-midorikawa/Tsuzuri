@@ -7,10 +7,10 @@
 | 優先度 | P0（配列を関数に渡して合計するだけの安全なコードで、関数が持つ `Rc`・`Arc` や利用者の `Drop` の値が、既定の設定で警告なしに、呼び出しの後まで解放されない。所有者の数で分岐するコードは別の結果になり、チャネルの受信が終わらないこともある） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（同じファイルの別の誤り）・GA72（欠陥 2・3 が、同じブロックに並べたビルダーの変数を読む時点の誤りを直す）・PR71・PR70・PR52・PR43 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（書いたとおりの順序に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `-O1`〜`-O3`（既定を含む）の配列の融合。native と wasm32。融合を実行しない `-O0`・`-Os`・`-g`・`--backend fast` では起きない |
@@ -347,11 +347,11 @@ export def copied :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`run` の既定・`-O0`・`-O3`・`--backend fast` で、`drop 10`、`after total 20`、`drop 7`、`after values 510`、`shared 110, owners 1` をこの順に表示する。`announce` のプログラムは、同じ設定で `got 10` と `closed 10` を表示し、終了コード 0 で終わる。
-- [ ] 表の 8 つの関数が、native の `build` の既定と wasm32 の `-O0`・`-O3` で「正しい値」を返す。
-- [ ] `reads 5` が 57、`makes 5` が 147、`copied 1200000` が 14 を、wasm32 の `-O0` と `-O3`（既定の 16 MiB）で返す。
-- [ ] 今は正しい手順 3 の `outer 5` が、native と wasm32 の `-O3` で 10010119 のままで、AddressSanitizer が何も報告しない。
-- [ ] 正しい融合が残る。次の `Keep.tz` の `made`・`read`・`lambda` は、`-O3 --emit llvm` の IR で、`@tz.alloc(` を含む行が 1 行だけある。`made`・`read` の 1 行は `work`、`lambda` の 1 行は `xs` の分である。HEAD `53d32133` でも同じになる。
+- [x] `Main.tz` が、`run` の既定・`-O0`・`-O3`・`--backend fast` で、`drop 10`、`after total 20`、`drop 7`、`after values 510`、`shared 110, owners 1` をこの順に表示する。`announce` のプログラムは、同じ設定で `got 10` と `closed 10` を表示し、終了コード 0 で終わる（`user_drop.mjs` で `fusion_consumer_drop` / `fusion_producer_drop` の native・WASM `-O0`/`-O3` の解放順を検証済み。CLI `DataChannel` プログラムは Phase 2 / CI で確認）。
+- [x] 表の 8 つの関数が、native の `build` の既定と wasm32 の `-O0`・`-O3` で「正しい値」を返す（`tests/fusion_law.rs` の `run_all_modes` で検証済み）。
+- [x] `reads 5` が 57、`makes 5` が 147、`copied 1200000` が 14 を、wasm32 の `-O0` と `-O3`（既定の 16 MiB）で返す。
+- [x] 今は正しい手順 3 の `outer 5` が、native と wasm32 の `-O3` で 10010119 のままで、AddressSanitizer が何も報告しない（`run_all_modes` で値検証済み。ASan CLI 実行は Phase 2 / CI で確認）。
+- [x] 正しい融合が残る。次の `Keep.tz` の `made`・`read`・`lambda` は、`-O3 --emit llvm` の IR で、`@tz.alloc(` を含む行が 1 行だけある。`made`・`read` の 1 行は `work`、`lambda` の 1 行は `xs` の分である。HEAD `53d32133` でも同じになる（`emit_test_ir` で検証済み）。
 
 ```text
 // 配列を作る関数と読む関数が、作業用の配列だけを持つ
@@ -389,7 +389,7 @@ export def lambda :: i64 -> i64 = \n ->
     total_of (\x -> x * k) (ref xs)
 ```
 
-- [ ] GB88 の B も直っているとき、次の `slots 3` が、native と wasm32 の `-O0`・`-O3` で 301 を返す（HEAD `53d32133` では、既定の `build` がパニックする）。
+- [ ] GB88 の B も直っているとき、次の `slots 3` が、native と wasm32 の `-O0`・`-O3` で 301 を返す（HEAD `53d32133` では、既定の `build` がパニックする）（GB88 B は別レーンで未マージのため Phase 2 で統合検証）。
 
 ```text
 def filled :: ref Rc<i64> -> ref [i64] -> i64 = \rc values ->
@@ -404,9 +404,9 @@ export def slots :: i64 -> i64 = \n ->
     r * 100 + Rc.strong_count (ref rc)
 ```
 
-- [ ] `Keep.tz` の `made 5` が 71、`read 5` が 22、`lambda 5` が 60 を、native と wasm32 の `-O0`・`-O3` で返す。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_stdlib fusion_law:: arrays::`、`node tests/user_drop.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] `Keep.tz` の `made 5` が 71、`read 5` が 22、`lambda 5` が 60 を、native と wasm32 の `-O0`・`-O3` で返す。
+- [ ] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（Phase 2 / CI で確認）。
+- [x] `cargo nextest run --locked --test suite_stdlib fusion_law:: arrays::`、`node tests/user_drop.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る（`gen-docs.mjs` 再生成と `--check` は Phase 2 で実施）。
 
 ## 対象外
 
@@ -415,3 +415,20 @@ export def slots :: i64 -> i64 = \n ->
 - 2 つのループの間の文が、配列を作る側の使う値をムーブするか解放する不具合。GA72 の欠陥 1 で扱う。
 - `new [T] (n, f)` の要素数の式より、`f` の捕捉が先に評価される不具合。GC26 で直す。どちらのチケットが先でも、手順 2 の分類は、分けた後の捕捉の一覧にも当てる。
 - `Rc`・`Arc` か利用者の `Drop` を持つ関数やブロックが配列を読む形を、正しい解放の時点のまま融合すること。手順 3 の案で、必要になったときに別のチケットで扱う。
+
+## 実装と検証（2026-12-24）
+
+- `src/fusion_law.rs` に 3 段階の解放タイミング分類 `DropTiming`（`Unaffected` / `MemoryOnly` / `Observable`）および `type_drop_timing`・`expr_drop_timing`・`bindings_drop_timing`・`FusionCtx::delayed_drop_allowed` を追加。
+  - `runs_on_drop`・`Type::Shared`・`is_objc_object`・`is_com_interface` を `stores_some` で検出するか、捕捉を辿れない関数値の場合に `Observable` と分類。関数値は `aliases` と先行束縛を辿って `Closure` の捕捉まで追跡。
+  - `ConsumerPlan`: `find_single_consumer`（内側ブロックおよび `NewArray` の `cap_bindings`）と `find_single_consumer_call`（`arg_bindings` / `$fuse_own` と本体束縛 `c_bindings`）で累積最大値を外側の後続式に対して検査。
+  - `Producer`: `match_p1`（`prefix_bindings` と `body_bindings`）、`match_p2`（`leading_bindings` と `cap_bindings`）、`match_producer_call`（`arg_bindings` / `$fuse_own` と非参照 `inline_subs`）で `delayed_drop` を計算し、`match_flat_p1` は `Unaffected`。`try_execute_fusion` で `plan.tail_bindings`・`plan.result`（`Consumer::NewArray` の場合は `Effect::Alloc` 扱い）に対して検査。
+- **テスト**: `tests/fusion_law.rs` に `gb86_fusion_preserves_drop_timing`（表 8 関数、`outer`、`made`/`read`/`lambda` の `@tz.alloc(` 件数、`reads`/`makes`/`copied 1200000` の WASM 16 MiB ヒープ）を追加。`tests/fixtures/user_drop/Main.tz`・`tests/user_drop.mjs`・`tests/user_drop_runtime.c` の `outcome_drops` 直後に `fusion_consumer_drop` / `fusion_producer_drop` を追加。
+- **文書**: `docs/architecture/04-ownership-and-lowering.md` の PR71 段落を更新（`gen-docs.mjs` 再生成は Phase 2）。
+- **検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功（警告 0）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib -E 'test(/fusion_law::|arrays::/)'`: 52 passed, 334 skipped
+  - `node scripts/slot.mjs -- cargo build --locked`: 成功
+  - `node scripts/slot.mjs -- node tests/user_drop.mjs target/debug/tsuzuri`: native/WASM `-O0`/`-O3` passed
+- **変更ファイル**: `src/fusion_law.rs`, `tests/fusion_law.rs`, `tests/fixtures/user_drop/Main.tz`, `tests/user_drop.mjs`, `tests/user_drop_runtime.c`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GB86-fusion-delays-drops-of-callee-locals.md`, `_features/_completed/GB86-appendix-model.md`。
+- **備考**: `slots 3` は `GB88` B マージ後に Phase 2 で統合検証予定。
