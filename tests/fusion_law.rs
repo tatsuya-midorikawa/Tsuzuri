@@ -2025,3 +2025,123 @@ test "GB86 wasm limited heap releases memory-only drops before alloc" =
     run_all_modes(source);
     run_all_modes(memory_source);
 }
+
+#[test]
+fn gc26_fusion_borrowed_length_and_capture_order() {
+    let source = r#"
+def next_ref :: ref i64 -> i64 = \n -> deref n + 1
+
+@inline(never)
+def fmt_sum_and_len :: i64 -> string = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for y in t do
+        s = s + y
+    $"{s} {t.length}"
+
+@inline(never)
+def ref_len :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s + next_ref (ref t.length)
+
+@inline(never)
+def auto_ref :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s + next_ref t.length
+
+@inline(never)
+def literal_ref :: i64 -> i64 = \first ->
+    let t = new [i64](5, \i -> i)
+    let mut s = first
+    for y in t do
+        s = s + y
+    s + next_ref (ref t.length)
+
+@inline(never)
+def between_ref :: i64 -> i64 = \n ->
+    let t = new [i64](n, \i -> i)
+    let k = next_ref (ref t.length)
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s + k
+
+@inline(never)
+def position_ref :: i64 -> i64 = \n ->
+    let sizes = [4, 5, 6]
+    let t = new [i64](n, \i -> i)
+    let mut s = 0
+    for y in t do
+        s = s + y
+    let at = match Array.index_of (ref t.length) (ref sizes) with
+        | Some k -> k
+        | None -> -1
+    s * 10 + at
+
+@inline(never)
+def map_fmt_sum_and_len :: unit -> string = \() ->
+    let xs = [1i64, 2, 3, 4]
+    let ys = Array.map (\x -> x * 3) (ref xs)
+    let s = Array.sum (ref ys)
+    $"{s} {ys.length}"
+
+def read_len :: ref [i64] -> ref mut i64 -> i64 = \data pos ->
+    let n = data[deref pos]
+    deref pos = deref pos + 1
+    n
+
+@inline(never)
+def prefixed :: ref [i64] -> i64 = \data ->
+    let mut pos = 0
+    let t = new [i64](read_len data (ref mut pos), \i -> data[pos + i])
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s
+
+@inline(never)
+def captured_after_count :: i64 -> i64 = \n ->
+    let mut k = 1
+    let t = new [i64]({ k = k + 1; n }, \i -> i + k)
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s
+
+test "GC26 borrowed t.length and count-before-capture evaluation order" =
+    Test.equal (ref "10 5") (ref (fmt_sum_and_len 5))
+    Test.equal (ref 16i64) (ref (ref_len 5))
+    Test.equal (ref 16i64) (ref (auto_ref 5))
+    Test.equal (ref 16i64) (ref (literal_ref 0))
+    Test.equal (ref 16i64) (ref (between_ref 5))
+    Test.equal (ref 101i64) (ref (position_ref 5))
+    Test.equal (ref "30 4") (ref (map_fmt_sum_and_len ()))
+    Test.equal (ref 60i64) (ref (prefixed (ref [3i64, 10, 20, 30])))
+    Test.equal (ref 9i64) (ref (captured_after_count 3))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in [
+        "fmt_sum_and_len",
+        "ref_len",
+        "auto_ref",
+        "literal_ref",
+        "between_ref",
+        "position_ref",
+        "map_fmt_sum_and_len",
+        "prefixed",
+        "captured_after_count",
+    ] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc("),
+            "{name} must stay fused without @tz.alloc(:\n{body}"
+        );
+    }
+    run_all_modes(source);
+}
