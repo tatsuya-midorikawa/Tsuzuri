@@ -398,3 +398,51 @@ def sum_table :: i64 -> i64 = \\n ->
         "sum_table must inline static ref TABLE:\n{table_body}"
     );
 }
+
+#[test]
+fn ga71_pipe_block_borrows_place_without_copy_or_early_free() {
+    let source = "\
+record PipeBag { label: string, count: i64 }
+
+def ref_mut_local :: i64 -> i64 = \\n ->
+    let mut z = n
+    ref mut z |> { let j = n * 2; \\(r: ref mut i64) -> deref r = deref r + j }
+    z
+
+def shared_field :: i64 -> i64 = \\n ->
+    let bag = PipeBag { label: String.repeat (n + 20) \"ab\", count: n }
+    let a = ref bag.label |> { let j = n * 2; \\(r: ref string) -> String.len r + j }
+    a * 1000 + String.len bag.label
+";
+    let module = analyze(source).expect("ga71 ir source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    let ref_mut = function_body(&sim, "@tz.fn.Main.ref_mut_local(");
+    let allocas: Vec<&str> = ref_mut
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.contains(" = alloca i64") {
+                trimmed.split_whitespace().next()
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        allocas.len(),
+        1,
+        "ref_mut_local must not spill a copied i64 alloca for z:\n{ref_mut}"
+    );
+    let shared = function_body(&sim, "@tz.fn.Main.shared_field(");
+    let free_at = shared
+        .find("call void @tz.free(")
+        .expect("shared_field must free bag.label");
+    let len_at = shared
+        .rfind("call fastcc i64 @tz.fn.String.len(")
+        .or_else(|| shared.rfind("extractvalue %tz.string"))
+        .expect("shared_field must read bag.label length");
+    assert!(
+        len_at < free_at,
+        "shared_field must read bag.label before tz.free:\n{shared}"
+    );
+}

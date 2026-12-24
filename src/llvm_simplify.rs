@@ -2566,7 +2566,7 @@ impl<'a> Simplifier<'a> {
             let mut raw = raw_args;
             let piped = raw.pop()?;
             let piped = if !head_hoist.is_empty() {
-                self.stage_piped_before_hoist(piped, &mut head_hoist, state)
+                self.stage_piped_before_hoist(piped, &mut head_hoist, state)?
             } else {
                 piped
             };
@@ -2645,37 +2645,76 @@ impl<'a> Simplifier<'a> {
     }
 
     /// Stages a piped operand into a temporary placed before `head_hoist` so callee initialization
-    /// never runs before the piped operand. Preserves borrows by staging the borrowed value.
+    /// never runs before the piped operand. Preserves borrows of places by staging the reference
+    /// itself, and leaves explicit rvalue-borrow temporaries untouched.
     fn stage_piped_before_hoist(
         &mut self,
         piped: TypedExpr,
         head_hoist: &mut Vec<(Local, TypedExpr)>,
         state: &FnState,
-    ) -> TypedExpr {
+    ) -> Option<TypedExpr> {
         if self.is_atom(&piped, state).is_some() && !matches!(piped.kind, TypedExprKind::Local(_)) {
-            return piped;
+            return Some(piped);
         }
         let span = piped.span;
         let ty = piped.ty.clone();
         match piped.kind {
             TypedExprKind::BorrowOperand(inner) => {
-                let staged = self.stage_piped_before_hoist(*inner, head_hoist, state);
-                TypedExpr {
+                let staged = self.stage_piped_before_hoist(*inner, head_hoist, state)?;
+                Some(TypedExpr {
                     kind: TypedExprKind::BorrowOperand(Box::new(staged)),
                     ty,
                     span,
-                }
+                })
             }
             TypedExprKind::Borrow(inner, mutable) => {
+                let borrow = TypedExpr {
+                    kind: TypedExprKind::Borrow(inner, mutable),
+                    ty: ty.clone(),
+                    span,
+                };
+                if self.owns_statement_temporary(&borrow) {
+                    return None;
+                }
+                let TypedExprKind::Borrow(inner, mutable) = borrow.kind else {
+                    unreachable!()
+                };
                 if let TypedExprKind::Local(id) = inner.kind
                     && !mutable
                     && !state.mutated.contains(&id)
                 {
-                    return TypedExpr {
+                    return Some(TypedExpr {
                         kind: TypedExprKind::Borrow(inner, false),
                         ty,
                         span,
+                    });
+                }
+                if inner.is_place() {
+                    let tmp_id = self.fresh_local_id();
+                    let tmp_local = Local {
+                        id: tmp_id,
+                        ty: ty.clone(),
+                        name: format!("$pipe_{tmp_id}"),
+                        mutable: false,
+                        span,
+                        provenance: Provenance::Generated,
                     };
+                    head_hoist.insert(
+                        0,
+                        (
+                            tmp_local,
+                            TypedExpr {
+                                kind: TypedExprKind::Borrow(inner, mutable),
+                                ty: ty.clone(),
+                                span,
+                            },
+                        ),
+                    );
+                    return Some(TypedExpr {
+                        kind: TypedExprKind::Local(tmp_id),
+                        ty,
+                        span,
+                    });
                 }
                 let inner_ty = inner.ty.clone();
                 let inner_span = inner.span;
@@ -2689,7 +2728,7 @@ impl<'a> Simplifier<'a> {
                     provenance: Provenance::Generated,
                 };
                 head_hoist.insert(0, (tmp_local, *inner));
-                TypedExpr {
+                Some(TypedExpr {
                     kind: TypedExprKind::Borrow(
                         Box::new(TypedExpr {
                             kind: TypedExprKind::Local(tmp_id),
@@ -2700,7 +2739,7 @@ impl<'a> Simplifier<'a> {
                     ),
                     ty,
                     span,
-                }
+                })
             }
             other => {
                 let tmp_id = self.fresh_local_id();
@@ -2723,11 +2762,11 @@ impl<'a> Simplifier<'a> {
                         },
                     ),
                 );
-                TypedExpr {
+                Some(TypedExpr {
                     kind: TypedExprKind::Local(tmp_id),
                     ty,
                     span,
-                }
+                })
             }
         }
     }
@@ -2752,7 +2791,7 @@ impl<'a> Simplifier<'a> {
         if bound_len + sat_args.len() == arity {
             if is_pipe && !head_hoist.is_empty() {
                 let piped = sat_args.pop()?;
-                let staged = self.stage_piped_before_hoist(piped, &mut head_hoist, state);
+                let staged = self.stage_piped_before_hoist(piped, &mut head_hoist, state)?;
                 sat_args.push(staged);
             }
             let eval_order: Vec<usize> = if is_pipe {
