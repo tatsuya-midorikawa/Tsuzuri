@@ -60,6 +60,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             } else {
                 BTreeSet::new()
             },
+            loop_items: BTreeSet::new(),
             lent_closures: Vec::new(),
             borrowed_field_paths: BTreeMap::new(),
             borrowed_slot_paths: BTreeMap::new(),
@@ -1458,12 +1459,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         block_result: Option<&TypedExpr>,
     ) -> Vec<usize> {
         let at_end = std::mem::take(&mut self.ends_body);
-        let virtual_plan = self.plan_virtual_concats(bindings, block_result);
-        let mut created_virtual = Vec::new();
-        for (bind_index, (local, expression)) in bindings.iter().enumerate() {
+        for (local, expression) in bindings {
             if !local.mutable && !self.mutated_locals.contains(&local.id) {
                 self.immutable_inits.insert(local.id, expression.clone());
             }
+        }
+        let virtual_plan = self.plan_virtual_concats(bindings, block_result);
+        let mut created_virtual = Vec::new();
+        for (bind_index, (local, expression)) in bindings.iter().enumerate() {
             if let Some(&(peel_lhs, peel_rhs)) = virtual_plan.get(&local.id) {
                 let vc = self.emit_virtual_concat_binding(expression, peel_lhs, peel_rhs);
                 self.virtual_concats.insert(local.id, vc);
@@ -9299,7 +9302,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         Some((lhs, rhs))
     }
 
-    fn peel_clone_string_local(&self, mut expr: &TypedExpr) -> Option<usize> {
+    fn peel_clone_string_local<'e>(
+        &self,
+        mut expr: &'e TypedExpr,
+    ) -> Option<(usize, &'e TypedExpr)> {
         while let Some(inner) = frame::owned_string_identity(expr, self.module) {
             expr = inner;
         }
@@ -9330,7 +9336,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let TypedExprKind::Local(x_id) = inner.kind else {
             return None;
         };
-        (!self.mutated_locals.contains(&x_id)).then_some(x_id)
+        (!self.mutated_locals.contains(&x_id)).then_some((x_id, inner))
     }
 
     fn local_survives_across_virtual_block(
@@ -9416,47 +9422,59 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     rejected.push(local.id);
                     continue;
                 };
-                let peel_l = self.peel_clone_string_local(lhs).filter(|&x_id| {
-                    self.local_survives_across_virtual_block(
-                        x_id,
-                        rhs,
-                        &bindings[idx + 1..],
-                        block_result,
-                        &virtual_set,
-                    )
-                });
-                let peel_r = self.peel_clone_string_local(rhs).filter(|&x_id| {
-                    self.local_survives_across_virtual_block(
-                        x_id,
-                        lhs,
-                        &bindings[idx + 1..],
-                        block_result,
-                        &virtual_set,
-                    )
-                });
+                let peel_l = self
+                    .peel_clone_string_local(lhs)
+                    .filter(|&(_, inner)| {
+                        self.text_owner(inner).is_some_and(|owner| {
+                            self.local_survives_across_virtual_block(
+                                owner,
+                                rhs,
+                                &bindings[idx + 1..],
+                                block_result,
+                                &virtual_set,
+                            )
+                        })
+                    })
+                    .map(|(x_id, _)| x_id);
+                let peel_r = self
+                    .peel_clone_string_local(rhs)
+                    .filter(|&(_, inner)| {
+                        self.text_owner(inner).is_some_and(|owner| {
+                            self.local_survives_across_virtual_block(
+                                owner,
+                                lhs,
+                                &bindings[idx + 1..],
+                                block_result,
+                                &virtual_set,
+                            )
+                        })
+                    })
+                    .map(|(x_id, _)| x_id);
                 if let TypedExprKind::ReferenceOperand(inner) = &lhs.kind {
-                    let ok = matches!(Self::peel_ref_operand(inner).kind, TypedExprKind::Local(x_id)
-                    if self.local_survives_across_virtual_block(
-                        x_id,
-                        rhs,
-                        &bindings[idx + 1..],
-                        block_result,
-                        &virtual_set,
-                    ));
+                    let ok = self.text_owner(inner).is_some_and(|owner| {
+                        self.local_survives_across_virtual_block(
+                            owner,
+                            rhs,
+                            &bindings[idx + 1..],
+                            block_result,
+                            &virtual_set,
+                        )
+                    });
                     if !ok {
                         rejected.push(local.id);
                         continue;
                     }
                 }
                 if let TypedExprKind::ReferenceOperand(inner) = &rhs.kind {
-                    let ok = matches!(Self::peel_ref_operand(inner).kind, TypedExprKind::Local(x_id)
-                    if self.local_survives_across_virtual_block(
-                        x_id,
-                        lhs,
-                        &bindings[idx + 1..],
-                        block_result,
-                        &virtual_set,
-                    ));
+                    let ok = self.text_owner(inner).is_some_and(|owner| {
+                        self.local_survives_across_virtual_block(
+                            owner,
+                            lhs,
+                            &bindings[idx + 1..],
+                            block_result,
+                            &virtual_set,
+                        )
+                    });
                     if !ok {
                         rejected.push(local.id);
                         continue;
@@ -9944,18 +9962,59 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         }
     }
 
+    /// Returns the local that owns the backing storage of `operand`, or `None` when the owner is
+    /// unknown (for example, a pattern-bound view into a matched value or a `ref`/`ref mut` binding
+    /// without an immutable init) so deferred string optimizations do not read freed memory (GD67).
+    fn text_owner(&self, operand: &TypedExpr) -> Option<usize> {
+        let mut cur = operand;
+        let mut seen = BTreeSet::new();
+        loop {
+            match &cur.kind {
+                TypedExprKind::Borrow(inner, _)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::ReferenceOperand(inner)
+                | TypedExprKind::Dereference(inner) => cur = inner,
+                TypedExprKind::Local(id) => {
+                    if self.function.parameters.iter().any(|param| param.id == *id)
+                        || self.loop_items.contains(id)
+                    {
+                        return Some(*id);
+                    }
+                    if matches!(cur.ty, Type::Reference(..)) {
+                        let init = self.immutable_inits.get(id)?;
+                        if seen.insert(*id) {
+                            cur = init;
+                            continue;
+                        }
+                        return None;
+                    }
+                    if self.borrowed_locals.contains(id) {
+                        return None;
+                    }
+                    return Some(*id);
+                }
+                _ => return None,
+            }
+        }
+    }
+
     fn split_inputs_stable_across(
         &self,
         sep: &TypedExpr,
         text: &TypedExpr,
         exprs: &[&TypedExpr],
+        check_text_owner: bool,
     ) -> bool {
         let types = self.module.types();
-        for arg in [sep, text] {
+        for (is_text, arg) in [(false, sep), (true, text)] {
             if matches!(Self::peel_ref_operand(arg).kind, TypedExprKind::String(_)) {
                 continue;
             }
-            let Some(root_id) = self.split_source_root_local(arg) else {
+            let Some(root_id) = (if is_text && check_text_owner {
+                self.text_owner(arg)
+            } else {
+                self.split_source_root_local(arg)
+            }) else {
                 return false;
             };
             if self.mutated_locals.contains(&root_id) {
@@ -10066,7 +10125,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if fe.local.mutable
             || !Self::expr_node_budget_ok(&fe.body, 256)
             || !self.split_item_stays_borrowed(fe.local.id, &fe.body)
-            || !self.split_inputs_stable_across(sep, text, &[&fe.body])
+            || !self.split_inputs_stable_across(sep, text, &[&fe.body], true)
         {
             return None;
         }
@@ -10118,7 +10177,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         else {
             return false;
         };
-        if !self.split_inputs_stable_across(sep, text, &[body]) {
+        if !self.split_inputs_stable_across(sep, text, &[body], false) {
             return false;
         }
         self.scopes.push(Vec::new());
@@ -10401,8 +10460,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         // Single shared loop body emission for both fast and fallback paths.
         self.begin(&iter_body);
         self.borrowed_locals.insert(local.id);
+        self.loop_items.insert(local.id);
         self.bind_storage(local.id, field_slot);
         self.run_loop_iteration(body, &all_done, &iter_advance);
+        self.loop_items.remove(&local.id);
         self.borrowed_locals.remove(&local.id);
         self.jump(&iter_advance);
 

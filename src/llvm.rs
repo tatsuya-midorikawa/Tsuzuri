@@ -9646,6 +9646,9 @@ struct FunctionEmitter<'a, 'b> {
     known_closures: BTreeMap<usize, ClosureTarget>,
     known_field_closures: BTreeMap<(usize, Vec<usize>), ClosureTarget>,
     borrowed_locals: BTreeSet<usize>,
+    /// Active `for` loop element locals, whose backing collection remains borrowed for the whole
+    /// loop body (distinguishing them from pattern-bound views in `borrowed_locals`, GD67).
+    loop_items: BTreeSet<usize>,
     /// The slots of the closures that the calls around this point use where they are, once they have
     /// evaluated arguments that take them. A read there copies the closure instead of moving it.
     lent_closures: Vec<String>,
