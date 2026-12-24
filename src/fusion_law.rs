@@ -1216,7 +1216,7 @@ impl<'a> FusionCtx<'a> {
             TypedExprKind::NewList(n, f) => (n.as_ref(), f.as_ref(), true),
             _ => return None,
         };
-        let (idx_local, elem_body, mut cap_bindings) = self.instantiate_index_fn(init_fn)?;
+        let (idx_local, elem_body, cap_bindings) = self.instantiate_index_fn(init_fn)?;
         let types = self.module.types();
         let mut p2_aliases = aliases.clone();
         let mut delayed_drop = bindings_drop_timing(&leading_bindings, aliases, &types);
@@ -1226,10 +1226,9 @@ impl<'a> FusionCtx<'a> {
             }
         }
         delayed_drop = delayed_drop.max(bindings_drop_timing(&cap_bindings, &p2_aliases, &types));
-        let mut prefix_bindings = leading_bindings;
-        prefix_bindings.append(&mut cap_bindings);
         Some(Producer::Comprehension {
-            prefix_bindings,
+            prefix_bindings: leading_bindings,
+            capture_bindings: cap_bindings,
             count: count.clone(),
             idx_local,
             elem_body,
@@ -2083,11 +2082,19 @@ impl<'a> FusionCtx<'a> {
         match &producer {
             Producer::Builder {
                 prefix_bindings, ..
-            }
-            | Producer::Comprehension {
-                prefix_bindings, ..
             } => {
                 for (l, e) in prefix_bindings {
+                    if !l.mutable {
+                        alias_refs.insert(l.id, e);
+                    }
+                }
+            }
+            Producer::Comprehension {
+                prefix_bindings,
+                capture_bindings,
+                ..
+            } => {
+                for (l, e) in prefix_bindings.iter().chain(capture_bindings.iter()) {
                     if !l.mutable {
                         alias_refs.insert(l.id, e);
                     }
@@ -2292,6 +2299,7 @@ impl<'a> FusionCtx<'a> {
         match &producer {
             Producer::Comprehension {
                 prefix_bindings,
+                capture_bindings,
                 count,
                 idx_local,
                 elem_body,
@@ -2308,7 +2316,7 @@ impl<'a> FusionCtx<'a> {
                         span: block_span,
                     };
                     let mut base_ids = vec![base_id];
-                    for (pl, pe) in prefix_bindings {
+                    for (pl, pe) in prefix_bindings.iter().chain(capture_bindings.iter()) {
                         if !pl.mutable
                             && let TypedExprKind::Local(pid) = peel_shared_ref(pe).kind
                             && base_ids.contains(&pid)
@@ -2326,6 +2334,7 @@ impl<'a> FusionCtx<'a> {
                 // `prefix_bindings` dummy-declared so immutable local references resolve.
                 let p_check_bindings: Vec<(Local, TypedExpr)> = prefix_bindings
                     .iter()
+                    .chain(capture_bindings.iter())
                     .filter(|(l, _)| l.mutable || l.ty != Type::Unit)
                     .map(|(l, e)| {
                         let init = if l.mutable {
@@ -2430,6 +2439,7 @@ impl<'a> FusionCtx<'a> {
         let fused_expr = match producer {
             Producer::Comprehension {
                 prefix_bindings,
+                capture_bindings,
                 count,
                 idx_local,
                 elem_body,
@@ -2446,6 +2456,7 @@ impl<'a> FusionCtx<'a> {
                     out_bindings.push((l.clone(), count.clone()));
                     Some(l)
                 };
+                out_bindings.extend(capture_bindings);
                 let n_ref = n_local.as_ref().map_or(count.clone(), |l| TypedExpr {
                     kind: TypedExprKind::Local(l.id),
                     ty: Type::I64,
@@ -3132,6 +3143,7 @@ enum Producer {
     },
     Comprehension {
         prefix_bindings: Vec<(Local, TypedExpr)>,
+        capture_bindings: Vec<(Local, TypedExpr)>,
         count: TypedExpr,
         idx_local: Local,
         elem_body: TypedExpr,
@@ -3178,11 +3190,12 @@ impl Producer {
             }
             Producer::Comprehension {
                 prefix_bindings,
+                capture_bindings,
                 count,
                 elem_body,
                 ..
             } => {
-                for (_, e) in prefix_bindings {
+                for (_, e) in prefix_bindings.iter().chain(capture_bindings.iter()) {
                     collect_locals(e, &mut out);
                 }
                 collect_locals(count, &mut out);
@@ -3212,11 +3225,12 @@ impl Producer {
             }
             Producer::Comprehension {
                 prefix_bindings,
+                capture_bindings,
                 count,
                 elem_body,
                 ..
             } => {
-                for (_, e) in prefix_bindings {
+                for (_, e) in prefix_bindings.iter().chain(capture_bindings.iter()) {
                     collect_local_types(e, out);
                 }
                 collect_local_types(count, out);
@@ -3899,7 +3913,7 @@ fn replace_indexed_access(
 }
 
 fn replace_length_of(expr: &mut TypedExpr, t_id: usize, replacement: &TypedExpr) {
-    if is_length_of(expr, t_id) {
+    if matches!(&expr.kind, TypedExprKind::Length(base) if is_local_ref(base, t_id)) {
         *expr = replacement.clone();
         return;
     }
