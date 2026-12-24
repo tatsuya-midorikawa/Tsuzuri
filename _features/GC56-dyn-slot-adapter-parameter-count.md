@@ -7,9 +7,9 @@
 | 優先度 | P0（`fn price rule = times rule.percent` のような、仕様に書かれた形のインスタンスを `dyn` の値で呼ぶと、診断も出ずに、終了コード 0 で誤った数を返す。結果が文字列のメソッドは、不正な `free` で異常終了する） |
 | 規模 | S |
 | 依存 | GC61（先にマージする。理由は「進め方」1） |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A14・PM19・PR53 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（モデルの照合に使った実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様と設計文書のとおりの型に戻す修正で、言語の意味も文書の約束も変えない） |

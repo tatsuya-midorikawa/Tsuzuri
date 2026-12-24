@@ -7,7 +7,9 @@
 | 優先度 | P2（誤ったコードは生成されず、コンパイルエラーになる。レコード更新を丸括弧で囲むか `let` で束縛すれば回避できる） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [A21](_completed/A21-contracts-requires-ensures.md)（契約の行の構文。`{ }` の本体を対象外にした）, [C05](_completed/C05-record-update-syntax.md)（レコード更新の構文）, [GA80](GA80-parenthesized-pattern-nested-negative-literal.md)（構文解析が有効なプログラムを拒否する別の不具合）, [GD03](GD03-prove-pipes-tuple-equality-pattern-parameters.md)（C で、引数を分解パターンや `_` で書いた関数の契約の行を受理する）, [GD49](GD49-brace-first-indented-body-ends-early.md)（次の行が `{ … }` で始まる本体の終わりの判定を、`body_expression_inner` などの 3 か所で直す）。どちらも `contract_clauses` は変えないので、どの順に直してもよい。GD49 との組み合わせで要る確認は「対象外」に書く |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（`tsuzuri prove` の Lean 4・F* のモデルと比べるプログラムを書く途中で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 4568 行目が認める契約の書き方を受理する修正。言語仕様と診断コードは変えず、今受理されるプログラムの意味も変えない） |

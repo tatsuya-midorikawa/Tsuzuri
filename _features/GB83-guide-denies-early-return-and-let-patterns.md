@@ -7,9 +7,9 @@
 | 優先度 | P3（プログラムの動作には影響しない。ガイドで言語を学ぶ AI と利用者が、普通の書き方を 2 つ避ける） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | G21・NS04・B11 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（ガイドと仕様を読み比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（ガイドを仕様と動作に合わせる） |

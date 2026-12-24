@@ -7,9 +7,9 @@
 | 優先度 | P2（同じ式で、副作用の順、トラップの位置、最初の段階を実行する回数が、レコードと `dyn` の値で違う。引数を分けて受け取るインスタンスだけで起き、メモリは壊れない） |
 | 規模 | S |
 | 依存 | GC56（先にマージする。この形の `dyn` の呼び出しは、今は戻り値も誤っている） |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A14・PM19 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`dyn` のメソッドの部分適用の順は今のままにし、仕様に例外を書く。1 回の間接呼び出しで引数を渡す形を保つ |

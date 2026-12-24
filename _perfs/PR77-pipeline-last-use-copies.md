@@ -7,9 +7,9 @@
 | 優先度 | P2（計算の結果は正しいが、$O(1)$ と書かれた更新が、パイプで書くと $O(n)$ になる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A17・PM10・PR65・A15・PR75 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（最後の使用の解析の Lean 4 のモデルと、文書の計算量の測定で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（計算の結果は変わらず、不要な複製だけが減る） |

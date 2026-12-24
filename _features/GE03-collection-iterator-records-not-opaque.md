@@ -7,7 +7,9 @@
 | 優先度 | P3（偽の位置は境界検査で止まり、取り出した参照も借用検査の対象のままなので、メモリ安全性に影響せず、`iter` と `for` だけを使うプログラムの結果も変わらないため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（8 種のレコードを追加した）, [C19](_completed/C19-zero-alloc-value-iterator-protocol.md)（`Iterator` と `Iter` のレコード）, [C06](_completed/C06-map-set.md), [C09](_completed/C09-hash-map.md), [C18](_completed/C18-small-bytes-and-small-vec.md), [C22](_completed/C22-priority-queue-four-ary-heap.md), [C10](_completed/C10-shared-ownership.md)（C06 からの 5 件は、それぞれのコンテナのレコードを `opaque_record` に登録した）, [GC07](GC07-language-reference-contradictions.md)（同じ章の API の表で、`iter` の戻り値の型を直す。どちらを先に直してもよい） |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を生成コードが変わらない形へ替え、HEAD `46034af5` の複製に当てて試した（D-76） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。反復子レコード 8 種を、モジュールの外からの構築・参照・代入・分解・更新で `E1022` にし、その規則を仕様に書く。`E1022` の判定だけに使う一覧を新しく作り、コード生成が見る `opaque_record` には足さない |

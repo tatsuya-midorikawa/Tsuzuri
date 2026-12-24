@@ -7,9 +7,9 @@
 | 優先度 | P2（`ref` を 2 つ取って片方を返すふつうの関数を 14 回続けて使うと 2 秒、20 回では実用的な時間で終わらない。検査の結果は正しい） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A28・A31・A34 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（プログラムの形と大きさを変えて `check` の時間を測り、Lean 4 のモデルで増え方を確かめ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない） |
 | 承認 | 不要（今受理するプログラムは、すべて受理されたままになる。「進め方」2 の形だけは、今の `E1014` が消えて受理される【推定】。安全なプログラムなので、仕様には反しない） |

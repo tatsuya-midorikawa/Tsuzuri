@@ -7,9 +7,9 @@
 | 優先度 | P2（`Empty` という普通のケース名が、使っていない `HashMap` の内部の名前のせいで拒否される。`Main.Empty` と修飾するか、名前を変えると避けられる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A02・B04・E01 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルと照合するプログラムを書くときに見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様に書かれた解決の順序に合わせる修正で、今受理されるプログラムの意味は変わらない） |

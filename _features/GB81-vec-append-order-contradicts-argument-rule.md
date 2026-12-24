@@ -7,9 +7,9 @@
 | 優先度 | P3（2 つの引数の型が同じなので、規則のとおりに書いたプログラムが、診断なしに逆の順の結果になる。関数の動作自体は、その関数の説明のとおりである） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | – |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルを仕様の規則どおりに書き、実行結果と比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Vec.append` の動作を変えず、引数の順序の規則に例外を書く |

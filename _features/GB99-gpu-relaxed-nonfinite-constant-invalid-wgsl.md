@@ -7,9 +7,9 @@
 | 優先度 | P2（`const INF: f32 = 1.0f32 / 0.0f32` と比べるだけの緩いカーネルが、CPU 参照では動き、WebGPU では必ずトラップする。誤った値は返さない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | F09・NC13 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルと実行の照合で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様の「緩いカーネルはトラップしません」を守る修正で、有限の定数の出力は変えない） |

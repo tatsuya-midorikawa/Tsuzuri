@@ -7,9 +7,9 @@
 | 優先度 | P3（`pure` の関数型を明示したときだけ起きる。A は `\a b -> 式`、B は 2 つ目のラムダを `{ }` で囲むか次の行に書くと避けられる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A19・A24 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルとコンパイラの照合で A を見つけ、別の担当が最初から再現した。B は、その担当が A を確かめる途中で見つけ、起草のときに再現し直した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様に同じ関数と書かれた 2 つの書き方を、どちらも受理する修正） |

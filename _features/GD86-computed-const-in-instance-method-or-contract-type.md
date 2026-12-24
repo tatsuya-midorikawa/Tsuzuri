@@ -7,7 +7,9 @@
 | 優先度 | P2（誤ったコードは生成されず、定数の初期化式をリテラルにするか、関数のシグネチャでその定数を 1 回使えば避けられる） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（長さに使う定数の事前評価を導入）, [A49](_completed/A49-const-generic-function-specialization.md)（`f::<...>` の定数実引数）, [A21](_completed/A21-contracts-requires-ensures.md)（契約）, [GC33](GC33-type-level-constant-expressions-rejected.md)（同じ事前評価で、修飾した定数名を見つけられない欠陥）, [GC24](GC24-type-level-const-comparisons-evaluated-at-64-bits.md)（同じ事前評価で、比較を 64 ビットで計算する欠陥） |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:1489`・`:4264` が定める書き方を受理する修正で、言語仕様は変えない） |

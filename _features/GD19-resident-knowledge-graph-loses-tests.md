@@ -7,9 +7,9 @@
 | 優先度 | P1（`watch check` か `serve` を使いながら関数の本体を 1 回編集するだけで起きる。失敗するテストがあるのに、何も実行せずに成功と報告する。誤ったグラフはディスクに残り、常駐プロセスを終えた後のコマンドも同じ答えを出す） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | PB11・G26・G27・G28・G29 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（常駐プロセスが編集の後に書く知識グラフと、単独の `check` が書くグラフの比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（常駐プロセスのグラフを、単独のコマンドと同じにする修正） |

@@ -7,9 +7,9 @@
 | 優先度 | P3（プログラムの動作は正しい。診断の直し方を読んだ利用者が、使えないコマンドと設定を試す） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | G81・G23・NC17・GA86（`mutate_immutable_value.md` の `## Why` に、捕捉した変数の説明を足す） |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（診断コードのページの記述を 1 つずつコンパイラで試して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（今の言語に説明を合わせるだけで、診断コードも kind も変えない） |

@@ -7,7 +7,9 @@
 | 優先度 | P0（`check` を通るプログラムがトラップせず、終了コード 0 で配列の領域外を読み書きするため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [GA62](GA62-ranges-flow-cfg-soundness.md)（同じ `src/ranges_flow.rs` で、実行されないことがある代入を扱う）, [PR45](../_perfs/_completed/PR45-map-branchless-binary-search-bounds-proof-and-single-pass-update.md)（`mut_locals` を追加した）, [PR33](../_perfs/_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)（添字の判定を両オペランドの評価後に置いた）, [PR15](../_perfs/_completed/PR15-loop-slack-margin-bounds-proofs.md)（D12: 条件が代入するローカルに窓を開かない）, [PR24](../_perfs/_completed/PR24-dynamic-bitmask-else-branch-and-string-vec-bounds.md), [PR69](../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md), [PR72](../_perfs/_completed/PR72-facts-across-lambda-and-internal-function-boundaries.md), [F12](_completed/F12-bounds-check-elimination.md) |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（証明できない添字を検査し、範囲外の添字でトラップする `docs/language.md:4110`・`:4114` の動作に戻す修正のため） |

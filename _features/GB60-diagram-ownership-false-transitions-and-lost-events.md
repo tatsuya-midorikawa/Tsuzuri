@@ -7,9 +7,9 @@
 | 優先度 | P2（`if`・`match` の片方で移動するだけのコードで、`E1012` になるはずの遷移が描かれる。B〜E だけなら P3。コンパイルされるプログラムは誤らない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G30・G26 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索とソースの読解で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Moved` と `Dropped` の後の出来事をその前の状態から描き、図が静的近似であることを文書に書く |

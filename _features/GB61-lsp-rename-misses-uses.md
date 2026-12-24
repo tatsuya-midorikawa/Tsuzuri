@@ -7,9 +7,9 @@
 | 優先度 | P2（`IO` や `Maybe` を返す関数で同じ名前を束縛し直す普通のコードで、受理された名前の変更がプログラムの結果を変える。書き換えるのはエディターで、コンパイラが作るコードは正しい） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G12・GA10・C15・GA81（同じ `compound_assign` の別の箇所を変える） |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書のとおり、意味が変わる名前の変更を返さないようにする修正で、言語の意味は変えない） |

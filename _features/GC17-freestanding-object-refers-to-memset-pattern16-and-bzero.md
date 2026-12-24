@@ -7,9 +7,9 @@
 | 優先度 | P3（配列を定数で埋めるだけで起きるが、どちらも libSystem にあるので、失敗するのは libSystem なしでリンクする場合だけ。誤りはリンクのときに分かる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | F13・PR13 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（シンボルの一覧を列挙して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。Apple のターゲットの `--freestanding` で `memset_pattern16` を生成しないようにし、`bzero` を仕様の一覧に足す。定数で埋めるループは遅くならない |

@@ -7,9 +7,9 @@
 | 優先度 | P0（`\|>` の左辺と右辺が同じ変数を使うだけの安全なコードが、診断なしに別の値を返すか、解放済みのメモリを読む） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | GC35（B を直す）・GA72（間の文が、P の読む値を先にムーブする不具合）・GA73（間の文の `return`・`break`・`continue` が、P のトラップを飛ばす不具合）・[GA63](GA63-fusion-law-soundness.md)・PR71・PR43・PR52 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（B は Lean 4 のモデルの網羅的な探索で、A はその検証の実行で見つけた。どちらも、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、GA63・GA72・GA73 の不具合を防ぐ修正と一緒に、ソースの複製に当てて試した。`suite_stdlib` の 380 件のテストと、足した回帰テストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値・トラップ・解放の順に戻す修正で、言語の意味も文書の約束も変えない） |

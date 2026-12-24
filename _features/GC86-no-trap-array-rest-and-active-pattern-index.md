@@ -7,9 +7,9 @@
 | 優先度 | P2（A は、添字で書き直せば避けられる拒否。B は、トラップする関数を `@no_trap` と認め、既定の最適化でトラップの種類も変えるが、起きるのは、アクティブパターンの引数にリテラルの添字を書いたときに限られる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A20・A44・PR71 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A は、配列パターンの書き方の列挙で見つけ、別の担当が最初から再現して確かめた。B は起草のときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。`suite_types` の `effects_` と `suite_stdlib` の `fusion_law` のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（どちらも、仕様が決めている判定に合わせる修正。B の修正で、トラップしうる関数が新しく `E1031` になる） |

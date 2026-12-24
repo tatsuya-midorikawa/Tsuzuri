@@ -7,9 +7,9 @@
 | 優先度 | P3（見た目だけの問題で、プログラムの意味は変わらない。ただし `std/` の 94 行がこの形になっている） |
 | 規模 | S |
 | 依存 | GC38（C の 4。先に直さないと、今は整形できる `(~ ~ ~n)` が拒否される） |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | G05・GA80（同じ `Hints::prefixes` を使う） |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（構文のモデルと実装を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（G05 が決めた前置演算子の規則に合わせる） |

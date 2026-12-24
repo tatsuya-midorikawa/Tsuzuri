@@ -7,9 +7,9 @@
 | 優先度 | P1（ログの 1 行がデータファイルか通信相手へ書かれ、結果は成功になる。標準入出力を閉じてプログラムを起動する環境だけで起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | W08・E27・W32・M19・G98・PM17 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（ランタイムが記述子を作る場所を調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。下のすべての形が直り、`tests/io.mjs`・`tests/os.mjs`・`tests/net.mjs` と `os_api::` のテストが通った。Linux とリポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりに `IO.Unavailable` を返す修正で、言語の意味も文書の約束も変えない） |

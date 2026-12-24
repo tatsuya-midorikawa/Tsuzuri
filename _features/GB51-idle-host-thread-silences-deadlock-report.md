@@ -7,9 +7,9 @@
 | 優先度 | P2（デッドロックを起こすプログラムで、文書が約束する報告とトラップが出ず、原因が分からないまま止まる。デッドロックのないプログラムの動作は変わらない） |
 | 規模 | M |
 | 依存 | GB37・GB36（どちらも先に直す。このチケットだけを直すと、正しいプログラムがデッドロックと判定される場合と、今は出る報告が出なくなる場合がある。「進め方」3 を参照） |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | W12・PR36・TZ01 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`docs/language/05-control-and-expressions.md` が書いているとおりに報告する修正） |

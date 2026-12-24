@@ -7,9 +7,9 @@
 | 優先度 | P2（C: 生成された型宣言が受け付ける `view()` の引数で、エラーなしに誤った値が返る。A と B は、トラップを握りつぶすホストのコードが要るので、単独では P3） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | E13・E14 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（JavaScript のソースを読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15.1。「進め方」1〜4 の修正は、ソースの複製に当てて試した。`tests/trap_boundary.mjs`、型検査を含む `tests/bindings.mjs`、`tests/wasm_threads.mjs`、`tests/bindings_threads.mjs` は通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書のとおりに動かす修正。文書にない入れ子の呼び出しは、同じ規則を持つ生成バインディングの今の動作に合わせる） |

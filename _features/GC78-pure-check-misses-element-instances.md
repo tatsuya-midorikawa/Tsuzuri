@@ -7,9 +7,9 @@
 | 優先度 | P1（`$"{x}"` と書くだけで、共有カウンターを変える関数が `pure def` として受理される。`Domain.run` では、隔離したはずのトラップの後にヒープが壊れ、プログラムが SIGABRT で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [GA64](GA64-pure-rules-pipe-and-comprehension-bypass.md)（同じ関数の、`\|>` と `new` の初期化の関数の抜け）・A19・A26・B10・F15 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、単独と、GA64 の修正と一緒の 2 通りで、ソースの複製に当てて試した。どちらでも、`pure_functions`・`domain`・`parallel`・`gpu` のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が禁じている処理を拒否する修正で、言語の意味も文書の約束も変えない。今受理されるプログラムの一部が拒否されるので、`docs/stability.md` の「既知の例外」に書く） |

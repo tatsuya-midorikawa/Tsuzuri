@@ -7,7 +7,9 @@
 | 優先度 | P2（エラーなしに値が変わるが、隣り合う値の間隔が 4 以上になる大きさの整数値に限られ、同じ浮動小数点型へ読み戻せば元の値になり、メモリ安全性に影響しないため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | [D08](_completed/D08-json-serialization.md)（`Json`・`Cbor` と `Encode`／`Decode` を追加した）, [D29](_completed/D29-direct-streaming-utf8-json-derive.md)（`encode_into` を追加し、`Json.serialize` と `Json.encode_utf8` の出力を同じにすると決めた）, [GC08](GC08-decoders-report-later-error-before-duplicate-key.md)（同じ `std/Cbor.tz` の `members_at` で、返すエラーの順序を直すチケット。変える関数が違うので、どちらを先に直してもよい） |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を今より遅くならない形へ書き直し、HEAD `46034af5` の複製に当てて試した（D-76）。同じ日に、書く桁が変わる値も今より速くなる形へさらに替え、`f128` を含めて試した（D-77） |
 | 承認 | 承認済み（2026-12-24、D1 は D-77、D2 は D-76）: D1・D2。D1: `f16`〜`f128` の `Encode` は、最短表記が別の整数になる値だけ、整数の全桁を書く。`Json` の出力も同じ値で変わる。最短表記に指数が付かないと値から分かる整数は、最短の桁を探さずに全桁を書くので、書く桁が変わる `f16`・`f32`・`f64` の値も今より速い。D2: `Cbor.deserialize` は、浮動小数点の項目を今と同じ範囲で整数型へ受理し、正確な値を返す |

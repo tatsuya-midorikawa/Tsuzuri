@@ -7,9 +7,9 @@
 | 優先度 | P0（列をラムダで捕捉して 2 回呼び出すだけの安全なコードが、警告なしに受理され、既定の設定で毎回異常終了する。計算と出力を行わずに終了コード 0 で終わることもある） |
 | 規模 | S |
 | 依存 | GC79（先に直す。`Capture` の検査がないまま複製の関数だけを足すと、`Drop` 型か `Owned.function` を状態に持つ列を使うだけのプログラムで、コンパイラがパニックする） |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | PR71・PM02・PM13・PR65・C19 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、GC79 の修正と一緒に、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに環境を複製する修正で、言語の意味も文書の約束も変えない） |

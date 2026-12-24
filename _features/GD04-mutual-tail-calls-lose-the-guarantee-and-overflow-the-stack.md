@@ -7,9 +7,9 @@
 | 優先度 | P2（仕様がスタックを一定に保つと約束する相互再帰が、深さ 10 万〜30 万回で `stack overflow` になる。`even`・`odd` を `\|\|` と `&&` で書いただけで `tsuzuri test` が失敗する。浅い再帰の値は正しく、`Drop` の順序だけが仕様と違う） |
 | 規模 | L |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | GA59・PM09・PR69・PR20・PR57・PR64・PR74 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（`&&`・`\|\|` の右辺を保証の位置に加える）と D2（保証が消えている組だけ、関数に引数を書く領域のポインターを 1 つ足す。今は写さない引数は写さず、`Arc` などとの組も保証する） |

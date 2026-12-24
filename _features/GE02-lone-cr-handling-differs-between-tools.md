@@ -7,7 +7,9 @@
 | 優先度 | P3（文書が対応すると書く改行コードは LF と CRLF だけで、実行した LF と CRLF のプログラムは文書どおりに動く） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [G07](_completed/G07-lsp.md)（`PositionMapper` を設計したチケット）, [E28](_completed/E28-tzlib-portable-package-archive.md)（単独の CR を `E2007` で拒否する `.tzlib` のチケット）, [GE06](GE06-diagnostic-caret-column-shift.md)（このチケットが変える `write_quote` を、キャレットの位置のために変えるチケット）, [PR81](../_perfs/PR81-fmt-quadratic-in-line-length.md)（`src/formatter.rs` の行の先頭の探し方を変えるチケット。行の区切りが `\r` と `\n` であることは変えない） |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。単独の CR を含むソースを、コメントの中も含めて `E0001` で拒否する（案 A）。今は受理されるファイルがエラーになり、受理を固定する既存のテスト 2 件を変える。単独の CR を改行として扱う案 B と、字句解析を変えずに未対応だと文書に書く案 C は採らない |

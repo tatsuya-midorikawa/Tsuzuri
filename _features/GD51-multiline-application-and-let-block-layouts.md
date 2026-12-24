@@ -7,9 +7,9 @@
 | 優先度 | P2（長い呼び出しと、途中の値を持つ束縛の、普通の書き方。`E1003` のヘルプが勧める書き方が `E0002` になる。1 行で書くか `{ …; … }` を使えば避けられる） |
 | 規模 | M |
 | 依存 | GD49（インデント本体を読む関数の近くを先に変える） |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | G69・B15・B09 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（構文の規則を Lean 4 のモデルと手で書いた例で調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、GD49 の修正と一緒に、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。関数適用の引数が改行を越えるのは、最も内側の括弧が `(` のときだけにする |

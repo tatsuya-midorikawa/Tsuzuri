@@ -7,9 +7,9 @@
 | 優先度 | P0（外から受け取った文字列（数でなくてもよい）か JSON の数を `r64`・`r128` に変換するだけの安全なコードが、既定の設定でスタックを壊す。戻りアドレスが文字列の内容に置き換わって異常終了するか、別の変数の値が変わったまま実行が続く） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | D16 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が読むと決めている 4,096 コード単位までの文字列を、仕様どおりに読む修正で、言語の意味も文書の約束も変えない） |

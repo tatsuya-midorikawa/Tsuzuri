@@ -7,7 +7,9 @@
 | 優先度 | P2（`PR69` Phase 5 の `&&`/`||` 自己末尾再帰で `if` 書き換え版と同じ静的解放・スロット引き継ぎ経路に乗せる） |
 | 規模 | S |
 | 依存 | [PW07](_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | [PR62](_completed/PR62-static-drop-plan-for-moved-values.md)（静的解放計画 `DropPlan`）, [PR63](_completed/PR63-owned-aggregate-slot-forwarding-within-functions.md)（所有集約値スロット引き継ぎ）, [PR69](_completed/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 5 の `&&`/`||` 自己末尾再帰化） |
+| 親 | [PW21](PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D4_OwnershipDropPlan.lean`・`D4_OwnershipDropPlan.fst` で発見し、HEAD `bcec3845` の LLVM IR・Clang `-O3` 出力で `if` 等価形との IR の差を確認済み。Clang `-O3` 後も差が残るのは実証 1 だけで、実行時間と命令数は未計測。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（意味論・公開 ABI を変えない内部最適化。等価な `if ... then ... else false` と同じ静的解放計画を適用する） |

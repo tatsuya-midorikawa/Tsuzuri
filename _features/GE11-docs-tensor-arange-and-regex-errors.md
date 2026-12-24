@@ -7,7 +7,9 @@
 | 優先度 | P3（欠陥 1 の結果は設計チケットの式のとおりで、欠陥 2 の実装は正しい。誤るのは文書だけである） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | [NC02](_completed/NC02-tensor-core-views-and-broadcasting.md)（`arange_*` の式を決めた）, [D09](_completed/D09-regex-unicode.md)（`Regex` の誤りの表を文書に載せると決めた）, [GB69](GB69-tensor-stack-cov-arange-edge-arguments.md)（同じ `arange_f64` で、商が 0 に丸められて空になる不具合を直す）, [GC07](GC07-language-reference-contradictions.md)（`tensor.md` の `Tensor.diagonal` の説明を直す）, [PR90](../_perfs/PR90-regex-find-all-quadratic-docs.md)・[PR89](../_perfs/PR89-regex-captures-cost-behind-match.md)・[GD17](GD17-regex-nullable-loop-priority.md)（`regex.md` の計算量と優先順位の文を直す）, [GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md)（別の文書の食い違いを直す） |
+| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。欠陥 1 は、`arange` の式を変えず、丸めで `stop` 以上の要素が入りうることを説明に書く（案 A）。末尾から `stop` 以上の要素を取り除く案 B は、既存のプログラムの結果の長さを変え、要素の比較を足すので採らない |

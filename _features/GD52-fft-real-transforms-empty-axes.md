@@ -7,9 +7,9 @@
 | 優先度 | P2（条件で選んだチャンネルが 0 本のときのように、データによって空になるバッチで、プログラムが止まる。誤った値は返さない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC09 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索と、仕様から書いた参照実装との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、`std/Fft.tz` の複製に当ててコンパイラを作り直して試し、`tests/fft.rs` と `node tests/features.mjs` の `fft` が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある結果とエラーを返すように直すだけである） |

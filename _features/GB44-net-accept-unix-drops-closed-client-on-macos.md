@@ -7,9 +7,9 @@
 | 優先度 | P1（接続し、1 回書いて閉じるだけのクライアントのデータが、クライアントにもサーバーにもエラーが出ないまま消える。待っているサーバーでも、100 件のうち 0〜1 件しか届かなかった。macOS の Unix ソケットだけで起きるので、P0 にはしない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | E09・E23 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（`accept` のループの Lean 4 のモデルと実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正とテストは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりに接続を返す修正で、文書の約束を変えない） |

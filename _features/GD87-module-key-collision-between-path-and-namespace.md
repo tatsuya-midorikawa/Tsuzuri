@@ -7,7 +7,9 @@
 | 優先度 | P2（診断なしに違う宣言が選ばれるのは、モジュール `A` と `A::B`、`A` の中の `B`、同じ名前のメンバーの 4 つがそろい、型も合うときに限る。領域外の読み書きは起きない） |
 | 規模 | M |
 | 依存 | – |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [GD83](GD83-dotted-type-lookup-reaches-private-nested-module.md)（同じファイルの `type_choice`・`class_choice`・`active_pattern` で、参照元自身の宣言を探す行を直す。どちらを先に直してもよい）, [GB46](GB46-private-case-hides-own-active-pattern.md)（`case_path` のエラーを受け取る `pattern_case` で、修飾のない名前だけを直す）, [E03](_completed/E03-hierarchical-modules.md)（階層モジュールとキー）, [E20](_completed/E20-std-qualified-builtin-beside-user-union.md)・[E21](_completed/E21-own-union-beside-subdirectory-module.md)（`case_path` の無修飾の `Union.Case`）, [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)・[E33](_completed/E33-isolate-packages-whose-source-namespaces-collide.md)（パッケージの間で重なるキー） |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。欠陥 2 は、キーの作り方を変えず、制限を言語仕様に書き、専用の診断 `DuplicateModule` を出す（「進め方」6）。キーが重なるときだけキーを変える案は採らない。欠陥 1 の修正は、`docs/language.md:275`・`:309`・`:1547`・`:1860-1861` が定める動作に戻すものなので、承認の対象ではない |

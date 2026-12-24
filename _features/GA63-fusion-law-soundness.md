@@ -7,7 +7,9 @@
 | 優先度 | P0（診断なしで誤った計算結果を返し、一部パターンではコンパイラが panic する） |
 | 規模 | M |
 | 依存 | [PW07](../_perfs/_completed/PW07-wave7-general-mechanisms-for-functional-style-parity.md) |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（単一法則ストリーム融合。本件はその副作用・制御フロー条件の抜け漏れ） |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D6_FusionAndPasses.lean`・`D6_FusionAndPasses.fst` で発見し、HEAD `bcec3845` のコンパイラで 3 件すべてを実証済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（誤コンパイルおよび ICE の修正。融合できないケースで正しい非融合コードへフォールバックする） |

@@ -7,9 +7,9 @@
 | 優先度 | P2（`z = z^2 + c` の反復を 0 から `Complex.pow` で計算すると、1 回目から NaN になる。ほかの形は、`f32` の `tanh` の実部が 89.5 以上のときや、`f64` の約 1e308 に近い値と 1e-291 より小さい値で起きる。エラーは出ない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC01・NC21 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（分数と 90 桁の 10 進で計算した値との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。複製では、GB35 と GB49 の修正も入れて、`suite_numeric` の 215 件と、`Complex` の文書の例 32 件が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（NaN・`inf`・桁を失った値を、数学の値に直すだけである。公開関数の型と制約は変えない） |

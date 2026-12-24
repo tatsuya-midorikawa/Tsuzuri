@@ -7,9 +7,9 @@
 | 優先度 | P2（結果は正しい。A は、共通の接頭辞が長いリストの整列のような普通のコードで、手書きのインスタンスの数百倍以上の時間がかかる。B だけなら P3） |
 | 規模 | L |
 | 依存 | GC78（先にマージする。理由は「進め方」3） |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | A06・A07・A19・D29・PR12 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（`deriving` の規則を Lean 4 のモデルで調べ、比較の回数を式にして見つけた。別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の比較の規則は、ユーザーのコードで書いて試した。コンパイラの修正は試していない） |
 | 承認 | 不要（比較の結果、表示の文字列、副作用のあるメソッドの呼び出しの回数と順番を変えない） |

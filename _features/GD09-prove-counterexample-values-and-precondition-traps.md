@@ -7,9 +7,9 @@
 | 優先度 | P3（A は文だけの誤り。B は、条件の中の呼び出しがトラップしうる `@requires` だけで起き、偽の証明にはならない。C は、書き間違えた条件に利用者が気づけない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | A21・[GA66](GA66-prove-smt-contract-div-and-pattern-bind.md)（B は GA66 の欠陥 1 と同じ箇所を直す。「進め方」2 を参照） |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（`tsuzuri prove` の手順を写した Lean 4 のモデルと、反例の文と実行結果の比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、z3 5.5.0。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（A は反例の文を値に直し、B は誤った反例と証明を `unsupported` に変え、C は今の動作の説明を足すだけである） |

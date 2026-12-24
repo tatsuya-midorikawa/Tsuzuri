@@ -7,9 +7,9 @@
 | 優先度 | P0（配列を関数に渡して合計するだけの安全なコードで、関数が持つ `Rc`・`Arc` や利用者の `Drop` の値が、既定の設定で警告なしに、呼び出しの後まで解放されない。所有者の数で分岐するコードは別の結果になり、チャネルの受信が終わらないこともある） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（同じファイルの別の誤り）・GA72（欠陥 2・3 が、同じブロックに並べたビルダーの変数を読む時点の誤りを直す）・PR71・PR70・PR52・PR43 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（書いたとおりの順序に戻す修正で、言語の意味も文書の約束も変えない） |

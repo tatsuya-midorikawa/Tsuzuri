@@ -7,9 +7,9 @@
 | 優先度 | P0（`Views.View.scale (ref view) (\x -> x * a + b)` のような普通の呼び出しが、既定の設定で異常終了する。部分適用の形は、解放済みのメモリの内容を出力してから続行する） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A14・PR53・PR55・PM06・PR27 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（B はモデルの照合に使った実行で見つけ、別の担当が最初から再現して確かめた。A は同じ原因の調査で見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値と解放に戻す修正で、言語の意味も文書の約束も変えない） |

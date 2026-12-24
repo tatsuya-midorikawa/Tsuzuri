@@ -7,9 +7,9 @@
 | 優先度 | P2（計算の結果は正しい。`--backend fast`・`tsuzuri test`・`tsuzuri bench` では、20 ms のスリープが計算の終わりまで数秒延びる。計算の側がほかの `tzroutine` の合図を待つプログラムは、P が 1 つのとき終わらない。既定の実行ファイルは、信号によるプリエンプションがあるので 0.2〜0.3 秒の遅れで済む） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | TZ10・PR36・PR53 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が約束する検査を足す。値・評価順序・所有権は変わらない） |

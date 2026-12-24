@@ -7,9 +7,9 @@
 | 優先度 | P2（A は同じ出力先への同時のビルドで、成功したビルドのバンドルが消える。起きるのは競合したときだけ。B は `Info.plist` が 1 MiB を超えるか、名前に XML で使えない文字があるときだけ） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | M15・M16 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が書いている動作に合わせる修正。XML に書けない文字を名前で拒むようになるが、仕様は `Info.plist` が XML だと約束している） |

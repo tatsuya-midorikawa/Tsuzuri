@@ -7,9 +7,9 @@
 | 優先度 | P3（多くは診断で止まるが、位置が `then` の本体で、`else` に触れない。受理されて動作が変わる形には `W1003` の警告が出る。`if` を次の行に書くか、`else` を `if` の列に揃えれば避けられる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | B15 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（構文の規則を調べる中で見つけ、起草の担当がもう一度再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。束縛の値の `if` に `else` がないとき、次の行の `else`・`elif` を `if` のものにする |

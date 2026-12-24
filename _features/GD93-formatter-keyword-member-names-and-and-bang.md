@@ -7,7 +7,9 @@
 | 優先度 | P2（該当する形が 1 か所あると、そのファイルを整形できない。書き込まれた出力の意味は変わらず、別の書き方で避けられる） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | [GC38](GC38-fmt-refuses-accepted-layouts.md)（`src/formatter.rs` の `spacing`・`Layout::before`・`Layout::token` を変更する）・[GC51](GC51-fmt-prefix-operator-in-parentheses.md)（`Hints::prefixes` の作り方を変更する。`spacing` は変えない）・[GD94](GD94-space-before-bang-read-as-computation-keyword.md)（`spacing` の `:1011` に `Match` を足す）。3 つとも原因が違うので、順序は問わない, [G05](_completed/G05-formatter.md)（空白の規則）, [G46](_completed/G46-formatter-elif-after-else-less-if.md)（同じ種類の不具合）, [G72](_completed/G72-contextual-keywords-in-member-and-field-names.md)（`to`・`downto` のメンバー名）, [B05](_completed/B05-computation-expression-extensions.md)（`and!`）, [B09](_completed/B09-local-let-rec.md)（`let rec ... and` の字下げ） |
+| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（整形の結果を `docs/language.md:241-242` の規則に合わせる修正。言語の構文と意味は変えない） |

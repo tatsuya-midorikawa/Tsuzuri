@@ -7,7 +7,9 @@
 | 優先度 | P0（`unsafe`・`extern`・生ポインタを使わないプログラムが `tsuzuri check` を通り、解放後のメモリを読み出す） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | [A31](_completed/A31-in-place-writes-keep-stored-borrows.md)（一時値への参照の格納を `E1013` と定め、書き込みの事実にだけ実装した）, [A13](_completed/A13-exclusive-borrow-fields.md)（Phase 2 で `store_arguments` を追加した）, [A48](_completed/A48-explicit-ref-rvalue-temporary-lifetime.md)（明示的な `ref <rvalue>` の一時値）, [D30](_completed/D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md)（`temporary_borrows` が一時値の借用を `BorrowOperand` へ変える条件） |
+| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 2978 行と A31 が `E1013` と定める呼び出しを拒否する修正で、言語仕様を変えない。「進め方」1 のとおり、現在受理される呼び出しのうち `ref {s} View {s}`・`ref View {s}` の仮引数へ一時値を渡すものは、解放後の値を読まない場合も `E1013` になる。これは 2978 行の「呼び出し側では、`s` を持つ入力引数の借用を参照先の所有者が保持するものとして扱います。」のとおりの扱いである） |

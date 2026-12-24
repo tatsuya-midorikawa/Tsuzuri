@@ -7,9 +7,9 @@
 | 優先度 | P2（有限の普通のデータで、もっともらしい誤った値が黙って返る。2,000 要素で平均が 4.5 から 4.117 に、4,000 要素で重みつき平均が 8.48 になる。要素が `f16` のときだけ起きる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | GB57 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（標準ライブラリのソースを読んで見つけ、別の担当が再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。「進め方」の式は、利用者のプログラムに書いて試した。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`f16` の平均・分散・共分散を `f64` で累積する。型の判定はコンパイル時に消し、ほかの型のコードは 1 命令も変えない |

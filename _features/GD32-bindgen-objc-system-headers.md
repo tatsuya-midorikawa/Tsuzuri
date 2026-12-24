@@ -7,9 +7,9 @@
 | 優先度 | P2（`NSURLSessionConfiguration`・`NSPopUpButtonCell`・`MTLResource`・`CAMediaTimingFunction` などを一覧に書くと必ず起きる。生成か `check` の時点でエラーになり、誤ったコードは実行されない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 関連 | M07・M02・M24・G63 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW22](../_perfs/PW22-wave22-p2-runtime-concurrency-io-ffi-bindings-and-macos-bundle.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（SDK の framework のクラスとプロトコルを順に生成して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Command Line Tools の clang 21.0.0、SDK 27.3。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束している生成物にする修正） |

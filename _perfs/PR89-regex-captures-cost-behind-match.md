@@ -7,9 +7,9 @@
 | 優先度 | P3（結果は正しく、1 回の探索の時間は入力の長さに比例する。一致の後ろを長く読むパターンで、`captures` が `find` の 17 倍、`${1}` の `replace_all` が `${0}` の 21 倍の命令を使う） |
 | 規模 | M |
 | 依存 | GD17 |
-| 後続 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW26](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | D09・D27・PR90 |
-| 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW26](PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（仕様の計算量の文を実測と比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「採らない案」1 の修正と「進め方」4 の 3 つのパターンのテストは、GD17 の修正と一緒にソースの複製に当てて試し、`regex` の E2E テスト（native と wasm32 の `-O0`・`-O3`）と `tests/regex.rs` が通った。リポジトリのテスト全体は試していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。グループの範囲を、スレッドごとの配列ではなく共有する記録に持たせ、一致の範囲だけを読む。仕様の計算量の文を変えずに、実装が守る |

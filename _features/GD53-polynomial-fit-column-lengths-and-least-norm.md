@@ -7,9 +7,9 @@
 | 優先度 | P2（A: `f32` で `x` が 0〜1700 の 6 次の当てはめのように、入力も答えも普通の大きさの値で、最高次の係数が 0 になる。`f64` では、べきが約 `1e154` を超えるときに限られる。B は P3 で、返る多項式は点を通る） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC09 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（係数が分かっている多項式の当てはめと、分数で計算した最小ノルム解との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当て、作り直したコンパイラで試した。`tests/polynomial.rs` と `node tests/features.mjs <コンパイラ> polynomial` が通った。リポジトリのテスト全体は実行していない。Linux と Windows は確かめていない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。点が係数より少ない `Polynomial.fit` の動作を変えず、文書を実装が返す解の説明に直す。普通の大きさの列の計算は変わらない |

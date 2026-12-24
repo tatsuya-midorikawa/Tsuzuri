@@ -7,7 +7,9 @@
 | 優先度 | P3（元のプログラムはもともと拒否され、ファイルは書き換わらない。`E2008` のメッセージが正しい直し方を示し、言語サーバーはこの修正案を出さない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | [NC16](_completed/NC16-index-ref-and-zero-alloc-element-reads.md)（`E1042` とこの修正案を足したチケット）, [A37](_completed/A37-index-base-place-borrow.md)（一時値の基底を `E1013` にする規則）, [G24](_completed/G24-tsuzuri-fix.md)（`tsuzuri fix` の全か無の検証）, [GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（同じ種類の不具合。`W1001` と `E1040` の `certain` の修正案を直す）, [GB16](GB16-optional-index-of-temporary-rejected.md)（一時値への `?[k]` の誤った拒否を直す）, [GD72](GD72-index-assignment-moves-or-misreads-exclusive-reference.md)（同じ `index_access_typed` の、排他借用の対象の渡し方を直す） |
+| 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`certain` を「意味を変えない確実な書き換え」とする文書と、NC16 の受け入れ条件に合わせる。受理するプログラムは変わらない） |

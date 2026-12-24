@@ -7,9 +7,9 @@
 | 優先度 | P1（受理したプログラムが、警告なしに別の値を返すか、コンパイラをパニックさせる。起きるのは、`while` の条件・`for` の範囲の端・`for` の配列の式・アクティブパターンの引数の中でビルダーを使う、あまり書かない形に限られる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（欠陥 2・3 が、同じ `builder_allows_continue` の別の漏れ）・GA73（途中で抜けるループの、ほかの条件の漏れ）・PR71・PR43・PR52 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（見出しの形は Lean 4 のモデルの網羅的な探索で、パターンの引数の形はソースを読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、GA63 の「進め方」2 と GA73 の不具合を防ぐ修正と一緒に、ソースの複製に当てて試した。`tests/fusion_law.rs` の既存のテストと、「進め方」2 の値のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値に戻す修正で、言語の意味も文書の約束も変えない） |

@@ -7,9 +7,9 @@
 | 優先度 | P3（この 4 つの名前の構造体がある入力だけで起きる。`--winmd` の `ZString` のときは、エラーなしで引数の型が変わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | E11・W27・M07 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（403 個の名前と 10 種類の使い方の組を生成して `check` にかけて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（予約された型名に `_` を付けるという文書の規則の対象を足すだけ） |

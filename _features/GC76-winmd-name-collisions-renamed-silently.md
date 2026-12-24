@@ -7,9 +7,9 @@
 | 優先度 | P3（snake_case にすると同じになる 2 つの名前が、1 つの名前空間にあるときだけ起きる。実際の `Windows.Win32.winmd` に例があるかは確かめていない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | W27・E11 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（自作のメタデータで仕様の文を確かめて見つけ、起草の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。名前の衝突した宣言は、先に割り当てたものだけを生成し、残りを `W2002` で省く |

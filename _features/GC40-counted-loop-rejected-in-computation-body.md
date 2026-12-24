@@ -7,9 +7,9 @@
 | 優先度 | P2（`main` の計数ループの前後に `do! IO.puts` を 1 行足すだけで、ループが構文エラーになる。コンパイル時の拒否だけで、`for i in 1 ..= 3 do` と書けば通るが、診断はその書き方を示さない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | G21（ガイドにこの制限を書いた） |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（別の不具合の検証で見つけ、別の担当が仕様と照らし合わせて確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりに受理する修正で、今受理されるプログラムの意味は変えない） |

@@ -7,9 +7,9 @@
 | 優先度 | P3（コンパイル時の拒否だけで、`Result { value: value }` と書けば通る。レコードの名前が見えるビルダーの名前と同じで、フィールドが 1 つのときだけ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | C15 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（コンピュテーション式の展開を Lean 4 のモデルに写すときに見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が約束している受理に合わせる修正で、今受理される書き方の意味は、下の「進め方」1 の 2 つの例外のほかは変えない） |

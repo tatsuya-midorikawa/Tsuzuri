@@ -7,9 +7,9 @@
 | 優先度 | P2（ガード節の `return` という普通のコードで、実行していない行が実行済みになる。プログラムの動作は変わらない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | G18・PM29・PR66 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A は Lean 4 のモデルの網羅的な列挙で見つけ、別の担当が最初から再現して確かめた。B の原因はレビューで分かった。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。途中で抜けることがある文の後ろも、カバレッジの計数の単位にする。`--coverage` を付けないビルドの IR は変わらない |

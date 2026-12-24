@@ -7,7 +7,9 @@
 | 優先度 | P3（文書だけの食い違いで、コンパイラが出す値と診断は決定済みの仕様のとおり） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 関連 | [PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md)（`TSUZURI_RANGE_FLAGS` の既定を `proven` に変えたチケット）, [PR02](../_perfs/_completed/PR02-integer-ranges.md)（整数の範囲証明とフラグ）, [A18](_completed/A18-parameter-conventions.md)（無修飾の型変数の引数を共有借用にしたチケット）, [D27](_completed/D27-regex-hybrid-dfa-and-simd-prefilters.md)・[PR30](../_perfs/_completed/PR30-validated-utf8string-fast-decode-and-single-pass-io.md)（非公開の組み込み `String.__find_from`・`String.__rfind`・`String.__try_from_utf8_slice` を足したチケット）, [GA21](_completed/GA21-language-docs-call-lto-full-the-default-despite-auto-thinlto.md)（既定の記述が古い文書を直した前例）, [GA22](_completed/GA22-reference-not-synced-with-ks03-ks06-renames.md)（Tsuzuri-Reference の同期の前例） |
+| 親 | [PW28](../_perfs/PW28-wave28-p3-specification-reference-explain-and-guide-alignment.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（3 件とも、文書を現在のコンパイラの動作と決定済みの記述にそろえる修正。決定済みの記述は、[PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定と `docs/language.md:115-118`・`:2628`・`:2805`・`:1212`。コンパイラの動作と言語仕様は変えない。`String.find`・`String.rfind` を `const def` から呼べるようにする案は言語の機能追加なので採らない） |

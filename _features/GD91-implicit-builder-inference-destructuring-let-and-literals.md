@@ -7,7 +7,9 @@
 | 優先度 | P2（正しい本体が `E1018` で拒否される。誤った値は出ず、戻り値型の注釈かビルダー名を書けば避けられる） |
 | 規模 | M |
 | 依存 | – |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [GD38](GD38-implicit-computation-body-builder-selection.md)（同じ `check_implicit`・`implicit_root`・`implicit_candidates` を変更する。どちらを先に直してもよい）, [GD35](GD35-semicolon-discard-rejected-in-do-body.md)（`implicit_prefix` が捨てる式の型）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解 `let`）, [W31](_completed/W31-top-level-loop-before-do.md)（最初の束縛の前の制御文） |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` の CTL-033 と分解 `let` の規則が定める動作に戻す修正） |

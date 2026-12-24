@@ -7,9 +7,9 @@
 | 優先度 | P1（同時に使うデータが約 200 KB の普通のループが、wasm32 と wasm64 の既定の設定で、200 回ほどで `allocation failed` になる。native では中断しない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | PM05・PM20・F11 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（実物のヒープに、確保の順序と大きさを変えた列を網羅的に与えて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15.1。「進め方」1 の修正は、ソースの複製に当て、ヒープの 4 つのテストと `matrix` で確かめた。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（ヒープの中の規則だけを変える。言語の意味、公開の API、16 MiB の上限は変わらない） |

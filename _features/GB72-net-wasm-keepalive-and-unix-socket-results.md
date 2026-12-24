@@ -7,9 +7,9 @@
 | 優先度 | P3（A は、切れた相手に気付くのが 1 秒後でなく 2 時間後になるが、1 秒未満か秒の端数がある値だけで起きる。B はエラーの種類だけ、C はソケットファイルが残るかどうかだけの違い。どれも `--wasm-feature net` のビルドだけで起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | E23・E25 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（native と wasm32 の結果を比べる実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`close_unix_listener` がソケットファイルを消すことを、wasm32 の違いとして文書に書く |

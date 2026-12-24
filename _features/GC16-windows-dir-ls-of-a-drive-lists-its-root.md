@@ -7,9 +7,9 @@
 | 優先度 | P3（ドライブの文字だけのパスを渡したときだけ起きる。`C:\`・`C:.`・`C:名前` は正しい） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | W11 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（ランタイムのパスの変換を、Win32 の代わりの関数と組み合わせて列挙して見つけ、別の担当が確かめた。**Windows では実行していない**。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりに、相対パスの解釈を OS に任せる） |

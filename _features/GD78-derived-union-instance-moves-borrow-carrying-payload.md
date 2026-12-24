@@ -7,9 +7,9 @@
 | 優先度 | P3（起きるのは、非 Copy で、関数値か参照を含む型に `Eq` などのインスタンスを自分で書き、その値を共用体に入れたときだけ。コンパイル時に拒否されるので、誤った結果にはならない。フィールドのパターンで比較を手書きすれば避けられる） |
 | 規模 | S |
 | 依存 | GD64・GB02（どちらも先に直す。先に直さないと、今は `E1012` で止まる `Maybe` の比較の一部が、解放済みのメモリを読むようになる。「進め方」2） |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | B13・A11・GB63・GA83 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（GD64 を確かめる途中で見つけ、起票の担当がクラス・ペイロード・入れ物の組み合わせを列挙して調べた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が受理すると書いているプログラムを受理する修正。手書きの `match` の規則は変えない） |

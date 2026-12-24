@@ -7,9 +7,9 @@
 | 優先度 | P1（診断なしに、条件が偽の分岐の文が実行され、ループの文が 1 回しか実行されない。波括弧のブロックで始めて同じ列に文を続ける書き方はまれで、`std/`・`examples/`・`tests/` にはないので、P0 にはしない。B は P3 相当） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | GA01・B15・TZ04 |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（A は Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。B はその確認の中で見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。本体がキーワードと同じ行で始まり、次の行がその行の先頭より深い列にあるときは `E0002` にする |

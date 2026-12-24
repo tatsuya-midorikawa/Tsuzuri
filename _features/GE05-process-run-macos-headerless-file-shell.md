@@ -7,7 +7,9 @@
 | 優先度 | P3（該当するのはヘッダーのない実行可能ファイルを指定した呼び出しだけで、引数はシェルのコードとして解釈されない） |
 | 規模 | S |
 | 依存 | (GC98)（`docs/architecture/02-build-cache-and-platform.md` の同じ段落を変えるので、優先度が高い GC98 を先にマージする） |
+| 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 関連 | [E08](_completed/E08-os-api.md)（`Process.run` を追加し、`posix_spawnp` を選んだチケット）, [W11](_completed/W11-windows-os-api.md)（決定 D8 で、Windows の `.bat`・`.cmd` を「シェルを介さない」約束を理由に拒否したチケット）, [G98](_completed/G98-net-wake-pipe-close-on-exec-window-on-macos.md)（同じ `posix_spawnp` の呼び出しに `POSIX_SPAWN_CLOEXEC_DEFAULT` を付けたチケット）, [GC98](GC98-process-run-overlap-sigpipe-and-inherited-pipe.md)（同じ `tz_os_spawn_now` の SIGPIPE の扱いとパイプの作成を直し、`posix_spawnp` は残す。変更する行は重ならないが、`docs/architecture/02-build-cache-and-platform.md` の同じ段落を変えるので、優先度が高い GC98 を先にマージする）, [GE04](GE04-time-unix-and-file-stat-range-checks.md)（`tests/os_runtime.c` で `stat` を差し替える。「進め方」1 を参照） |
+| 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（言語仕様・`std/Process.tz` の文書コメント・利用者向けリファレンスがそろって「シェルを介さない」と書いており、実装をその記述に合わせる） |

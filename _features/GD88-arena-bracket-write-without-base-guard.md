@@ -7,7 +7,9 @@
 | 優先度 | P2（文書が拒否するプログラムを受理するが、要素はキーの評価後に境界検査とハンドルの検査を通して引くので、メモリ安全性の違反は見つかっていない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | [C24](_completed/C24-arena-inplace-cyclic-and-place-indexing.md)（`g[h]` を `Arena.at`・`Arena.at_mut` の呼び出しに変換するチケット）, [A38](_completed/A38-index-evaluation-order.md)（添字の評価順とキーの評価中のガード）, [G86](_completed/G86-compound-assign-index-reads-rebindable-base-after-key.md)（キーが参照を付け替えるときの `Arena` の書き込みを直したチケット。`Arena.at_mut` にガードがないことを記録している）, [G89](_completed/G89-compound-assign-key-evaluates-without-shared-guard-on-base.md)（組み込みの型の複合代入で同じガードの不足を直したチケット）, [A56](_completed/A56-postfix-at-lookup-operators.md)（キーを先に評価する後置ルックアップ `key@[g]`）, [GD72](GD72-index-assignment-moves-or-misreads-exclusive-reference.md)（`ref mut` の変数を通した `IndexMut` の型への添字代入。「対象外」を参照） |
+| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:4071-4072`・`:4230` と `spec/rules/OWN.md` の OWN-031 に書かれた動作へ合わせる修正。新しく `E1014` になる形は、同じ添字の読み取りと、組み込みの配列・`IndexMut` の型への代入ではすでに `E1014`） |

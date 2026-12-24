@@ -7,9 +7,9 @@
 | 優先度 | P2（ビルドが止まるだけで、誤ったコードは作られない。`@cpu` と SIMD を使うプログラムだけで起きる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 関連 | F08・F19・F21・GB39 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（型・水準・ターゲットを変えたビルドの比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、LLVM 23.1.8。「進め方」1 と 2 の修正の試作を、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`@cpu` 関数が呼ぶ関数の中の、256-bit ベクトルを渡す関数値の呼び出しを受理し、中継関数で動かす。今ビルドできるプログラムの IR は変わらない |

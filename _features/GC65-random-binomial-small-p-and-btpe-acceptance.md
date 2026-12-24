@@ -7,9 +7,9 @@
 | 優先度 | P2（A: 試行回数が約 1e14 を超え、`p` が約 1e-13 より小さいと、`p` の値によっては、トラップも警告もなく標本が小さくなり、`p` が $2^{-54}$ 以下では常に 0 になる。B は P3 相当で、普通の引数で起きるが、ずれは確率の 0.7 % 以下） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 関連 | NC10 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW23](../_perfs/PW23-wave23-p2-stdlib-collections-serde-numerics-tensor-and-gpu.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書のとおりの分布に直す。同じシードの標本が変わるが、版をまたいで同じ標本を返す約束はない） |

@@ -7,9 +7,9 @@
 | 優先度 | P2（`type Step = i64 -> i64` と `def twice :: Step = \x -> x * 2` という、関数型の別名の普通の使い方が拒否される。型を直接書くと避けられる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A05・A14 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（借用検査の Lean 4 のモデルの反例を検証する途中で、実行して見つけ、起草のときに再現し直した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（今は拒否されるプログラムを、仕様どおりに受理する。今受理されるプログラムの意味は変えない） |

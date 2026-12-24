@@ -7,7 +7,9 @@
 | 優先度 | P0（`unsafe`・`extern`・生ポインタを使わないプログラムが `tsuzuri check` を通り、実行時に解放後のヒープ領域を読む） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | [A52](_completed/A52-scoped-callback-exclusive-borrow-capture.md)（直列コールバックへの排他借用の捕捉と `compute_serial_callbacks` を追加した。受け入れ条件の 2 項目めが拒否するとした再入・エスケープのうち、認識関数を経由する形が拒否されていない） |
+| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（OWN-036 と `docs/language.md` 2984 行が拒否すると定めている返却・重複渡し・再入を `E1005` で拒否する修正で、規則の文と `docs/` の文書を変えない。`spec/rules/OWN.md` は OWN-036 のテストの列だけを更新する） |

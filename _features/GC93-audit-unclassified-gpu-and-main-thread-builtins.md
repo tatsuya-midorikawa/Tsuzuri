@@ -7,9 +7,9 @@
 | 優先度 | P3（権限は静的な監査で、サンドボックスではない。GPU のバックエンドを選ぶプログラム全体では正しく拒否される。漏れるのは、ライブラリだけの報告と、時計を読まないタイマーである） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | E15・F09・NC13・M09・PR49 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（コンパイラのすべての組み込み関数の表の比較と、権限の使い方の列挙で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Gpu.map2`・`Gpu.reduce`・`Gpu.matmul` と `_relaxed` に `gpu`、`MainThread.after` に `time` の権限を求める |

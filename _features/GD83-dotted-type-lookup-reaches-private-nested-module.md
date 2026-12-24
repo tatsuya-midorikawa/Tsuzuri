@@ -7,7 +7,9 @@
 | 優先度 | P1（`Shop.tz` と `Shop/` を並べるだけで `private` の検査が働かず、同じ名前のモジュールがルートにもあれば診断なしに出力が変わるため。領域外の読み書きは起きないので P0 にはしない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | [E01](_completed/E01-visibility.md)（`private`）, [E03](_completed/E03-hierarchical-modules.md)（階層モジュールとキー）, [E21](_completed/E21-own-union-beside-subdirectory-module.md)（同じ配置での `Union.Case` の解決。`case_path` だけを直した）, [M02](_completed/M02-objc-typed-message-send.md)（`objc_class`）, [W26](_completed/W26-com-objects-in-tsuzuri.md)（自分の `I.Methods` を同じ検索で見つける）, [GD87](GD87-module-key-collision-between-path-and-namespace.md)（同じファイルの `canonical` の不具合。「対象外」を参照）, [GB46](GB46-private-case-hides-own-active-pattern.md)（同じファイルの `case` が返す `E1022` のために、自分のアクティブパターンが見つからない不具合。「対象外」を参照） |
+| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:306-308`・`:330`・`:760`・`:772-773` と MOD-003 が定める動作に戻す修正で、言語仕様は変えない） |

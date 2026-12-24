@@ -7,9 +7,9 @@
 | 優先度 | P1（文書がサポートしている使い方だけで起きる。ホストがステータス 1 を正しく処理していても、二重解放で異常終了するか、ホスト自身のブロックが解放される） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | E14・B10・PM22・W35・W39（同じ `src/runtime/trap.c` を変える GB36 とは、1 つずつマージする） |
-| 親 | [PW13](../_perfs/PW13-wave13-rare-unsafe-forms-deadlocks-false-proofs-and-compiler-crashes-found-by-models.md) |
+| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`docs/language/02-io-trap-debug-test.md` と `docs/language/06-numerics-recursion-abi.md` が書いているとおりに動かす修正） |

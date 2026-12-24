@@ -7,7 +7,9 @@
 | 優先度 | P3（誤るのはテキスト形式のキャレットの行だけで、見出しの `パス:行:列` と `--json` の `span` は正しい） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 関連 | [G22](_completed/G22-diagnostic-v2.md)（今の `write_quote` を切り出し、テキスト形式の出力を `tests/diagnostic_v2.rs` で固定したチケット）, [G33](_completed/G33-spec-rule-ids-conformance.md)（規則 DIA-007 を定めたチケット）, [GC90](GC90-trap-position-prefix-match.md)（同じ `E2005` の引用で、示す位置そのものが誤る不具合） |
+| 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（行番号の桁数によるずれは、文書が示す表示に戻す修正。タブの後のずれは文書に定めがないが、同じ関数の字下げだけを変え、診断のコード・位置・`--json` を変えない） |

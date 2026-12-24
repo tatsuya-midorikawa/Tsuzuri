@@ -7,9 +7,9 @@
 | 優先度 | P2（A と C は、長さの計算と 2 つのモジュールを使うだけの普通のプログラムで起きる。どれもコンパイルエラーで、名前や注釈を変えると避けられる。B だけなら P3） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A45・A49・A27・GA31 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（B は Lean 4 のモデルで見つけ、A と C はそのモデルをコンパイラと比べるプログラムを書くときに見つけた。3 つとも、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。修正を当てた複製で、`suite_stdlib`（380 件）と `suite_frontend`（635 件）が通った。ほかのテストは実行していない） |
 | 承認 | 不要（仕様が受理すると書いているプログラムを受理する修正） |

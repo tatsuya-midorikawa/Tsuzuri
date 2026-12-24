@@ -7,9 +7,9 @@
 | 優先度 | P3（コンパイルエラーになるだけで、誤った値にはならない。A は `Utf8Char` に変えるか関数を写し、B は実行時に変換すると避けられる） |
 | 規模 | M（A だけなら S） |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | D26・KS03・D15・D16・D11 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（仕様の「使えるもの」の一覧と、コンパイラの受理を 1 つずつ比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の `std/Char.tz` の修正は、ソースの複製に当てて試した。その複製で、`suite_stdlib`（380 件）と `suite_frontend`（635 件）が通った。「進め方」2 の修正は試していない） |
 | 承認 | 不要（仕様が使えると書いているものを受理する修正） |

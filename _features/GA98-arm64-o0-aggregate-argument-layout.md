@@ -7,9 +7,9 @@
 | 優先度 | P0（`bool` をいくつか持つレコードと小さいクロージャだけの安全なコードが、`tsuzuri test` の既定の設定で、診断なしに別の値を受け取るか、壊れたポインターを読んで SIGSEGV で終わる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR20・PR57・PR64・PB05・PB24・GA25・GA75 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Apple Clang 21.0.0 と Homebrew Clang 23.1.8。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（値渡しの意味を仕様どおりにする修正で、言語の意味も文書の約束も変えない） |

@@ -7,9 +7,9 @@
 | 優先度 | P2（入れ子のない 9 行の関数でも、正しいプログラムが、出口が多すぎるという事実と違うエラーで拒否される。関数を分ければ避けられ、受理されたプログラムの動作は正しい） |
 | 規模 | M |
 | 依存 | GD65（同じ `eval_match` の別の行を変える。優先度が高いので、先にマージする） |
-| 後続 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A25・A26・A42・B11 |
-| 親 | [PW14](PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（コンパイル時間を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（言語の意味も、受理するプログラムの規則も変えない。誤って拒否していたプログラムを受理する） |

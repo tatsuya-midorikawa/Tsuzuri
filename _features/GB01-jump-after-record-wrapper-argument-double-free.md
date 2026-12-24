@@ -7,9 +7,9 @@
 | 優先度 | P0（仕様が例に挙げる `match … \| None -> return …` を後の引数に書いた安全なコードが、既定の設定で、生きている 2 つの配列に同じブロックを割り当てて別の値で計算を続けるか、スタックのメモリを解放して SIGABRT で終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR55・B11・PR57 |
-| 親 | [PW12](../_perfs/PW12-wave12-memory-safety-and-wrong-results-found-by-lean-and-fstar-models.md) |
+| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（一時値の一覧の操作を Lean 4 でモデルにし、実装と照らして A を見つけ、別の担当が最初から再現して確かめた。B は、A の修正を試すときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 2 のテストは、ソースの複製に当てて試し、`suite_codegen` の全テストが通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに 1 回だけ解放する修正で、言語の意味も文書の約束も変えない） |

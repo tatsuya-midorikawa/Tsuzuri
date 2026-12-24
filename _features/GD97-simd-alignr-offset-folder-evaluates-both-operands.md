@@ -7,7 +7,9 @@
 | 優先度 | P3（組み込み関数 1 つの引数だけで起き、誤ったコードは生成されず、式を名前付きの `const` に書くか、入れ子の `if` に書き換えると避けられるため） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | [F23](_completed/F23-simd-alignr-and-256bit-lane-swizzle.md)（`Simd.alignr` と `eval_const_scalar` を追加したチケット）, [D11](_completed/D11-const-evaluation.md)（名前付きの `const` の評価。同じ式を正しく評価する）, [GC33](GC33-type-level-constant-expressions-rejected.md)（型の中の定数式で起きる同じ種類の欠陥を、`src/const_type_expr.rs` で直す。`src/constants.rs` は変えない）, [GC50](GC50-const-rejects-char-ascii-and-fixed-float-casts.md)・[GD77](GD77-fixed-rational-parse-exponent-remainder.md)（同じ `src/constants.rs` の `cast` と `fixed_binary` を変える。このチケットが変える腕とは重ならないので、どれを先に直してもよい） |
+| 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:1162`・`:1214`・`:4075` と EVL-004〜EVL-006 が定める短絡評価に合わせる修正で、言語仕様は変えない） |

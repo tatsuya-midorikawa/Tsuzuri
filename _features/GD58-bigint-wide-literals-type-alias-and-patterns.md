@@ -7,9 +7,9 @@
 | 優先度 | P2（仕様の例 `let b: bigint = 2` が、使っていない `type` の宣言が 1 つあるだけで `E1004` になる。値の誤りはなく、`BigInt` と書く、サフィックスを付ける、パターンではサフィックスを外す、のどれかで避けられる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | NL01・NL02・A05・GA80・GA82 |
-| 親 | [PW14](../_perfs/PW14-wave14-false-rejections-diagnostics-and-performance-defects-found-by-models.md) |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（整数とパターンの仕様を調べ、書ける形を 1 つずつ試して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。公開の宣言でも、型名 `bigint` を `BigInt` と同じ型として受理する |

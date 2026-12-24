@@ -7,9 +7,9 @@
 | 優先度 | P3（結果は正しい。16 段までは 0.1 秒で終わり、手で書く型はふつう 2〜3 段である。生成したソースと、ファジングの入力では、コンパイラと言語サーバーが止まる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 関連 | A24・A45・A49 |
-| 親 | [PW15](PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW24](PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（大きさを変えた 77 種類のソースの実行時間を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（受理するプログラムも構文木も変えない） |

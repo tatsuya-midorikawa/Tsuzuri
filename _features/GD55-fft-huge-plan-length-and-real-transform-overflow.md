@@ -7,9 +7,9 @@
 | 優先度 | P3（A: 確保できるメモリの量を超える長さでだけ起き、トラップの代わりに止まらなくなる。B: 正規化の前の変換の結果に、型の最大値の半分（`f64` で約 `9e307`）程度を超える項があるときだけ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 後続 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 関連 | NC09 |
-| 親 | [PW15](../_perfs/PW15-wave15-minor-defects-and-documentation-found-by-models.md) |
+| 親 | [PW26](../_perfs/PW26-wave26-p3-stdlib-collections-serde-regex-numerics-and-tensor.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（`std/Fft.tz` の整数の計算を写した Lean 4 のモデルと、`Fft.fwd`・`Fft.inv` との比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、`std/Fft.tz` の複製に当ててコンパイラを作り直して試し、`tests/fft.rs` と `node tests/features.mjs` の `fft` が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（A は隣の長さと同じトラップに、B は文書に書いてある値にするだけである） |

@@ -7,7 +7,9 @@
 | 優先度 | P1（既定の最適化レベルで、診断なしにトラップが起きなくなるか `-O0` と異なる値を返す。領域外のメモリアクセスは確認していない） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合の前提 E1〜E7 を定めたチケット）, [PR43](../_perfs/_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)（作用の検査が脱出を条件なしで通す実装を入れたチケット）, [GA63](GA63-fusion-law-soundness.md)（同じ `try_execute_fusion` の別の前提の漏れ） |
+| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 141 行目と EVL-019 が定める動作に実装を合わせる修正。融合の前提を足すだけで、言語仕様と公開 API は変えない） |

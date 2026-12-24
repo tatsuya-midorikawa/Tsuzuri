@@ -7,7 +7,9 @@
 | 優先度 | P2（型検査と所有権検査を通り実行時に動く `const def` が定数からは評価できないが、誤った値の定数は作られず、書き換えで回避できる） |
 | 規模 | S |
 | 依存 | – |
+| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [D26](_completed/D26-const-def-vec-string-and-static-automata.md)（局所 `Vec` を追加したチケット）, [D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md)（フィールド・要素への代入を追加したチケット）, [GA65](GA65-const-machine-fill-return-and-utf8-mask.md)（同じ `src/const_machine.rs` の別の欠陥） |
+| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:1208-1218` に書かれた動作へ合わせる修正で、仕様の文言は変えない） |
