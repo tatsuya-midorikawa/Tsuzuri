@@ -266,3 +266,23 @@ fn logic = three_way 1 2 true * 100 + three_way 2 2 true * 10 + three_way 5 3 tr
 
 export def behind_const :: i64
 fn behind_const = BehindConst + Tri100 + Root
+
+const def primes :: i64 -> i64 = \n ->
+    let prime = new [bool](n, \i ->
+        if i < 2 then return false
+        for d in 2 ..< i do
+            if i % d == 0 then return false
+        true)
+    let mut count = 0
+    for p in prime do
+        if p then count = count + 1
+    count
+
+const PrimeCount: i64 = primes 100
+
+def read_prime_count :: ref i64 -> i64 = \value -> deref value
+
+export def primes_count :: i64
+fn primes_count =
+    assert (read_prime_count (ref PrimeCount) == primes 100)
+    read_prime_count (ref PrimeCount)

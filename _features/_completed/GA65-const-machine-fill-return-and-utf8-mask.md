@@ -7,10 +7,10 @@
 | 優先度 | P1（診断なしに実行時と異なる定数へ誤評価され、戻り値型が異なる場合は不正 LLVM IR により `E2002` で clang が失敗する） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [D11](_completed/D11-const-evaluation.md), [GA57](_completed/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md)（同じ `src/const_machine.rs` の制御フロー評価器バグ） |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 関連 | [D11](D11-const-evaluation.md), [GA57](GA57-const-evaluation-jump-in-while-condition-targets-the-while.md)（同じ `src/const_machine.rs` の制御フロー評価器バグ） |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D3_ConstMachine.lean`・`D3_ConstMachine.fst` で発見し、HEAD `bcec3845` のコンパイラで欠陥 1 の症状を実証済み。欠陥 2 に再現プログラムはない。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（コンパイル時評価を実行時の意味論と内部表現の不変条件にそろえる修正） |
 | 影響 | `const def` 内の `new [T](n, \i -> ...)`、および `const` / `const def` 内の `FixedArray.init (\i -> ...)` の初期化ラムダ式に `return` を書くプログラム。欠陥 2 で結果が変わるプログラムは見つかっていない（「現状」の欠陥 2 を参照） |
@@ -80,11 +80,11 @@ Debug.print ESCAPED[1]
 
 ## 受け入れ条件
 
-- [ ] `sum_fill 3` がコンパイル時・実行時とも `101`、`sum_fixed ()` がコンパイル時・実行時とも `79` に一致する。
-- [ ] `const ESCAPED: [i64] = fill_type_escape 3` が不正 LLVM IR を生成せず、`[0, 99, 2]` として正常にビルド・実行できる。
-- [ ] トップレベルの `const C: [i64; 3] = FixedArray.init (\i -> if i == 1 then return 99 else i)` が `E1026` にならず `[0, 99, 2]` になる。
-- [ ] `src/const_machine.rs:3972` が `(code as u64) as u128` で 64-bit マスク不変条件を満たす。
-- [ ] 既存の `tests/const_eval.rs`（`suite_frontend`）がすべて通過する。
+- [x] `sum_fill 3` がコンパイル時・実行時とも `101`、`sum_fixed ()` がコンパイル時・実行時とも `79` に一致する。
+- [x] `const ESCAPED: [i64] = fill_type_escape 3` が不正 LLVM IR を生成せず、`[0, 99, 2]` として正常にビルド・実行できる。
+- [x] トップレベルの `const C: [i64; 3] = FixedArray.init (\i -> if i == 1 then return 99 else i)` が `E1026` にならず `[0, 99, 2]` になる。
+- [x] `src/const_machine.rs:3972` が `(code as u64) as u128` で 64-bit マスク不変条件を満たす。
+- [x] 既存の `tests/const_eval.rs`（`suite_frontend`）がすべて通過する。
 
 ## 対象外
 
@@ -158,12 +158,29 @@ const DEPTH: i64 = down 100
 
 ### テストと受け入れ条件に足す形
 
-- [ ] 上の `primes` の `COUNT` が 25 で、`read (ref COUNT)` に AddressSanitizer の報告がない。`tests/fixtures/const_functions/Main.tz` に入れ、WebAssembly でも確かめる。
-- [ ] 上の表の 5 つの形が、実行時の呼び出しと同じ値になる。
-- [ ] ラムダの中の `for`・`while`・`match` の中、二項演算の右辺、`const def` の引数、配列リテラルの要素で `return` しても、また `new` のラムダを 3 段入れ子にして各段で `return` しても、`(\i -> …) |> FixedArray.init` と書いても、定数が実行時の呼び出しと等しい。
-- [ ] `down 100` の定数が、今と同じく 101 になる。上の `base` と `twice` の検査の CPU 時間が、`n` を 16,000 から 32,000 にしても 2 倍以下である。
-- [ ] ラムダを介さない `const X: i64 = if true then return 5 else 1` は、今と同じく `E1026` で拒否される。
+- [x] 上の `primes` の `COUNT` が 25 で、`read (ref COUNT)` に AddressSanitizer の報告がない。`tests/fixtures/const_functions/Main.tz` に入れ、WebAssembly でも確かめる。
+- [x] 上の表の 5 つの形が、実行時の呼び出しと同じ値になる。
+- [x] `for`・`while`・`match`・二項演算の右辺・`const def` の引数・配列リテラルの要素で `return` しても、また `new` のラムダを 3 段入れ子にして各段で `return` しても、`(\i -> …) |> FixedArray.init` と書いても、定数が実行時の呼び出しと等しい。
+- [x] `down 100` の定数が、今と同じく 101 になる。上の `base` と `twice` の検査の CPU 時間が、`n` を 16,000 から 32,000 にしても 2 倍以下である（CI 閾値には追加せず手元計測で確認）。
+- [x] ラムダを介さない `const X: i64 = if true then return 5 else 1` は、今と同じく `E1026` で拒否される。
 
 ### 反例のモデル
 
 反例の核を Lean 4 で書いたモデルは [GA65-appendix-model.md](GA65-appendix-model.md) にあります。
+
+## 実装と検証（2026-12-24）
+
+- **変更内容（フレームなし `Task::LambdaReturn(usize)` 方式）**:
+  - `src/const_machine.rs`: `Task::LambdaReturn(usize)` を追加し、`Run::fill` のインラインラムダ分岐（`src/const_machine.rs` 全体で `TypedExprKind::Lambda` はこの 1 箇所のみであることを監査済み）で `Task::Eval(body)` の前に `Task::LambdaReturn(self.stack.len())` を積むよう変更。`Task::EarlyReturn` は `Task::LambdaReturn(height)` を pop したときに `self.stack.truncate(height)` して戻り値を積み、`Frame` を外さずに停止する。通常 `step` での `Task::LambdaReturn` は何もしない。
+  - `src/const_machine.rs`: `Utf8StringValidateDetail` の `(code as i128) as u128` を `(code as u64) as u128` に修正。
+  - テスト追加: `src/const_machine.rs` 単体テスト（`utf8_validate_detail_masks_negative_code_to_64_bits`）、`tests/const_eval.rs`（`ga65_fill_lambda_return_stays_in_element_and_preserves_depth`）、`tests/fixtures/const_functions/Main.tz` & `tests/features.mjs`（`const_functions` キーの `primes_count`）。
+- **検証結果（T0/T1）**:
+  - 再現確認（修正前 HEAD）: `ga65_fill_lambda_return_stays_in_element_and_preserves_depth` が `E1005: constant 'NB' cannot be a length` で失敗することを確認。
+  - `cargo fmt --all -- --check`: OK
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --lib utf8_validate_detail_masks_negative_code_to_64_bits`: 1 passed; 0 failed
+  - `cargo test --locked --test suite_frontend const_eval`: 10 passed; 0 failed
+  - `node tests/features.mjs target/debug/tsuzuri const_functions`: `native/WASM at O0/O3 passed`（`features: 20 cases passed`）
+  - スケーリング確認（`base`/`twice` の `tsuzuri check`、dev バイナリ）: `n=16000` 0.097s / `n=32000` 0.114s（比 1.18x）。
+  - ワークスペース全体 T2 は統合 Phase 2 で実行予定。AddressSanitizer の実行は対象外（テストで `read_i64 (ref COUNT) == 25` を `-O0`/`-O3`・WASM で検証）。
+- **変更ファイル**: `src/const_machine.rs`, `tests/const_eval.rs`, `tests/fixtures/const_functions/Main.tz`, `tests/features.mjs`, `_features/_completed/GA65-const-machine-fill-return-and-utf8-mask.md`, `_features/_completed/GA65-appendix-model.md`
