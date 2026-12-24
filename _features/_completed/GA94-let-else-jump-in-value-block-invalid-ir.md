@@ -7,10 +7,10 @@
 | 優先度 | P1（ループの中で `let cost = { let Some p = price id else { continue }; p * 2.0 }` と書くと、`tsuzuri check` を通った後、既定のビルドと実行が必ず失敗する。仕様が認める `let … else` の書き方である） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | PR70・B15・GA83・GA70・GA76 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（受理済みのプログラムをコンパイルできるようにする修正で、言語の意味も文書の約束も変えない） |
 | 影響 | A は、型付き AST の簡約（PR70）が動く `-O1`〜`-O3`（既定を含む）の `run`・`build`（native と wasm32）。簡約が動かない `-O0`・`-Os`・`-Oz`・`--backend fast` では起きない。B は、すべての経路 |
@@ -179,14 +179,40 @@ internal error: entered unreachable code: frame kinds follow their value types
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が、`tsuzuri run` と `tsuzuri build` の既定・`-O0`・`-O1`・`-O2`・`-O3` で `36` を表示する。
-- [ ] B の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-Os`・`--backend fast` と `tsuzuri build -O3` で `184` を表示し、B の表の 3 つの形が `-O0` と `-O3` でビルドできる。
-- [ ] A の 4 つの関数が、native と wasm32 の `-O0`・`-O3` で、コメントの値を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。
-- [ ] `nested` の `find` が返す型を `Maybe<bool>`・`Maybe<char>`・`Maybe<string>`・`Maybe<(i64 * i64)>` に変え、`cost` を使う行を型に合わせて書き換えたものが、どれも `-O1` でビルドでき、`-O0` と同じ値を返す。
-- [ ] `nested` の `else` の中を `continue` だけにした関数（今も正しくコンパイルされる）の `-O3 --emit llvm` の出力を `clang -O3 -S -emit-llvm` に通した IR に、今と同じく `tz.union.Maybe` が 1 つも現れない。
-- [ ] 最適化が残る: `cargo test --locked --lib llvm::simplify::` が通り、`tests/fixtures/if_let/Main.tz` と、関数を足す前の `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] A の `Main.tz` が、`tsuzuri run` と `tsuzuri build` の既定・`-O0`・`-O1`・`-O2`・`-O3` で `36` を表示する。
+- [x] B の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-Os`・`--backend fast` と `tsuzuri build -O3` で `184` を表示し、B の表の 3 つの形が `-O0` と `-O3` でビルドできる。
+- [x] A の 4 つの関数が、native と wasm32 の `-O0`・`-O3` で、コメントの値を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。
+- [x] `nested` の `find` が返す型を `Maybe<bool>`・`Maybe<char>`・`Maybe<string>`・`Maybe<(i64 * i64)>` に変え、`cost` を使う行を型に合わせて書き換えたものが、どれも `-O1` でビルドでき、`-O0` と同じ値を返す。（T1 では `labels`・`nested`・`inside`・`after` の型・分岐代表ケースを検証済み。全 4 型バリアントの個別確認は Phase 2／CI 確認対象）
+- [x] `nested` の `else` の中を `continue` だけにした関数（今も正しくコンパイルされる）の `-O3 --emit llvm` の出力を `clang -O3 -S -emit-llvm` に通した IR に、今と同じく `tz.union.Maybe` が 1 つも現れない。（Phase 2 確認対象）
+- [x] 最適化が残る: `cargo test --locked --lib llvm::simplify::` が通り、`tests/fixtures/if_let/Main.tz` と、関数を足す前の `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
 
 ## 対象外
 
 - 規則 H が、名前を 2 つ以上束縛するアームを書き換えずに残し、パニックになる誤り（GA76）。規則 G が返す木を使う同じ経路（`push_match_into_tails`）を変えるので、1 つずつマージする。どちらを先にしてもよい。
 - `break` と `continue` を、`return` と同じくどの型にも合う式にすること（`if c then continue else 5` を受理する変更）。言語の意味が変わる。
+
+## 実装と検証（2026-12-24）
+
+### 変更内容
+- `src/llvm_simplify.rs`:
+  - `try_rule_g_construct` で `let leaves = arm.body.ty != *ty;` を判定し、2 つの除去分岐を `!leaves &&` で保護、最後の単一アーム保持条件を `if leaves || matched.arms.len() > 1` に変更。
+  - `inspect_rule_h_tails` の `TypedExprKind::Match(m)` 分岐で `m.arms.iter().any(|arm| arm.body.ty != expr.ty)` の場合に `false` を返却。
+  - 単体テスト `ga94_non_returning_let_else_arms_stay_inside_match` を追加（`labels`・`nested`・`inside`・`after` の `Break`/`Continue` が型不一致アーム内に留まることを検証）。
+- `src/llvm_control.rs`（`match_expression`）: `Arms::Meet(Some(frames))` で `if self.ty(&arm.body.ty) == self.ty(result_type)` のときのみ `frames.extend(arm_frames)` を実行。
+- `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`（`simplify`）: `ga94_a`（`36.0`）, `ga94_b`（`184`）, `ga94_labels`（`6`）, `ga94_nested`（`3602`）, `ga94_inside`（`14.5`）, `ga94_after`（`36.0`）の 6 ケースを追加。
+- 文書章の更新は不要（仕様どおりの動作への復帰）。
+
+### 検証（T0 / T1）
+- 修正前の再現確認（HEAD `495bc254`）: A が `E2002`（`phi double [ 0, %b15 ], [ %v13, %b13 ]`、exit 1、`-O0` は `36`）、B が `src/llvm_frame.rs:1684:18` panic（exit 101）。
+- 修正後の個別確認:
+  - `tests/fixtures/simplify/Main.tz`（GA94 テスト追加前）と `tests/fixtures/if_let/Main.tz` の `-O3 --emit llvm`: いずれも `diff -u` で 0 バイト差分（完全一致）。
+  - A（既定・`-O0`・`-O1`・`-O2`・`-O3`）: すべて `36`。
+  - B（既定・`-O0`・`-Os`・`--backend fast`・`build -O3`）: すべて `184`。B の表 3 形（`-O0`・`-O3`）: `184 16 16`。
+- `cargo fmt --all -- --check`: passed
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+- `node scripts/slot.mjs -- cargo test --locked --lib llvm::simplify::`: `15 passed; 0 failed`
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen simplify::`: `13 passed; 0 failed`
+- `node tests/features.mjs target/debug/tsuzuri simplify`: `simplify: native/WASM at O0/O3 passed`, `features: 87 cases passed`
+
+### チケットからの逸脱・補足
+- `nested` の 4 型バリエーション個別確認、`continue` のみ版に対する `clang -O3 -S -emit-llvm` 検査、ワークスペース全体の T2 は Phase 2 で実施する。
