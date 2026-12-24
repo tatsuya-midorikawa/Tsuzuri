@@ -3321,3 +3321,724 @@ bad (Iter.slice (ref xs))
         error.code, error.message
     );
 }
+
+#[test]
+fn ga69_rejects_temporary_borrows_stored_through_region_contracts() {
+    let temp_msg = "cannot store a borrow of a temporary value";
+    let outlive_msg = "assignment lets a reference outlive its owner";
+    // `(source, code, kind, fragment, also_e2026)`. Cases using edition 2027+ field/element
+    // assignment (`c.slot = t`, `v[0] = x`) run in E2027 and E2028; `deref` forms run in E2026 too.
+    let cases = [
+        // 1a implicit (exact field-assign syntax) and E2026 `deref` equivalent
+        (
+            "\
+record T { id: i64 }
+def mk :: i64 -> T = \\id -> T { id: id }
+record Direct {s} { slot: ref {s} T }
+def set_direct {r s} :: ref {s} T -> ref mut {r} Direct {s} -> unit = \\t c -> { c.slot = t; }
+let base = mk 100
+let mut cell = Direct { slot: ref base }
+set_direct (mk 1) (ref mut cell)
+cell.slot.id
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        (
+            "\
+record T { id: i64 }
+def mk :: i64 -> T = \\id -> T { id: id }
+record Direct {s} { slot: ref {s} T }
+def set_direct {r s} :: ref {s} T -> ref mut {r} Direct {s} -> unit = \\t c -> { deref c = Direct { slot: t }; }
+let base = mk 100
+let mut cell = Direct { slot: ref base }
+set_direct (mk 1) (ref mut cell)
+cell.slot.id
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // 1a explicit
+        (
+            "\
+record T { id: i64 }
+def mk :: i64 -> T = \\id -> T { id: id }
+record Direct {s} { slot: ref {s} T }
+def set_direct {r s} :: ref {s} T -> ref mut {r} Direct {s} -> unit = \\t c -> { c.slot = t; }
+let base = mk 100
+let mut cell = Direct { slot: ref base }
+set_direct (ref (mk 1)) (ref mut cell)
+cell.slot.id
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        (
+            "\
+record T { id: i64 }
+def mk :: i64 -> T = \\id -> T { id: id }
+record Direct {s} { slot: ref {s} T }
+def set_direct {r s} :: ref {s} T -> ref mut {r} Direct {s} -> unit = \\t c -> { deref c = Direct { slot: t }; }
+let base = mk 100
+let mut cell = Direct { slot: ref base }
+set_direct (ref (mk 1)) (ref mut cell)
+cell.slot.id
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // 1b: go_maybe
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Cell {s} { slot: Maybe<ref {s} [i64]> }
+def set_maybe {r s} :: ref {s} [i64] -> ref mut {r} Cell {s} -> unit = \\t c -> { c.slot = Maybe.Some t; }
+let mut cell = Cell { slot: Maybe.None }
+set_maybe (ref (mkarr 1)) (ref mut cell)
+match cell.slot with | Some t -> t[0] | None -> -1
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Cell {s} { slot: Maybe<ref {s} [i64]> }
+def set_maybe {r s} :: ref {s} [i64] -> ref mut {r} Cell {s} -> unit = \\t c -> { deref c = Cell { slot: Maybe.Some t }; }
+let mut cell = Cell { slot: Maybe.None }
+set_maybe (ref (mkarr 1)) (ref mut cell)
+match cell.slot with | Some t -> t[0] | None -> -1
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // 1b: go_whole
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+def set_whole {r s} :: ref {s} [i64] -> ref mut {r} Direct {s} -> unit = \\t c -> { deref c = Direct { slot: t }; }
+let base = mkarr 100
+let mut cell = Direct { slot: ref base }
+set_whole (mkarr 1) (ref mut cell)
+cell.slot[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // 1b: go_elem
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+def set_elem {r s} :: ref {s} [i64] -> ref mut {r} [ref {s} [i64]] {s} -> unit = \\x v -> { v[0] = x; }
+let base = mkarr 100
+let mut out = new [ref base]
+set_elem (mkarr 1) (ref mut out)
+out[0][0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        // 1b: go_first
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+def set_first {r s} :: ref mut {r} Direct {s} -> ref {s} [i64] -> unit = \\c t -> { c.slot = t; }
+let base = mkarr 100
+let mut cell = Direct { slot: ref base }
+set_first (ref mut cell) (mkarr 1)
+cell.slot[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+def set_first {r s} :: ref mut {r} Direct {s} -> ref {s} [i64] -> unit = \\c t -> { deref c = Direct { slot: t }; }
+let base = mkarr 100
+let mut cell = Direct { slot: ref base }
+set_first (ref mut cell) (mkarr 1)
+cell.slot[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // 1b: go_len
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+def set_len {r s} :: ref {s} [i64] -> ref mut {r} Direct {s} -> i64 = \\t c -> { c.slot = t; t.length }
+let base = mkarr 100
+let mut cell = Direct { slot: ref base }
+let count = set_len (mkarr 1) (ref mut cell)
+cell.slot[0] + count - 3
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+def set_len {r s} :: ref {s} [i64] -> ref mut {r} Direct {s} -> i64 = \\t c -> { deref c = Direct { slot: t }; t.length }
+let base = mkarr 100
+let mut cell = Direct { slot: ref base }
+let count = set_len (mkarr 1) (ref mut cell)
+cell.slot[0] + count - 3
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // 1b: go_branch
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+def set_first {r s} :: ref mut {r} Direct {s} -> ref {s} [i64] -> unit = \\c t -> { c.slot = t; }
+let n = 1
+let base = mkarr 100
+let mut cell = Direct { slot: ref base }
+set_first (ref mut cell) (if n > 0 then mkarr n else mkarr 50)
+cell.slot[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        // 1b: go_concat
+        (
+            "\
+record View {s} { text: ref {s} string }
+def replace {r s} :: ref mut {r} View {s} -> ref {s} string -> unit = \\target text -> { deref target = View { text: text }; }
+let a = \"base\"
+let mut view = View { text: ref a }
+replace (ref mut view) (\"temporary-value-\" + str 7)
+view.text.length
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // 1b: go_editor
+        (
+            "\
+record View {s} { text: ref {s} string }
+record Editor {r s} { view: ref mut {r} View {s}, edits: i64 }
+def retarget {r s} :: Editor {r s} -> ref {s} string -> unit = \\editor text -> { deref editor.view = View { text: text }; }
+let a = \"base\"
+let mut view = View { text: ref a }
+retarget (Editor { view: ref mut view, edits: 0 }) (\"temporary-value-\" + str 7)
+view.text.length
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // 1c
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+def set_direct {r s} :: ref {s} [i64] -> ref mut {r} Direct {s} -> unit = \\t c -> { c.slot = t; }
+let base = mkarr 100
+let mut cell = Direct { slot: ref base }
+set_direct (mkarr 1) (ref mut cell)
+cell.slot[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        // 1d: ref {s} View {s}
+        (
+            "\
+record Box { items: [i64] }
+record View {s} { item: ref {s} Box }
+record Holder {s} { view: ref {s} View {s} }
+def mk_box :: i64 -> Box = \\n -> Box { items: new [n, n + 1, n + 2] }
+def mk_view {s} :: ref {s} Box -> View {s} = \\item -> View { item: item }
+def keep_view {r s} :: ref {s} View {s} -> ref mut {r} Holder {s} -> unit = \\src dst -> { dst.view = src; }
+let base = mk_box 100
+let first = mk_view (ref base)
+let mut holder = Holder { view: ref first }
+let one = mk_box 1
+keep_view (mk_view (ref one)) (ref mut holder)
+holder.view.item.items[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        (
+            "\
+record Box { items: [i64] }
+record View {s} { item: ref {s} Box }
+record Holder {s} { view: ref {s} View {s} }
+def mk_box :: i64 -> Box = \\n -> Box { items: new [n, n + 1, n + 2] }
+def mk_view {s} :: ref {s} Box -> View {s} = \\item -> View { item: item }
+def keep_view {r s} :: ref {s} View {s} -> ref mut {r} Holder {s} -> unit = \\src dst -> { deref dst = Holder { view: src }; }
+let base = mk_box 100
+let first = mk_view (ref base)
+let mut holder = Holder { view: ref first }
+let one = mk_box 1
+keep_view (mk_view (ref one)) (ref mut holder)
+holder.view.item.items[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // 1d: ref View {s}
+        (
+            "\
+record Box { items: [i64] }
+record View {s} { item: ref {s} Box }
+record Holder {s} { view: ref {s} View {s} }
+def mk_box :: i64 -> Box = \\n -> Box { items: new [n, n + 1, n + 2] }
+def mk_view {s} :: ref {s} Box -> View {s} = \\item -> View { item: item }
+def keep_view {r s} :: ref View {s} -> ref mut {r} Holder {s} -> unit = \\src dst -> { dst.view = src; }
+let base = mk_box 100
+let first = mk_view (ref base)
+let mut holder = Holder { view: ref first }
+let one = mk_box 1
+keep_view (mk_view (ref one)) (ref mut holder)
+holder.view.item.items[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        (
+            "\
+record Box { items: [i64] }
+record View {s} { item: ref {s} Box }
+record Holder {s} { view: ref {s} View {s} }
+def mk_box :: i64 -> Box = \\n -> Box { items: new [n, n + 1, n + 2] }
+def mk_view {s} :: ref {s} Box -> View {s} = \\item -> View { item: item }
+def keep_view {r s} :: ref View {s} -> ref mut {r} Holder {s} -> unit = \\src dst -> { deref dst = Holder { view: src }; }
+let base = mk_box 100
+let first = mk_view (ref base)
+let mut holder = Holder { view: ref first }
+let one = mk_box 1
+keep_view (mk_view (ref one)) (ref mut holder)
+holder.view.item.items[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // keep_part
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+record Pair {s} { left: ref {s} [i64], extra: [i64] }
+def keep_part {r s} :: ref {s} Pair {s} -> ref mut {r} Direct {s} -> unit = \\p c -> { c.slot = ref p.extra; }
+let base = mkarr 100
+let mut cell = Direct { slot: ref base }
+keep_part (Pair { left: ref base, extra: mkarr 1 }) (ref mut cell)
+cell.slot[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            false,
+        ),
+        (
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+record Pair {s} { left: ref {s} [i64], extra: [i64] }
+def keep_part {r s} :: ref {s} Pair {s} -> ref mut {r} Direct {s} -> unit = \\p c -> { deref c = Direct { slot: ref p.extra }; }
+let base = mkarr 100
+let mut cell = Direct { slot: ref base }
+keep_part (ref (Pair { left: ref base, extra: mkarr 1 })) (ref mut cell)
+cell.slot[0]
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // 2a implicit
+        (
+            "\
+record T { id: i64 }
+def mk :: i64 -> T = \\id -> T { id: id }
+record View {s} { item: ref {s} T }
+def mk_view {s} :: ref {s} T -> View {s} = \\item -> View { item: item }
+def copy_item {a r s} :: ref {a} View {s} -> ref mut {r} View {s} -> unit = \\src dst -> { dst.item = src.item; }
+let base = mk 100
+let mut view = View { item: ref base }
+{ let one = mk 1; copy_item (mk_view (ref one)) (ref mut view); }
+view.item.id
+",
+            "E1013",
+            "assignment_extends_borrow",
+            outlive_msg,
+            false,
+        ),
+        (
+            "\
+record T { id: i64 }
+def mk :: i64 -> T = \\id -> T { id: id }
+record View {s} { item: ref {s} T }
+def mk_view {s} :: ref {s} T -> View {s} = \\item -> View { item: item }
+def copy_item {a r s} :: ref {a} View {s} -> ref mut {r} View {s} -> unit = \\src dst -> { deref dst = View { item: src.item }; }
+let base = mk 100
+let mut view = View { item: ref base }
+{ let one = mk 1; copy_item (mk_view (ref one)) (ref mut view); }
+view.item.id
+",
+            "E1013",
+            "assignment_extends_borrow",
+            outlive_msg,
+            true,
+        ),
+        // 2a explicit
+        (
+            "\
+record T { id: i64 }
+def mk :: i64 -> T = \\id -> T { id: id }
+record View {s} { item: ref {s} T }
+def mk_view {s} :: ref {s} T -> View {s} = \\item -> View { item: item }
+def copy_item {a r s} :: ref {a} View {s} -> ref mut {r} View {s} -> unit = \\src dst -> { dst.item = src.item; }
+let base = mk 100
+let mut view = View { item: ref base }
+{ let one = mk 1; copy_item (ref (mk_view (ref one))) (ref mut view); }
+view.item.id
+",
+            "E1013",
+            "assignment_extends_borrow",
+            outlive_msg,
+            false,
+        ),
+        (
+            "\
+record T { id: i64 }
+def mk :: i64 -> T = \\id -> T { id: id }
+record View {s} { item: ref {s} T }
+def mk_view {s} :: ref {s} T -> View {s} = \\item -> View { item: item }
+def copy_item {a r s} :: ref {a} View {s} -> ref mut {r} View {s} -> unit = \\src dst -> { deref dst = View { item: src.item }; }
+let base = mk 100
+let mut view = View { item: ref base }
+{ let one = mk 1; copy_item (ref (mk_view (ref one))) (ref mut view); }
+view.item.id
+",
+            "E1013",
+            "assignment_extends_borrow",
+            outlive_msg,
+            true,
+        ),
+        // 2b
+        (
+            "\
+record View {s} { text: ref {s} string }
+def mk_view {s} :: ref {s} string -> View {s} = \\text -> View { text: text }
+def copy_text {a r s} :: ref {a} View {s} -> ref mut {r} View {s} -> unit = \\src dst -> { dst.text = src.text; }
+let a = \"base\"
+let mut view = View { text: ref a }
+{ let b = \"second-\" + str 7; copy_text (mk_view (ref b)) (ref mut view); }
+view.text.length
+",
+            "E1013",
+            "assignment_extends_borrow",
+            outlive_msg,
+            false,
+        ),
+        // constant (const string expands to a temporary)
+        (
+            "\
+record Label { r } { text: ref { r } string, width: i64 }
+def set_text { w r } :: ref mut { w } Label { r } -> ref { r } string -> unit = \\label text -> deref label = Label { text: text, width: text.length }
+const TITLE: string = \"none\"
+def clear { w r } :: ref mut { w } Label { r } -> unit = \\label -> set_text label TITLE
+let title = \"hello\"
+let mut label = Label { text: ref title, width: 0 }
+clear (ref mut label)
+label.text.length
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // string literal
+        (
+            "\
+record Label { r } { text: ref { r } string, width: i64 }
+def set_text { w r } :: ref mut { w } Label { r } -> ref { r } string -> unit = \\label text -> deref label = Label { text: text, width: text.length }
+def clear { w r } :: ref mut { w } Label { r } -> unit = \\label -> set_text label \"none\"
+let title = \"hello\"
+let mut label = Label { text: ref title, width: 0 }
+clear (ref mut label)
+label.text.length
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // field of temporary
+        (
+            "\
+record Label { r } { text: ref { r } string, width: i64 }
+record Item { name: string }
+def set_text { w r } :: ref mut { w } Label { r } -> ref { r } string -> unit = \\label text -> deref label = Label { text: text, width: text.length }
+let blank = \"-\"
+let mut label = Label { text: ref blank, width: 1 }
+set_text (ref mut label) (ref (Item { name: String.repeat 40 (ref \"b\") }).name)
+label.text.length
+",
+            "E1013",
+            "store_local_borrow_through_reference",
+            temp_msg,
+            true,
+        ),
+        // nested (path 2: temporary holds borrow of another temporary)
+        (
+            "\
+record Label { r } { text: ref { r } string, width: i64 }
+def copy { w q r } :: ref mut { w } Label { r } -> ref { q } Label { r } -> unit = \\label source -> deref label = Label { text: source.text, width: source.width }
+let blank = \"-\"
+let mut label = Label { text: ref blank, width: 1 }
+copy (ref mut label) (Label { text: ref (String.repeat 40 (ref \"b\")), width: 40 })
+label.text.length
+",
+            "E1013",
+            "assignment_extends_borrow",
+            "assignment lets a reference to a temporary value outlive this statement",
+            false,
+        ),
+        (
+            "\
+record Label { r } { text: ref { r } string, width: i64 }
+def copy { w q r } :: ref mut { w } Label { r } -> ref { q } Label { r } -> unit = \\label source -> deref label = Label { text: source.text, width: source.width }
+let blank = \"-\"
+let mut label = Label { text: ref blank, width: 1 }
+copy (ref mut label) (ref (Label { text: ref (String.repeat 40 (ref \"b\")), width: 40 }))
+label.text.length
+",
+            "E1013",
+            "assignment_extends_borrow",
+            "assignment lets a reference to a temporary value outlive this statement",
+            true,
+        ),
+        // moved (path 2: borrow source moved after call)
+        (
+            "\
+record Label { r } { text: ref { r } string, width: i64 }
+def copy { w q r } :: ref mut { w } Label { r } -> ref { q } Label { r } -> unit = \\label source -> deref label = Label { text: source.text, width: source.width }
+let blank = \"-\"
+let mut label = Label { text: ref blank, width: 1 }
+let text = String.repeat 40 (ref \"b\")
+copy (ref mut label) (Label { text: ref text, width: 40 })
+let kept = text + \"!\"
+label.text.length + kept.length
+",
+            "E1014",
+            "borrow_conflict",
+            "access conflicts with a live borrow",
+            false,
+        ),
+        (
+            "\
+record Label { r } { text: ref { r } string, width: i64 }
+def copy { w q r } :: ref mut { w } Label { r } -> ref { q } Label { r } -> unit = \\label source -> deref label = Label { text: source.text, width: source.width }
+let blank = \"-\"
+let mut label = Label { text: ref blank, width: 1 }
+let text = String.repeat 40 (ref \"b\")
+copy (ref mut label) (ref (Label { text: ref text, width: 40 }))
+let kept = text + \"!\"
+label.text.length + kept.length
+",
+            "E1014",
+            "borrow_conflict",
+            "access conflicts with a live borrow",
+            true,
+        ),
+    ];
+    for (source, code, kind, fragment, also_e2026) in cases {
+        if also_e2026 {
+            rejects_with(source, code, fragment);
+        }
+        let error = rejects_2027(source, code, kind);
+        assert!(
+            error.message.contains(fragment),
+            "{source}\n{}",
+            error.message
+        );
+        let error_2028 = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::E2028)
+            .expect_err(source)
+            .into_data();
+        assert_eq!(error_2028.code, code, "{source}\n{}", error_2028.message);
+        assert_eq!(
+            error_2028.kind,
+            Some(kind),
+            "{source}\n{}",
+            error_2028.message
+        );
+        assert!(
+            error_2028.message.contains(fragment),
+            "{source}\n{}",
+            error_2028.message
+        );
+    }
+}
+
+#[test]
+fn ga69_accepts_non_temporary_region_contract_controls() {
+    let run_opt = |name: &str, opt: &str, source: &str| -> String {
+        let dir = std::env::temp_dir().join(format!(
+            "tsuzuri_{name}_{opt}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Tsuzuri.toml"),
+            "[package]\nname = \"probe\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("Main.tz"), source).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", opt])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            output.status.success(),
+            "{name} {opt}\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let controls = [
+        (
+            "let_bound",
+            "\
+record T { id: i64 }
+instance Drop<T> {
+    fn drop value = do! IO.puts (\"drop \" + str value.id)
+}
+def mk :: i64 -> T = \\id -> {
+    do! IO.puts (\"new \" + str id);
+    T { id: id }
+}
+record Direct {s} { slot: ref {s} T }
+def set_direct {r s} :: ref {s} T -> ref mut {r} Direct {s} -> unit = \\t c -> { c.slot = t; }
+def main :: unit -> i32 = \\() ->
+    let base = mk 100
+    let one = mk 1
+    let mut cell = Direct { slot: ref base }
+    set_direct one (ref mut cell)
+    do! IO.puts (\"use \" + str cell.slot.id)
+    0
+",
+            "new 100\nnew 1\nuse 1\ndrop 1\ndrop 100",
+        ),
+        (
+            "const_array",
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+def set_direct {r s} :: ref {s} [i64] -> ref mut {r} Direct {s} -> unit = \\t c -> { c.slot = t; }
+const XS: [i64] = [7, 8, 9]
+def main :: unit -> i32 = \\() ->
+    let base = mkarr 100
+    let mut cell = Direct { slot: ref base }
+    set_direct XS (ref mut cell)
+    do! IO.puts (str (cell.slot[0] + cell.slot[1] + cell.slot[2]))
+    0
+",
+            "24",
+        ),
+        (
+            "record_value_param",
+            "\
+def mkarr :: i64 -> [i64] = \\n -> new [n, n + 1, n + 2]
+record Direct {s} { slot: ref {s} [i64] }
+record Pair {s} { left: ref {s} [i64] }
+def set_pair {r s} :: Pair {s} -> ref mut {r} Direct {s} -> unit = \\p c -> { c.slot = p.left; }
+def main :: unit -> i32 = \\() ->
+    let base = mkarr 100
+    let xs = mkarr 1
+    let mut cell = Direct { slot: ref base }
+    set_pair (Pair { left: ref xs }) (ref mut cell)
+    do! IO.puts (str cell.slot[0])
+    0
+",
+            "1",
+        ),
+        (
+            "path2_longer_owner",
+            "\
+record T { id: i64 }
+instance Drop<T> {
+    fn drop value = do! IO.puts (\"drop \" + str value.id)
+}
+def mk :: i64 -> T = \\id -> {
+    do! IO.puts (\"new \" + str id);
+    T { id: id }
+}
+record View {s} { item: ref {s} T }
+def mk_view {s} :: ref {s} T -> View {s} = \\item -> View { item: item }
+def copy_item {a r s} :: ref {a} View {s} -> ref mut {r} View {s} -> unit = \\src dst -> { dst.item = src.item; }
+def main :: unit -> i32 = \\() ->
+    let base = mk 100
+    let one = mk 1
+    let mut view = View { item: ref base }
+    copy_item (mk_view (ref one)) (ref mut view)
+    do! IO.puts (\"use \" + str view.item.id)
+    0
+",
+            "new 100\nnew 1\nuse 1\ndrop 1\ndrop 100",
+        ),
+    ];
+    for (name, source, expected) in controls {
+        for opt in ["-O0", "-O3"] {
+            assert_eq!(run_opt(name, opt, source), expected, "{name} {opt}");
+        }
+    }
+}
