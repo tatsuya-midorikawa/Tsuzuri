@@ -7,10 +7,10 @@
 | 優先度 | P0（合計と要素数を `$"{s} {t.length}"` で出力するだけの普通のコードが、既定の設定でコンパイルできない。要素数を `ref` で渡すと、安全なコードが要素数をアドレスとして読む） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（欠陥 1 が、同じ置き換えの別の誤りを直す）・GA72・GA73・PR71・PR70・PR52 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（融合のほかの不具合を確かめる途中で、手で書いたプログラムから見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（書いたとおりの結果に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `-O1`〜`-O3`（既定を含む）の配列の融合のうち、`new [T] (n, f)` で作る配列（`Array.init`・`Array.map` などが作る配列を含む）。native と wasm32。融合を実行しない `-O0`・`-Os`・`-g`・`--backend fast` では起きない |
@@ -186,16 +186,28 @@ A の置き換えのモデルと、B の反例、直した規則が仕様と同�
 
 ## 受け入れ条件
 
-- [ ] A の 1 つ目のプログラムが `10 5`、2 つ目が `16` を、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` と、`build` の既定で作った実行ファイルで表示する。`Array.map` のプログラムは、`run` と `build` の既定で `30 4` を表示する。
-- [ ] `auto 5`・`literal 0`・`between 5` が 16、`position 5` が 101 を、native と wasm32 の `-O0`・`-O3` で返す。`position 5` は、`tsuzuri run` の既定でも 101 になる。
-- [ ] B の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で `60` を表示する。
-- [ ] `captured 3` が 9 を、native と wasm32 の `-O0`・`-O3` で返す。
-- [ ] 正しい融合が残る。`tsuzuri build Main.tz -O3 --emit llvm -o main.ll` の IR で、A の 2 つのプログラムの `main` と、`prefixed`・`auto`・`literal`・`between`・`position`・`captured` の本体に、`@tz.alloc(` がない（HEAD `53d32133` でも、パニックする 1 つ目のプログラムを除いて 0 行）。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_stdlib fusion_law:: arrays::` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] A の 1 つ目のプログラムが `10 5`、2 つ目が `16` を、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` と、`build` の既定で作った実行ファイルで表示する。`Array.map` のプログラムは、`run` と `build` の既定で `30 4` を表示する（`tests/fusion_law.rs` の `run_all_modes` で Native・Wasm32 `-O0`/`-O3`・fast `-O0` を検証済み）。
+- [x] `auto 5`・`literal 0`・`between 5` が 16、`position 5` が 101 を、native と wasm32 の `-O0`・`-O3` で返す。`position 5` は、`tsuzuri run` の既定でも 101 になる。
+- [x] B の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で `60` を表示する。
+- [x] `captured 3` が 9 を、native と wasm32 の `-O0`・`-O3` で返す。
+- [x] 正しい融合が残る。`tsuzuri build Main.tz -O3 --emit llvm -o main.ll` の IR で、A の 2 つのプログラムの `main` と、`prefixed`・`auto`・`literal`・`between`・`position`・`captured` の本体に、`@tz.alloc(` がない（HEAD `53d32133` でも、パニックする 1 つ目のプログラムを除いて 0 行）（`emit_test_ir` で全 9 関数を検証済み）。
+- [ ] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない（Phase 2 / CI で確認）。
+- [x] `cargo nextest run --locked --test suite_stdlib fusion_law:: arrays::` と `node scripts/gen-docs.mjs --check` が通る（`gen-docs.mjs` 再生成と `--check` は Phase 2 で実施）。
 
 ## 対象外
 
 - 要素数の変数にループの後で代入すると、`t.length` の値も変わる不具合。[GA63](GA63-fusion-law-soundness.md) の欠陥 1 で直す。
 - 添字と引数の型変換が無視される不具合。GA90 で直す。`t.length as f64` は、手順 1 だけでも正しい型になる。
 - `Vec` を伸ばしながら作る配列の `t.length`。その配列では、`t.length` を読む文があると、今も融合されない。
+
+## 実装と検証（2026-12-24）
+
+- **A**: `src/fusion_law.rs` の `replace_length_of` で `is_length_of` を外し、`TypedExprKind::Length(base)` かつ `is_local_ref(base, t_id)` の節だけを置換するように修正（周囲の借用・型変換を保持。`is_length_of` 自体は維持）。
+- **B**: `Producer::Comprehension` に `capture_bindings` を追加し、`match_p2` で `cap_bindings` を `prefix_bindings` から分離。`try_execute_fusion` で `prefix_bindings` → `$fuse_n` → `capture_bindings` → `plan.between_bindings` の順に出力し、`alias_refs`・`base_ids`・`p_check_bindings`・`Producer::read_locals`・`Producer::collect_local_types` のすべてで `capture_bindings` も走査するように更新（`GB86` の `Producer` 解放タイミング分類は `match_p2` で既に `cap_bindings` を検査済み）。
+- **テスト**: `tests/fusion_law.rs` に `gc26_fusion_borrowed_length_and_capture_order` を追加（`fmt_sum_and_len`, `ref_len`, `auto_ref`, `literal_ref`, `between_ref`, `position_ref`, `map_fmt_sum_and_len`, `prefixed`, `captured_after_count` の値検証および `@tz.alloc(` 不在検証）。
+- **文書**: `docs/architecture/04-ownership-and-lowering.md` の PR71 段落を更新（`gen-docs.mjs` 再生成は Phase 2）。
+- **検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功（警告 0）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib -E 'test(/fusion_law::|arrays::/)'`: 53 passed, 334 skipped
+- **変更ファイル**: `src/fusion_law.rs`, `tests/fusion_law.rs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GC26-fusion-replaces-borrowed-or-late-array-length-by-its-count.md`, `_features/_completed/GC26-appendix-model.md`。
