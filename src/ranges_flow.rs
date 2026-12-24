@@ -98,6 +98,23 @@ enum Step<'a> {
     /// Meet the current state after `try`/`with` with the saved pre-`try` state invalidated by
     /// `body ∪ handler` assignments before visiting `finally` (GA62).
     MeetTry,
+    /// A `$contract.result` binding whose value contains an early `return` begins (GD80).
+    PushReturn,
+    /// An early `return operand` inside a returning `$contract.result` binding was evaluated
+    /// (GD80).
+    RecordReturn(&'a TypedExpr),
+    /// A returning `$contract.result` binding finishes: meet early returns with the tail path and
+    /// bind only the interval hull (GD80).
+    BindReturning(&'a Local, &'a TypedExpr),
+}
+
+/// Accumulated flow state and interval hull for early `return` paths into one `$contract.result`
+/// binding (GD80).
+#[derive(Default)]
+struct ReturnJoin {
+    state: Option<FlowState>,
+    interval: Option<Interval>,
+    unknown: bool,
 }
 
 /// Pre/post-loop facts of a mutable tracked `i64` local at the current program point (PR45).
@@ -191,6 +208,8 @@ struct Walk<'a, 'f> {
     allow_params: bool,
     /// Optional site fact recorder for PR72 entry-fact preprocessing.
     site_recorder: Option<&'f mut entry::SiteRecorder>,
+    /// Stack of early-return joins for enclosing `$contract.result` bindings (GD80).
+    returns: Vec<ReturnJoin>,
     /// Saved pre-`try` states and `body ∪ handler` assigned sets for `finally` joins (GA62).
     try_states: Vec<(FlowState, BTreeSet<usize>)>,
 }
@@ -275,6 +294,7 @@ pub(super) fn prove(
             refuted_params: &mut refuted_params,
             allow_params,
             site_recorder: site_recorder.as_deref_mut(),
+            returns: Vec::new(),
             try_states: Vec::new(),
         };
         walk.run(body);
@@ -566,6 +586,47 @@ impl<'a> Walk<'a, '_> {
                     let state = meet(Some(pre), self.state());
                     self.restore(&state);
                 }
+                Step::PushReturn => {
+                    self.returns.push(ReturnJoin::default());
+                }
+                Step::RecordReturn(operand) => {
+                    if !self.returns.is_empty() {
+                        let state = self.state();
+                        let interval = if self.returns.last().is_some_and(|join| !join.unknown) {
+                            Some(self.facts.interval(self.module, operand))
+                        } else {
+                            None
+                        };
+                        let join = self.returns.last_mut().expect("returns is non-empty");
+                        join.state = Some(meet(join.state.take(), state));
+                        if let Some(measured) = interval {
+                            match measured {
+                                Some(iv) => {
+                                    join.interval = Some(match join.interval {
+                                        Some(existing) => existing.hull(iv),
+                                        None => iv,
+                                    });
+                                }
+                                None => {
+                                    join.interval = None;
+                                    join.unknown = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                Step::BindReturning(local, value) => {
+                    let join = self.returns.pop().expect("a returning binding began");
+                    let state = meet(join.state, self.state());
+                    self.restore(&state);
+                    if self.facts.trackable(local).is_some()
+                        && !join.unknown
+                        && let Some(returned) = join.interval
+                        && let Some(tail) = self.facts.interval(self.module, value)
+                    {
+                        self.facts.values.insert(local.id, tail.hull(returned));
+                    }
+                }
             }
         }
     }
@@ -831,10 +892,20 @@ impl<'a> Walk<'a, '_> {
                 stack.push(Step::Close);
                 stack.push(Step::Visit(result));
                 for (local, value) in bindings.iter().rev() {
-                    stack.push(Step::Bind(local, value));
-                    stack.push(Step::Visit(value));
+                    if self.facts.returning.contains(&local.id) {
+                        stack.push(Step::BindReturning(local, value));
+                        stack.push(Step::Visit(value));
+                        stack.push(Step::PushReturn);
+                    } else {
+                        stack.push(Step::Bind(local, value));
+                        stack.push(Step::Visit(value));
+                    }
                 }
                 stack.push(Step::Open);
+            }
+            TypedExprKind::Return(operand) => {
+                stack.push(Step::RecordReturn(operand));
+                stack.push(Step::Visit(operand));
             }
             TypedExprKind::ForRange(fr) => {
                 let assigned = assigned_locals(expression);

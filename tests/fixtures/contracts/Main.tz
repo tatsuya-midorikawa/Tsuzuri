@@ -40,4 +40,57 @@ export def bump_first :: i64 -> i64 = \v ->
     bump (ref mut xs) v
     xs[0] + 1
 
+// GD80: early `return` paths must be joined before proving `@ensures` indices.
+export def gd80_route1 :: i64 -> i64 = \n ->
+    @ensures \out -> [7, 8, 9, 11][out] == 7
+    if n > 50 then return n
+    0
+
+def gd80_at :: [i64] -> i64 -> i64 = \xs mut i ->
+    @requires xs.length >= 3
+    @ensures \_ -> xs[i] != 123456
+    if i > 100 then return 0
+    i = 0
+    xs[i]
+
+export def gd80_route2 :: i64 -> i64 = \i -> gd80_at [4, 5, 6] i
+
+@inline(never)
+def gd80_read :: i64 -> i32
+fn gd80_read k = [7, 8, 9, 11][k]
+
+export def gd80_route3 :: i64 -> i64 = \n ->
+    @ensures \out -> gd80_read out == 7
+    if n > 50 then return n
+    0
+
+def gd80_items_raw :: bool -> [i64] = \early ->
+    @ensures \r -> r[2] != 123456
+    [1, 2, (if early then return [9] else 3)]
+
+export def gd80_route4_items :: i64 -> i64 = \flag -> (gd80_items_raw (flag > 0)).length
+
+record Gd80Box { xs: [i64], n: i64 }
+
+def gd80_boxed_raw :: bool -> Gd80Box = \early ->
+    @ensures \r -> r.xs[2] != 123456
+    Gd80Box { xs: [1, 2, 3], n: (if early then return Gd80Box { xs: [9], n: 0 } else 3) }
+
+export def gd80_route4_boxed :: i64 -> i64 = \flag -> (gd80_boxed_raw (flag > 0)).xs.length
+
+def gd80_slot_raw :: [i64] -> i64 -> i64 -> i64 = \xs m h ->
+    @requires m >= 0 && m < xs.length
+    @ensures \r -> xs[r] != 123456
+    (if h > 100 then return h else h) &&& m
+
+export def gd80_route4_slot :: i64 -> i64 = \h -> gd80_slot_raw (new [i64](4, \i -> i)) 3 h
+
+def gd80_visit_raw :: [i64] -> i64 -> unit = \xs i ->
+    @ensures \_ -> xs[i] != 123456
+    assert ((if i > 100 then return () else true) && i >= 0 && i < xs.length)
+
+export def gd80_route4_visit :: i64 -> i64 = \i ->
+    gd80_visit_raw (new [i64](4, \k -> k)) i
+    5
+
 def main :: unit -> i32 = \() -> 0

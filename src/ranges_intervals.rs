@@ -105,7 +105,7 @@ impl RangeFacts {
     /// Records the values of the immutable integer local that `value` initializes, for the rest of
     /// the function: it is bound once and never changes.
     pub(crate) fn bind(&mut self, module: &CheckedModule, local: &Local, value: &TypedExpr) {
-        if self.steps == 0 {
+        if self.steps == 0 || self.returning.contains(&local.id) {
             return;
         }
         if let Some(ty) = self.trackable(local) {
@@ -151,7 +151,7 @@ impl RangeFacts {
 
     /// The integer type of a local that never changes after it is bound, so that what is known of
     /// it holds wherever it is read.
-    fn trackable(&self, local: &Local) -> Option<Int> {
+    pub(super) fn trackable(&self, local: &Local) -> Option<Int> {
         let ty = integer(&local.ty)?;
         self.fixed.contains(&local.id).then_some(ty)
     }
@@ -338,7 +338,11 @@ impl RangeFacts {
                 let mark = self.undo.len();
                 for (local, value) in bindings {
                     if let Some(local_ty) = self.trackable(local) {
-                        let known = self.value(module, value, local_ty, depth);
+                        let known = if self.returning.contains(&local.id) {
+                            local_ty.full()
+                        } else {
+                            self.value(module, value, local_ty, depth)
+                        };
                         self.undo
                             .push((local.id, self.values.get(&local.id).copied()));
                         self.values.insert(local.id, known);

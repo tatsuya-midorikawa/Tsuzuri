@@ -934,3 +934,138 @@ fn b11_early_return_checks_ensures_and_runs_on_fast_backend() {
     assert!(!test_fail.status.success());
     let _ = std::fs::remove_dir_all(test_early_fail);
 }
+
+#[test]
+fn gd80_ensures_after_early_return_keeps_bounds_checks() {
+    let modes: &[&[&str]] = &[
+        &["run", "--contracts", "check", "-O0"],
+        &["run", "--contracts", "check", "-O1"],
+        &["run", "--contracts", "check", "-O3"],
+        &["run", "--contracts", "check", "-O0", "--backend", "fast"],
+    ];
+    let trap_cases: &[(&str, &str, &str, &str)] = &[
+        (
+            "route1",
+            "def choose :: i64 -> i64 = \\n ->\n    @ensures \\out -> [7, 8, 9, 11][out] == 7\n    if n > 50 then return n\n    0\nDebug.print (choose 1)\nDebug.print (choose 77)\n",
+            "0\n",
+            "Main.tz:2:22",
+        ),
+        (
+            "route2",
+            "def at :: [i64] -> i64 -> i64 = \\xs mut i ->\n    @requires xs.length >= 3\n    @ensures \\_ -> xs[i] != 123456\n    if i > 100 then return 0\n    i = 0\n    xs[i]\nDebug.print (at [4, 5, 6] 5)\nDebug.print (at [4, 5, 6] 101)\n",
+            "4\n",
+            "Main.tz:3:20",
+        ),
+        (
+            "route3",
+            "@inline(never)\ndef read :: i64 -> i32\nfn read k = [7, 8, 9, 11][k]\ndef choose :: i64 -> i64 = \\n ->\n    @ensures \\out -> read out == 7\n    if n > 50 then return n\n    0\nDebug.print (choose 1)\nDebug.print (choose 77)\n",
+            "0\n",
+            "Main.tz:3:13",
+        ),
+        (
+            "route4_items",
+            "@inline(never)\ndef opaque :: i64 -> i64\nfn opaque x = x\ndef items :: bool -> [i64] = \\early ->\n    @ensures \\r -> r[2] != 123456\n    [1, 2, (if early then return [9] else 3)]\nDebug.print (items (opaque 1 == 1)).length\n",
+            "",
+            "Main.tz:5:20",
+        ),
+        (
+            "route4_boxed",
+            "record Box { xs: [i64], n: i64 }\n@inline(never)\ndef opaque :: i64 -> i64\nfn opaque x = x\ndef boxed :: bool -> Box = \\early ->\n    @ensures \\r -> r.xs[2] != 123456\n    Box { xs: [1, 2, 3], n: (if early then return Box { xs: [9], n: 0 } else 3) }\nDebug.print (boxed (opaque 1 == 1)).xs.length\n",
+            "",
+            "Main.tz:6:20",
+        ),
+        (
+            "route4_slot",
+            "@inline(never)\ndef opaque :: i64 -> i64\nfn opaque x = x\ndef slot :: [i64] -> i64 -> i64 -> i64 = \\xs m h ->\n    @requires m >= 0 && m < xs.length\n    @ensures \\r -> xs[r] != 123456\n    (if h > 100 then return h else h) &&& m\nDebug.print (slot (new [i64](opaque 4, \\i -> i)) (opaque 3) 101)\n",
+            "",
+            "Main.tz:6:20",
+        ),
+        (
+            "route4_visit",
+            "@inline(never)\ndef opaque :: i64 -> i64\nfn opaque x = x\ndef visit :: [i64] -> i64 -> unit = \\xs i ->\n    @ensures \\_ -> xs[i] != 123456\n    assert ((if i > 100 then return () else true) && i >= 0 && i < xs.length)\nvisit (new [i64](opaque 4, \\i -> i)) (opaque 101)\nDebug.print 5\n",
+            "",
+            "Main.tz:5:20",
+        ),
+    ];
+    for &(name, source, expected_prefix, expected_loc) in trap_cases {
+        let dir = project(&format!("gd80-{name}"), source);
+        for args in modes {
+            let out = tsuzuri(args, &dir);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{name} {args:?}: expected exit 1, got {:?}, stderr={stderr}",
+                out.status
+            );
+            assert!(
+                stderr.starts_with(expected_prefix)
+                    && stderr.contains("trap: index out of bounds at ")
+                    && stderr.contains(expected_loc),
+                "{name} {args:?}: expected prefix {expected_prefix:?}, bounds trap, and {expected_loc:?}, got {stderr:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    let ok_source = r"def v1 :: i64 -> i64 = \n ->
+    @ensures \out -> [7, 8, 9, 11][out] >= 7
+    if n > 50 then return 3
+    0
+def v2 :: i64 -> i64 = \n ->
+    @ensures \out -> [7, 8, 9, 11][out] >= 7
+    if n >= 0 && n < 4 then return n
+    0
+def v3 :: i64 -> i64 = \n ->
+    @ensures \out -> if out >= 0 && out < 4 then [7, 8, 9, 11][out] >= 7 else true
+    if n > 50 then return n
+    0
+def v4 :: i64 -> i64 = \n ->
+    @ensures \out -> [7, 8, 9, 11][out] >= 7
+    let clamp = \x -> if x > 3 then return 3 else x
+    (clamp n) &&& 3
+def v5 :: [i64] -> i64 -> i64 = \xs mut i ->
+    @requires xs.length >= 3
+    @ensures \_ -> xs[i] >= 0
+    if i > 100 then
+        i = 1
+        return 0
+    i = 0
+    xs[i]
+def v6 :: i64 -> i64 = \n ->
+    @ensures \out -> [7, 8, 9, 11][out] >= 7
+    n &&& 3
+def v7 :: [i64] -> i64 -> i64 -> i64 = \xs m h ->
+    @requires m >= 0 && m < xs.length
+    @ensures \r -> xs[r] >= 0
+    (if h > 100 then return 0 else h) &&& m
+def v8 :: bool -> [i64] = \early ->
+    @ensures \r -> r[2] >= 0
+    [1, 2, (if early then return [7, 8, 9] else 3)]
+Debug.print (v1 1)
+Debug.print (v1 77)
+Debug.print (v2 1)
+Debug.print (v2 77)
+Debug.print (v3 1)
+Debug.print (v3 77)
+Debug.print (v4 1)
+Debug.print (v4 77)
+Debug.print (v5 [4, 5, 6] 5)
+Debug.print (v5 [4, 5, 6] 101)
+Debug.print (v6 1)
+Debug.print (v6 77)
+Debug.print (v7 [1, 2, 3, 4] 3 5)
+Debug.print (v7 [1, 2, 3, 4] 3 101)
+Debug.print (v8 false)[0]
+Debug.print (v8 true)[0]
+";
+    let ok_dir = project("gd80-v1-v8", ok_source);
+    let expected_out = "0\n3\n1\n0\n0\n77\n1\n3\n4\n0\n1\n1\n1\n0\n1\n7\n";
+    for args in modes {
+        let out = tsuzuri(args, &ok_dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "v1..v8 {args:?} failed: {stderr}");
+        assert_eq!(stderr, expected_out, "v1..v8 {args:?}");
+    }
+    let _ = std::fs::remove_dir_all(ok_dir);
+}

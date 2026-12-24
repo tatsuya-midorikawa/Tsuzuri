@@ -13,23 +13,6 @@ pub(in crate::llvm) struct OwnedCallArgs {
     pub(in crate::llvm) made: Vec<String>,
 }
 
-fn body_has_early_return(body: &TypedExpr) -> bool {
-    let mut stack = vec![body];
-    while let Some(expr) = stack.pop() {
-        match &expr.kind {
-            TypedExprKind::Return(_) => return true,
-            TypedExprKind::Lambda(..) => continue,
-            _ => {
-                let _ = expr.try_for_each_child(&mut |child| {
-                    stack.push(child);
-                    Ok(())
-                });
-            }
-        }
-    }
-    false
-}
-
 impl<'a, 'b> FunctionEmitter<'a, 'b> {
     pub(in crate::llvm) fn new(
         module: &'a CheckedModule,
@@ -146,7 +129,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             scopes: vec![Vec::new()],
             loop_targets: Vec::new(),
             try_targets: Vec::new(),
-            has_early_return: body_has_early_return(&function.body),
+            has_early_return: crate::ranges::body_has_early_return(&function.body),
             ensures_target: None,
             caught: Vec::new(),
             temporaries: Vec::new(),

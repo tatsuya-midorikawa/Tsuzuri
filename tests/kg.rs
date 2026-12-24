@@ -694,6 +694,21 @@ fn trap_sites_proven_by_asserts_and_masks() {
 }
 
 #[test]
+fn gd80_ensures_after_early_return_is_not_proven() {
+    let model = one(
+        "def choose :: i64 -> i64 = \\n ->\n    @ensures \\out -> [7, 8, 9, 11][out] == 7\n    if n > 50 then return n\n    0\n",
+    );
+    let traps: Vec<_> = facts_of(&model, "Main", "Main.choose")["trap_sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|site| site["kind"].as_str() == Some("bounds_check"))
+        .map(|site| site["proven"].as_bool().unwrap())
+        .collect();
+    assert_eq!(traps, [false]);
+}
+
+#[test]
 fn trap_sites_proven_by_slack_windows() {
     // PR15: an index and a slice at a moving position, proven by the window of the condition.
     let model = one(

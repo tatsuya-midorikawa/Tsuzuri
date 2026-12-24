@@ -228,6 +228,17 @@ fn replace_windows_debug_write(mut ir: String) -> (String, bool) {
     let header_line = original.lines().next().unwrap_or_default();
     let has_context = header_line.contains(", i32 %tz.context)");
     let mut replacement = include_str!("runtime/debug-windows.ll").replace("\r\n", "\n");
+    if let Some(free_line) = original
+        .lines()
+        .find(|line| line.starts_with("  call void @tz.free(ptr %data,"))
+    {
+        let updated = replacement.replacen("  call void @tz.free(ptr %data)", free_line, 1);
+        assert_ne!(
+            updated, replacement,
+            "unexpected @tz.free call in debug-windows.ll"
+        );
+        replacement = updated;
+    }
     if has_context {
         let updated = replacement.replacen(
             "define internal void @tz.debug.write(%tz.utf8string %text) nounwind {",
