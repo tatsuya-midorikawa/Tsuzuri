@@ -734,3 +734,517 @@ test "GA63 fusion soundness for mutable length and builder continue" =
     }
     run_all_modes(source);
 }
+
+#[test]
+fn ga72_fusion_between_moves_and_flat_builder_locals() {
+    let source = r#"
+record Holder { xs: [i64], tag: Vec<i64> }
+record Look {r} { at: ref {r} Vec<i64>, tag: i64 }
+
+def make_vec :: i64 -> Vec<i64> = \n -> Vec.of_array (new [i64](n, \i -> i + 1))
+
+@inline(never)
+def eat_vec :: own Vec<i64> -> i64 = \v -> Vec.len (ref v)
+
+@inline(never)
+def len_vec :: ref Vec<i64> -> i64 = \v -> Vec.len v
+
+@inline(never)
+def eat_str :: own string -> i64 = \s -> s.length
+
+@inline(never)
+def take_holder :: own Holder -> i64 = \h -> Vec.len (ref h.tag)
+
+@inline(never)
+def scratch_len :: i64 -> i64 = \n ->
+    let tmp = Vec.of_array (new [i64](n, \_ -> 7))
+    Vec.len (ref tmp)
+
+@inline(never)
+def builder_reads_moved :: i64 -> i64 = \n ->
+    let v = make_vec n
+    let t = {
+        let mut b = Vec.empty();
+        for i in 0 ..< n do
+            Vec.push_mut ((Maybe.or 0 (Vec.get i (ref v))) * 2) (ref mut b);
+        Vec.to_array b
+    }
+    let m = eat_vec v
+    let mut total = 0
+    for x in t do
+        total = total + x
+    total + m
+
+@inline(never)
+def comprehension_reads_moved :: i64 -> i64 = \n ->
+    let v = make_vec n
+    let r = ref v
+    let t = new [i64](n, \i -> (Maybe.or 0 (Vec.get i r)) * 2)
+    let m = eat_vec v
+    let mut total = 0
+    for x in t do
+        total = total + x
+    total + m
+
+@inline(never)
+def alloc_in_producer :: i64 -> i64 = \n ->
+    let v = make_vec n
+    let r = ref v
+    let t = new [i64](n, \i -> (Maybe.or 0 (Vec.get i r)) * 2 + scratch_len n - n)
+    let m = eat_vec v
+    let mut total = 0
+    for x in t do
+        total = total + x
+    total + m
+
+@inline(never)
+def string_reads_moved :: i64 -> i64 = \n ->
+    let s = String.repeat n "abcdefghijklmnopqrstuvwxyz"
+    let r = ref s
+    let t = new [i64](r.length, \i -> (r[i] as i64) - 96)
+    let m = eat_str s
+    let mut total = 0
+    for x in t do
+        total = total + x
+    total + m
+
+@inline(never)
+def holder_let :: i64 -> i64 = \n ->
+    let h = Holder { xs: new [i64](n, \i -> i + 1), tag: Vec.of_array [1, 2, 3] }
+    let t = Array.map (\x -> x * 2) (ref h.xs)
+    let init = take_holder h
+    Array.fold (\acc x -> acc + x) init t
+
+@inline(never)
+def holder_pipe :: i64 -> i64 = \n ->
+    let h = Holder { xs: new [i64](n, \i -> i + 1), tag: Vec.of_array [1, 2, 3] }
+    Array.map (\x -> x * 2) (ref h.xs) |> Array.fold (\acc x -> acc + x) (take_holder h)
+
+@inline(never)
+def through_mutable :: i64 -> i64 = \n ->
+    let u = make_vec n
+    let v = make_vec n
+    let mut m = ref u
+    m = ref v
+    let r = m
+    let t = new [i64](n, \i -> r[i] * 2)
+    let mut s = eat_vec v
+    for y in t do
+        s = s + y
+    s
+
+@inline(never)
+def in_record :: i64 -> i64 = \n ->
+    let v = make_vec n
+    let look = Look { at: ref v, tag: 1 }
+    let t = new [i64](n, \i -> look.at[i] * 2)
+    let mut s = eat_vec v
+    for y in t do
+        s = s + y
+    s
+
+@inline(never)
+def in_closure :: i64 -> i64 = \n ->
+    let v = make_vec n
+    let rv = ref v
+    let f = \(i: i64) -> rv[i] * 2
+    let t = new [i64](n, \i -> f i)
+    let mut s = eat_vec v
+    for y in t do
+        s = s + y
+    s
+
+@inline(never)
+def in_pattern :: i64 -> i64 = \n ->
+    let v = make_vec n
+    match Maybe.Some (ref v) with
+    | Maybe.Some r ->
+        let t = new [i64](n, \i -> r[i] * 2)
+        let mut s = eat_vec v
+        for y in t do
+            s = s + y
+        s
+    | Maybe.None -> 0
+
+@inline(never)
+def one_branch :: i64 -> i64 = \n ->
+    let v = make_vec n
+    let r = ref v
+    let t = new [i64](n, \i -> r[i] * 2)
+    let mut s = if n > 0 then eat_vec v else 7
+    for y in t do
+        s = s + y
+    s
+
+@inline(never)
+def in_capture :: i64 -> i64 = \n ->
+    let v = make_vec n
+    let r = ref v
+    let t = new [i64](n, \i -> r[i] * 2)
+    let u = {
+        let k = eat_vec v;
+        new [i64](t.length, \i -> t[i] + k)
+    }
+    u[0] + u[n - 1]
+
+@inline(never)
+def into_block :: i64 -> i64 = \n ->
+    let v = make_vec n
+    let r = ref v
+    let t = new [i64](n, \i -> r[i] * 2)
+    let mut s = {
+        let gone = v;
+        Vec.len (ref gone)
+    }
+    for y in t do
+        s = s + y
+    s
+
+def reassigned :: i64 -> ref Vec<i64> -> i64 = \n mut r ->
+    let v = make_vec n
+    r = ref v
+    let t = new [i64](n, \i -> r[i] * 2)
+    let mut s = eat_vec v
+    for y in t do
+        s = s + y
+    s
+
+@inline(never)
+def through_parameter :: i64 -> i64 = \n ->
+    let u = make_vec n
+    reassigned n (ref u)
+
+@inline(never)
+def keep_read_only :: i64 -> i64 = \n ->
+    let v = make_vec n
+    let t = {
+        let mut b = Vec.empty();
+        for i in 0 ..< n do
+            Vec.push_mut ((Maybe.or 0 (Vec.get i (ref v))) * 2) (ref mut b);
+        Vec.to_array b
+    }
+    let m = len_vec (ref v)
+    let mut total = 0
+    for x in t do
+        total = total + x
+    total + m
+
+@inline(never)
+def keep_move_after :: i64 -> i64 = \n ->
+    let v = make_vec n
+    let t = {
+        let mut b = Vec.empty();
+        for i in 0 ..< n do
+            Vec.push_mut ((Maybe.or 0 (Vec.get i (ref v))) * 2) (ref mut b);
+        Vec.to_array b
+    }
+    let mut total = 0
+    for x in t do
+        total = total + x
+    let m = eat_vec v
+    total + m
+
+@inline(never)
+def keep_move_other :: i64 -> i64 = \n ->
+    let other = Vec.of_array [1, 2, 3]
+    let v = make_vec n
+    let r = ref v
+    let t = new [i64](n, \i -> (Maybe.or 0 (Vec.get i r)) * 2)
+    let m = eat_vec other
+    let mut total = 0
+    for x in t do
+        total = total + x
+    total + m
+
+@inline(never)
+def compared :: i64 -> i64 = \n ->
+    let w = String.repeat n "ab"
+    let r = ref w
+    let t = new [i64](n * 2, \i -> r[i] as i64)
+    let same = if w == "abab" then 1 else 0
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s * 10 + same
+
+@inline(never)
+def beside :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let k = n * 3
+    for x in 0 ..< n do
+        Vec.push_mut (x + k) (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        s = s + y * k
+    s
+
+@inline(never)
+def k_reads_count :: ref [i64] -> i64 = \xs ->
+    let mut b = Vec.empty()
+    let mut count = 0
+    for x in xs do
+        count = count + 1
+        Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        s = s + y * count
+    s
+
+@inline(never)
+def k_reads_count_cap :: ref [i64] -> i64 = \xs ->
+    let mut b = Vec.with_cap xs.length
+    let mut count = 0
+    for x in xs do
+        count = count + 1
+        Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        s = s + y * count
+    s
+
+@inline(never)
+def k_reads_reassigned :: ref [i64] -> i64 = \xs ->
+    let mut b = Vec.empty()
+    let mut m = 1
+    for x in xs do
+        Vec.push_mut x (ref mut b)
+    m = 5
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        s = s + y * m
+    s
+
+@inline(never)
+def weighted :: ref [i64] -> i64 = \xs ->
+    let mut b = Vec.empty()
+    let mut largest = 0
+    for x in xs do
+        if x > largest then largest = x
+        Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let mut above_half = 0
+    for y in t do
+        if y * 2 >= largest then above_half = above_half + 1
+    above_half
+
+@inline(never)
+def filter_count_sum :: ref [i64] -> i64 = \xs ->
+    let mut b = Vec.empty()
+    let mut count = 0
+    for x in xs do
+        if x % 2 == 0 then
+            count = count + 1
+            Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let n = count
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s * 100 + n
+
+@inline(never)
+def between_reads_body_local :: ref [i64] -> i64 = \xs ->
+    let mut b = Vec.empty()
+    let scale = xs.length + 1
+    for x in xs do
+        Vec.push_mut (x * scale) (ref mut b)
+    let t = Vec.to_array b
+    let offset = scale + 1
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s * 100 + offset
+
+@inline(never)
+def k_reads_later_local :: ref [i64] -> i64 = \xs ->
+    let mut b = Vec.empty()
+    for x in xs do
+        Vec.push_mut x (ref mut b)
+    let k = xs.length * 2
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        s = s + y * k
+    s
+
+@inline(never)
+def reverse_dep_after_empty :: ref [i64] -> i64 = \xs ->
+    let mut b = Vec.empty()
+    let mut k = 0
+    for x in xs do
+        k = k + 1
+        Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        s = s + (if y <= k then 1 else 0)
+    k * 3 + s
+
+@inline(never)
+def rebuilt :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let k = n * 3
+    for x in 0 ..< n do
+        Vec.push_mut (x + k) (ref mut b)
+    let t = Vec.to_array b
+    let u = new [i64](t.length, \i -> t[i] * k)
+    u[0] + u[3]
+
+def scaled :: i64 -> ref [i64] -> i64 = \k values ->
+    let mut s = 0
+    for v in values do
+        s = s + v * k
+    s
+
+@inline(never)
+def passed :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let k = n * 3
+    for x in 0 ..< n do
+        Vec.push_mut (x + k) (ref mut b)
+    let t = Vec.to_array b
+    let r = scaled k (ref t)
+    r + 1
+
+@inline(never)
+def mapped :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let mut count = 0
+    for x in 0 ..< n do
+        count = count + 1
+        Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let u = Array.map (\y -> y * count) (ref t)
+    u[1] + u[4]
+
+@inline(never)
+def before_builder_b :: ref [i64] -> i64 = \xs ->
+    let scale = xs.length + 1
+    let mut b = Vec.empty()
+    for x in xs do
+        Vec.push_mut (x * scale) (ref mut b)
+    let t = Vec.to_array b
+    let offset = scale + 1
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s * 100 + offset
+
+@inline(never)
+def before_builder_c :: ref [i64] -> i64 = \xs ->
+    let k = xs.length * 2
+    let mut b = Vec.empty()
+    for x in xs do
+        Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        s = s + y * k
+    s
+
+test "GA72 fusion rejects moved owners and flat builder locals" =
+    Test.equal (ref 24i64) (ref (builder_reads_moved 4))
+    Test.equal (ref 24i64) (ref (comprehension_reads_moved 4))
+    Test.equal (ref 24i64) (ref (alloc_in_producer 4))
+    Test.equal (ref 754i64) (ref (string_reads_moved 2))
+    Test.equal (ref 23i64) (ref (holder_let 4))
+    Test.equal (ref 23i64) (ref (holder_pipe 4))
+    Test.equal (ref 24i64) (ref (through_mutable 4))
+    Test.equal (ref 24i64) (ref (in_record 4))
+    Test.equal (ref 24i64) (ref (in_closure 4))
+    Test.equal (ref 24i64) (ref (in_pattern 4))
+    Test.equal (ref 24i64) (ref (one_branch 4))
+    Test.equal (ref 18i64) (ref (in_capture 4))
+    Test.equal (ref 24i64) (ref (into_block 4))
+    Test.equal (ref 24i64) (ref (through_parameter 4))
+    Test.equal (ref 24i64) (ref (keep_read_only 4))
+    Test.equal (ref 24i64) (ref (keep_move_after 4))
+    Test.equal (ref 23i64) (ref (keep_move_other 4))
+    Test.equal (ref 3901i64) (ref (compared 2))
+    Test.equal (ref 648i64) (ref (beside 4))
+    Test.equal (ref 18i64) (ref (k_reads_count (ref [1, 2, 3])))
+    Test.equal (ref 18i64) (ref (k_reads_count_cap (ref [1, 2, 3])))
+    Test.equal (ref 30i64) (ref (k_reads_reassigned (ref [1, 2, 3])))
+    Test.equal (ref 1i64) (ref (weighted (ref [1, 2, 3, 10])))
+    Test.equal (ref 1203i64) (ref (filter_count_sum (ref [1, 2, 3, 4, 6])))
+    Test.equal (ref 2405i64) (ref (between_reads_body_local (ref [1, 2, 3])))
+    Test.equal (ref 36i64) (ref (k_reads_later_local (ref [1, 2, 3])))
+    Test.equal (ref 16i64) (ref (reverse_dep_after_empty (ref [1, 2, 3, 4])))
+    Test.equal (ref 324i64) (ref (rebuilt 4))
+    Test.equal (ref 649i64) (ref (passed 4))
+    Test.equal (ref 25i64) (ref (mapped 5))
+    Test.equal (ref 2405i64) (ref (before_builder_b (ref [1, 2, 3])))
+    Test.equal (ref 36i64) (ref (before_builder_c (ref [1, 2, 3])))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    for name in [
+        "builder_reads_moved",
+        "comprehension_reads_moved",
+        "alloc_in_producer",
+    ] {
+        let body = fn_body(&ir, name);
+        let eat_pos = body
+            .find("@tz.fn.Main.eat_vec")
+            .unwrap_or_else(|| panic!("{name} missing eat_vec:\n{body}"));
+        assert!(
+            !body[eat_pos..].contains("Vec.get"),
+            "{name} must NOT read Vec.get after eat_vec:\n{body}"
+        );
+    }
+    let wasm_ir = emit_test_ir(source, true, llvm::Allocator::Host, false);
+    for name in [
+        "k_reads_count",
+        "k_reads_count_cap",
+        "k_reads_reassigned",
+        "weighted",
+        "filter_count_sum",
+        "k_reads_later_local",
+    ] {
+        let body = fn_body(&ir, name);
+        assert!(
+            body.contains("Vec.to_array"),
+            "native {name} must NOT fuse:\n{body}"
+        );
+        let wasm_body = fn_body(&wasm_ir, name);
+        assert!(
+            wasm_body.contains("Vec.to_array"),
+            "wasm {name} must NOT fuse:\n{wasm_body}"
+        );
+    }
+    for name in ["keep_read_only", "keep_move_after"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("Vec.push_mut") && !body.contains("Vec.to_array"),
+            "{name} must stay fused:\n{body}"
+        );
+    }
+    let other_body = fn_body(&ir, "keep_move_other");
+    assert!(
+        other_body.contains("@tz.builtin.$wasm.__heap_fits."),
+        "keep_move_other must stay fused:\n{other_body}"
+    );
+    let compared_body = fn_body(&ir, "compared");
+    assert!(
+        !compared_body.contains("@tz.alloc("),
+        "compared must stay fused without @tz.alloc(:\n{compared_body}"
+    );
+    for name in ["beside", "between_reads_body_local"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("Vec.push_mut") && !body.contains("Vec.to_array"),
+            "{name} must stay fused:\n{body}"
+        );
+    }
+    for name in ["before_builder_b", "before_builder_c"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("Vec.to_array"),
+            "{name} must stay fused:\n{body}"
+        );
+    }
+    run_all_modes(source);
+}

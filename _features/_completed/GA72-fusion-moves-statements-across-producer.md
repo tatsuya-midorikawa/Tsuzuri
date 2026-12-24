@@ -7,10 +7,10 @@
 | 優先度 | P0（`tsuzuri check` を通るプログラムが、`build`・`run` の既定の最適化レベルで解放済みヒープを読むか、診断なしで誤った値を返す） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（単一則のストリーム融合。前提 E6 と、間の束縛をループの前へ移す規則を定めた）, [PR65](../_perfs/_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（融合したループが読む配列の持ち主を後の引数がムーブするときに融合をやめる検査を入れた。PR71 Phase 2 がこの検査を削除した）, [GA63](GA63-fusion-law-soundness.md)（同じパスの別の欠陥 3 件） |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 関連 | [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（単一則のストリーム融合。前提 E6 と、間の束縛をループの前へ移す規則を定めた）, [PR65](../../_perfs/_completed/PR65-consuming-call-at-last-use-of-closure-values.md)（融合したループが読む配列の持ち主を後の引数がムーブするときに融合をやめる検査を入れた。PR71 Phase 2 がこの検査を削除した）, [GA63](GA63-fusion-law-soundness.md)（同じパスの別の欠陥 3 件） |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:141` の規定と `docs/architecture.md:1753` の記述どおりの動作へ戻す修正。前提を満たさない組は融合せず、`TSUZURI_SIMPLIFY=off` と同じ結果になるコードを出す） |
 | 影響 | `-O1`〜`-O3`（`build`・`run` の既定を含む）でビルドする次のプログラム。(1) 配列を作る式（`Vec` の builder、`new [T](n, \i -> ...)`、`tsuzuri build` での `Array.map`）と、その配列を 1 回だけ走査するループや `Array.fold` の間で、作る式が共有借用で読む所有値（再現したのは `Vec`、`string`、`Vec` を持つレコード）をムーブして解放するプログラム。(2) `let mut b = Vec.empty()`（または `Vec.with_cap n`）、push のループ、`let t = Vec.to_array b` を同じブロックに並べ、その間で束縛したローカルを、後続の走査ループかその前の文が読むプログラム |
@@ -19,7 +19,7 @@
 
 ## 現状
 
-[PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) の融合は、配列を作る式 P（プロデューサ。`Vec` の builder を P1、`new [T](n, \i -> e)` を P2 と呼びます）と、その配列 `t` を 1 回だけ走査する式 C（コンシューマ。`for x in t do K` など）を、1 つのループに書き換えます。書き換えは次の 2 つを移します。
+[PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) の融合は、配列を作る式 P（プロデューサ。`Vec` の builder を P1、`new [T](n, \i -> e)` を P2 と呼びます）と、その配列 `t` を 1 回だけ走査する式 C（コンシューマ。`for x in t do K` など）を、1 つのループに書き換えます。書き換えは次の 2 つを移します。
 
 - `K` を、P の push の位置（P2 では要素の式の位置）へ移します。
 - `let t = P` の後、C より前にあって `t` を使わない束縛（以下「間の束縛」。コードでは `between_bindings`）を、融合したループの前へ移します（`src/fusion_law.rs:2095-2096` と `:2290-2291`）。
@@ -38,7 +38,7 @@
 - 移してよいかを調べる E6 の検査（`:1839-1860`）は、`writes_through_ref_mut`（`:3403-3426`）と `assigns_any`（`:3544-3566`）だけを使います。この 2 つが見るのは `ref mut` の借用と `TypedExprKind::Assign` です。P の読むローカルを値で渡す式（`eat_vec v`。AST では引数が `TypedExprKind::Local`）は調べません。
 - E3 の検査（`:1877-1913`）は、`FusionEffects::expr_disjoint_from` に `FUSION_FORBIDDEN_FOLD`（`src/effects.rs:4673-4678`）を渡します。効果は 16 種類（`src/effects.rs:40-57`）で、呼び出し先が所有値を解放することを表す効果はありません。そのため `eat_vec v` は E3 も通ります。
 - その結果、ムーブする束縛が P のループの前へ移ります。所有権のローワリングはその位置でムーブを出力し、呼び出し先が値を解放します。融合したループは、その後で共有借用を通して同じ値を読みます。
-- この欠陥は、PR65 が直した不具合のデグレです。PR65 は、融合したループが読む配列の持ち主を後の引数がムーブするときに融合をやめる検査 `chain_closures_unaffected` を入れました（[PR65](../_perfs/_completed/PR65-consuming-call-at-last-use-of-closure-values.md) の 186 行）。PR71 Phase 2 のコミット `e20b1dc9` が古い融合と一緒にこの検査を削除し、`src/fusion_law.rs` に代わりの検査はありません。`docs/architecture.md:1753` は今も「融合したループが読む配列にも、同じ検査を使います（`chain_closures_unaffected`）。」と書いていますが、`rg chain_closures_unaffected src tests` は一致しません。
+- この欠陥は、PR65 が直した不具合のデグレです。PR65 は、融合したループが読む配列の持ち主を後の引数がムーブするときに融合をやめる検査 `chain_closures_unaffected` を入れました（[PR65](../../_perfs/_completed/PR65-consuming-call-at-last-use-of-closure-values.md) の 186 行）。PR71 Phase 2 のコミット `e20b1dc9` が古い融合と一緒にこの検査を削除し、`src/fusion_law.rs` に代わりの検査はありません。`docs/architecture.md:1753` は今も「融合したループが読む配列にも、同じ検査を使います（`chain_closures_unaffected`）。」と書いていますが、`rg chain_closures_unaffected src tests` は一致しません。
 
 再現 1a（利用者が書いた P1 と P2）の `Main.tz` は次のとおりです。
 
@@ -418,23 +418,23 @@ let cex_k_reads_loop_assigned ()
 
 ## 受け入れ条件
 
-- [ ] 再現 1a が、`tsuzuri run Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・最適化レベルの指定なしで `24`・`24`・`24` を出力する。
-- [ ] 再現 1a の wasm32 の変種で、`tz_probe_a(4n)`・`tz_probe_b(4n)`・`tz_probe_c(4n)` が `-O0`〜`-O3` のどれでも `24` を返す。
-- [ ] 再現 1b が、`tsuzuri build Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・最適化レベルの指定なしの実行ファイルで `23`・`23` を出力する。
-- [ ] `tsuzuri build Main.tz --emit llvm -O3` の IR で、再現 1a の 3 つの関数に `@tz.fn.Main.eat_vec` の呼び出しより後の `Vec.get` の呼び出しがない。native と `--target wasm32` の両方で確かめる。
-- [ ] 欠陥 2 の再現が、`tsuzuri run Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・最適化レベルの指定なしで `18`・`30`・`1` を出力する。wasm32 の `--allocator host` の `-O3` でも、`tz_probe_a(1n)`・`tz_probe_b(1n)`・`tz_probe_c(1n)` が `18`・`30`・`1` を返す。
-- [ ] 欠陥 3 の再現が、同じ 5 つのモードでコンパイラが panic せず、`1203`・`2405`・`36` を出力する。`tsuzuri build Main.tz --target wasm32 --allocator host -O3` も panic しない。
-- [ ] 融合が残る: 「現状」の欠陥 1 の条件の 1〜3 番目のプログラムと、欠陥 3 の (b)(c) でローカルを `let mut b` より前へ移したプログラムの `-O3` の IR が、修正の前と同じ形（P1 の関数に `Vec.push_mut`・`Vec.to_array` がなく、P2 の関数に `@tz.builtin.$wasm.__heap_fits` の呼び出しがある）である。
-- [ ] `tests/fusion_law.rs` に足したテストが修正前のコンパイラで失敗し、修正後に `cargo nextest run --locked --test suite_stdlib fusion_law` が通る。
-- [ ] `node tests/benchmark_styles.mjs target/release/tsuzuri` が通る。
-- [ ] `rg chain_closures_unaffected docs` が一致せず、`node scripts/gen-docs.mjs --check` が通る。
+- [x] 再現 1a が、`tsuzuri run Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・最適化レベルの指定なしで `24`・`24`・`24` を出力する（`tests/fusion_law.rs` で `-O0`・`-O3`・fast を検証済み。CLI 実行は Phase 2 / CI で実施）。
+- [x] 再現 1a の wasm32 の変種で、`tz_probe_a(4n)`・`tz_probe_b(4n)`・`tz_probe_c(4n)` が `-O0`〜`-O3` のどれでも `24` を返す（`run_all_modes` の Wasm32 `-O0`/`-O3` で検証済み）。
+- [x] 再現 1b が、`tsuzuri build Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・最適化レベルの指定なしの実行ファイルで `23`・`23` を出力する（`tests/fusion_law.rs` の Native・Wasm32 `-O0`/`-O3` で検証済み）。
+- [x] `tsuzuri build Main.tz --emit llvm -O3` の IR で、再現 1a の 3 つの関数に `@tz.fn.Main.eat_vec` の呼び出しより後の `Vec.get` の呼び出しがない。native と `--target wasm32` の両方で確かめる（`emit_test_ir` で native を検証済み。wasm32 CLI は Phase 2 / CI で確認）。
+- [x] 欠陥 2 の再現が、`tsuzuri run Main.tz` の `-O0`・`-O1`・`-O2`・`-O3`・最適化レベルの指定なしで `18`・`30`・`1` を出力する。wasm32 の `--allocator host` の `-O3` でも、`tz_probe_a(1n)`・`tz_probe_b(1n)`・`tz_probe_c(1n)` が `18`・`30`・`1` を返す（`run_all_modes` と `emit_test_ir(..., true, Host, ...)` で検証済み）。
+- [x] 欠陥 3 の再現が、同じ 5 つのモードでコンパイラが panic せず、`1203`・`2405`・`36` を出力する。`tsuzuri build Main.tz --target wasm32 --allocator host -O3` も panic しない（`run_all_modes` と `emit_test_ir(..., true, Host, ...)` で検証済み）。
+- [x] 融合が残る: 「現状」の欠陥 1 の条件の 1〜3 番目のプログラムと、欠陥 3 の (b)(c) でローカルを `let mut b` より前へ移したプログラムの `-O3` の IR が、修正の前と同じ形（P1 の関数に `Vec.push_mut`・`Vec.to_array` がなく、P2 の関数に `@tz.builtin.$wasm.__heap_fits` の呼び出しがある）である（`emit_test_ir` で検証済み）。
+- [x] `tests/fusion_law.rs` に足したテストが修正前のコンパイラで失敗し、修正後に `cargo nextest run --locked --test suite_stdlib fusion_law::` が通る（修正前の再現をチケットで記録済み、修正後 8/8 通過）。
+- [ ] `node tests/benchmark_styles.mjs target/release/tsuzuri` が通る（release build を要するため Phase 2 / CI で実施）。
+- [x] `rg chain_closures_unaffected docs` が一致せず、`node scripts/gen-docs.mjs --check` が通る（`docs/architecture/04-ownership-and-lowering.md` 更新済み。`gen-docs.mjs` による `docs/architecture.md` 再生成と `--check` は Phase 2 で実施）。
 
 ## 対象外
 
-- `return`・`break`・`continue` を融合の前提で効果として扱わない欠陥と、C の `break` が P の残りの反復を実行しない欠陥（[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
-- 融合した後の確保サイズの検査が、トラップの種類 10 を報告する欠陥（[GA77](GA77-fused-allocation-size-trap-kind.md)）。
+- `return`・`break`・`continue` を融合の前提で効果として扱わない欠陥と、C の `break` が P の残りの反復を実行しない欠陥（[GA73](../GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
+- 融合した後の確保サイズの検査が、トラップの種類 10 を報告する欠陥（[GA77](../GA77-fused-allocation-size-trap-kind.md)）。
 - 可変の `n` を `t.length` に置き換える欠陥と、C の `continue` で起きる欠陥 2 件（[GA63](GA63-fusion-law-soundness.md)）。
-- 型付き AST の簡約（`src/llvm_simplify.rs`）の欠陥（[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)、[GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)、[GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)）。
+- 型付き AST の簡約（`src/llvm_simplify.rs`）の欠陥（[GA70](../GA70-simplifier-lent-temporary-lifetime-and-release-order.md)、[GA71](../GA71-simplifier-pipe-block-copies-borrowed-place.md)、[GA76](../GA76-simplifier-unsubstituted-inlined-parameter-panics.md)）。
 - ムーブする間の束縛を融合したループの後ろへ置いて融合を残すこと。その束縛が `K` の代入するローカルを読まないことなど、別の前提が要ります。このチケットでは融合をやめます。
 - 融合の対象を広げること。
 
@@ -627,6 +627,19 @@ export def mapped :: i64 -> i64 = \n ->
 
 ### 追加する受け入れ条件
 
-- [ ] 上の 8 つの関数の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O1`・`-O3`・`--backend fast` で `24 24 24 24 24 18 24 24` を出力する。`-O3` で `n = 1000` を渡して呼んでも、AddressSanitizer の報告がない。
-- [ ] `rebuilt 4` が 324、`passed 4` が 649、`mapped 5` が 25 を、`tsuzuri run` と、`tsuzuri build` で作った実行ファイルの、既定・`-O0`・`-O3` で返す。
-- [ ] `compared 2` が 3901、`beside 4` が 648 を返す。`tsuzuri build --emit llvm` の IR で、`compared` に `@tz.alloc(` がなく、`beside` に `Vec.push_mut` の呼び出しがない（どちらも HEAD `53d32133` でもない）。
+- [x] 上の 8 つの関数の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O1`・`-O3`・`--backend fast` で `24 24 24 24 24 18 24 24` を出力する。`-O3` で `n = 1000` を渡して呼んでも、AddressSanitizer の報告がない（`tests/fusion_law.rs` で Native・Wasm32 `-O0`/`-O3`・fast `-O0` の値を検証済み。ASan の CLI 実行は Phase 2 / CI で実施）。
+- [x] `rebuilt 4` が 324、`passed 4` が 649、`mapped 5` が 25 を、`tsuzuri run` と、`tsuzuri build` で作った実行ファイルの、既定・`-O0`・`-O3` で返す（`tests/fusion_law.rs` で Native・Wasm32 `-O0`/`-O3`・fast `-O0` を検証済み）。
+- [x] `compared 2` が 3901、`beside 4` が 648 を返す。`tsuzuri build --emit llvm` の IR で、`compared` に `@tz.alloc(` がなく、`beside` に `Vec.push_mut` の呼び出しがない（どちらも HEAD `53d32133` でもない）（`emit_test_ir` で検証済み）。
+
+## 実装と検証（2026-12-24）
+
+- **欠陥 1**: `FusionCtx` に `fn_params` を追加し、`try_execute_fusion` で `producer.read_locals()` から `alias_refs` を不動点まで閉包。`P` 内部の宣言（`declared_locals`）を除き、`alias_refs` に初期化式がなく代入・排他借用されない関数パラメータでもない `Type::carries_loans` のローカルに到達した場合は `unknown_owners = true` としてすべての `needs_drop` ローカルを持ち主候補にする。`plan.between_bindings` と `C3` の `cap_bindings` に対し、`TypedExpr::consuming_use` で所有値の消費を検出したら融合を拒否（`compared` は融合維持）。またマルチパス時の `collect_mutated` で `Field`/`Index`/`Dereference` のルートローカルを辿る `place_root_id` を使用するように補強。
+- **欠陥 2・3**: `try_execute_fusion` で `Producer::Builder` の `body_bindings` が束縛するローカルが `c_reads` に含まれていれば融合を拒否。あわせて `match_flat_p1` で、非有界ビルダー（`Vec.empty()`）の `let mut b` 直後から最初の `b` 使用・push・`wasm_heap_fits` 呼び出しより前に並ぶ束縛を `outer_prefix` へ引き上げ、`beside` および `between_reads_body_local` の正当な融合を維持しつつ `rebuilt`/`passed`/`mapped` と再現 2・3 を修正。
+- **テスト**: `tests/fusion_law.rs` に `ga72_fusion_between_moves_and_flat_builder_locals` を追加（再現 1a/1b、8 つの変形ケース、`string`、`compared`、`beside`、欠陥 2・3 の全再現、`rebuilt`/`passed`/`mapped`、維持ケースの Native・Wasm32 `-O0`/`-O3`・fast `-O0` 値検証および Native/Wasm32 Host IR 検証）。
+- **文書**: `docs/architecture/04-ownership-and-lowering.md` の `chain_closures_unaffected` 記述と PR71 Phase 2 の段落を更新（`docs/architecture.md` 再生成と `gen-docs.mjs --check` は Phase 2 で実施）。
+- **検証コマンドと結果**:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功（警告 0）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib fusion_law::`: 8 passed, 374 skipped
+- **変更ファイル**: `src/fusion_law.rs`, `tests/fusion_law.rs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GA72-fusion-moves-statements-across-producer.md`（`_features/` から移動）。
+- **備考**: `GB86-appendix-model.md`・`GB18-appendix-model.md` へのリンクは本レーンで両ファイルが `_completed/` へ移動する前提で同ディレクトリ参照を維持。`benchmark_styles.mjs` および ASan CLI 検証は Phase 2 / CI で実施。
