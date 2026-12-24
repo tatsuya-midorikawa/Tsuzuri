@@ -705,6 +705,7 @@ fn the_bundled_launcher_keeps_linker_arguments_out_of_the_ir_compile() {
         ("-flto=thin", true),
         ("-ffunction-sections", true),
         ("-fdata-sections", true),
+        ("-fno-global-isel", true),
         ("-Wl,--gc-sections", false),
         ("-Wl,-dead_strip", false),
         ("-Wl,-u,tz_answer", false),

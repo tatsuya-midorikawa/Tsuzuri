@@ -2714,6 +2714,17 @@ fn compile_args(platform: Platform, macos: MacosChoice) -> Vec<OsString> {
     arguments
 }
 
+/// On AArch64 `-O0`, Clang uses GlobalISel by default and silently falls back to SelectionDAG for
+/// functions it cannot lower, causing mismatched stack-argument layouts between callers and
+/// callees (GA98). Pin unoptimized AArch64 IR compiles to SelectionDAG on all OSes.
+pub(crate) fn selector_args(platform: Platform, optimized: bool) -> &'static [&'static str] {
+    if platform.aarch64() && !optimized {
+        &["-fno-global-isel"]
+    } else {
+        &[]
+    }
+}
+
 /// The Clang arguments that choose the WebAssembly target and its features for the body of a module or of a unit of
 /// IR, shared by the compile of one module and of the units (a feature that is added here reaches both). The runtime
 /// objects are compiled with arguments of their own (and prebuilt ones are matched by exactly those), so a feature
@@ -6053,6 +6064,11 @@ fn build_complete_keyed(
                         args.extend(wasm_target_args(&options));
                     } else {
                         args.extend(compile_args(platform, macos_choice));
+                        args.extend(
+                            selector_args(platform, options.optimization != OptLevel::O0)
+                                .iter()
+                                .map(OsString::from),
+                        );
                         if options.cpu == Cpu::Native {
                             args.extend(
                                 native_ir_cpu_args(platform.arch_name(), f16, fma)?
@@ -6350,6 +6366,12 @@ fn build_complete_keyed(
             clang.args(wasm_target_args(&options));
         } else {
             clang.args(compile_args(platform, macos_choice));
+            if unit_objects.is_none() && !split_single_module_compile && !used_fast {
+                clang.args(selector_args(
+                    platform,
+                    options.optimization != OptLevel::O0,
+                ));
+            }
             if options.cpu == Cpu::Native {
                 clang.args(native_ir_cpu_args(platform.arch_name(), f16, fma)?);
                 clang.args(x86_simd_cpu_flags(x86_simd));

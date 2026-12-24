@@ -615,6 +615,11 @@ pub fn build_debug_runner(
             .collect();
         args.push(crate::driver::UNROLL_REPORT_OFF.into());
         args.extend(compile_args(platform, macos_choice));
+        args.extend(
+            crate::driver::selector_args(platform, false)
+                .iter()
+                .map(OsString::from),
+        );
         args.extend(no_sdk_args(platform));
         let reachability = llvm::concurrency_reachability_flags(
             module,
@@ -664,6 +669,10 @@ pub fn build_debug_runner(
             .arg(crate::driver::UNROLL_REPORT_OFF)
             .arg(&optimization)
             .args(compile_args(platform, macos_choice))
+            .args(crate::driver::selector_args(
+                platform,
+                optimization != "-O0",
+            ))
             .args(no_sdk_args(platform))
             .arg(&ir)
             .arg("-o")
@@ -1485,6 +1494,11 @@ fn compile_native_runner(
                 .map(OsString::from)
                 .collect();
             u_args.extend(compile_args(platform, macos_choice));
+            u_args.extend(
+                crate::driver::selector_args(platform, false)
+                    .iter()
+                    .map(OsString::from),
+            );
             if !platform.mach_o() {
                 u_args.extend(["-ffunction-sections", "-fdata-sections"].map(OsString::from));
             }
@@ -1656,6 +1670,10 @@ fn compile_native_runner(
             .args(["-x", "ir", "-Wno-override-module"])
             .arg(crate::driver::UNROLL_REPORT_OFF)
             .arg(format!("-O{}", runner.optimization))
+            .args(crate::driver::selector_args(
+                platform,
+                runner.optimization != 0,
+            ))
             .arg(&ir)
             .arg("-x")
             .arg("none");

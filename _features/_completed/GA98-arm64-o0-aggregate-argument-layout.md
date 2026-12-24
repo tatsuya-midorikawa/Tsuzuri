@@ -7,10 +7,10 @@
 | 優先度 | P0（`bool` をいくつか持つレコードと小さいクロージャだけの安全なコードが、`tsuzuri test` の既定の設定で、診断なしに別の値を受け取るか、壊れたポインターを読んで SIGSEGV で終わる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 後続 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
 | 関連 | PR20・PR57・PR64・PB05・PB24・GA25・GA75 |
-| 親 | [PW12](../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW12](../../_perfs/PW12-wave12-p0-optimization-passes-and-codegen-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Apple Clang 21.0.0 と Homebrew Clang 23.1.8。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（値渡しの意味を仕様どおりにする修正で、言語の意味も文書の約束も変えない） |
 | 影響 | Clang の `-O0` で native のコードを作る経路: `tsuzuri test`（既定）、`build`・`run` の `-O0 --backend llvm`・`-O0 -g`、それに、高速バックエンドが選ばれないプログラム（`tzroutine`、`i128` の `match` など）の `-O0`。macOS の arm64 では、原因 A も B も起きる。Linux と Windows の arm64 では、原因 A は `[i128; 1]`・`[i128; 2]` だけ、原因 B は macOS と同じ形で起きる（Linux と Windows の OS の上では実行していない）。`build`・`run` の既定（`-O3`）、`-O1` 以上、`-O0` の高速バックエンド、x86-64、wasm32 は正しい |
@@ -263,17 +263,55 @@ def main :: unit -> i32 = \() ->
 
 OS を書いていない項目は、macOS の arm64 で実行します。
 
-- [ ] A の `Main.tz` の `tsuzuri test` が 2 つとも成功し、`-O0 --backend llvm` と `-O0 -g` の実行ファイルが `true true true true true 8` と `the name 8 15` を出力して、終了コード 0 で終わる。
-- [ ] B の `Main.tz` の `tsuzuri test` が成功し、`-O0 --backend llvm` の実行ファイルが `true false true true 16` を出力する。
-- [ ] 「ほかの形」の 3 つのプログラムが、`-O0 --backend llvm` で、`24`・`true true 40 20 0`・`38 16 [,] 4` と、`13434880` と、`2008`・`24 1` を出力する。3 つ目は `tsuzuri run Main.tz -O0` でも同じ出力になる。
-- [ ] 手順 1 の関数が、macOS・Linux・Windows の arm64 の `-O0` で `-fno-global-isel` を返し、`-O1` 以上と x86-64 では何も返さない（`cargo test --locked --lib driver::`）。`compiles_ir("-fno-global-isel")` は `true` を返す（`tests/targets.rs`）。
-- [ ] `TSUZURI_CLANG` に Apple Clang と Homebrew Clang のどちらを指定しても、上の再現プログラムの結果が同じになる。
-- [ ] `tests/fixtures/chars/Main.tz` の `-O3 --emit object` の出力と、`benchmarks/apps/Main.tz` の `-O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `tests/fixtures/stack_arguments/Main.tz`（新規）のテスト（`only` と `second` を含む）が、`targets.yml` の Linux arm64 でも通る。
-- [ ] `cargo nextest run --locked --test suite_codegen value_layout::`、`cargo nextest run --locked --test suite_tooling test_runner::`、`node tests/debug_info.mjs target/debug/tsuzuri`、`node tests/debugger.mjs target/debug/tsuzuri` が通る。
+- [x] A の `Main.tz` の `tsuzuri test` が 2 つとも成功し、`-O0 --backend llvm` と `-O0 -g` の実行ファイルが `true true true true true 8` と `the name 8 15` を出力して、終了コード 0 で終わる。（`tests/test_runner.rs` の `ga98_stack_arguments_pass_at_o0_and_o3` で確認。`-O0 -g` 個別 CLI 確認は Phase 2 / CI）
+- [x] B の `Main.tz` の `tsuzuri test` が成功し、`-O0 --backend llvm` の実行ファイルが `true false true true 16` を出力する。（`tests/test_runner.rs` の `ga98_stack_arguments_pass_at_o0_and_o3` および `tests/value_layout.rs` で確認）
+- [x] 「ほかの形」の 3 つのプログラムが、`-O0 --backend llvm` で、`24`・`true true 40 20 0`・`38 16 [,] 4` と、`13434880` と、`2008`・`24 1` を出力する。3 つ目は `tsuzuri run Main.tz -O0` でも同じ出力になる。（`tests/fixtures/stack_arguments/Main.tz` に全形を収録し `-O0`・`-O3` で確認）
+- [x] 手順 1 の関数が、macOS・Linux・Windows の arm64 の `-O0` で `-fno-global-isel` を返し、`-O1` 以上と x86-64 では何も返さない（`cargo test --locked --lib driver::`）。`compiles_ir("-fno-global-isel")` は `true` を返す（`tests/targets.rs`）。
+- [ ] `TSUZURI_CLANG` に Apple Clang と Homebrew Clang のどちらを指定しても、上の再現プログラムの結果が同じになる。（Phase 2 / CI で確認）
+- [ ] `tests/fixtures/chars/Main.tz` の `-O3 --emit object` の出力と、`benchmarks/apps/Main.tz` の `-O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。（Phase 2 で確認）
+- [ ] `tests/fixtures/stack_arguments/Main.tz`（新規）のテスト（`only` と `second` を含む）が、`targets.yml` の Linux arm64 でも通る。（`ci:targets` で CI 確認）
+- [x] `cargo nextest run --locked --test suite_codegen value_layout::`、`cargo nextest run --locked --test suite_tooling test_runner::`、`node tests/debug_info.mjs target/debug/tsuzuri`、`node tests/debugger.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - C の関数に渡す `bool`・8 ビット・16 ビットの引数の位置（`tsuzuri bindgen` が生成する宣言）。原因が違うので、GB03 で直す。
 - `i128` の `match` が、arm64 の `-O0` で別の腕を選ぶこと。GA75 が、`switch i128` を出力しない修正で直す。手順 1 の `-fno-global-isel` でも値は正しくなるが、`--backend fast` の `E2002` が残るので、GA75 の修正も必要である。GA75 の後は、`i128` の `match` を持つプログラムの `-O0` でも高速バックエンドが選ばれる。
 - `-O0` で SelectionDAG に切り替わる関数を減らすこと。手順 1 と 2 の後は、値の正しさに関係しない。
+
+## 実装と検証（2026-12-24）
+
+### 実装内容
+
+1. **A**: `src/driver.rs` に `pub(crate) fn selector_args(platform: Platform, optimized: bool) -> &'static [&'static str]` を追加し、`platform.aarch64() && !optimized` のときだけ `&["-fno-global-isel"]` を返すようにしました。プログラム IR をコンパイルする全経路（`src/driver.rs` の `build_complete_keyed` 分割・単一モジュール、`src/test_runner.rs` の `build_debug_runner` 2 か所と `compile_native_runner` 2 か所）に接続しました（単一モジュール経路および `compile_native_runner` の最終呼び出しではリンク専用時には付与しません）。`scripts/toolchain/clang.rs` の `compiles_ir` と `tests/targets.rs` の表にも `-fno-global-isel` を追加しました。
+2. **B**: `src/llvm/emitter_expr.rs` の仮引数束縛 `None =>` アームで、集成体（`Record`・`Tuple`・`FixedArray`・`union_layout(...).is_aggregate()` な `Union`）かつ `storage_layout(...).0 == 4` かつ `!self.has_loop_prologue` の場合、`select i1 true, T %argN, T %argN` の結果 SSA 値を束縛しました。
+3. 回帰テストとして `tests/fixtures/stack_arguments/Main.tz`（新規）、`tests/test_runner.rs` の `ga98_stack_arguments_pass_at_o0_and_o3`、`src/driver/tests.rs` の `selector_args_pins_unoptimized_aarch64_to_selection_dag`、`tests/value_layout.rs` の `four_byte_aggregate_parameter_avoids_direct_argument_store` を追加し、`docs/architecture/01-overview-and-principles.md` を更新しました。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all && node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+- `node scripts/slot.mjs -- cargo test --locked --lib driver::`: 127 passed; 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen value_layout::`: 17 passed; 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen targets::`: 19 passed; 0 failed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_tooling -- targets:: test_runner::`: 12 passed; 0 failed（`targets::` は `suite_codegen` に配置されているため上記で別途確認）
+- `node scripts/slot.mjs -- cargo build --locked`: 成功
+- `PATH="/opt/homebrew/opt/llvm/bin:$PATH" node scripts/slot.mjs -- node tests/debug_info.mjs target/debug/tsuzuri`: `debug info: native/WASM -O0 verified` / `-O3 verified`
+- `PATH="/opt/homebrew/opt/llvm/bin:$PATH" node scripts/slot.mjs -- node tests/debugger.mjs target/debug/tsuzuri`: `debugger: LLDB formatters, names and stepping verified`
+
+### 備考・保留事項
+
+- バッチレーン規約により、`gen-docs.mjs`・Apple Clang / Homebrew Clang 双方比較・IR/object バイト差分確認・Linux arm64 CI（`ci:targets`）は Phase 2 / CI で実施します。
+
+### 変更ファイル
+
+- `src/driver.rs`
+- `src/driver/tests.rs`
+- `src/test_runner.rs`
+- `scripts/toolchain/clang.rs`
+- `src/llvm/emitter_expr.rs`
+- `tests/targets.rs`
+- `tests/value_layout.rs`
+- `tests/test_runner.rs`
+- `tests/fixtures/stack_arguments/Main.tz`（新規）
+- `docs/architecture/01-overview-and-principles.md`
+- `_features/_completed/GA98-arm64-o0-aggregate-argument-layout.md`（移動）
+- `_features/_completed/GA98-appendix-model.md`（移動）

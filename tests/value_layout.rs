@@ -794,3 +794,29 @@ fn call_c_write_bool mb =
         "extern CopyOut::Scalar must not store i1 into Maybe<bool> payload:\n{c_write}"
     );
 }
+
+#[test]
+fn four_byte_aggregate_parameter_avoids_direct_argument_store() {
+    let source = r"
+record Style { bold: bool, italic: bool, underline: bool, strike: bool }
+def show :: ref Style -> i64 = \s -> if s.bold && s.underline && s.strike && !s.italic then 1 else 0
+export def draw :: i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> Style -> i64
+fn draw a b c d e f g h style = a + b + c + d + e + f + g + h + show style
+";
+    for wasm in [false, true] {
+        let ir = ir_for(source, wasm);
+        let draw = body(&ir, "tz.fn.Main.draw");
+        assert!(
+            draw.contains(
+                "select i1 true, %tz.record.Main.Style %arg8, %tz.record.Main.Style %arg8"
+            ),
+            "wasm={wasm}\n{draw}"
+        );
+        assert!(
+            !draw
+                .lines()
+                .any(|line| { line.contains("store %tz.record.Main.Style %arg8, ptr ") }),
+            "wasm={wasm}\n{draw}"
+        );
+    }
+}

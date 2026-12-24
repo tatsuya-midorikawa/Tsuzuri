@@ -185,6 +185,7 @@ pub fn compiles_ir(text: &str) -> bool {
         || text.starts_with("-flto")
         || text == "-ffunction-sections"
         || text == "-fdata-sections"
+        || text == "-fno-global-isel"
 }
 
 /// W37 / G51: the arguments that make Zig's Debug-mode UBSan trap with the same checks it has by
