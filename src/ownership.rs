@@ -2571,10 +2571,25 @@ struct DropHidden {
     itself: bool,
 }
 
+/// A31: one argument of a call application in `Checker::store_memo`, covering every field of
+/// `Arg` and `Value` (`expression`, `origin`, and `part`'s expression by address).
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct StoreArgKey {
+    expression: usize,
+    loans: Vec<usize>,
+    through: Vec<usize>,
+    regions: Option<Box<[BTreeSet<usize>]>>,
+    closed_result: [bool; 3],
+    reference: Option<Vec<usize>>,
+    ty: Option<Type>,
+    origin: usize,
+    part: Option<(usize, Vec<usize>)>,
+    flags: u16,
+}
+
 /// A31: one application of the store facts of a function to arguments, for `Checker::store_memo`:
-/// the function and, by argument, its expression (by address), loans, loans read through, and
-/// flags.
-type StoreKey = (usize, Vec<(usize, Vec<usize>, Vec<usize>, u16)>);
+/// the function and each argument's `StoreArgKey`.
+type StoreKey = (usize, Vec<StoreArgKey>);
 
 /// A31: an argument of a call whose store facts are applied: its expression when the call has
 /// one, its value, and, for an argument of a call of a function-valued parameter that a callee's
