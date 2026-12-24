@@ -1094,3 +1094,55 @@ test "a local that the call takes whole drops where it is the argument, among th
     check 470 34125 (\log -> ord_whole_inner log 5)
     check 1813 785634129 (\log -> ord_whole_nest log 0)
     check 5 567812934 (\log -> ord_whole_nest log 1)
+
+union EarlyState = EarlyIdle | EarlyRun of Duo
+
+@inline(never)
+def early_bump_r :: own i64 -> own Duo -> Duo = \k d -> bump d k
+@inline(never)
+def early_two_r :: ref Arc<Atomic<i64>> -> own i64 -> own Duo -> (Duo * Duo) = \log k d -> (d, duo log k)
+@inline(never)
+def early_step :: own i64 -> own EarlyState -> EarlyState = \k s ->
+    match s with
+    | EarlyRun x -> EarlyRun (bump x k)
+    | EarlyIdle -> EarlyIdle
+
+@inline(never)
+def early_bump :: ref Arc<Atomic<i64>> -> own i64 -> Duo = \log n ->
+    bump (duo log 1) (if n > 0 then return (duo log 7) else 5)
+@inline(never)
+def early_pipe :: ref Arc<Atomic<i64>> -> own i64 -> Duo = \log n ->
+    duo log 1 |> early_bump_r (if n > 0 then return (duo log 7) else 5)
+@inline(never)
+def early_pair :: ref Arc<Atomic<i64>> -> own i64 -> (Duo * Duo) = \log n ->
+    duo log 1 |> early_two_r log (if n > 0 then return (duo log 3, duo log 7) else 5)
+@inline(never)
+def early_branch :: ref Arc<Atomic<i64>> -> own i64 -> Duo = \log n ->
+    if n > 100 then duo log 3
+    else duo log 1 |> early_bump_r (if n > 0 then return (duo log 7) else 5)
+@inline(never)
+def early_bound :: ref Arc<Atomic<i64>> -> own i64 -> Duo = \log n ->
+    let r = duo log 1 |> early_bump_r (if n > 0 then return (duo log 7) else 5)
+    r
+@inline(never)
+def early_maybe :: ref Arc<Atomic<i64>> -> own i64 -> Maybe<Duo> = \log n ->
+    Some (duo log 1) |> Maybe.map (early_bump_r (if n > 0 then return (Some (duo log 7)) else 5))
+@inline(never)
+def early_state :: ref Arc<Atomic<i64>> -> own i64 -> EarlyState = \log n ->
+    EarlyRun (duo log 1) |> early_step (if n > 0 then return (EarlyRun (duo log 7)) else 5)
+
+test "a return in a later argument of a tail call leaves the result alone" =
+    check 122 12 (\log -> sink (early_bump log 0))
+    check 781 1278 (\log -> sink (early_bump log 1))
+    check 122 12 (\log -> sink (early_pipe log 0))
+    check 781 1278 (\log -> sink (early_pipe log 1))
+    check 1210561 1256 (\log -> { let (x, y) = early_pair log 0; sink x * 10000 + sink y })
+    check 3410781 123478 (\log -> { let (x, y) = early_pair log 1; sink x * 10000 + sink y })
+    check 122 12 (\log -> sink (early_branch log 0))
+    check 781 1278 (\log -> sink (early_branch log 1))
+    check 122 12 (\log -> sink (early_bound log 0))
+    check 781 1278 (\log -> sink (early_bound log 1))
+    check 122 12 (\log -> match early_maybe log 0 with | Some x -> sink x | None -> -1)
+    check 781 1278 (\log -> match early_maybe log 1 with | Some x -> sink x | None -> -1)
+    check 122 12 (\log -> match early_state log 0 with | EarlyRun x -> sink x | EarlyIdle -> -1)
+    check 781 1278 (\log -> match early_state log 1 with | EarlyRun x -> sink x | EarlyIdle -> -1)
