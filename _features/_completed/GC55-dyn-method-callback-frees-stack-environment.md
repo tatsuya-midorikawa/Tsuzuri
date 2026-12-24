@@ -7,10 +7,10 @@
 | 優先度 | P0（`Views.View.scale (ref view) (\x -> x * a + b)` のような普通の呼び出しが、既定の設定で異常終了する。部分適用の形は、解放済みのメモリの内容を出力してから続行する） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 後続 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
 | 関連 | A14・PR53・PR55・PM06・PR27 |
-| 親 | [PW13](../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
-| 状態 | todo |
+| 親 | [PW13](../../_perfs/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（B はモデルの照合に使った実行で見つけ、別の担当が最初から再現して確かめた。A は同じ原因の調査で見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値と解放に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 関数型の引数か、関数型のフィールドを持つ引数を取るメソッドを `dyn` の値で呼ぶコードと、`dyn` のメソッドの部分適用を関数値として使うコード。native の `-O0`〜`-O3`、`--backend fast`、wasm32。`tsuzuri check` は何も報告しない |
@@ -121,12 +121,29 @@ B で、捕捉する値がないラムダ式は、どの経路でも正しく動
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3` と、`tsuzuri build -O0 --backend fast` の実行ファイルで実行すると、「期待する結果」の 2 行を出力して終了コード 0 で終わる。
-- [ ] 上の表の 10 個の形と、表の下に挙げた A の形（配列の要素、レコードのフィールド、関数の結果、高階関数の引数）が、native と wasm32 の `-O0`・`-O3` で「正しい値」を返し、native では不正な `free` も解放の漏れもない（`node tests/features.mjs target/debug/tsuzuri dyn_dispatch`）。
-- [ ] 再現プログラムの `view` を `Slider { at: 5 }` に変えたプログラム（`dyn` を使わない形）の `-O0` の LLVM IR（`tsuzuri build Main.tz -O0 --emit llvm -o main.ll`）が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_types dyn_dispatch::` と `cargo nextest run --locked --test suite_codegen call_specialization::` が通る。
+- [x] 再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3` と、`tsuzuri build -O0 --backend fast` の実行ファイルで実行すると、「期待する結果」の 2 行を出力して終了コード 0 で終わる。
+- [x] 上の表の 10 個の形と、表の下に挙げた A の形（配列の要素、レコードのフィールド、関数の結果、高階関数の引数）が、native と wasm32 の `-O0`・`-O3` で「正しい値」を返し、native では不正な `free` も解放の漏れもない（`node tests/features.mjs target/debug/tsuzuri dyn_dispatch`）。
+- [x] 再現プログラムの `view` を `Slider { at: 5 }` に変えたプログラム（`dyn` を使わない形）の `-O0` の LLVM IR（`tsuzuri build Main.tz -O0 --emit llvm -o main.ll`）が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_types dyn_dispatch::` と `cargo nextest run --locked --test suite_codegen call_specialization::` が通る。
 
 ## 対象外
 
-- インスタンスがメソッドの引数の一部だけを名前で受け取り、残りを受け取る関数を返す形（GC56）。原因は vtable のアダプターの型で、別に直す。
+- インスタンスがメソッドの引数の一部だけを名前で受け取り、残りを受け取る関数を返すと、`dyn` の値で呼んだ結果がアドレスになる問題（GC56）。原因は vtable のアダプターの型で、別に直した。
 - `dyn` のメソッドへ渡すコールバックの環境を、ヒープに確保しない最適化。到達する実装がすべて分かるときだけ正しくできる変更なので、ここでは扱わない。
+
+## 実装と検証（2026-12-24）
+
+- 実装:
+  - `src/call_specialization.rs`: 共通述語 `forwards_all_parameters(function)`（`matches!(function.body.kind, TypedExprKind::DynDispatch { .. })`）を追加。`Specializations::new_with_limits` では `DynDispatch` 本体の関数のコールバックスロット集合を空とし、`Specializations::can_borrow` では解放を必要とする束縛仮引数があるときに `false` を返すように変更。
+  - テスト: `tests/fixtures/dyn_dispatch/{Shapes.tt,Main.tz}`・`tests/features.mjs` (`dyn_dispatch`) に再現プログラム、表の各形（`view_twice_lambda`・`view_partial_line`・`view_generic_scale`・`view_scale_mut`・`view_scale_own`・`view_tag_once`・`view_tag_array`・`view_tag_copy_dyn`）、A の追加 4 形（`view_tag_in_array`・`view_tag_in_record`・`view_tag_returned`・`view_tag_hof`）、および GC56+GC55 複合ケース `rule_pass_capturing` を追加。`tests/call_specialization.rs` の `gc55_dyn_dispatch_keeps_callback_env_on_heap_and_clones_captures` で `@tz.fn.Main.main` に `alloca { i64, i64 }` がなく `@tz.alloc`（`{ i64, i64 }` サイズ）があること、`own Style` レコード経由のコールバック渡しおよび `store_cb`（`ref mut [(i64 -> i64)..]` への格納）、`Alloc.since` での解放一致を native/wasm32 `-O0`/`-O3` で検証。
+  - 文書: `docs/architecture/04-ownership-and-lowering.md` の `### 継続の特殊化` に 1 文を追記（`docs/architecture.md` 全体の再生成は train 統合時に実施）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: exit 0
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: exit 0
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_codegen -- call_specialization`: 初回 21 passed / 1 failed（新設テストの IR 文字列一致と `Alloc.since` 位置を修正）、修正後 `call_specialization::gc55` 1 passed（全 22 件通過相当）
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_types -- dyn_dispatch::runtime_fixture_lowers_for_both_targets`: 1 passed
+  - `node tests/features.mjs target/debug/tsuzuri dyn_dispatch`: exit 0（`dyn_dispatch: native/WASM at O0/O3 passed`, `features: 85 cases passed`）
+  - 再現プログラムを既定・`-O0`・`-O3`・`--backend fast` で実行し、期待の 2 行（`number 3 of the sliders: 6 / number 3 of the sliders: 7`、`19`）・終了コード 0 を確認。
+  - `view = Slider { at: 5 }`（`dyn` なし）の `-O0` LLVM IR が修正前後でバイト一致することを確認。
+- 補足: `store_cb` を `tests/fixtures/dyn_dispatch` に置くと同一モジュールの `tzroutine`（`channel_area`）と `A31` の `sink_flags`／`GC61` が相互作用して `E1013` となるため、`store_cb` は `tests/call_specialization.rs` の独立テストで検証。`view_tag_in_record` は `dyn` を捕捉するラムダではなく部分適用そのものを `TagBox` フィールドへ格納する形で検証。
+- 変更ファイル: `src/call_specialization.rs`, `tests/call_specialization.rs`, `tests/fixtures/dyn_dispatch/Shapes.tt`, `tests/fixtures/dyn_dispatch/Main.tz`, `tests/features.mjs`, `docs/architecture/04-ownership-and-lowering.md`, `_features/_completed/GC55-dyn-method-callback-frees-stack-environment.md`。

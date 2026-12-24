@@ -25,3 +25,15 @@ class Rule<'a> {
     def named :: ref 'a -> i64 -> i64
     def lambda_body :: ref 'a -> i64 -> i64
 }
+
+class View<'a> {
+    def scale :: ref 'a -> (i64 -> i64) -> i64
+    def scale_mut :: ref mut 'a -> (i64 -> i64) -> i64
+    def scale_own :: 'a -> (i64 -> i64) -> i64
+    def tag :: ref 'a -> own string -> i64 -> string
+    def tag_arr :: ref 'a -> own [i64] -> i64 -> i64
+}
+
+class Host<'a> {
+    def tag_dyn :: ref 'a -> own dyn (View, Copy) -> i64 -> i64
+}
