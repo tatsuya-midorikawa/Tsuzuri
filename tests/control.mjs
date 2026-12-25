@@ -191,6 +191,15 @@ for (const n of [-128, -127, -126, -125, -124, -1, 0, 127]) {
 for (const n of [min, -1n, 0n, 1n, 2n, 3n, 4n, 5n, 6n, 8n, 9n, max]) {
   cases.push(["dense_holes", [n], [1n, 2n, 4n, 5n].includes(n) ? n * 10n : 42n]);
 }
+for (const [high, low, expected] of [[1n, 0n, -1n], [1n, 9n, -1n], [0n, 9n, 19n], [0n, 10n, -1n]]) {
+  cases.push(["wide_switch", [high, low], expected]);
+}
+for (const [high, low, expected] of [[1n, -1n, -100n], [-1n, -1n, -100n], [1n, 100n, -100n], [0n, -1n, 8n], [0n, 100n, 9n]]) {
+  cases.push(["wide_switch_signed", [high, low], expected]);
+}
+for (const [high, low, expected] of [[1n, 0n, 0n], [1n, 9n, 0n], [0n, 9n, 10n], [0n, 10n, 0n]]) {
+  cases.push(["wide_table", [high, low], expected]);
+}
 for (const n of [0, -0, 1.5, 2, NaN, Infinity, -Infinity]) {
   cases.push(["numeric_patterns", [n], n === 0 ? 1n : n === 1.5 ? 2n : 3n]);
 }

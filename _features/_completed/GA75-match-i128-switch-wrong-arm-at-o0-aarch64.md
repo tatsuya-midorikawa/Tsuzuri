@@ -7,10 +7,10 @@
 | 優先度 | P1（`tsuzuri test` と `tsuzuri repl` の既定である `-O0` で、診断もトラップもなく誤った値を返す。領域外のメモリアクセスは確認していない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 関連 | [PR67](../_perfs/_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md)（同じ `switch_plan` に共用体の全ケースの判定を足したチケット）, [PB05](../_perfs/_completed/PB05-fast-debug-backend.md)（fast バックエンド。`switch` の対応を `i64` までと定めた）, [G73](_completed/G73-wasm-simd128-mask8x32-any-all-llvm21.md)・[W42](_completed/W42-windows-i128-division.md)（ツールチェーンが誤ったコードを出す形を、コンパイラの出力を変えて避けた前例。どちらも P1）, [GA25](_completed/GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md)（driver から Clang に `-mllvm -global-isel` を渡す案を採らなかったチケット） |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 関連 | [PR67](../../_perfs/_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md)（同じ `switch_plan` に共用体の全ケースの判定を足したチケット）, [PB05](../../_perfs/_completed/PB05-fast-debug-backend.md)（fast バックエンド。`switch` の対応を `i64` までと定めた）, [G73](G73-wasm-simd128-mask8x32-any-all-llvm21.md)・[W42](W42-windows-i128-division.md)（ツールチェーンが誤ったコードを出す形を、コンパイラの出力を変えて避けた前例。どちらも P1）, [GA25](GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md)（driver から Clang に `-mllvm -global-isel` を渡す案を採らなかったチケット） |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 3844 行目・3869 行目と CTL-013 が定める動作に、`-O0` の実行結果を合わせる修正。言語仕様と公開 API は変えない） |
 | 影響 | AArch64 のネイティブ（確認したのは macOS arm64）で Clang の `-O0` を通るビルド（`tsuzuri test` と `tsuzuri repl` の既定、`build`・`run` の `-O0`）のうち、`i128`・`i128u` の値を、ガードのない整数リテラルの節で `match` するプログラム。実行した範囲では、連続するリテラルが 10 個以上あるとき、8 個のまとまりが 2 つあるとき、9 個のまとまりと離れた 1 個があるときに起きた。`-O1`〜`-O3`・`-Os`・`-Oz`、wasm32、wasm64 では起きなかった。x86-64 と、Linux・Windows の AArch64 は実行していない |
@@ -233,7 +233,7 @@ F* の `cex_i128_switch` は 2 節の `| 0 -> a | _ -> d` を反例にしてい�
    - `switch_plan` は変えません。監査の修正案は「`switch_plan` が 64 bit より広い整数に `None` を返す」でしたが、`lookup_match`（`:629`）が同じ計画から表を作るので、その案では 128-bit の対象の表（`tests/fixtures/control/Main.tz:356-363` の `dense_holes` が使います）も作られなくなります。表の経路は「現状」で確認したとおり正しく動きます。
    - target によらず同じ IR にします。AArch64 だけで切り替えると IR が target で変わり、実行していない target の `-O0` の結果も確かめられないためです。
    - 変更した場所に、LLVM の AArch64 の `-O0` の命令選択（GlobalISel）が `switch i128` のジャンプテーブルを下位 64 bit で引くことと、確認した版（Apple clang 21.0.0、clang 23.1.7）をコメントで書きます。既存の回避のコメント（`src/llvm_simd.rs:867-869`、`src/llvm/emitter_expr.rs:3107-3109`、`:5995-5998`）と同じ書き方にします。
-   - driver から Clang に `-mllvm -global-isel=0` を渡す方法は採りません。生成コード全体の命令選択が変わるためで、[GA25](_completed/GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md) の D1 の「採らない案 2」と同じ判断です。
+   - driver から Clang に `-mllvm -global-isel=0` を渡す方法は採りません。生成コード全体の命令選択が変わるためで、[GA25](GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md) の D1 の「採らない案 2」と同じ判断です。
 2. **ほかの `switch` は変えません**。`src/llvm_control.rs` の `emit_seq_trie` の `switch`（`:1290`）は 8 バイト以下のワード（キーは `u64`。`:1268`）、長さの `switch`（`:1321`）は `i64`、共用体のタグは `i32` で、どれも 64 bit 以下です。`src/` のほかのファイルが出力する `switch` は `i32` です。
 3. **最適化後のコードを確かめます**
    - `-O1` 以上では、LLVM が比較の列を `switch i128` にまとめ直します。`when` を付けた形の `@tz.fn.Main.pick` の定義を IR から取り出し、`internal fastcc` を外して `/usr/bin/clang -O1 -Wno-override-module -S -emit-llvm -x ir` に通すと、`switch i128 %arg0, label %common.ret [` になりました（`-O3` も同じ）。
@@ -257,21 +257,21 @@ F* の `cex_i128_switch` は 2 節の `| 0 -> a | _ -> d` を反例にしてい�
 
 ## 受け入れ条件
 
-- [ ] macOS arm64 で、再現 1 を `tsuzuri run Main.tz` に `-O0`、`-O0 --backend llvm`、`-O0 --backend fast`、`-O1`、`-O2`、`-O3` を付けた場合と `-O` を付けない場合で実行すると、どれも `0`、`0`、`0`、`2` を出力します。
-- [ ] 再現 1 の `tsuzuri test Main.tz` が、`-O` なし、`-O0`、`-O3`、`--target wasm32` と `--target wasm64` の `-O0`・`-O3` のどれでも `4 passed; 0 failed; 0 ignored` で終わります。
-- [ ] macOS arm64 の `tsuzuri run Main.tz -O0 --backend llvm` と `tsuzuri run Main.tz -O3` で、再現 2 が `0`、`0`、`0`、`0`、`8`、`9`、`0` を、再現 3 が `0`、`0`、`99`、`4` を出力します。
-- [ ] 「現状」の N が 10・12・16 の形が、macOS arm64 の `tsuzuri run Main.tz -O0 --backend llvm` で `0`、`0`、`2` を出力します。
-- [ ] 再現 1・2・3 の `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` で、`grep -c "switch i128" main.ll` が 0 になります。
-- [ ] `tests/control.rs` に「進め方」4 の IR のテストがあり、`cargo nextest run --locked --test suite_frontend control` が通ります。
-- [ ] `tests/fixtures/control/Main.tz` と `tests/control.mjs` に「進め方」4 の 3 つの関数の場合があり、macOS arm64 で `node tests/control.mjs target/debug/tsuzuri` が通ります。
-- [ ] `ci:targets` ラベルを付けた PR の `targets.yml` で、darwin-arm64 と linux-arm64 の `tests/control.mjs` が通ります。
-- [ ] `node scripts/gen-docs.mjs --check` が通ります。
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
+- [x] macOS arm64 で、再現 1 を `tsuzuri run Main.tz` に `-O0`、`-O0 --backend llvm`、`-O0 --backend fast`、`-O1`、`-O2`、`-O3` を付けた場合と `-O` を付けない場合で実行すると、どれも `0`、`0`、`0`、`2` を出力します。
+- [x] 再現 1 の `tsuzuri test Main.tz` が、`-O` なし、`-O0`、`-O3`、`--target wasm32` と `--target wasm64` の `-O0`・`-O3` のどれでも `4 passed; 0 failed; 0 ignored` で終わります。
+- [x] macOS arm64 の `tsuzuri run Main.tz -O0 --backend llvm` と `tsuzuri run Main.tz -O3` で、再現 2 が `0`、`0`、`0`、`0`、`8`、`9`、`0` を、再現 3 が `0`、`0`、`99`、`4` を出力します。
+- [x] 「現状」の N が 10・12・16 の形が、macOS arm64 の `tsuzuri run Main.tz -O0 --backend llvm` で `0`、`0`、`2` を出力します。
+- [x] 再現 1・2・3 の `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` で、`grep -c "switch i128" main.ll` が 0 になります。
+- [x] `tests/control.rs` に「進め方」4 の IR のテストがあり、`cargo nextest run --locked --test suite_frontend control` が通ります（本レーンでは `cargo test --locked --test suite_frontend control` で検証）。
+- [x] `tests/fixtures/control/Main.tz` と `tests/control.mjs` に「進め方」4 の 3 つの関数の場合があり、macOS arm64 で `node tests/control.mjs target/debug/tsuzuri` が通ります。
+- [ ] `ci:targets` ラベルを付けた PR の `targets.yml` で、darwin-arm64 と linux-arm64 の `tests/control.mjs` が通ります（CI / Phase 2 で検証）。
+- [ ] `node scripts/gen-docs.mjs --check` が通ります（統合フェーズで実行）。
+- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります（統合フェーズで実行）。
 
 ## 対象外
 
-- `Int.checked_lcm` の `i128`・`i128u` が `llvm.umul.with.overflow.i128` を出力し、`--backend fast` が `E2002` で拒否する件は、[GA87](GA87-checked-lcm-i128-fast-backend-e2002.md) で扱います。
-- `match` の節を書き換えずに残す単純化の規則 H による `-O1`〜`-O3` のコンパイラのパニックは [GA76](_completed/GA76-simplifier-unsubstituted-inlined-parameter-panics.md)、括弧付きパターンの中の負のリテラルの構文解析は [GA80](GA80-parenthesized-pattern-nested-negative-literal.md)、残りパターンを持つ OR の節に出る誤った `W1003` は [GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) で扱います。
+- `Int.checked_lcm` の `i128`・`i128u` が `llvm.umul.with.overflow.i128` を出力し、`--backend fast` が `E2002` で拒否する件は、[GA87](../GA87-checked-lcm-i128-fast-backend-e2002.md) で扱います。
+- `match` の節を書き換えずに残す単純化の規則 H による `-O1`〜`-O3` のコンパイラのパニックは [GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)、括弧付きパターンの中の負のリテラルの構文解析は [GA80](../GA80-parenthesized-pattern-nested-negative-literal.md)、残りパターンを持つ OR の節に出る誤った `W1003` は [GA85](../GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) で扱います。
 - LLVM の GlobalISel の修正は扱いません。
 - fast バックエンドに 64 bit より広い整数の `switch` の翻訳を足すことは扱いません。修正後はコンパイラが `switch i128` を出力しないので、`match` ではこの `E2002` が出なくなります。
 - x86-64 と、Linux・Windows の AArch64 の `-O0` で同じ誤りが起きるかの調査は扱いません。修正は target によらず `switch i128` を出力しなくします。
@@ -314,5 +314,33 @@ GA98 は、別の不具合を直すために、arm64 の `-O0` で Clang に `-f
 
 ### 追加する受け入れ条件
 
-- [ ] 上のプログラムが、`tsuzuri test Main.tz` の `--backend fast`・`--backend llvm`・`-O3` と `--target wasm32` で `2 passed; 0 failed; 0 ignored` になる。
-- [ ] `i128` の引数を `match` で分ける `export def` が、`tsuzuri build Main.tz --target wasm32 -O0 --backend fast` でビルドでき、`--backend llvm` と同じ値を返す。
+- [x] 上のプログラムが、`tsuzuri test Main.tz` の `--backend fast`・`--backend llvm`・`-O3` と `--target wasm32` で `2 passed; 0 failed; 0 ignored` になる。
+- [x] `i128` の引数を `match` で分ける `export def` が、`tsuzuri build Main.tz --target wasm32 -O0 --backend fast` でビルドでき、`--backend llvm` と同じ値を返す。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/llvm_control.rs`（`match_expression`）: `self.switch_plan(local, arms)` に `.filter(|plan| !matches!(plan.selector, Type::Integer(bits, _) if bits > 64))` を適用し、64 bit 超の整数（`i128`・`i128u`）の定数選択では `switch i128` を出力せず順序付きの `icmp eq i128` 分岐へ落とすようにした。`switch_plan` 自体は変更していないため、`lookup_match` の静的テーブル参照（`wide_table` / `dense_holes`）は維持される。LLVM AArch64 `-O0` の GlobalISel 問題（Apple clang 21.0.0、clang 23.1.7）と fast バックエンドの制約をコメントで明記した。
+  - テスト:
+    - `tests/control.rs` に `i128_match_avoids_switch_and_keeps_wide_lookup_table` を追加し、`i128u`・`i128` の `pick` が `switch i128` を含まず `icmp eq i128` を含むこと、`i64` は `switch i64` を維持すること、定数結果の `i128u`（`0..=11`）は `@tz.match.table.` を維持することを検証した。
+    - `tests/fixtures/control/Main.tz` と `tests/control.mjs` に `wide_switch`・`wide_switch_signed`・`wide_table` を追加した。
+  - 文書: `docs/architecture/03-frontend-and-types.md` に 64 bit より広い整数の定数選択を順序付きの条件分岐へ lowering する旨と理由を追記した。`docs/architecture.md` と `node scripts/gen-docs.mjs` は統合フェーズへ遅延。言語仕様と `tsuzuri-docs` は仕様どおりの動作への復帰のため変更なし。
+- 検証コマンドと結果:
+  - 修正前（`8e1ac0f2`）: `GA98` が既にマージ済みのため `r1 -O0` の実行結果は `0, 0, 0, 2` だったが、`r1-before.ll` の `switch i128` は 1 件、かつ `r1` と `near` の `--backend fast` は `E2002` で失敗した。
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`: passed。
+  - `cargo test --locked --test suite_frontend control`: `43 passed; 0 failed; 0 ignored`。
+  - `node tests/control.mjs target/debug/tsuzuri`: `724 cases, ownership cleanup, traps, loop boundaries and unroll hints passed on native/WASM at O0/O3`。
+  - 再現 1（既定・`-O0`・`-O0 --backend llvm`・`-O0 --backend fast`・`-O1`・`-O2`・`-O3`）: すべて `0, 0, 0, 2`。`tsuzuri test`（既定・`-O0`・`-O3`・`wasm32` `-O0`/`-O3`・`wasm64` `-O0`/`-O3`）: すべて `4 passed; 0 failed; 0 ignored`。
+  - 再現 2（`-O0 --backend llvm`・`-O3`）: `0, 0, 0, 0, 8, 9, 0`。再現 3: `0, 0, 99, 4`。N=10・12・16（`-O0 --backend llvm`）: `0, 0, 2`。
+  - 再現 1・2・3 の `-O0 --emit llvm` における `switch i128` 件数: すべて `0`。
+  - `near`/`ends`（`--backend fast`・`--backend llvm`・`-O3`・`--target wasm32`）: すべて `2 passed; 0 failed; 0 ignored`。
+  - `wasm32 -O0` の `pick_near`（`--backend fast` vs `--backend llvm`）: 両方 `99,99,99,1,2,3,99`。
+  - `/usr/bin/clang -O1` の再最適化確認: `r1` の `@tz.fn.Main.pick` が `switch i128 %arg0, label %common.ret [` に再びまとめ直されることを確認した。
+- 変更ファイル:
+  - `src/llvm_control.rs`
+  - `tests/control.rs`
+  - `tests/fixtures/control/Main.tz`
+  - `tests/control.mjs`
+  - `docs/architecture/03-frontend-and-types.md`
+  - `_features/_completed/GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md`
+- チケットからの逸脱: なし（`GA98` マージ済みのため修正前の再現確認は IR と `--backend fast` の `E2002` で実施。`ci:targets`・`gen-docs.mjs`・ワークスペース全体 T2・`check-pr-ready.mjs` は Phase 2 / CI で実施）。
