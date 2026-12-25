@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | – |
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
-| 関連 | [PM16](_completed/PM16-inline-small-string-optimization.md)・[PR40](_completed/PR40-string-split-replace-single-pass-simd-and-vec-into-array.md)・[PR44](_completed/PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md)・[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)・[GA73](../_features/GA73-fusion-ignores-exits-of-producer-and-consumer.md)・[GA77](../_features/GA77-fused-allocation-size-trap-kind.md) |
+| 関連 | [PM16](_completed/PM16-inline-small-string-optimization.md)・[PR40](_completed/PR40-string-split-replace-single-pass-simd-and-vec-into-array.md)・[PR44](_completed/PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md)・[PR70](_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)・[PR71](_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)・[GA73](../_features/_completed/GA73-fusion-ignores-exits-of-producer-and-consumer.md)・[GA77](../_features/_completed/GA77-fused-allocation-size-trap-kind.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 状態 | todo |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `src/` 監査から起票） |
@@ -50,7 +50,7 @@
    - それ以外の `init(index)` は反復ごとの `emit_frame_inner` スコープ内で評価し（16〜20 桁整数や有界連結がスタック上に留まる）、非 Latin-1 UTF-16 要素が現れた時点でのみ `@tz.string.widen_in_place` で出力バッファを UTF-16 へ昇格させる。
    - 終了時に Latin-1 `<= 15 B` / UTF-16 `<= 7` 符号単位であればインライン SSO へ格納し、それ以外は必要サイズへ `@tz.realloc` 縮小する。
 3. 同様の設計を `Utf8String.join` へも適用できる共通ヘルパを切る（本チケットの主対象は `String.join`）。
-4. [GA73](../_features/GA73-fusion-ignores-exits-of-producer-and-consumer.md)・[GA77](../_features/GA77-fused-allocation-size-trap-kind.md) と `src/fusion_law.rs` を触る場合は、早期脱出・トラップ種別の整合を守る。
+4. [GA73](../_features/_completed/GA73-fusion-ignores-exits-of-producer-and-consumer.md)・[GA77](../_features/_completed/GA77-fused-allocation-size-trap-kind.md) と `src/fusion_law.rs` を触る場合は、早期脱出・トラップ種別の整合を守る。
 
 ## 受け入れ条件
 

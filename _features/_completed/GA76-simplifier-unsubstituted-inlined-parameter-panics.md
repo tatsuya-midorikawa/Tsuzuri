@@ -7,9 +7,9 @@
 | 優先度 | P1（`check` を通るプログラムが、オプションなしの `tsuzuri run`・`tsuzuri build` でコンパイラの panic になり、panic の文からは原因の行も回避方法も分からない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [PR70](../../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約パスと規則 G・H を追加したチケット）, [M21](M21-extern-view-temporary-record-panic.md)・[W01](W01-callback-extern-temporary-string.md)（`check` を通るプログラムが `build`・`run` で失敗する不具合を P1 にした前例） |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:141` の「評価順序、トラップの種類と順序、解放の回数と順序、診断、終了コードは変わりません。」と `docs/architecture.md:1828` の「上限超過時は当該関数の書き換えをその時点で停止し、エラーにしません。」のとおりの動作に戻す修正。言語仕様と文書は変えない） |
@@ -523,7 +523,7 @@ Lean 4 の上限 32 の定理と列挙の定理は `native_decide` を使いま�
 
 - 簡約パスが、貸した一時値の解放時点と解放順を変える欠陥（[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)）。過剰適用のパイプで起きる別の文の panic（`polymorphism is resolved before LLVM`）は GA70 が扱います。
 - `place |> { let ..; f }` が、借用した場所のコピーを貸す欠陥（[GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)）。
-- ストリーム融合（`src/fusion_law.rs`）が、束縛より前でローカルを読む文を作り、同じ文の panic（`src/llvm/emitter_expr.rs:4300:36`）になる欠陥（[GA72](GA72-fusion-moves-statements-across-producer.md) の欠陥 3）と、融合のほかの欠陥（[GA73](../GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
+- ストリーム融合（`src/fusion_law.rs`）が、束縛より前でローカルを読む文を作り、同じ文の panic（`src/llvm/emitter_expr.rs:4300:36`）になる欠陥（[GA72](GA72-fusion-moves-statements-across-producer.md) の欠陥 3）と、融合のほかの欠陥（[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
 - `tsuzuri test` の `-O1`・`-O3` で再現しない理由の調査。[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の手順 8 が扱います。
 - `MAX_DEPTH` とノード予算の値の変更、規則 G が書き換える腕の形を増やす最適化。本チケットは、置き換えの漏れだけを直します。
 - `emit_place`（`src/llvm/emitter_expr.rs:4300`）を、登録のないローカルで診断を出す処理に変える変更。

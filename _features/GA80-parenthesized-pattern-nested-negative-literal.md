@@ -629,7 +629,7 @@ Lean の `flat_negative_ok` と `no_negative_no_generic_ok` は、`(-1, _)`・`(
   - `Divisible (1 | 2)`（演算子が `|` だけの式）: 同じ `E1020`
 - `-` と数値のあいだの空白で負のリテラルと減算を区別する規則（`Full -1` と `Full - 1`）は入れません。今受理される `Divisible (MAX -1)` の意味が変わる、言語の規則の変更になります。
 - `tsuzuri fmt` が、パターンと関係のない場所で `Debug.print (g (-1))` を `Debug.print (g (- 1))` に、`def (|Name|_|)` を `def (| Name | _ |)` に書き換える動作は扱いません。起票時に見つけたもので、原因は調べていません。
-- アクティブパターンの認識関数の呼び出しを直列コールバックの解析が見落とす件は [GA74](_completed/GA74-serial-callback-analysis-skips-active-pattern-steps.md)、`i128` のリテラルの `match` が `-O0` で別の節を選ぶ件は [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)、`match` の節を書き換えずに残す単純化によるコンパイラのパニックは [GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)、残りパターンを持つ OR の節に出る誤った `W1003` は [GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) で扱います。
+- アクティブパターンの認識関数の呼び出しを直列コールバックの解析が見落とす件は [GA74](_completed/GA74-serial-callback-analysis-skips-active-pattern-steps.md)、`i128` のリテラルの `match` が `-O0` で別の節を選ぶ件は [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)、`match` の節を書き換えずに残す単純化によるコンパイラのパニックは [GA76](_completed/GA76-simplifier-unsubstituted-inlined-parameter-panics.md)、残りパターンを持つ OR の節に出る誤った `W1003` は [GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) で扱います。
 
 ## 追加の調査結果（2026-12-23）
 

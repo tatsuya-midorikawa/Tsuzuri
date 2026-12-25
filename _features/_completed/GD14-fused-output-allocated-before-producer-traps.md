@@ -7,9 +7,9 @@
 | 優先度 | P3（どちらの順でもプログラムはトラップで終わり、値は誤らない。トラップの種類と位置が違うので、利用者が別の行を調べることになる） |
 | 規模 | M |
 | 依存 | GB89 |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | PR71・PW07・GA63・GA77（残した検査が報告するトラップの種類。順序は変えない） |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（融合のソースを読んで見つけ、別の担当が再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。融合を 1 つも減らさず、2 つ目の配列を確保できなかったときだけ、1 つ目のループを実行してトラップを先に出し、その後で確保の失敗を報告する |

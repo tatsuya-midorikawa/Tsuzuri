@@ -7,9 +7,9 @@
 | 優先度 | P1（`assert` か除算を含む `Drop` を持つ値を作るだけの関数が、実際にはトラップする引数があるのに `proved`、終了コード 0 になる。実行の結果と、`run`・`test` の契約の検査は正しい） |
 | 規模 | S |
 | 依存 | [GA66](GA66-prove-smt-contract-div-and-pattern-bind.md)（欠陥 2 の修正を先にマージする。理由は「進め方」1） |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | A21・B07・A20 |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、z3 5.5.0。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`trap_free` は「本体がトラップしない」という仕様の文のとおりに答えさせる修正で、言語の意味も文書の約束も変えない。証明できない形は、仕様にある `unsupported` で答える） |

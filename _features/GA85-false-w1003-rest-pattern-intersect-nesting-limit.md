@@ -257,7 +257,7 @@ Lean の `small_limit_exhaustive_sound` は、上限を 3 にしたモデルで�
 - `Mode::Row` で、上限を超える AND の共通部分を行に足すことは扱いません。上の 2 つの件が直るまでは、行を足すと、今は受理される 3e と 3f が `E1021` になる見込みです（「進め方」1）。
 - `Mode::Query` で、経路 1 の問い合わせを左辺より狭くすることは扱いません。前方の節が、右辺の要素の検査に合う値だけを覆っている場合は、修正後も `W1003` が出ません。
 - `MAX_NESTING`（128）の値と、`E1017` の上限（1024 通り、$2^{24}$ ステップ）は変えません。
-- 丸括弧のパターンの中の負のリテラルが式として読まれる件は [GA80](GA80-parenthesized-pattern-nested-negative-literal.md)、`i128` のリテラルの `match` が `-O0` で別の節を選ぶ件は [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)、`match` の節を書き換えずに残す単純化によるコンパイラのパニックは [GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md) で扱います。
+- 丸括弧のパターンの中の負のリテラルが式として読まれる件は [GA80](GA80-parenthesized-pattern-nested-negative-literal.md)、`i128` のリテラルの `match` が `-O0` で別の節を選ぶ件は [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)、`match` の節を書き換えずに残す単純化によるコンパイラのパニックは [GA76](_completed/GA76-simplifier-unsubstituted-inlined-parameter-panics.md) で扱います。
 
 ## 追加の調査結果（2026-12-23）
 

@@ -431,10 +431,10 @@ let cex_k_reads_loop_assigned ()
 
 ## 対象外
 
-- `return`・`break`・`continue` を融合の前提で効果として扱わない欠陥と、C の `break` が P の残りの反復を実行しない欠陥（[GA73](../GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
-- 融合した後の確保サイズの検査が、トラップの種類 10 を報告する欠陥（[GA77](../GA77-fused-allocation-size-trap-kind.md)）。
+- `return`・`break`・`continue` を融合の前提で効果として扱わない欠陥と、C の `break` が P の残りの反復を実行しない欠陥（[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
+- 融合した後の確保サイズの検査が、トラップの種類 10 を報告する欠陥（[GA77](GA77-fused-allocation-size-trap-kind.md)）。
 - 可変の `n` を `t.length` に置き換える欠陥と、C の `continue` で起きる欠陥 2 件（[GA63](GA63-fusion-law-soundness.md)）。
-- 型付き AST の簡約（`src/llvm_simplify.rs`）の欠陥（[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)、[GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)、[GA76](../GA76-simplifier-unsubstituted-inlined-parameter-panics.md)）。
+- 型付き AST の簡約（`src/llvm_simplify.rs`）の欠陥（[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)、[GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)、[GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)）。
 - ムーブする間の束縛を融合したループの後ろへ置いて融合を残すこと。その束縛が `K` の代入するローカルを読まないことなど、別の前提が要ります。このチケットでは融合をやめます。
 - 融合の対象を広げること。
 

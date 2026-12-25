@@ -7,9 +7,9 @@
 | 優先度 | P1（同じ名前の定数が、配列の長さと `const` 引数では別の値になり、診断が出ない。起きるのは、比較の計算が `i32` の範囲を超えるときだけで、添字の境界検査は残るのでメモリは壊れない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | A45・A49 |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。修正を当てた複製で、`suite_stdlib`（380 件）と `suite_frontend`（635 件）が通った。ほかのテストは実行していない） |
 | 承認 | 不要（型の決まらない整数リテラルは `i32` という仕様に合わせる修正で、値として使ったときの値は変わらない） |

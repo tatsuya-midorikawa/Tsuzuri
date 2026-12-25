@@ -37,7 +37,7 @@
 
 - `main` の最新の `ci.yml` が成功していること。
 - 着手する子チケットの再現プログラムが、その時点のコンパイラでも再現すること。先行する修正ですでに解消していた場合は、解消したコミットと回帰テストを子チケットに記録して閉じること。
-- 別 Wave にある前提チケット（PR96 は [PW14](PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) の [GC78](../_features/GC78-pure-check-misses-element-instances.md)）を先に `main` へ着地させてから、該当する子チケットに着手すること。
+- 別 Wave にある前提チケット（PR96 は [PW14](_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) の [GC78](../_features/_completed/GC78-pure-check-misses-element-instances.md)）を先に `main` へ着地させてから、該当する子チケットに着手すること。
 - 先行する優先度の Wave（`PW12`〜`PW22`）と同じファイルを変更するチケットは、先行 Wave 側の該当チケットが `main` にマージされた後に着手すること。
 
 ### 停止条件

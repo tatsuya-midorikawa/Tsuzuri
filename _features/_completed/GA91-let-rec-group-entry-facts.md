@@ -7,9 +7,9 @@
 | 優先度 | P1（トラップしない正しいプログラムが、既定の `-O3` で誤った値を返し、範囲外の添字は検査なしで読み書きされる。`tsuzuri test` は通る。ただし、1 つの値を捕捉するローカルな `let rec … and …` の別々の関数へ、その値の範囲が分かる場所と分からない場所から入るときだけ起き、`std/`・`examples/`・`benchmarks/` にローカルな `and` のグループはない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [GA62](GA62-ranges-flow-cfg-soundness.md)（`src/ranges_flow.rs` の誤った事実が、同じ入口の事実に入る別の誤り）、PR72・PR70 |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値とトラップに戻す修正で、言語の意味も文書の約束も変えない） |

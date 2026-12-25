@@ -130,4 +130,4 @@ def main :: unit -> i32 = \() ->
 ## 対象外
 
 - `(N + 2)` と 5 から `N` を逆算する推論は加えません。`N` は、今と同じく引数の型から決めます。
-- `const` 定数の比較が 64 ビットで計算される問題は [GC24.md](GC24-type-level-const-comparisons-evaluated-at-64-bits.md) で直します。
+- `const` 定数の比較が 64 ビットで計算される問題は [GC24.md](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md) で直します。

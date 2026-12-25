@@ -168,7 +168,7 @@ U4 の本体を `let N = a.length` と `add::<N> a[0]` にすると、今は `4`
 
 ## 対象外
 
-- 型の中の定数式の評価と、式の中の修飾した定数名。[GC33](GC33-type-level-constant-expressions-rejected.md)・[GC24](GC24-type-level-const-comparisons-evaluated-at-64-bits.md)・[GD79](GD79-type-level-comparison-operand-sort.md) で扱います。どれもローカル変数との関係は扱いません。
+- 型の中の定数式の評価と、式の中の修飾した定数名。[GC33](GC33-type-level-constant-expressions-rejected.md)・[GC24](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md)・[GD79](GD79-type-level-comparison-operand-sort.md) で扱います。どれもローカル変数との関係は扱いません。
 - 型別名の右辺の定数名が、使う側のモジュールで解決される欠陥。[GD82](GD82-type-alias-length-constant-resolved-in-using-module.md) で扱います。
 - 積の因子を 1 つずつ長さとして検査する欠陥。[GD98](GD98-type-argument-product-factors-checked-as-lengths.md) で扱います。
 - 定数でない名前のローカル変数を局所型注釈の長さに書いたときの `E1015` のコードとメッセージ。拒否されるので、このチケットでは変えません。

@@ -167,6 +167,6 @@ let product_sound (a b:int) : Lemma (LOk? (impl_product a b) ==> impl_product a 
 
 - 括弧付きの長さを持つ型別名（`type Padded<const N: i64> = [ubyte; (N + 4)]`）に `Padded<(A * B)>` を渡すと、別名のパラメーターが置き換わらない欠陥。[GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md) で扱います。GD85 は `src/const_type_expr.rs` の置き換えを直し、`resolve_length` を変えません。
 - 式の中の修飾した定数名と、選ばれない分岐のトラップ。[GC33](GC33-type-level-constant-expressions-rejected.md) の C と B で扱います。
-- 型の中の定数式の比較。[GC24](GC24-type-level-const-comparisons-evaluated-at-64-bits.md) と [GD79](GD79-type-level-comparison-operand-sort.md) で扱います。
+- 型の中の定数式の比較。[GC24](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md) と [GD79](GD79-type-level-comparison-operand-sort.md) で扱います。
 - 丸括弧で始まる型引数を 2 回読む構文解析の時間。[PR94](../_perfs/PR94-exponential-parenthesized-type-arguments.md) で扱います。PR94 の後も、名前だけの積は `Tuple` のままです。
 - `Simd.alignr` のオフセットの短絡評価。[GD97](GD97-simd-alignr-offset-folder-evaluates-both-operands.md) で扱います。

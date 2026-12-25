@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 関連 | [D26](_completed/D26-const-def-vec-string-and-static-automata.md)（局所 `Vec` を追加したチケット）, [D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md)（フィールド・要素への代入を追加したチケット）, [GA65](GA65-const-machine-fill-return-and-utf8-mask.md)（同じ `src/const_machine.rs` の別の欠陥） |
+| 関連 | [D26](_completed/D26-const-def-vec-string-and-static-automata.md)（局所 `Vec` を追加したチケット）, [D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md)（フィールド・要素への代入を追加したチケット）, [GA65](_completed/GA65-const-machine-fill-return-and-utf8-mask.md)（同じ `src/const_machine.rs` の別の欠陥） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -443,7 +443,7 @@ let every_vec_into_frozen_is_a_counterexample (target:cell) (i:nat) (rhs:cell)
 
 - `Utf8String.of_str` の定数評価が孤立サロゲートを U+FFFD に置き換える欠陥は、[GA78](GA78-const-utf8string-of-str-lone-surrogate.md) で扱います。
 - 利用者向けリファレンスが定数から呼べると書いている関数をコンパイラが拒否する不一致は、[GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md) で扱います。
-- `Task::Fill` が `return` の境界を積まない欠陥と、`Utf8StringValidateDetail` の負値のマスクは、[GA65](GA65-const-machine-fill-return-and-utf8-mask.md) で扱います。
+- `Task::Fill` が `return` の境界を積まない欠陥と、`Utf8StringValidateDetail` の負値のマスクは、[GA65](_completed/GA65-const-machine-fill-return-and-utf8-mask.md) で扱います。
 - `moved_error` と `into_frozen` の診断の文言は変えません。修正後は、この 2 つの文言が「現状」のプログラムに出なくなります。評価器の内部エラー用の文言を別に設けるかどうかは、診断の変更として別に判断します。
 - `match` で取り出した `Vec` を更新するときの予算の消費は変えません。`let mut state = (v, 0)` を作り、ループの各回で `let (acc0, j) = state`、`let mut acc = acc0`、`Vec.push_mut i (ref mut acc)`、`state = (acc, j + 1)` を実行する `const def` は、1,400 回では評価でき、1,500 回では `E1026`（`const evaluation exceeds the compiler limit`）になります（`Vec.push_mut` だけのループは 3,000 回で評価できます。起票時に実行）。`subject` が束縛した隠しローカルは `match` の後もフレームに残り（`:1886-1887`）、`vec_make_mut` は `Rc::strong_count` が 2 以上のときに要素数を予算から引いて複製します（`:3328-3332`）。この動作は修正の前からあります。
 

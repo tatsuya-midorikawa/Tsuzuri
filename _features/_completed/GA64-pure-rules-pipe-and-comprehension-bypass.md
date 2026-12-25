@@ -7,9 +7,9 @@
 | 優先度 | P1（言語の安全性保証である `A19`・`B10`・`F15`・`PR42` の純粋性判定を容易に迂回できる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [A19](A19-pure-functions.md)（`pure def`）, [B10](B10-trap-backtrace-and-domains.md)（`Domain.run`）, [F15](F15-sequential-equivalent-data-parallel.md)（`pure def` 内 `Parallel.*`・`--report parallel`）, [PR42](../../_perfs/_completed/PR42-parallel-reduce-ssa-accumulator-and-inline-sequential-cutoff.md)（純粋コールバック限定 `<= 512` 逐次カットオフ） |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D7_D8_TypesAndPurity.lean`・`D7_D8_TypesAndPurity.fst` で発見し、HEAD `bcec3845` のコンパイラで全 8 パターンを実証済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`A19`・`B10`・`F15`・`PR42` の純粋性・隔離契約の検査漏れを塞ぐ不具合修正。通常の `def` 内での不純 `Parallel.map` や正当な純粋コードへの影響はなく、不純な呼び出しを迂回していたプログラムのみが仕様どおり扱われる） |
