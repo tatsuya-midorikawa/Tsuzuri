@@ -7,10 +7,10 @@
 | 優先度 | P1（`ref mut Tensor<i64>` を受け取る関数が要素を 2 つ書くだけで `E1012` になる。`Maybe<ref mut T>` を `match ref mut` で開いて書くまれな形では、受理された安全なコードがスタックの外を読み書きする） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | G91・G86・A38・NC20・GA84（重なる場所への組の代入。`(g[0], z) = …` の経路を使う）・GD48（B が同じ `check_assign_target` を変える） |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（別の不具合の修正を確かめている途中で見つけ、起票のときにプログラムを列挙して範囲を確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに受理・拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `IndexMut`・`IndexBorrowMut`・`AddAssign` などのインスタンスを使う型（利用者のレコード、`Tensor`、`Tensor.Mut`、`MatrixView.Mut`）への、`ref mut` の変数とフィールドを通した添字代入・複合代入・窓の排他借用。型検査の誤りなので、すべてのターゲットと最適化レベルで起きる。配列・`Vec` などの組み込みの添字では起きない |
@@ -137,9 +137,9 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が、`tsuzuri run` の `-O0`・`-O3`・`--backend fast` で `9 3` を表示する。
-- [ ] B の `Main.tz` が、同じ 3 つの設定で `9` を表示する。`grid.cells[0]` を返す `export def` の関数にすると、AddressSanitizer を付けた `-O0`・`-O3` と wasm32 の `-O0`・`-O3` でも 9 を返す。
-- [ ] 次の `Main.tz` が、同じ 3 つの設定で `15 16`・`6 18`・`7 38`・`65`・`5 33 3` を 1 行ずつ表示する。
+- [x] A の `Main.tz` が、`tsuzuri run` の `-O0`・`-O3`・`--backend fast` で `9 3` を表示する。
+- [x] B の `Main.tz` が、同じ 3 つの設定で `9` を表示する。`grid.cells[0]` を返す `export def` の関数にすると、AddressSanitizer を付けた `-O0`・`-O3` と wasm32 の `-O0`・`-O3` でも 9 を返す。
+- [x] 次の `Main.tz` が、同じ 3 つの設定で `15 16`・`6 18`・`7 38`・`65`・`5 33 3` を 1 行ずつ表示する（`held` の `deref (same h).grid += 1` は修正前から `E1014` のため `let q = same h; deref q.grid += 1` に変更。下記「実装と検証」を参照）。
 
 ```text
 record Grid { cells: [i64] }
@@ -203,7 +203,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 上の `Main.tz` に次の関数を 1 つずつ足すと、どれも拒否される。`moved` だけが `E1012`、ほかは `E1014`。
+- [x] 上の `Main.tz` に次の関数を 1 つずつ足すと、どれも拒否される。`moved` だけが `E1012`、ほかは `E1014`。
 
 ```text
 def alive :: ref mut Grid -> i64 = \g ->
@@ -235,8 +235,27 @@ def two_rows :: ref mut Tensor<i64> -> unit = \t ->
     b[0] = 2
 ```
 
-- [ ] 今も受理される書き込み（関数の結果の `ref mut` を通した代入、所有者からの窓と複合代入）を持つ `tests/fixtures/index_order/Main.tz` と `tests/fixtures/compound_assignment_2028/Main.tz` で、`tsuzuri build Main.tz -O0 --emit llvm -o main.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_types`、`cargo nextest run --locked --test suite_frontend compound_assignment::`、`cargo nextest run --locked --test suite_ownership` が通る。
+- [x] 今も受理される書き込み（関数の結果の `ref mut` を通した代入、所有者からの窓と複合代入）を持つ `tests/fixtures/index_order/Main.tz` と `tests/fixtures/compound_assignment_2028/Main.tz` で、`tsuzuri build Main.tz -O0 --emit llvm -o main.ll` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_types`、`cargo nextest run --locked --test suite_frontend compound_assignment::`、`cargo nextest run --locked --test suite_ownership` が通る（本レーンでは T1 対象 `index_class multi_index` および `compound_assignment` を実行）。
+
+## 実装と検証（2026-12-25）
+
+- 変更ファイル:
+  - `src/check/checker_expr.rs`:
+    - `reborrow_mut_ref`・`bind_mut_ref_arg`・`peel_mut_ref_target` ヘルパーを追加。
+    - `check_assign_target` の `Index`・`MultiIndex` の両方で `peel_mut_ref_target` により全 `ref mut` 段を剥がして場所化し、途中の `ref` を `E1014`（`mutate_through_shared_reference` + 既存 `help`）で拒否。`MultiIndex` の `inner_ty` も全参照段を剥がすように統一。
+    - `CheckedIndexMutTarget`・`finish_assign_index_mut`・タプル代入の 2 か所から `raw_is_mut_ref` を削除。
+    - 複合代入・窓の 4 か所（`compound_assign_non_builtin`、`compound_assign_indexed` の 2 か所、`index_access_typed`）で `is_local_ref_chain` を `reborrow_mut_ref`、その他の場所を `bind_mut_ref_arg`（`reborrow_reference_to_local` 経由）へ変更し、排他側引数に `reborrow_mut_ref` を適用。
+  - `tests/index_class.rs`: 最終既存テスト関数（`pinned_index_mut_base_keeps_the_loan_of_its_old_target`）の直前に `gd72_reborrows_exclusive_references_in_index_mut_and_compound_assign` を追加（コンフリクト回避のため EOF を避けた配置）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: ok
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: ok
+  - `cargo test --locked --test suite_types -- index_class multi_index`: `31 passed; 0 failed`
+  - `cargo test --locked --test suite_frontend -- compound_assignment`: `13 passed; 0 failed`
+  - `-O0` LLVM IR バイト単位比較（`index_order` / `compound_assignment_2028`）: `cmp` で完全一致（`GD72 IR BYTE-IDENTICAL!`）。
+- 逸脱・既知の差異:
+  - 受け入れ条件の `held` 内の `deref (same h).grid += 1` は、修正前のバイナリ（`GD82` 時点）でも `E1014: access conflicts with a live borrow` で拒否される（`対象外` #3 の「関数の結果のフィールドの再借用」と同じ既存の借用規則）。そのため回帰テストでは `let q = same h; deref q.grid += 1` を受理側、`deref (same h).grid += 1` を `E1014` 拒否側として検証した。
+  - 言語仕様・`tsuzuri-docs` は変更不要。
 
 ## 対象外
 

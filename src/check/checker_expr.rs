@@ -37,7 +37,6 @@ impl CallTail<'_> {
 struct CheckedIndexMutTarget {
     span: Span,
     raw_target: TypedExpr,
-    raw_is_mut_ref: bool,
     key: TypedExpr,
     resolved: polymorph::ResolvedIndex,
     /// A56: the target is written `key@[container]`, so the key is evaluated before the container.
@@ -3326,7 +3325,6 @@ impl<'a> Checker<'a> {
                         let CheckedIndexMutTarget {
                             span,
                             raw_target,
-                            raw_is_mut_ref,
                             key,
                             resolved,
                             key_first,
@@ -3334,14 +3332,7 @@ impl<'a> Checker<'a> {
                         self.constraints.extend(resolved.constraints.clone());
                         let rhs = self.expression(value, Some(&resolved.output_ty))?;
                         return self.finish_assign_index_mut(
-                            span,
-                            raw_target,
-                            raw_is_mut_ref,
-                            key,
-                            resolved,
-                            rhs,
-                            expected,
-                            key_first,
+                            span, raw_target, key, resolved, rhs, expected, key_first,
                         );
                     }
                 }
@@ -4349,21 +4340,12 @@ impl<'a> Checker<'a> {
             && matches!(inner.ty, Type::Reference(_, true))
         {
             let inner = (**inner).clone();
-            if Self::is_local_ref_chain(&inner) {
+            let ref_expr = if Self::is_local_ref_chain(&inner) {
                 inner
             } else {
-                let ref_ty = self.inference.resolve(&inner.ty);
-                let ref_span = inner.span;
-                let ref_local =
-                    self.index_generated_local("$compound.ref.", ref_ty.clone(), ref_span);
-                let ref_id = ref_local.id;
-                bindings.push((ref_local, inner));
-                TypedExpr {
-                    kind: TypedExprKind::Local(ref_id),
-                    ty: ref_ty,
-                    span: ref_span,
-                }
-            }
+                self.bind_mut_ref_arg("$compound.ref.", inner, &mut bindings)
+            };
+            Self::reborrow_mut_ref(ref_expr)
         } else {
             let hoisted = if Self::is_mut_target_simple_or_d9(&place) {
                 place
@@ -4519,21 +4501,12 @@ impl<'a> Checker<'a> {
                 && matches!(inner.ty, Type::Reference(_, true))
             {
                 let inner = (**inner).clone();
-                if Self::is_local_ref_chain(&inner) {
+                let ref_expr = if Self::is_local_ref_chain(&inner) {
                     inner
                 } else {
-                    let ref_ty = self.inference.resolve(&inner.ty);
-                    let ref_span = inner.span;
-                    let ref_local =
-                        self.index_generated_local("$compound.ref.", ref_ty.clone(), ref_span);
-                    let ref_id = ref_local.id;
-                    bindings.push((ref_local, inner));
-                    TypedExpr {
-                        kind: TypedExprKind::Local(ref_id),
-                        ty: ref_ty,
-                        span: ref_span,
-                    }
-                }
+                    self.bind_mut_ref_arg("$compound.ref.", inner, &mut bindings)
+                };
+                Self::reborrow_mut_ref(ref_expr)
             } else {
                 let hoisted = if Self::is_mut_target_simple_or_d9(&value_base) {
                     value_base
@@ -4907,17 +4880,7 @@ impl<'a> Checker<'a> {
             let ref_expr = if Self::is_local_ref_chain(&inner) {
                 inner
             } else {
-                let ref_ty = self.inference.resolve(&inner.ty);
-                let ref_span = inner.span;
-                let ref_local =
-                    self.index_generated_local("$compound.ref.", ref_ty.clone(), ref_span);
-                let ref_id = ref_local.id;
-                bindings.push((ref_local, inner));
-                TypedExpr {
-                    kind: TypedExprKind::Local(ref_id),
-                    ty: ref_ty,
-                    span: ref_span,
-                }
+                self.bind_mut_ref_arg("$compound.ref.", inner, &mut bindings)
             };
             let base_span = ref_expr.span;
             let deref_shared = TypedExpr {
@@ -4929,7 +4892,7 @@ impl<'a> Checker<'a> {
                 ty: Type::Reference(Box::new(self_ty.clone()), false),
                 span: base_span,
             };
-            (deref_shared, ref_expr)
+            (deref_shared, Self::reborrow_mut_ref(ref_expr))
         } else {
             let hoisted = if Self::is_mut_target_simple_or_d9(&value_base) {
                 value_base
@@ -7560,21 +7523,12 @@ impl<'a> Checker<'a> {
                 && matches!(inner.ty, Type::Reference(_, true))
             {
                 let inner = (**inner).clone();
-                if base_first && !Self::is_local_ref_chain(&inner) {
-                    let ref_ty = self.inference.resolve(&inner.ty);
-                    let ref_span = inner.span;
-                    let ref_local =
-                        self.index_generated_local("$index.ref.", ref_ty.clone(), ref_span);
-                    let ref_id = ref_local.id;
-                    bindings.push((ref_local, inner));
-                    TypedExpr {
-                        kind: TypedExprKind::Local(ref_id),
-                        ty: ref_ty,
-                        span: ref_span,
-                    }
+                let ref_expr = if base_first && !Self::is_local_ref_chain(&inner) {
+                    self.bind_mut_ref_arg("$index.ref.", inner, &mut bindings)
                 } else {
                     inner
-                }
+                };
+                Self::reborrow_mut_ref(ref_expr)
             } else {
                 let hoisted = if base_first && !Self::is_mut_target_simple_or_d9(&value) {
                     let pinned = Self::key_redirects_place(&key, &value);
@@ -7993,7 +7947,6 @@ impl<'a> Checker<'a> {
         &mut self,
         span: Span,
         raw_target: TypedExpr,
-        raw_is_mut_ref: bool,
         key: TypedExpr,
         resolved: polymorph::ResolvedIndex,
         rhs: TypedExpr,
@@ -8001,12 +7954,8 @@ impl<'a> Checker<'a> {
         key_first: bool,
     ) -> Result<TypedExpr, Diagnostic> {
         let mut bindings = Vec::new();
-        let base_not_simple = !key.is_index_const()
-            && if raw_is_mut_ref {
-                !Self::is_local_ref_chain(&raw_target)
-            } else {
-                !Self::is_mut_target_simple_or_d9(&raw_target)
-            };
+        let base_not_simple =
+            !key.is_index_const() && !Self::is_mut_target_simple_or_d9(&raw_target);
         // The call takes the key, the value, then the target. `t[k] = v` (EVL-012) evaluates
         // `v`, `t`, `k`, so it hoists `v` and `t`; `k@[t] = v` (A56) evaluates `v`, `k`, `t`,
         // so it hoists `v` only.
@@ -8038,22 +7987,7 @@ impl<'a> Checker<'a> {
         } else {
             key
         };
-        let target_arg = if raw_is_mut_ref {
-            if base_needs_hoist {
-                let ref_ty = self.inference.resolve(&raw_target.ty);
-                let ref_span = raw_target.span;
-                let ref_local = self.index_generated_local("$index.ref.", ref_ty.clone(), ref_span);
-                let ref_id = ref_local.id;
-                bindings.push((ref_local, raw_target));
-                TypedExpr {
-                    kind: TypedExprKind::Local(ref_id),
-                    ty: ref_ty,
-                    span: ref_span,
-                }
-            } else {
-                raw_target
-            }
-        } else {
+        let target_arg = {
             let hoisted_target = if base_needs_hoist {
                 let pinned = Self::key_redirects_place(&key, &raw_target);
                 self.hoist_index_mut_place(raw_target, pinned, &mut bindings)
@@ -8140,23 +8074,7 @@ impl<'a> Checker<'a> {
                 self.rollback_watermark(mark);
             } else {
                 self.commit_watermark(mark);
-                let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
-                if !raw_is_mut_ref {
-                    if matches!(
-                        self.inference.resolve(&raw_target.ty),
-                        Type::Reference(_, false)
-                    ) {
-                        return Err(Diagnostic::of(
-                            DiagnosticKind::MutateThroughSharedReference,
-                            "cannot mutate or exclusively reborrow through a shared reference",
-                            raw_target.span,
-                        )
-                        .with_help(
-                            "write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'",
-                        ));
-                    }
-                    Self::require_mutable_reference(&raw_target)?;
-                }
+                let raw_target = self.peel_mut_ref_target(raw_target)?;
                 let key = if let ExprKind::FromEnd(offset) = &key_expr.kind {
                     if let Some(key) =
                         self.one_component_from_end_key(&inner_ty, true, offset, key_expr.span)?
@@ -8190,7 +8108,6 @@ impl<'a> Checker<'a> {
                     CheckedIndexMutTarget {
                         span: place.span,
                         raw_target,
-                        raw_is_mut_ref,
                         key,
                         resolved,
                         key_first,
@@ -8208,12 +8125,11 @@ impl<'a> Checker<'a> {
             if raw_target.ty.contains_error() {
                 return Ok(None);
             }
-            let inner_ty = self.inference.resolve(
-                &raw_target
-                    .ty
-                    .dereferenced()
-                    .unwrap_or_else(|| raw_target.ty.clone()),
-            );
+            let mut cur_ty = self.inference.resolve(&raw_target.ty);
+            while let Some(d) = cur_ty.dereferenced() {
+                cur_ty = self.inference.resolve(&d);
+            }
+            let inner_ty = cur_ty;
             if Self::is_builtin_six_indexable(&inner_ty) {
                 return Err(Diagnostic::of(
                     DiagnosticKind::BuiltinIndexOneComponent,
@@ -8221,23 +8137,7 @@ impl<'a> Checker<'a> {
                     place.span,
                 ));
             }
-            let raw_is_mut_ref = matches!(raw_target.ty, Type::Reference(_, true));
-            if !raw_is_mut_ref {
-                if matches!(
-                    self.inference.resolve(&raw_target.ty),
-                    Type::Reference(_, false)
-                ) {
-                    return Err(Diagnostic::of(
-                        DiagnosticKind::MutateThroughSharedReference,
-                        "cannot mutate or exclusively reborrow through a shared reference",
-                        raw_target.span,
-                    )
-                    .with_help(
-                        "write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'",
-                    ));
-                }
-                Self::require_mutable_reference(&raw_target)?;
-            }
+            let raw_target = self.peel_mut_ref_target(raw_target)?;
             let Some(key) = self.multi_index_assign_key(place.span, &inner_ty, keys)? else {
                 return Ok(None);
             };
@@ -8246,7 +8146,6 @@ impl<'a> Checker<'a> {
                 CheckedIndexMutTarget {
                     span: place.span,
                     raw_target,
-                    raw_is_mut_ref,
                     key,
                     resolved,
                     key_first: false,
@@ -8514,9 +8413,6 @@ impl<'a> Checker<'a> {
                                     arena_at_mut_id,
                                 )
                                 .map(|(root, mut steps)| {
-                                    if idx.raw_is_mut_ref {
-                                        steps.push(StaticAssignStep::Deref);
-                                    }
                                     steps.push(Checker::static_index_step(
                                         &idx.key,
                                         assigned_locals,
@@ -8629,30 +8525,17 @@ impl<'a> Checker<'a> {
                         CheckedAssignTarget::IndexMut(idx) => {
                             let CheckedIndexMutTarget {
                                 span: leaf_assign_span,
-                                raw_target,
-                                raw_is_mut_ref,
+                                mut raw_target,
                                 key,
                                 resolved,
                                 key_first,
                             } = *idx;
                             self.constraints.extend(resolved.constraints.clone());
                             leaf_spans.insert((leaf_span.source, leaf_span.start, leaf_span.end));
-                            let mut borrow_place = if raw_is_mut_ref {
-                                let ref_ty = self.inference.resolve(&raw_target.ty);
-                                let inner_ty = ref_ty.dereferenced().unwrap_or(Type::Error);
-                                TypedExpr {
-                                    kind: TypedExprKind::Dereference(Box::new(raw_target)),
-                                    ty: inner_ty,
-                                    span: leaf_span,
-                                }
-                            } else {
-                                raw_target
-                            };
-                            borrow_place.span = leaf_span;
+                            raw_target.span = leaf_span;
                             self.finish_assign_index_mut(
                                 leaf_assign_span,
-                                borrow_place,
-                                false,
+                                raw_target,
                                 key,
                                 resolved,
                                 rhs_expr,
@@ -9899,6 +9782,69 @@ impl<'a> Checker<'a> {
         bindings: &mut Vec<(Local, TypedExpr)>,
     ) -> TypedExpr {
         self.reborrow_reference_to_local("$index.pin.", reference, bindings)
+    }
+
+    /// GD72: reborrows an exclusive reference expression without moving it.
+    fn reborrow_mut_ref(inner: TypedExpr) -> TypedExpr {
+        let span = inner.span;
+        let operand = Self::reborrow_operand(inner);
+        let ty = Type::Reference(Box::new(operand.ty.clone()), true);
+        TypedExpr {
+            kind: TypedExprKind::Borrow(Box::new(operand), true),
+            ty,
+            span,
+        }
+    }
+
+    /// GD72: binds a non-local exclusive reference into a generated local (reborrowing places so
+    /// the holder is not moved).
+    fn bind_mut_ref_arg(
+        &mut self,
+        prefix: &str,
+        inner: TypedExpr,
+        bindings: &mut Vec<(Local, TypedExpr)>,
+    ) -> TypedExpr {
+        if inner.is_place() {
+            return self.reborrow_reference_to_local(prefix, inner, bindings);
+        }
+        let ref_ty = self.inference.resolve(&inner.ty);
+        let ref_span = inner.span;
+        let ref_local = self.index_generated_local(prefix, ref_ty.clone(), ref_span);
+        let ref_id = ref_local.id;
+        bindings.push((ref_local, inner));
+        TypedExpr {
+            kind: TypedExprKind::Local(ref_id),
+            ty: ref_ty,
+            span: ref_span,
+        }
+    }
+
+    /// GD72: peels all `ref mut` layers into a place, rejecting any intermediate shared `ref`
+    /// with `E1014` (`mutate_through_shared_reference`).
+    fn peel_mut_ref_target(&mut self, mut target: TypedExpr) -> Result<TypedExpr, Diagnostic> {
+        loop {
+            let ty = self.inference.resolve(&target.ty);
+            match ty {
+                Type::Reference(_, true) => {
+                    target.ty = ty;
+                    target = Self::reborrow_operand(target);
+                }
+                Type::Reference(_, false) => {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::MutateThroughSharedReference,
+                        "cannot mutate or exclusively reborrow through a shared reference",
+                        target.span,
+                    )
+                    .with_help(
+                        "write through a 'let mut' variable that holds the whole value, or take it by 'ref mut'",
+                    ));
+                }
+                _ => {
+                    Self::require_mutable_reference(&target)?;
+                    return Ok(target);
+                }
+            }
+        }
     }
 
     /// G86 / G91: binds a reborrow of the exclusive reference `reference` to a generated `prefix`
