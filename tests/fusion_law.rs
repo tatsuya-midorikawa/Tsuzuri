@@ -2642,3 +2642,138 @@ test "GA73 ir roots" =
         );
     }
 }
+
+#[test]
+fn gd68_header_and_pattern_pushes_preserve_semantics_and_keep_safe_fusion() {
+    let source = r#"
+def (|Is|_|) :: i64 -> i64 -> bool = \v n -> n == v
+
+@inline(never)
+def total :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    let mut i = 0
+    while { Vec.push_mut i (ref mut b); i = i + 1; i < n } do ()
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        if y == 2 then continue
+        s = s + y
+    s
+
+@inline(never)
+def total_outer_loop :: i64 -> i64 = \n ->
+    let mut acc = 0
+    for _round in 0 ..< 3 do
+        let mut b = Vec.empty()
+        let mut i = 0
+        while { Vec.push_mut i (ref mut b); i = i + 1; i < n } do ()
+        let t = Vec.to_array b
+        let mut s = 0
+        for y in t do
+            if y == 2 then continue
+            s = s + y
+        acc = acc + s
+    acc
+
+@inline(never)
+def for_source_push_break :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    for _x in { Vec.push_mut n (ref mut b); [1i64, 2, 3] } do ()
+    let t = Vec.to_array b
+    let mut found = 0
+    for y in t do
+        if y == 2 then break
+        found = y
+    found
+
+@inline(never)
+def pattern_push :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    for x in 0 ..< n do
+        match x with
+        | Is (2 + { Vec.push_mut x (ref mut b); 0 }) -> Vec.push_mut 100 (ref mut b)
+        | _ -> Vec.push_mut 200 (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        if y == 1 then continue
+        s = s + y
+    s
+
+@inline(never)
+def pattern_read :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    for x in 0 ..< n do
+        match x with
+        | Is (Vec.len (ref b)) -> ()
+        | _ -> Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        s = s + y
+    s
+
+test "GD68 loop header and pattern arg pushes" =
+    Test.equal (ref 8i64) (ref (total 5))
+    Test.equal (ref 24i64) (ref (total_outer_loop 5))
+    Test.equal (ref 5i64) (ref (for_source_push_break 5))
+    Test.equal (ref 909i64) (ref (pattern_push 5))
+    Test.equal (ref 10i64) (ref (pattern_read 5))
+"#;
+    run_all_modes(source);
+
+    let keep_source = r#"
+@inline(never)
+def evens :: i64 -> i64 = \n ->
+    let mut b = Vec.empty()
+    for x in 0 ..< n do
+        if x % 3 == 0 then
+            Vec.push_mut (x * 2 + 1) (ref mut b)
+        else
+            Vec.push_mut x (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        if y % 2 == 1 then continue
+        s = s + y
+    s
+
+@inline(never)
+def evens_if :: i64 -> bool -> i64 = \n enabled ->
+    let mut b = Vec.empty()
+    if enabled then
+        for x in 0 ..< n do
+            Vec.push_mut (x * 3) (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for y in t do
+        if y % 2 == 1 then continue
+        s = s + y
+    s
+
+@inline(never)
+def search :: i64 -> i64 -> i64 = \n target ->
+    let mut b = Vec.empty()
+    for x in 0 ..< n do
+        if x == 30 then break
+        Vec.push_mut (x * 2) (ref mut b)
+    let t = Vec.to_array b
+    for y in t do
+        if y == target then return 1
+    0
+
+test "GD68 keep safe fusion" =
+    Test.equal (ref 6i64) (ref (evens 5))
+    Test.equal (ref 18i64) (ref (evens_if 5 true))
+    Test.equal (ref 1i64) (ref (search 5 4))
+"#;
+    let ir = emit_test_ir(keep_source, false, llvm::Allocator::Counting, false);
+    for name in ["evens", "evens_if", "search"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc(") && !body.contains("Vec.push_mut"),
+            "{name} must stay fused without @tz.alloc( or Vec.push_mut:\n{body}"
+        );
+    }
+    run_all_modes(keep_source);
+}
