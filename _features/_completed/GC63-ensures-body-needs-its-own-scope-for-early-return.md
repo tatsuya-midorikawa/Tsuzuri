@@ -7,9 +7,9 @@
 | 優先度 | P1（`tsuzuri run` の既定の設定で、初期化されていないポインターを `free` に渡して異常終了するか、早期リターンの値が別の値に変わる。`@ensures`、1 つの式だけの本体、引数の中の `return` の 3 つがそろったときだけ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | B11・PR70・A21 |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと、ランダムに作ったプログラムの実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに解放する修正で、言語の意味も文書の約束も変えない） |

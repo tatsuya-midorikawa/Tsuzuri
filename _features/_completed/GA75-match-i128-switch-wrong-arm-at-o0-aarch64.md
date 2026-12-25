@@ -7,9 +7,9 @@
 | 優先度 | P1（`tsuzuri test` と `tsuzuri repl` の既定である `-O0` で、診断もトラップもなく誤った値を返す。領域外のメモリアクセスは確認していない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | [PR67](../../_perfs/_completed/PR67-exhaustive-match-unreachable-default-and-tag-range.md)（同じ `switch_plan` に共用体の全ケースの判定を足したチケット）, [PB05](../../_perfs/_completed/PB05-fast-debug-backend.md)（fast バックエンド。`switch` の対応を `i64` までと定めた）, [G73](G73-wasm-simd128-mask8x32-any-all-llvm21.md)・[W42](W42-windows-i128-division.md)（ツールチェーンが誤ったコードを出す形を、コンパイラの出力を変えて避けた前例。どちらも P1）, [GA25](GA25-parallel-top-level-value-crashes-with-sigbus-on-apple-clang.md)（driver から Clang に `-mllvm -global-isel` を渡す案を採らなかったチケット） |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 3844 行目・3869 行目と CTL-013 が定める動作に、`-O0` の実行結果を合わせる修正。言語仕様と公開 API は変えない） |

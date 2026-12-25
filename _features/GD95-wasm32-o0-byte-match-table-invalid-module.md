@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
-| 関連 | [G76](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md)（wasm64 の `@tsuzuri_overflow_hits` で同じ種類の不具合を直したチケット）, [PR14](../_perfs/_completed/PR14-const-array-length-facts-and-static-indexing.md)（`[T]` の定数の添字に wasm32 用の `i32` の添字を入れたチケット）, [A16](_completed/A16-fixed-arrays.md)（固定長配列）, [PB42](../_perfs/_completed/PB42-windows-arm64-coff-fast-backend-and-default-o0-fast-build.md)（`--backend` を付けない `-O0` のビルドが高速バックエンドを先に試すようにしたチケット）, [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)（同じ `match` のコード生成の別の不具合。表を使わない `switch i128` の修正で、どちらを先に直しても、もう一方の修正の内容は変わらない）, [GB49](GB49-elementary-functions-exceed-one-ulp.md)（`math.ll` の表の添字が同じ理由で wasm32 の `-O0` のモジュールを無効にすることを、「進め方」の注意に書いている） |
+| 関連 | [G76](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md)（wasm64 の `@tsuzuri_overflow_hits` で同じ種類の不具合を直したチケット）, [PR14](../_perfs/_completed/PR14-const-array-length-facts-and-static-indexing.md)（`[T]` の定数の添字に wasm32 用の `i32` の添字を入れたチケット）, [A16](_completed/A16-fixed-arrays.md)（固定長配列）, [PB42](../_perfs/_completed/PB42-windows-arm64-coff-fast-backend-and-default-o0-fast-build.md)（`--backend` を付けない `-O0` のビルドが高速バックエンドを先に試すようにしたチケット）, [GA75](_completed/GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)（同じ `match` のコード生成の別の不具合。表を使わない `switch i128` の修正で、どちらを先に直しても、もう一方の修正の内容は変わらない）, [GB49](GB49-elementary-functions-exceed-one-ulp.md)（`math.ll` の表の添字が同じ理由で wasm32 の `-O0` のモジュールを無効にすることを、「進め方」の注意に書いている） |
 | 親 | [PW21](../_perfs/PW21-wave21-p2-codegen-tail-calls-wasm-coverage-and-compile-time.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -209,10 +209,10 @@ let cex_lookup_match_u8 : unit = assert_norm (valid Wasm32 (lookup_match Wasm32 
 
 ## 対象外
 
-- `i128`・`i128u` の `match` が AArch64 のネイティブの `-O0` で別の節を実行する不具合は、[GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md) で扱います。`switch i128` が原因で、`lookup_match` の表では起きません。
+- `i128`・`i128u` の `match` が AArch64 のネイティブの `-O0` で別の節を実行する不具合は、[GA75](_completed/GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md) で扱います。`switch i128` が原因で、`lookup_match` の表では起きません。
 - `src/runtime/math.ll` は変えません。[GB49](GB49-elementary-functions-exceed-one-ulp.md) がこのファイルを作り直すときに同じ形の添字を避ける方法は、そのチケットの「進め方」にあります。
 - 引数が 1,000 個を超える関数ができて WebAssembly のモジュールをロードできない不具合は、[GC32](GC32-wasm-more-than-1000-parameters.md) で扱います。
-- wasm32 の `simd128` で、レーンごとの論理右シフトが `-O1` 以上で誤った値になる不具合は、[GD84](GD84-wasm-simd128-lane-logical-right-shift.md) で扱います。
+- wasm32 の `simd128` で、レーンごとの論理右シフトが `-O1` 以上で誤った値になる不具合は、[GD84](_completed/GD84-wasm-simd128-lane-logical-right-shift.md) で扱います。
 - `src/llvm_bulk.rs:281-300` の `@tz.bytes.repeat_masks` と `@tz.bytes.repeat_rots` は `i64` の添字ですが、`<16 x i8>` を読む `load` で、監査の実行では wasm32 の `-O0` と `simd128` で正しく動いたので変えません。
 - `src/llvm_overflow.rs` の `@tsuzuri_overflow_hits` は [G76](_completed/G76-wasm64-o0-overflow-hit-i32-gep.md) で修正済みで、変えません。
 - LLVM の FastISel の修正と、`tsuzuri test --target wasm32` を高速バックエンドで実行できるようにする変更は扱いません。

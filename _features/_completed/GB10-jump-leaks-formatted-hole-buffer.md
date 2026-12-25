@@ -7,9 +7,9 @@
 | 優先度 | P1（`d128`・`f128` の桁数付きの書式と、後のプレースホルダーの途中で抜けるコードの組み合わせに限られる。wasm32 では、既定の設定で 2,600 回抜けると 16 MiB の上限に達し、正しいプログラムがトラップする。native ではメモリが増え続ける） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | PM03（D18 に、この登録漏れを「直していない」と記録している）・PR04・D13・B11 |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（一時値の一覧に登録されない確保を探して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 2 のテストは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに解放する修正で、言語の意味も文書の約束も変えない） |

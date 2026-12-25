@@ -7,9 +7,9 @@
 | 優先度 | P1（診断もトラップもなく誤った値を返す。`--wasm-feature simd128` の指定が必要で、領域外のメモリアクセスは確認していない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 関連 | [G73](G73-wasm-simd128-mask8x32-any-all-llvm21.md)（同じバックエンドの別の誤りを `src/llvm_simd.rs` の下降で避けた前例。P1）, [F03](F03-wasm-simd128.md), [D23](D23-bitwise-shift-compound-assign-and-shift-rhs.md)（スカラーのシフト量）, [PB13](../../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)・[PB37](../../_perfs/_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md)（wasm32 の ThinLTO とそのキャッシュ）, [GA75](../GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)（別のツールチェーンの誤り）, [GD76](../GD76-size-levels-ignored-by-clang-23-for-ir-input.md)（LLVM 23 の `-Os`・`-Oz`）, [GC18](GC18-thinlto-unify-equal-struct-layouts.md)（ThinLTO の unit）, [GB39](GB39-mask8x32-crosses-cpu-version-boundary.md)・[GB55](../GB55-cpu-functions-accepted-by-check-fail-to-build.md)（`src/llvm_simd.rs`・`src/llvm_cpu.rs` の x86-64 の 256-bit ベクトル。どれも「対象外」を参照） |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 関連 | [G73](G73-wasm-simd128-mask8x32-any-all-llvm21.md)（同じバックエンドの別の誤りを `src/llvm_simd.rs` の下降で避けた前例。P1）, [F03](F03-wasm-simd128.md), [D23](D23-bitwise-shift-compound-assign-and-shift-rhs.md)（スカラーのシフト量）, [PB13](../../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)・[PB37](../../_perfs/_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md)（wasm32 の ThinLTO とそのキャッシュ）, [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)（別のツールチェーンの誤り）, [GD76](../GD76-size-levels-ignored-by-clang-23-for-ir-input.md)（LLVM 23 の `-Os`・`-Oz`）, [GC18](GC18-thinlto-unify-equal-struct-layouts.md)（ThinLTO の unit）, [GB39](GB39-mask8x32-crosses-cpu-version-boundary.md)・[GB55](../GB55-cpu-functions-accepted-by-check-fail-to-build.md)（`src/llvm_simd.rs`・`src/llvm_cpu.rs` の x86-64 の 256-bit ベクトル。どれも「対象外」を参照） |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を性能を下げない案へ替え、HEAD `46034af5` の複製に当てて試した（D-76）。同じ日に、ThinLTO を保つ案へさらに替え、HEAD `8b55cf5e` で試した（D-77） |
 | 承認 | 承認済み（2026-12-24、D-77）: D1。自動ベクトル化も ThinLTO も止めない。simd128 の最適化済みの IR に残った、レーンごとに量が異なる 8・16 bit レーンの論理右シフトと回転だけを、正しい値になる形へ書き換える。ThinLTO では、wasm-ld が最適化した unit のうち、該当する命令があるものだけをコンパイルし直す。経路 1 も同じ形へ下降させる。D-76 で承認した「simd128 では ThinLTO を使わない」は取り消した |
@@ -354,7 +354,7 @@ LLVM が 2 レーンにベクトル化するループでは、レーンごとに
 - ThinLTO と 1 モジュールのどちらでビルドするかの判定。どちらが速いかは処理によって違う（「試作の結果」を参照）。
 - 量がレーンごとに異なる左シフトと算術右シフトの高速化。値は今も正しく、このチケットでは変えない。
 - simd128 の `mask8x32` の縮約（[G73](G73-wasm-simd128-mask8x32-any-all-llvm21.md) で修正済み）。
-- AArch64 のネイティブの `-O0` で `match` が誤った節を選ぶ不具合（[GA75](../GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)）と、wasm32 の `-O0` で `match` の表引きが不正なモジュールになる不具合（[GD95](../GD95-wasm32-o0-byte-match-table-invalid-module.md)）。
+- AArch64 のネイティブの `-O0` で `match` が誤った節を選ぶ不具合（[GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)）と、wasm32 の `-O0` で `match` の表引きが不正なモジュールになる不具合（[GD95](../GD95-wasm32-o0-byte-match-table-invalid-module.md)）。
 - LLVM 23 の Clang が、LLVM IR の入力で `-Os`・`-Oz` のサイズ優先を無視する不具合（[GD76](../GD76-size-levels-ignored-by-clang-23-for-ir-input.md)）。GD76 が足す `optsize` を経路 2 の IR の関数に付けても、LLVM 23 の `-Os` は同じ誤った値を返したので、GD76 では経路 2 は直りません。どちらを先に直してもかまいません。
 - ThinLTO で unit をまたぐ関数の型がずれる不具合（[GC18](GC18-thinlto-unify-equal-struct-layouts.md)）と、`@cpu` 関数の 256-bit ベクトルの受け渡しとビルドの不具合（[GB39](GB39-mask8x32-crosses-cpu-version-boundary.md)・[GB55](../GB55-cpu-functions-accepted-by-check-fail-to-build.md)）。どれも、このチケットで変える `simd_binary` のシフトと、1 モジュールのコンパイル、`wasm-ld` の呼び出しを変えません。
 

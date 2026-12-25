@@ -7,9 +7,9 @@
 | 優先度 | P1（コンソールやデバッグ出力でよく使う Win32 の関数を、文書のとおりに宣言すると必ず失敗する。`check` は通り、エラーは clang の内部のメッセージなので、直し方が分からない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | D12・W04・W07・W14・W17・W32 |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（ランタイムが宣言する Win32 の関数と、利用者が宣言できる名前を突き合わせて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64 からのクロスコンパイル。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行しておらず、Windows では実行していない） |
 | 承認 | 不要（仕様が受理すると決めている宣言を、ビルドできるようにする修正） |

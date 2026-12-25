@@ -330,5 +330,5 @@ Lean の `fix_is_value_preserving`（8 ビットの全組）と F* の `lemma_fi
 - fast バックエンドの翻訳器（Cranelift と wasm32）に、128 ビットの `smul.with.overflow`・`umul.with.overflow` の翻訳を足すことは扱いません。コンパイラがこの intrinsic を出力しない規則（D04）に合わせます。
 - 128 ビットの `Int.checked_lcm` の実行速度は測定しません。積の判定は `Int.checked_mul` と同じ IR になります。
 - `Int.div_floor` と `Int.rem_floor` を `tests/integer_intrinsics.mjs` の `operations` に足すことは扱いません。この 2 つは乗算のオーバーフロー判定を使わず、トラップする入力（除数 0、符号付きの最小値と `-1`）を除く処理が要ります。
-- `i128`・`i128u` のリテラルの `match` が、native AArch64 の `-O0` で違う腕を選ぶ欠陥は、[GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md) で扱います。
+- `i128`・`i128u` のリテラルの `match` が、native AArch64 の `-O0` で違う腕を選ぶ欠陥は、[GA75](_completed/GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md) で扱います。
 - `docs/language.md` の数値の章と `docs/architecture.md` が `TSUZURI_RANGE_FLAGS` の既定値を古いまま書いている不一致は、[GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md) で扱います。GA88 もこのチケットの手順 4 と同じ `docs/language/06-numerics-recursion-abi.md` を編集します。
