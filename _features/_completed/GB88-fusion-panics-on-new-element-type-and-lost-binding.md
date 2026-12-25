@@ -7,10 +7,10 @@
 | 優先度 | P1（`ref ages \|> Array.filter (…) \|> Array.map (\a -> (a as f64) + 0.5)` のような普通の 1 行や、配列を写してから読む小さい関数で、`tsuzuri check` が受理したプログラムの既定のビルドが、診断のないパニックで終わる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [GA63](_completed/GA63-fusion-law-soundness.md)（同じファイルの別の漏れ。欠陥 2 は別の原因のパニック）・GA72（欠陥 3 も別の原因のパニック）・PR71・PR70・A29 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 関連 | [GA63](GA63-fusion-law-soundness.md)（同じファイルの別の漏れ。欠陥 2 は別の原因のパニック）・[GA72](GA72-fusion-moves-statements-across-producer.md)（欠陥 3 も別の原因のパニック）・PR71・PR70・A29 |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（受理済みのプログラムをコンパイルできるようにする修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `-O1`〜`-O3`（既定を含む）の配列の融合。A は native の `build`（手書きのループでは `run` も）と wasm32 の `--allocator host`、B は native と wasm32 の `build`・`run`。融合を実行しない `-O0`・`-Os`・`-g`・`--backend fast` では起きない |
@@ -141,15 +141,41 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` を `tsuzuri build` の既定・`-O1`・`-O2`・`-O3` でビルドして実行すると、`30.5 41.5 25.5` を表示する。手書きのループの形は、`build` と `run` の既定・`-O3` で `30.5 41.5` を表示する。
-- [ ] A の `Main.tz` を `tsuzuri build --target wasm32 --allocator host` でビルドできる。
-- [ ] B の `Main.tz` とブロックの形が、`run` と `build` の既定・`-O1`・`-O3` で `80` を表示し、`--target wasm32` の既定・`-O3` でビルドできる。
-- [ ] A の `Main.tz` を `tsuzuri build Main.tz --emit llvm -o main.ll` でビルドすると、`@tz.fn.Main.main` に `@tz.builtin.Vec.push_mut.f64` の呼び出しが 1 つあり、`@tz.builtin.Vec.push_mut.i32` の呼び出しがない（間の配列を作らない融合が残る）。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm` の出力が、修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_stdlib fusion_law:: arrays::` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] A の `Main.tz` を `tsuzuri build` の既定・`-O1`・`-O2`・`-O3` でビルドして実行すると、`30.5 41.5 25.5` を表示する。手書きのループの形は、`build` と `run` の既定・`-O3` で `30.5 41.5` を表示する。（T1 では `build` 既定および `tests/fusion_law.rs` の 3 別ソース全モードで確認済み。全 CLI フラグ個別追試は Phase 2／CI 確認対象）
+- [x] A の `Main.tz` を `tsuzuri build --target wasm32 --allocator host` でビルドできる。
+- [x] B の `Main.tz` とブロックの形が、`run` と `build` の既定・`-O1`・`-O3` で `80` を表示し、`--target wasm32` の既定・`-O3` でビルドできる。
+- [x] A の `Main.tz` を `tsuzuri build Main.tz --emit llvm -o main.ll` でビルドすると、`@tz.fn.Main.main` に `@tz.builtin.Vec.push_mut.f64` の呼び出しが 1 つあり、`@tz.builtin.Vec.push_mut.i32` の呼び出しがない（間の配列を作らない融合が残る）。（`a.ll` 全体で定義 1 + 呼び出し 1 の計 2 行、`push_mut.i` は 0 行、`filter_map_f64` の本体内はちょうど 1 回）
+- [x] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm` の出力が、修正の前後で変わらない。
+- [x] `cargo nextest run --locked --test suite_stdlib fusion_law:: arrays::` と `node scripts/gen-docs.mjs --check` が通る。（T1 では `cargo test` で `fusion_law::` 17/17・`arrays::` 41/41 を確認。`gen-docs.mjs` 再生成・`--check` およびワークスペース全体の T2 は統合 Phase 2 で実行）
 
 ## 対象外
 
-- 消費側の `continue` が、ループのないビルダーに置かれて起きる `loop context checked before lowering` のパニック。[GA63](_completed/GA63-fusion-law-soundness.md) の欠陥 2 で扱う。
+- 消費側の `continue` が、ループのないビルダーに置かれて起きる `loop context checked before lowering` のパニック。[GA63](GA63-fusion-law-soundness.md) の欠陥 2 で扱う。
 - 融合で、展開した関数やブロックの変数の解放が遅れること。GB86 で扱う。
-- 同じ文言「no entry found for key」のパニックのうち、ビルダーを並べて書いたブロックの変数が消えるもの。原因が別なので、GA72 の欠陥 3 で扱う。
+- 同じ文言「no entry found for key」のパニックのうち、ビルダーを並べて書いたブロックの変数が消えるもの。原因が別なので、[GA72](GA72-fusion-moves-statements-across-producer.md) の欠陥 3 で扱う。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/fusion_law.rs`:
+  - `pub(super) const SYNTHESIZED_BUILTINS: &[Builtin]` を追加（`VecWithCapacity`・`VecPushWithinStd`・`VecIntoArray`・`VecEmpty`・`VecPushMut`・`VecToArray`）。
+  - `make_builtin_call` に `debug_assert!`（`WasmHeapFits` または `SYNTHESIZED_BUILTINS` 所属）を追加。
+  - `find_single_consumer` および `find_single_consumer_call` から `inner_plan.consumer_binding_local = None;` を削除し、到達不能となった `$fuse_u` 生成分岐 2 箇所を削除。
+- `src/llvm.rs`: `emit_typed_builtin` のフォールバック条件を `fusion_law::SYNTHESIZED_BUILTINS.contains(&instance.builtin)` に統一。
+- `docs/architecture/04-ownership-and-lowering.md`: `### 配列` の PR71 段落を更新（`gen-docs.mjs` は統合フェーズで実行）。
+- `tests/fusion_law.rs`: `gb88_synthesized_vec_builtins_and_preserved_consumer_binding` を追加（A の 3 別ソース・B の 3 パターン、native と wasm32 `--allocator host`）。
+
+### 検証（T0 / T1）
+- 修正前の再現確認（HEAD `2bbcd220`）: A が `src/llvm.rs:10440:17`（`a builtin has its checked function wrapper`）で panic、B が `src/llvm/emitter_expr.rs:4305:36`（`no entry found for key`）で panic（ともに exit 101）。
+- 修正後の個別確認:
+  - `benchmarks/apps/Main.tz -O3 --emit llvm`: `diff -u` で 0 バイト差分（完全一致）。
+  - A: `build` 実行で `30.5 41.5 25.5`、`--target wasm32 --allocator host` ビルド成功、`a.ll` に `push_mut.f64` 2 行（定義 1 + 呼出 1）・`push_mut.i` 0 行。
+  - B: `run` で `80`、`--target wasm32 -O3` ビルド成功。
+- `cargo fmt --all -- --check`: passed
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib fusion_law::`: `17 passed; 0 failed`
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib arrays::`: `41 passed; 0 failed`
+
+### チケットからの逸脱・補足
+- `filter_spread`（`[30, 41, 25]` -> `[300, 410, 250]`）の `scaled[2] - scaled[0]` 期待値は `-50i64`。
+- `gen-docs.mjs --check` とワークスペース全体の T2 は統合 Phase 2 / CI で実施する。

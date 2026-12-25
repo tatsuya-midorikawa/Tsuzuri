@@ -10488,12 +10488,9 @@ fn emit_typed_builtin(
                 if matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(found)) if serves(found)))
         })
         .unwrap_or_else(|| {
-            // PR71: `fusion_law` synthesizes bounded Vec builder builtins for `P2 + C3` even when
-            // the program contains no wrapper function for them.
-            if matches!(
-                instance.builtin,
-                Builtin::VecWithCapacity | Builtin::VecPushWithinStd | Builtin::VecIntoArray
-            ) {
+            // PR71/GB88: `fusion_law` synthesizes Vec builder builtins (both bounded and growing)
+            // even when the program contains no wrapper function for them.
+            if fusion_law::SYNTHESIZED_BUILTINS.contains(&instance.builtin) {
                 (0, &module.functions[0])
             } else {
                 panic!("a builtin has its checked function wrapper");
