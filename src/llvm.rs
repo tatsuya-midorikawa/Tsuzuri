@@ -6202,7 +6202,7 @@ fn emit_function_worker(
         };
         text.push_str(&wrapper);
     }
-    if globals.parallel_kernels > 0 || globals.objc.used() || globals.com.is_used() {
+    if globals.parallel_kernels > 0 || globals.objc.touched() || globals.com.is_used() {
         return WorkerFunctionResult::Sequential;
     }
     WorkerFunctionResult::Chunk(Box::new(WorkerFunctionChunk {

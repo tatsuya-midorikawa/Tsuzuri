@@ -3,7 +3,7 @@
 // Usage: node tests/objc_blocks.mjs [path/to/tsuzuri]
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -96,6 +96,99 @@ try {
     runCases(bundledExe, "bundled");
   } else {
     console.log(`objc_blocks: bundled toolchain link skipped (${bundledClang} is missing)`);
+  }
+
+  // GD27: programs with >= 64 emitted functions containing Block-only functions (create, dup_block,
+  // drop) keep deterministic descriptors and declarations across thread counts without linking libobjc.
+  const gd27One = join(scratch, "gd27-one");
+  const gd27Dup = join(scratch, "gd27-dup");
+  const gd27Two = join(scratch, "gd27-two");
+  for (const dir of [gd27One, gd27Dup, gd27Two]) mkdirSync(dir);
+  const progOne = `def add :: i64 -> i64 -> i64 = \\token n -> token + n
+def through_block :: i64 -> i64 = \\n ->
+    let block: ObjC.Block<(i64 -> i64)> = ObjC.block add n
+    ObjC.call (ref block) 1
+def main :: Array<string> -> i32 = \\_args ->
+    let mut ages: Map<i64, i64> = Map.empty()
+    ages = Map.insert 1 41 ages
+    match Map.get 1 (ref ages) with
+    | Some age -> do! IO.puts $"{through_block age}"
+    | None -> do! IO.puts "none"
+    0
+`;
+  const progDup = `def add :: i64 -> i64 -> i64 = \\token n -> token + n
+def clone_only :: ref ObjC.Block<(i64 -> i64)> -> ObjC.Block<(i64 -> i64)> = \\b -> ObjC.dup_block b
+def drop_only :: own ObjC.Block<(i64 -> i64)> -> unit = \\_b -> ()
+def main :: Array<string> -> i32 = \\_args ->
+    let mut ages: Map<i64, i64> = Map.empty()
+    ages = Map.insert 1 41 ages
+    let block: ObjC.Block<(i64 -> i64)> = ObjC.block add 41
+    let copied = clone_only (ref block)
+    let got = ObjC.call (ref copied) 1
+    drop_only copied
+    match Map.get 1 (ref ages) with
+    | Some age -> do! IO.puts $"{age} {got}"
+    | None -> do! IO.puts "none"
+    0
+`;
+  const progTwo = `@trusted
+extern class NSObject : ObjC.Object {
+    class "new" make :: unit -> Self
+    hash :: unit -> i64u
+}
+@trusted
+extern "_Block_signature" def signature_f :: ref ObjC.Block<(f64 -> f64)> -> i64
+@trusted
+extern "_Block_signature" def signature_i :: ref ObjC.Block<(i64 -> i64)> -> i64
+@trusted
+extern "puts" def puts :: i64 -> i32
+def half :: i64 -> f64 -> f64 = \\_token x -> x / 2.0
+def add :: i64 -> i64 -> i64 = \\token n -> token + n
+def first :: unit -> unit = \\() ->
+    let object = NSObject.make ()
+    let block: ObjC.Block<(f64 -> f64)> = ObjC.block half 0
+    if NSObject.hash (ref object) > 0i64u then
+        let _ = puts (signature_f (ref block))
+        ()
+def second :: unit -> unit = \\() ->
+    let block: ObjC.Block<(i64 -> i64)> = ObjC.block add 1
+    let _ = puts (signature_i (ref block))
+    ()
+def main :: Array<string> -> i32 = \\_args ->
+    let mut ages: Map<i64, i64> = Map.empty()
+    ages = Map.insert 1 41 ages
+    match Map.get 1 (ref ages) with
+    | Some age -> do! IO.puts $"{age}"
+    | None -> do! IO.puts "none"
+    first ()
+    second ()
+    0
+`;
+  writeFileSync(join(gd27One, "Main.tz"), progOne);
+  writeFileSync(join(gd27Dup, "Main.tz"), progDup);
+  writeFileSync(join(gd27Two, "Main.tz"), progTwo);
+  for (const [label, dir, expectedOut, checkNoObjc] of [
+    ["one", gd27One, "42\n", true],
+    ["dup", gd27Dup, "41 42\n", true],
+    ["two", gd27Two, "41\nd16@?0d8\nq16@?0q8\n", false],
+  ]) {
+    const ir1 = join(scratch, `gd27-${label}-t1.ll`);
+    const ir8 = join(scratch, `gd27-${label}-t8.ll`);
+    must(compiler, ["build", dir, "--no-cache", "--emit", "llvm", "-O0", "-o", ir1], { env: { ...env, TSUZURI_THREADS: "1" } });
+    must(compiler, ["build", dir, "--no-cache", "--emit", "llvm", "-O0", "-o", ir8], { env: { ...env, TSUZURI_THREADS: "8" } });
+    assert.equal(readFileSync(ir8, "utf8"), readFileSync(ir1, "utf8"), `GD27 ${label} IR determinism`);
+    ran += 1;
+    for (const flags of [["-O0"], ["-O3"], ...(label === "one" ? [["-O0", "--backend", "fast"]] : [])]) {
+      const exe = join(scratch, `gd27-${label}-${flags.join("")}`);
+      const built = run(compiler, ["build", dir, "--no-cache", ...flags, "-o", exe], { env });
+      if (flags[1] === "--backend" && /built without the fast backend|not available on/.test(built.stderr)) continue;
+      assert.equal(built.status, 0, `${label} ${flags.join(" ")}\n${built.stderr}`);
+      assert.equal(must(exe, [], { env }).stdout, expectedOut, `GD27 ${label} ${flags.join(" ")}`);
+      if (checkNoObjc && flags[0] === "-O3") {
+        assert.doesNotMatch(must("otool", ["-L", exe]).stdout, /libobjc/, `GD27 ${label} must not link libobjc`);
+      }
+      ran += 1;
+    }
   }
 } finally {
   rmSync(scratch, { recursive: true, force: true });

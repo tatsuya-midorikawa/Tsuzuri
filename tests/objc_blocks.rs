@@ -613,3 +613,78 @@ export def test_boundary_and_out :: i64 = \\() ->
         "{bnd1_body}"
     );
 }
+
+#[test]
+fn gd27_parallel_emission_preserves_block_state_and_signatures() {
+    let prog_one = r#"
+def add :: i64 -> i64 -> i64 = \token n -> token + n
+
+def through_block :: i64 -> i64 = \n ->
+    let block: ObjC.Block<(i64 -> i64)> = ObjC.block add n
+    ObjC.call (ref block) 1
+
+def main :: Array<string> -> i32 = \_args ->
+    let mut ages: Map<i64, i64> = Map.empty()
+    ages = Map.insert 1 41 ages
+    match Map.get 1 (ref ages) with
+    | Some age -> do! IO.puts $"{through_block age}"
+    | None -> do! IO.puts "none"
+    0
+"#;
+    let prog_two = r#"
+@trusted
+extern class NSObject : ObjC.Object {
+    class "new" make :: unit -> Self
+    hash :: unit -> i64u
+}
+@trusted
+extern "_Block_signature" def signature_f :: ref ObjC.Block<(f64 -> f64)> -> i64
+@trusted
+extern "_Block_signature" def signature_i :: ref ObjC.Block<(i64 -> i64)> -> i64
+@trusted
+extern "puts" def puts :: i64 -> i32
+
+def half :: i64 -> f64 -> f64 = \_token x -> x / 2.0
+def add :: i64 -> i64 -> i64 = \token n -> token + n
+
+def first :: unit -> unit = \() ->
+    let object = NSObject.make ()
+    let block: ObjC.Block<(f64 -> f64)> = ObjC.block half 0
+    if NSObject.hash (ref object) > 0i64u then
+        let _ = puts (signature_f (ref block))
+        ()
+
+def second :: unit -> unit = \() ->
+    let block: ObjC.Block<(i64 -> i64)> = ObjC.block add 1
+    let _ = puts (signature_i (ref block))
+    ()
+
+def main :: Array<string> -> i32 = \_args ->
+    let mut ages: Map<i64, i64> = Map.empty()
+    ages = Map.insert 1 41 ages
+    match Map.get 1 (ref ages) with
+    | Some age -> do! IO.puts $"{age}"
+    | None -> do! IO.puts "none"
+    first ()
+    second ()
+    0
+"#;
+    for (label, source, expected_descs) in [("one", prog_one, 1usize), ("two", prog_two, 2usize)] {
+        let module = accepts(source);
+        let _plat = PlatformScope::enter(Platform::new(Some(Triple::Aarch64AppleDarwin)));
+        let sequential = llvm::emit(&module, llvm::Entry::Console).unwrap();
+        let parallel = {
+            let _cli = tsuzuri::parallel::CommandLineScope::enter();
+            llvm::emit(&module, llvm::Entry::Console).unwrap()
+        };
+        assert_eq!(parallel, sequential, "GD27 {label} parallel vs sequential");
+        for idx in 0..expected_descs {
+            let marker = format!("@tz.objc.block.descriptor.{idx} =");
+            assert_eq!(
+                parallel.matches(&marker).count(),
+                1,
+                "GD27 {label} missing or duplicate {marker}"
+            );
+        }
+    }
+}

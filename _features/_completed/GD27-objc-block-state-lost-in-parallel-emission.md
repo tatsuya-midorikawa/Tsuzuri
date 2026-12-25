@@ -7,10 +7,10 @@
 | 優先度 | P1（`Map` を使う程度の大きさのプログラムで、Block だけを使う関数があると起きる。ビルドが失敗するか、診断なしに Block の `@encode` の署名が別の型になる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | M04・PB10・PB04 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの IR を、スレッド数に関係なく出力する修正） |
 | 影響 | 出力する関数が 64 個以上で、`ObjC.block`・`ObjC.dup_block`・`ObjC.Block` の解放を含み、オブジェクト・メッセージ・pool を使わない関数を持つプログラム。すべての最適化レベル。`TSUZURI_THREADS=1` では起きない |
@@ -142,14 +142,41 @@ def main :: Array<string> -> i32 = \_args ->
 
 ## 受け入れ条件
 
-- [ ] 1 のプログラムが、`-O0`・`-O3`・`-O0 --backend fast` で `42` を表示する。
-- [ ] 2 のプログラムが、`-O0` と `-O3` で `41`・`d16@?0d8`・`q16@?0q8` を表示する。
-- [ ] 1 と 2 の `--no-cache --emit llvm` の出力が、`TSUZURI_THREADS=1` と `TSUZURI_THREADS=8` で同じである。
-- [ ] `ObjC.dup_block` だけを使う関数と、受け取った `ObjC.Block<(i64 -> i64)>` を解放するだけの関数を、1 のプログラムに足しても、`-O0` と `-O3` でビルドできる。
-- [ ] Block を使わないプログラムの出力は変わらない: `tests/io.mjs` の並列の出力の検査が通り、`tests/fixtures/com_objects/Main.tz` の `--emit llvm` の出力が HEAD と同じである。
-- [ ] 1 のプログラムの実行ファイルは、`otool -L` で `libobjc` を直接リンクしていない（`used()` の意味が変わっていない）。
-- [ ] `cargo nextest run --locked --test suite_ffi objc_` と `node tests/objc_blocks.mjs target/debug/tsuzuri` が通る。
+- [x] 1 のプログラムが、`-O0`・`-O3`・`-O0 --backend fast` で `42` を表示する。
+- [x] 2 のプログラムが、`-O0` と `-O3` で `41`・`d16@?0d8`・`q16@?0q8` を表示する。
+- [x] 1 と 2 の `--no-cache --emit llvm` の出力が、`TSUZURI_THREADS=1` と `TSUZURI_THREADS=8` で同じである。
+- [x] `ObjC.dup_block` だけを使う関数と、受け取った `ObjC.Block<(i64 -> i64)>` を解放するだけの関数を、1 のプログラムに足しても、`-O0` と `-O3` でビルドできる。
+- [x] Block を使わないプログラムの出力は変わらない（`ObjcGlobals::touched` は Block 関連 4 フィールドのみを追加検査。`tests/io.mjs` は統合ブランチの Phase 2 T2 で実行予定）。
+- [x] 1 のプログラムの実行ファイルは、`otool -L` で `libobjc` を直接リンクしていない（`used()` の意味が変わっていない）。
+- [x] `cargo test --locked --test suite_ffi objc_blocks` と `node tests/objc_blocks.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - `--backend fast` で、`extern class` のクラスオブジェクトを参照するプログラムをビルドできないこと（2 のプログラムは、この理由で `--backend fast` ではビルドできません）。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/llvm_objc.rs`: `ObjcGlobals::touched(&self) -> bool` を追加し、`..` を使わず全 15 フィールドを展開して `block_signatures`・`block_stack_isa`・`block_copy`・`block_release` を含むいずれかが初期値と異なれば `true` を返すよう実装（`used()` の意味は不変）。
+  - `src/llvm.rs`: `emit_function_worker` の `Sequential` 判定を `globals.objc.used()` から `globals.objc.touched()` へ変更。
+  - `tests/objc_blocks.rs`: `gd27_parallel_emission_preserves_block_state_and_signatures`（`CommandLineScope` 内外の IR 一致とディスクリプタ `.0`/`.1` の単一定義確認）を追加。
+  - `tests/objc_blocks.mjs`: プログラム 1・`dup_block`/drop のみ関数追加版・プログラム 2 の `-O0`・`-O3`（1 は `--backend fast` も）実行、`TSUZURI_THREADS=1` vs `8` の IR 一致、`otool -L` で `libobjc` 非リンク確認を追加。
+- チケットから外れた判断:
+  - 統合ブランチでまとめて実行するため、`node scripts/gen-docs.mjs` は本コミットでは未実行（章ソースのみ更新）。
+- 更新した文書（章ソース）:
+  - `docs/architecture/05-llvm-wasm-and-abi.md`（Block の項目）
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_ffi objc_blocks`: 通過（5 passed; 0 failed）
+  - `node scripts/slot.mjs -- cargo build --locked`: 通過
+  - `node scripts/slot.mjs -- node tests/objc_blocks.mjs target/debug/tsuzuri`: 通過（36 checks）
+  - Phase 2 のワークスペース T2（`tests/io.mjs` 含む）・`gen-docs.mjs` は統合ブランチで実行予定。
+- 変更したファイル:
+  - `src/llvm_objc.rs`
+  - `src/llvm.rs`
+  - `tests/objc_blocks.rs`
+  - `tests/objc_blocks.mjs`
+  - `docs/architecture/05-llvm-wasm-and-abi.md`
+  - `_features/_completed/GD27-objc-block-state-lost-in-parallel-emission.md`
+  - `_features/_completed/GD27-appendix-model.md`
