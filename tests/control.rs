@@ -1564,3 +1564,129 @@ def next :: i32 -> i32 = \n ->
     );
     analyze(&formatted.formatted).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
 }
+
+#[test]
+fn gd49_brace_first_indented_bodies_and_deeper_inline_continuations() {
+    use tsuzuri::driver::{TestOptions, run_tests};
+
+    let main_src = r#"
+def double :: i64 -> i64 = \n -> n * 2
+def looped :: unit -> i64 = \() ->
+    let mut x = 0
+    for _i in 0 ..< 3 do
+        { x = x + 1 }
+        x = x + 10
+    x
+def branch :: bool -> i64 = \c ->
+    let mut x = 0
+    if c then
+        { x = x + 1 }
+        x = x + 10
+    x
+def branch_else :: bool -> i64 = \c ->
+    let mut x = 0
+    if c then
+        { x = x + 1 }
+        x = x + 10
+    else
+        { x = x + 2 }
+        x = x + 20
+    x
+def let_else_case :: Maybe<i64> -> i64 = \m ->
+    let Some v = m else
+        { Debug.print "miss" }
+        return 9
+    v
+def try_case :: unit -> i64 = \() ->
+    let r = try
+        { () }
+        2
+    with
+    | e -> e
+    match r with
+    | Result.Ok v -> v
+    | Result.Error _ -> 3
+def lam_case :: i64 -> i64 = \n ->
+    let f = \k ->
+        { let _ = k; () }
+        k + 1
+    f n
+def pick :: Maybe<i64> -> i64 = \m ->
+    match m with
+    | None -> 100
+    | Some n ->
+        { n + 1 } |> double
+def do_loop :: unit -> IO<i64> = \() ->
+    let mut sum = 0i64
+    for i in 1 ..= 3 do
+        { sum = sum + i }
+        do! IO.pure ()
+    return sum
+def do_then :: bool -> IO<i64> = \c ->
+    if c then
+        { () }
+        return 7
+    else
+        return 0
+def braced_c_style :: unit -> i64 = \() ->
+    let mut x = 0
+    for _i in 0 ..< 3 do
+    {
+        x = x + 1
+    }
+    x = x + 10
+    x
+def piped_if :: bool -> i64 = \c ->
+    if c then
+        { 1 }
+    else
+        { 2 }
+    |> double
+def semicolons :: Maybe<i64> -> i64 = \m -> {
+    let y = match m with
+        | None -> 0
+        | Some n ->
+            { n + 1 };
+    y
+}
+def semi_loop :: unit -> i64 = \() -> {
+    let mut x = 0;
+    for _i in 0 ..< 3 do
+        { x = x + 1 };
+    x
+}
+def rec_group :: i64 -> i64 = \n ->
+    let rec f = \x -> if x <= 0 then 0 else g (x - 1)
+        and g = \x -> if x <= 0 then 1 else f (x - 1)
+    f n
+test "gd49" =
+    assert (looped () == 33)
+    assert (branch false == 0)
+    assert (branch_else true == 11 && branch_else false == 22)
+    assert (let_else_case None == 9 && let_else_case (Some 4) == 4)
+    assert (try_case () == 2)
+    assert (lam_case 5 == 6)
+    assert (pick None == 100 && pick (Some 4) == 10)
+    let! s = do_loop ()
+    let! t = do_then true
+    assert (s == 6 && t == 7)
+    assert (braced_c_style () == 13 && piped_if true == 2 && piped_if false == 4)
+    assert (semicolons (Some 3) == 4 && semi_loop () == 3 && rec_group 3 == 1)
+"#;
+    let module = analyze(main_src).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let report = run_tests(&module, &TestOptions::default()).unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    for bad in [
+        "def looped :: unit -> i64 = \\() ->\n    let mut x = 0\n    for _i in 0 ..< 3 do x = x + 1\n                         x = x + 10\n    x\n",
+        "def branch :: bool -> i64 = \\c ->\n    let mut x = 0\n    if c then x = x + 1\n              x = x + 10\n    x\n",
+        "def branch_fmt :: bool -> i64 = \\c ->\n    let mut x = 0\n    if c then x = x + 1\n        x = x + 10\n    x\n",
+    ] {
+        let err = analyze(bad).expect_err(bad);
+        assert_eq!(err.code, "E0002", "{bad}\n{}", err.message);
+    }
+}

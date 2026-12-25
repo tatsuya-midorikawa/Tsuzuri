@@ -713,3 +713,13 @@ fn ga98_stack_arguments_pass_at_o0_and_o3() {
         }
     }
 }
+
+#[test]
+fn gd49_brace_first_test_body_executes_following_assert() {
+    let src = "def area :: i64 -> i64 -> i64 = \\w h -> w + h\ntest \"area\" =\n    { let a = area 2 2; assert (a == 4) }\n    assert (area 3 5 == 15)\n";
+    let module = tsuzuri::analyze(src).unwrap();
+    let report =
+        tsuzuri::driver::run_tests(&module, &tsuzuri::driver::TestOptions::default()).unwrap();
+    assert_eq!(report.results.len(), 1);
+    assert!(report.results[0].failure.is_some());
+}
