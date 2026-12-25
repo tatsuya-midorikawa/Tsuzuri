@@ -874,10 +874,28 @@ fn fill_capture_from_snapshot(
             None,
         ),
     };
+    let tests = snap
+        .test_functions
+        .iter()
+        .map(|(&function, &index)| CheckedTest {
+            function,
+            ..snap.final_module.tests[index].clone()
+        })
+        .collect();
+    let benches = snap
+        .bench_functions
+        .iter()
+        .map(|(&function, &index)| CheckedBench {
+            function,
+            ..snap.final_module.benches[index].clone()
+        })
+        .collect();
     let mut temp_mod = CheckedModule {
         records: std::mem::take(&mut snap.final_module.records),
         unions: std::mem::take(&mut snap.final_module.unions),
         functions: std::mem::take(&mut snap.abstract_fns),
+        tests,
+        benches,
         ..snap.check_only_shell()
     };
     kg_capture::collect_abstract(
@@ -1822,6 +1840,86 @@ def guarded :: i64 -> i64 = \\n ->
             let expected = cold(&[("Guard", guard), ("Main", &edited)]).unwrap_err();
             assert_eq!(err.code, "E1013");
             assert_eq!(err, expected);
+        }
+    }
+
+    /// GD19: `fill_capture_from_snapshot` keeps `tests` and `benches` (with pre-specialization
+    /// function indices) across initial, body-edit, and unchanged resident analyses.
+    #[test]
+    fn gd19_snapshot_capture_keeps_tests_and_benches() {
+        let base = "test \"area\" = assert (area 3 4 == 12)\n\n\
+                    bench \"area\" = Bench.of (\\() -> area 3 4)\n\n\
+                    def area :: i64 -> i64 -> i64 = \\w h ->\n    w * h\n\n\
+                    def main :: unit -> i32 = \\() ->\n    do! IO.puts (area 3 4)\n    0\n";
+        let edited = base.replace("w * h", "w + h");
+        let snapshot_of = |capture: &kg_capture::Capture| {
+            let tests: Vec<String> = capture.tests.iter().map(|t| t.id.clone()).collect();
+            let nodes: BTreeSet<String> = capture.nodes.iter().map(|n| n.id.clone()).collect();
+            let edges: BTreeSet<(&str, String, String)> = capture
+                .edges
+                .iter()
+                .map(|e| (e.rel, e.from.clone(), e.to.clone()))
+                .collect();
+            (tests, nodes, edges)
+        };
+        fn make_input(text: &str) -> Vec<crate::SourceInput<'_>> {
+            std::iter::once(crate::SourceInput {
+                path: "Main.tz",
+                text,
+                origin: ModuleOrigin::User,
+                namespace: "",
+                edition: Edition::LATEST,
+                package: None,
+                scope: None,
+                target: crate::target::TargetProfile::host(),
+                orphan_as_dependency: false,
+            })
+            .chain(
+                crate::stdlib::SOURCES
+                    .iter()
+                    .map(|(path, text)| crate::SourceInput {
+                        path,
+                        text,
+                        origin: ModuleOrigin::Std,
+                        namespace: "",
+                        edition: Edition::LATEST,
+                        package: None,
+                        scope: None,
+                        target: crate::target::TargetProfile::host(),
+                        orphan_as_dependency: false,
+                    }),
+            )
+            .collect()
+        }
+        let run_cold = |text: &str| {
+            let input = make_input(text);
+            let mut capture = kg_capture::Capture::default();
+            crate::analyze_inputs_captured(
+                &input,
+                &mut capture,
+                crate::parallel::Parallelism::library(),
+            )
+            .unwrap();
+            snapshot_of(&capture)
+        };
+        let run_resident = |resident: &mut crate::resident::ResidentState, text: &str| {
+            let input = make_input(text);
+            let mut capture = kg_capture::Capture::default();
+            let _scope = crate::resident::Scope::enter(resident);
+            crate::analyze_inputs_captured(
+                &input,
+                &mut capture,
+                crate::parallel::Parallelism::library(),
+            )
+            .unwrap();
+            snapshot_of(&capture)
+        };
+        let mut resident = crate::resident::ResidentState::new();
+        for (label, text) in [("initial", base), ("edited", &edited), ("same", &edited)] {
+            let got = run_resident(&mut resident, text);
+            let expected = run_cold(text);
+            assert_eq!(got.0.len(), 2, "{label}: {:?}", got.0);
+            assert_eq!(got, expected, "{label}");
         }
     }
 }
