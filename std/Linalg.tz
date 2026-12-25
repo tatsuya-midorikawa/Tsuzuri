@@ -3936,10 +3936,6 @@ private def schur_evecs :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> r
     let eps = machine_eps ()
     let t_scale = max_abs_mat (n * n) t
     let smin = eps * (if t_scale > zero then t_scale else one)
-    if d.length > 0 then
-        let d_max = max_abs_mat n (ref d)
-        if d_max > zero then
-            for i in 0i64 ..< n do Array.write i (d[i] / d_max) d
     let mut w = new [Complex<'a>](n, \_ -> z0)
     for k in 0i64 ..< n do
         let lam = evals[w_off + k]
@@ -4011,22 +4007,58 @@ private def schur_evecs :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> r
             if size > one / smin then
                 for j in (cur + 1) ..= k_top do
                     Array.write j (Complex.of (w[j].re / size) (w[j].im / size)) (ref mut w)
-        // Transform `v = D * Q * w` over nonzero entries `0 ..= k_top` and normalize to unit Euclidean norm.
+        // Transform `v = D * Q * w` over nonzero entries `0 ..= k_top` with exponent-aware per-column scaling.
         let mut nrm = zero
-        for row in 0i64 ..< n do
-            let mut re_acc = zero
-            let mut im_acc = zero
-            for j in 0i64 ..= k_top do
-                let q_rj = q[row * n + j]
-                let wj = w[j]
-                re_acc = re_acc + q_rj * wj.re
-                im_acc = im_acc + q_rj * wj.im
-            if d.length > 0 then
-                let dr = d[row]
-                re_acc = re_acc * dr
-                im_acc = im_acc * dr
-            Array.write (v_off + row * n + k) (Complex.of re_acc im_acc) v_out
-            nrm = Math.hypot nrm (Math.hypot re_acc im_acc)
+        if d.length > 0 then
+            let mut has_nz = false
+            let mut max_e = 0i32
+            for row in 0i64 ..< n do
+                let mut re_acc = zero
+                let mut im_acc = zero
+                for j in 0i64 ..= k_top do
+                    let q_rj = q[row * n + j]
+                    let wj = w[j]
+                    re_acc = re_acc + q_rj * wj.re
+                    im_acc = im_acc + q_rj * wj.im
+                Array.write (v_off + row * n + k) (Complex.of re_acc im_acc) v_out
+                let row_mag = Math.max (Math.abs re_acc) (Math.abs im_acc)
+                if row_mag > zero && d[row] != zero then
+                    let (_, e_v) = Math.frexp row_mag
+                    let (_, e_d) = Math.frexp d[row]
+                    let e_sum = e_v + e_d
+                    if !has_nz || e_sum > max_e then
+                        max_e = e_sum
+                        has_nz = true
+            if has_nz then
+                for row in 0i64 ..< n do
+                    let idx = v_off + row * n + k
+                    let vr = v_out[idx]
+                    let (m_d, e_d) = Math.frexp d[row]
+                    let re_s =
+                        if vr.re != zero && m_d != zero then
+                            let (m_r, e_r) = Math.frexp vr.re
+                            Math.ldexp (m_r * m_d) (e_r + e_d - max_e)
+                        else
+                            zero
+                    let im_s =
+                        if vr.im != zero && m_d != zero then
+                            let (m_i, e_i) = Math.frexp vr.im
+                            Math.ldexp (m_i * m_d) (e_i + e_d - max_e)
+                        else
+                            zero
+                    Array.write idx (Complex.of re_s im_s) v_out
+                    nrm = Math.hypot nrm (Math.hypot re_s im_s)
+        else
+            for row in 0i64 ..< n do
+                let mut re_acc = zero
+                let mut im_acc = zero
+                for j in 0i64 ..= k_top do
+                    let q_rj = q[row * n + j]
+                    let wj = w[j]
+                    re_acc = re_acc + q_rj * wj.re
+                    im_acc = im_acc + q_rj * wj.im
+                Array.write (v_off + row * n + k) (Complex.of re_acc im_acc) v_out
+                nrm = Math.hypot nrm (Math.hypot re_acc im_acc)
         if nrm > zero then
             for row in 0i64 ..< n do
                 let idx = v_off + row * n + k

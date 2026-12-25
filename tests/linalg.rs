@@ -2078,6 +2078,50 @@ test "eig and eigvals handle unbalanced matrices and match bit-for-bit" =
                 nrm = Math.hypot nrm (Complex.abs (ref vr))
             assert (Math.abs (nrm - 1.0) <= 1e-14)
     | _ -> assert false
+
+    // Disconnected blocks producing D = [2^1000, 1, 2^-1000, 1]: global D/d_max would zero D[2].
+    let p1000 = Math.ldexp 1.0 1000
+    let m1000 = Math.ldexp 1.0 (-1000)
+    let p1001 = Math.ldexp 1.0 1001
+    let m999 = Math.ldexp 1.0 (-999)
+    let m4 = Tensor.of_array [4, 4] [
+        0.0, p1000, 0.0, 0.0,
+        m1000, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, m999,
+        0.0, 0.0, p1001, 0.0
+    ]
+    let m4_data = Tensor.as_array (ref m4)
+    match Linalg.eig (Tensor.view (ref m4)) with
+    | Result.Ok (w4, v4) ->
+        let ws = Tensor.as_array (ref w4)
+        let vs = Tensor.as_array (ref v4)
+        let mut saw_plus2 = false
+        for k in 0i64 ..< 4 do
+            let lam = ws[k]
+            let mut nrm = 0.0
+            for r in 0i64 ..< 4 do
+                let vr = vs[r * 4 + k]
+                nrm = Math.hypot nrm (Complex.abs (ref vr))
+            assert (Math.abs (nrm - 1.0) <= 1e-14)
+            let mut res = 0.0
+            for r in 0i64 ..< 4 do
+                let mut av = Complex.zero ()
+                for c in 0i64 ..< 4 do
+                    let a_rc = Complex.of m4_data[r * 4 + c] 0.0
+                    let v_ck = vs[c * 4 + k]
+                    let prod = Complex.mul (ref a_rc) (ref v_ck)
+                    av = Complex.add (ref av) (ref prod)
+                let v_rk = vs[r * 4 + k]
+                let lv = Complex.mul (ref lam) (ref v_rk)
+                let diff = Complex.sub (ref av) (ref lv)
+                res = Math.hypot res (Complex.abs (ref diff))
+            assert (res <= 1e-14 * (1.0 + Complex.abs (ref lam)))
+            if Math.abs (lam.re - 2.0) <= 1e-14 && Math.abs lam.im <= 1e-14 then
+                saw_plus2 = true
+                assert (Math.abs (Math.abs vs[2 * 4 + k].re - m1000) <= 1e-14 * m1000)
+                assert (Math.abs (Math.abs vs[3 * 4 + k].re - 1.0) <= 1e-14)
+        assert saw_plus2
+    | Result.Error _ -> assert false
 "#,
     );
 }
