@@ -174,6 +174,12 @@ pub(crate) fn type_text(ty: &TypeExpr) -> String {
         TypeExprKind::Own(inner) => format!("own {}", type_text(inner)),
         TypeExprKind::Mut(inner) => format!("mut {}", type_text(inner)),
         TypeExprKind::Pure(inner) => format!("pure ({})", type_text(inner)),
+        TypeExprKind::Refined(refined) => format!(
+            "{{ {}: {} | {} }}",
+            refined.binder.text,
+            type_text(&refined.base),
+            const_expr_text(&refined.predicate, false)
+        ),
     }
 }
 
@@ -232,8 +238,22 @@ fn const_expr_text(expr: &Expr, nested: bool) -> String {
     match &expr.kind {
         ExprKind::Integer(n, Some(suffix)) => format!("{n}{suffix}"),
         ExprKind::Integer(n, None) => n.to_string(),
+        ExprKind::Float(text, Some(suffix)) => format!("{text}{suffix}"),
+        ExprKind::Float(text, None) => text.clone(),
         ExprKind::Bool(b) => b.to_string(),
+        ExprKind::Char(c) => char::from_u32(u32::from(*c))
+            .map_or_else(|| format!("'\\u{{{:x}}}'", c), |ch| format!("{ch:?}")),
+        ExprKind::Utf8Char(c) => {
+            char::from_u32(*c).map_or_else(|| format!("b'\\u{{{:x}}}'", c), |ch| format!("b{ch:?}"))
+        }
         ExprKind::Name(id) | ExprKind::QualifiedFunction(id) => id.text.clone(),
+        ExprKind::Dereference(inner, _) => {
+            let body = format!("deref {}", const_expr_text(inner, true));
+            if nested {
+                return format!("({body})");
+            }
+            body
+        }
         ExprKind::Field(base, member) => {
             format!("{}.{}", const_expr_text(base, true), member.text)
         }
@@ -460,13 +480,18 @@ fn module_page(name: &str, namespace: Option<&str>, program: &Program) -> String
     )
 }
 
-/// The contract lines of a function as written, with each condition on one line (A21).
+/// The contract lines of a function as written, with each condition on one line (A21, A60).
 pub(crate) fn contract_lines(contracts: &[ContractClause]) -> Vec<String> {
     contracts
         .iter()
         .map(|clause| match &clause.binder {
-            Some(binder) => format!("@ensures \\{} -> {}", binder.text, clause.text),
-            None => format!("@requires {}", clause.text),
+            Some(binder) => format!(
+                "@{} \\{} -> {}",
+                clause.kind.name(),
+                binder.text,
+                clause.text
+            ),
+            None => format!("@{} {}", clause.kind.name(), clause.text),
         })
         .collect()
 }
@@ -738,11 +763,17 @@ fn render_declarations(program: &Program) -> String {
         if declaration.visibility == Visibility::Private {
             continue;
         }
+        let prefix = if declaration.newtype.is_some() {
+            "@newtype\n"
+        } else {
+            ""
+        };
         let code = format!(
-            "type {}{} = {}",
+            "{prefix}type {}{} = {}{}",
             declaration.name.text,
             parameters_text(&declaration.parameters),
-            type_text(&declaration.target)
+            type_text(&declaration.target),
+            derives_text(&declaration.derives)
         );
         declarations.push((
             declaration.name.span.start,

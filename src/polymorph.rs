@@ -1175,6 +1175,8 @@ pub(super) struct Classes {
     function_reads: BTreeMap<String, Box<[bool]>>,
     /// Function IDs of handwritten class default methods and non-derived instance methods (NS05).
     user_written_methods: BTreeSet<usize>,
+    /// Function IDs of compiler-derived instance methods (`deriving (...)`, A60).
+    derived_instance_methods: BTreeSet<usize>,
     /// The synthesized declarations behind anonymous unions (A24): a union of one of them has the
     /// structural instances of `structural` (A26).
     anonymous: BTreeSet<usize>,
@@ -1463,6 +1465,16 @@ fn validate_drop_instance(
                     DiagnosticKind::DropInstanceTarget,
                     format!(
                         "companion SoA container '{short}' drops its columns automatically and cannot implement 'Drop'"
+                    ),
+                    span,
+                ));
+            }
+            if record.newtype.is_some() {
+                let short = record.name.rsplit('.').next().unwrap_or(&record.name);
+                return Err(Diagnostic::of(
+                    DiagnosticKind::DropInstanceTarget,
+                    format!(
+                        "'@newtype' '{short}' cannot implement 'Drop' directly; wrap a resource type with its own Drop instance instead"
                     ),
                     span,
                 ));

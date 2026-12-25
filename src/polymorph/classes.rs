@@ -180,6 +180,14 @@ impl Classes {
         self.user_written_methods.contains(&function)
     }
 
+    pub(in crate::check) fn is_derived_instance_method(&self, function: usize) -> bool {
+        self.derived_instance_methods.contains(&function)
+    }
+
+    pub(in crate::check) fn derived_instance_methods(&self) -> &BTreeSet<usize> {
+        &self.derived_instance_methods
+    }
+
     pub fn collect(
         modules: &[ModuleInput<'_>],
         names: &Names,
@@ -205,6 +213,7 @@ impl Classes {
             lookup: BTreeMap::new(),
             function_reads: BTreeMap::new(),
             user_written_methods: BTreeSet::new(),
+            derived_instance_methods: BTreeSet::new(),
             anonymous: names.anonymous_unions.iter().copied().collect(),
         };
         for name in BUILTIN_CLASSES {
@@ -1924,7 +1933,21 @@ impl Classes {
                                 types,
                             )?,
                         ));
-                        if !is_derived && definition.name.provenance == Provenance::User {
+                        if is_derived {
+                            // Only derived methods of `@newtype` declarations (whose Default /
+                            // Arbitrary / Decode invariants are separately verified) may access
+                            // `@newtype` representation and bypass general refinement checks.
+                            if matches!(
+                                ty,
+                                Type::Record(rid, _)
+                                    if types
+                                        .records
+                                        .get(rid)
+                                        .is_some_and(|r| r.newtype.is_some())
+                            ) {
+                                self.derived_instance_methods.insert(function_id);
+                            }
+                        } else if definition.name.provenance == Provenance::User {
                             self.user_written_methods.insert(function_id);
                         }
                         if let Some(conventions) = class.conventions.get(method_index) {

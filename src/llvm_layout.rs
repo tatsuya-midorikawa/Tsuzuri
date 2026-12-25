@@ -36,6 +36,10 @@ pub(crate) enum NicheKind {
         unused_count: u8,
         is_bool: bool,
     },
+    /// A60 Phase 4: excluded integer sentinel range derived from a refined `@newtype`
+    /// (e.g. `Port = { v: i32 | v >= 1 && v <= 65535 }` -> `Maybe<Port>` stored as bare `i32`
+    /// with `65536` encoding `None`).
+    IntRange(crate::refinement::IntNiche),
 }
 
 impl NicheKind {
@@ -48,6 +52,7 @@ impl NicheKind {
             }
             NicheKind::NullPointer | NicheKind::NullDescriptor => 1,
             NicheKind::ByteRange { unused_count, .. } => usize::from(unused_count),
+            NicheKind::IntRange(niche) => niche.capacity(),
         }
     }
 
@@ -84,6 +89,12 @@ impl NicheInfo {
             NicheKind::NegativeLength { .. } => "i64",
             NicheKind::NullPointer | NicheKind::NullDescriptor => "ptr",
             NicheKind::ByteRange { .. } => "i8",
+            NicheKind::IntRange(niche) => match niche.bits {
+                8 => "i8",
+                16 => "i16",
+                32 => "i32",
+                _ => "i64",
+            },
         }
     }
 
@@ -95,6 +106,7 @@ impl NicheInfo {
             NicheKind::ByteRange { unused_start, .. } => {
                 (usize::from(unused_start) + slot).to_string()
             }
+            NicheKind::IntRange(niche) => niche.sentinel_value(slot).to_string(),
         }
     }
 }
@@ -710,6 +722,22 @@ fn type_niche_inner(
                                 },
                             })
                         }
+                        NicheKind::IntRange(int_niche) if used < int_niche.capacity() => {
+                            let new_start = int_niche.sentinel_start + used as i128;
+                            let new_count = int_niche.sentinel_count - used as u64;
+                            let uses_zero = new_start <= 0 && new_start + i128::from(new_count) > 0;
+                            Some(NicheInfo {
+                                byte_offset: niche.byte_offset,
+                                field_path: niche.field_path,
+                                kind: NicheKind::IntRange(crate::refinement::IntNiche {
+                                    bits: int_niche.bits,
+                                    signed: int_niche.signed,
+                                    sentinel_start: new_start,
+                                    sentinel_count: new_count,
+                                    uses_zero,
+                                }),
+                            })
+                        }
                         _ => None,
                     }
                 }
@@ -729,7 +757,12 @@ fn type_niche_inner(
                     // to nullary and skip dropping the live sibling at scope exit.
                     let blocked_by_sibling_drop = matches!(
                         inner.kind,
-                        NicheKind::NullPointer | NicheKind::NullDescriptor
+                        NicheKind::NullPointer
+                            | NicheKind::NullDescriptor
+                            | NicheKind::IntRange(crate::refinement::IntNiche {
+                                uses_zero: true,
+                                ..
+                            })
                     ) && elements
                         .iter()
                         .enumerate()
@@ -761,7 +794,12 @@ fn type_niche_inner(
                 if let Some(mut inner) = type_niche_inner(field_ty, module, visiting, depth + 1) {
                     let blocked_by_sibling_drop = matches!(
                         inner.kind,
-                        NicheKind::NullPointer | NicheKind::NullDescriptor
+                        NicheKind::NullPointer
+                            | NicheKind::NullDescriptor
+                            | NicheKind::IntRange(crate::refinement::IntNiche {
+                                uses_zero: true,
+                                ..
+                            })
                     ) && fields
                         .iter()
                         .enumerate()
@@ -832,7 +870,20 @@ fn niche_layout(
     if nullary.is_empty() {
         return None;
     }
-    let niche = type_niche(payload, module)?;
+    let niche = module.unions[id]
+        .payload_niche
+        .and_then(|int_niche| {
+            matches!(
+                payload,
+                Type::Integer(bits, signed) if *bits == int_niche.bits && *signed == int_niche.signed
+            )
+            .then_some(NicheInfo {
+                byte_offset: 0,
+                field_path: Vec::new(),
+                kind: NicheKind::IntRange(int_niche),
+            })
+        })
+        .or_else(|| type_niche(payload, module))?;
     if niche.kind.capacity() < nullary.len() {
         return None;
     }
@@ -2021,6 +2072,24 @@ impl FunctionEmitter<'_, '_> {
                 for (slot_idx, &(case_id, _)) in nullary.iter().enumerate() {
                     let target = base - slot_idx as i64;
                     let eq = self.value(format!("icmp eq i64 {field}, {target}"));
+                    acc = self.value(format!("select i1 {eq}, i32 {case_id}, i32 {acc}"));
+                }
+                acc
+            }
+            NicheKind::IntRange(int_niche) => {
+                let scalar_ty = niche.scalar_llvm_type();
+                if nullary.len() == 1 {
+                    let sentinel = int_niche.sentinel_value(0);
+                    let absent = self.value(format!("icmp eq {scalar_ty} {field}, {sentinel}"));
+                    return self.value(format!(
+                        "select i1 {absent}, i32 {}, i32 {some}",
+                        nullary[0].0
+                    ));
+                }
+                let mut acc = some.to_string();
+                for (slot_idx, &(case_id, _)) in nullary.iter().enumerate() {
+                    let sentinel = int_niche.sentinel_value(slot_idx);
+                    let eq = self.value(format!("icmp eq {scalar_ty} {field}, {sentinel}"));
                     acc = self.value(format!("select i1 {eq}, i32 {case_id}, i32 {acc}"));
                 }
                 acc

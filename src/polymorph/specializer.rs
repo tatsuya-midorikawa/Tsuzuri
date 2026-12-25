@@ -700,6 +700,14 @@ pub(in crate::check) fn specialize_saving(
         .into_iter()
         .map(|(_, declaration)| declaration)
         .collect();
+    let mut refinement_entries = BTreeMap::new();
+    if !module.refinement_entries.is_empty() {
+        for (instance, (template_id, _)) in specializer.requests.iter().enumerate() {
+            if let Some(facts) = module.refinement_entries.get(template_id) {
+                refinement_entries.insert(instance, facts.clone());
+            }
+        }
+    }
     if let Some(slot) = save {
         *slot = Some(SavedSpecializer {
             templates: specializer.templates,
@@ -760,6 +768,7 @@ pub(in crate::check) fn specialize_saving(
         objc,
         com: module.com,
         generic_recursive_children: std::sync::OnceLock::new(),
+        refinement_entries,
     })
 }
 
@@ -1090,6 +1099,14 @@ impl Specializer<'_> {
         {
             validate_bump_arena_element(elem, &self.types, span)?;
         }
+        let types = canonicalize_newtype_request_args(
+            id,
+            types,
+            &self.templates[id],
+            self.classes,
+            self.names,
+            &self.types,
+        );
         let key = (id, types);
         if let Some(id) = self.keys.get(&key) {
             return Ok(*id);
@@ -2321,6 +2338,14 @@ impl SpecializeSink for ParallelSink<'_, '_> {
             bounded_type(ty, span)?;
             require_concrete(ty, span)?;
         }
+        let types = canonicalize_newtype_request_args(
+            id,
+            types,
+            &self.snapshot.templates[id],
+            self.snapshot.classes,
+            self.snapshot.names,
+            &self.snapshot.types,
+        );
         let key = (id, types);
         if let Some(&spec_id) = self.snapshot.keys.get(&key) {
             return Ok(spec_id);
@@ -3858,4 +3883,215 @@ fn operator_call_with_sink(
         }),
         arguments,
     ))
+}
+
+/// A60: erases `@newtype` wrappers in generic specialization keys when the corresponding type
+/// parameter is purely parametric (no class/member dispatch or `dyn` dependency), so `[Port]`,
+/// `[PosI32]`, and `[i32]` share a single monomorphized instance of generic functions like
+/// `Array.map`. Preserves niche-bearing `@newtype`s when the type parameter appears inside a
+/// `Union` (e.g. `Maybe<Port>` keeps its 4-byte `IntNiche` layout).
+fn canonicalize_newtype_request_args(
+    template_id: usize,
+    mut types: Vec<Type>,
+    template: &CheckedFunction,
+    classes: &Classes,
+    names: &Names,
+    types_ctx: &TypeContext<'_>,
+) -> Vec<Type> {
+    if types.is_empty()
+        || names.newtype_generated_fns.contains(&template_id)
+        || !types_ctx.records.iter().any(|r| r.newtype.is_some())
+    {
+        return types;
+    }
+    let drop_class = classes.names.get("Drop").copied();
+    let mut blocked_vars: BTreeSet<&str> = BTreeSet::new();
+    for c in &template.constraints {
+        if Some(c.class) == drop_class {
+            continue;
+        }
+        collect_type_vars_in_type(&c.ty, &mut blocked_vars);
+    }
+    for m in &template.members {
+        collect_type_vars_in_type(&m.receiver, &mut blocked_vars);
+    }
+    let mut union_or_dyn_vars: BTreeSet<&str> = BTreeSet::new();
+    collect_union_or_dyn_vars_in_sig(&template.signature, &mut union_or_dyn_vars);
+    collect_union_or_dyn_vars_in_expr(&template.body, &mut union_or_dyn_vars);
+
+    for (idx, arg) in types.iter_mut().enumerate() {
+        let Some(param) = template.type_parameters.get(idx) else {
+            continue;
+        };
+        if param.starts_with('#') || blocked_vars.contains(param.as_str()) {
+            continue;
+        }
+        let preserve_niche = union_or_dyn_vars.contains(param.as_str());
+        *arg = erase_newtypes_in_arg(arg, types_ctx, preserve_niche);
+    }
+    types
+}
+
+fn collect_type_vars_in_type<'a>(ty: &'a Type, out: &mut BTreeSet<&'a str>) {
+    match ty {
+        Type::Variable(name) => {
+            out.insert(name.as_str());
+        }
+        Type::Array(e)
+        | Type::ArrayView(e)
+        | Type::Vec(e)
+        | Type::List(e)
+        | Type::Reference(e, _)
+        | Type::Shared(e, _)
+        | Type::Once(e) => collect_type_vars_in_type(e, out),
+        Type::FixedArray(e, n) => {
+            collect_type_vars_in_type(e, out);
+            collect_type_vars_in_type(n, out);
+        }
+        Type::Tuple(items) => {
+            for t in items {
+                collect_type_vars_in_type(t, out);
+            }
+        }
+        Type::Record(_, args) | Type::Union(_, args) => {
+            for t in args {
+                collect_type_vars_in_type(t, out);
+            }
+        }
+        Type::Function(params, ret) => {
+            for p in &params.types {
+                collect_type_vars_in_type(p, out);
+            }
+            collect_type_vars_in_type(ret, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_union_or_dyn_vars_in_type<'a>(ty: &'a Type, out: &mut BTreeSet<&'a str>) {
+    match ty {
+        Type::Union(_, args) => {
+            for t in args {
+                collect_type_vars_in_type(t, out);
+            }
+        }
+        Type::Dyn(_) => {}
+        Type::Array(e)
+        | Type::ArrayView(e)
+        | Type::Vec(e)
+        | Type::List(e)
+        | Type::Reference(e, _)
+        | Type::Shared(e, _)
+        | Type::Once(e) => collect_union_or_dyn_vars_in_type(e, out),
+        Type::FixedArray(e, _) => collect_union_or_dyn_vars_in_type(e, out),
+        Type::Tuple(items) => {
+            for t in items {
+                collect_union_or_dyn_vars_in_type(t, out);
+            }
+        }
+        Type::Record(_, args) => {
+            for t in args {
+                collect_union_or_dyn_vars_in_type(t, out);
+            }
+        }
+        Type::Function(params, ret) => {
+            for p in &params.types {
+                collect_union_or_dyn_vars_in_type(p, out);
+            }
+            collect_union_or_dyn_vars_in_type(ret, out);
+        }
+        _ => {}
+    }
+}
+
+fn collect_union_or_dyn_vars_in_sig<'a>(sig: &'a Signature, out: &mut BTreeSet<&'a str>) {
+    for p in &sig.parameters {
+        collect_union_or_dyn_vars_in_type(p, out);
+    }
+    collect_union_or_dyn_vars_in_type(&sig.result, out);
+}
+
+fn collect_union_or_dyn_vars_in_expr<'a>(expr: &'a TypedExpr, out: &mut BTreeSet<&'a str>) {
+    collect_union_or_dyn_vars_in_type(&expr.ty, out);
+    if let TypedExprKind::Function(FunctionRef::Builtin(inst)) = &expr.kind
+        && inst.builtin == Builtin::DynOf
+    {
+        for t in &inst.types {
+            collect_type_vars_in_type(t, out);
+        }
+    }
+    let _ = expr.try_for_each_child(&mut |child| {
+        collect_union_or_dyn_vars_in_expr(child, out);
+        Ok(())
+    });
+}
+
+fn erase_newtypes_in_arg(ty: &Type, ctx: &TypeContext<'_>, preserve_niche: bool) -> Type {
+    match ty {
+        Type::Record(id, args) => {
+            if let Some(rec) = ctx.records.get(*id)
+                && let Some(nt) = &rec.newtype
+                && (!preserve_niche || nt.niche.is_none())
+                && let Some((_, field_ty)) = rec.fields.first()
+            {
+                let subst: BTreeMap<String, Type> = rec
+                    .parameters
+                    .iter()
+                    .cloned()
+                    .zip(args.iter().cloned())
+                    .collect();
+                let inst = substitute(field_ty, &subst);
+                return erase_newtypes_in_arg(&inst, ctx, preserve_niche);
+            }
+            let new_args: Vec<Type> = args
+                .iter()
+                .map(|a| erase_newtypes_in_arg(a, ctx, preserve_niche))
+                .collect();
+            Type::Record(*id, new_args.into_boxed_slice())
+        }
+        Type::Union(id, args) => {
+            // Inside a Union argument itself, preserve niche-bearing newtypes.
+            let new_args: Vec<Type> = args
+                .iter()
+                .map(|a| erase_newtypes_in_arg(a, ctx, true))
+                .collect();
+            Type::Union(*id, new_args.into_boxed_slice())
+        }
+        Type::Array(e) => Type::Array(Box::new(erase_newtypes_in_arg(e, ctx, preserve_niche))),
+        Type::ArrayView(e) => {
+            Type::ArrayView(Box::new(erase_newtypes_in_arg(e, ctx, preserve_niche)))
+        }
+        Type::Vec(e) => Type::Vec(Box::new(erase_newtypes_in_arg(e, ctx, preserve_niche))),
+        Type::List(e) => Type::List(Box::new(erase_newtypes_in_arg(e, ctx, preserve_niche))),
+        Type::FixedArray(e, n) => Type::FixedArray(
+            Box::new(erase_newtypes_in_arg(e, ctx, preserve_niche)),
+            n.clone(),
+        ),
+        Type::Reference(e, m) => {
+            Type::Reference(Box::new(erase_newtypes_in_arg(e, ctx, preserve_niche)), *m)
+        }
+        Type::Shared(e, m) => {
+            Type::Shared(Box::new(erase_newtypes_in_arg(e, ctx, preserve_niche)), *m)
+        }
+        Type::Once(e) => Type::Once(Box::new(erase_newtypes_in_arg(e, ctx, preserve_niche))),
+        Type::Tuple(items) => Type::Tuple(
+            items
+                .iter()
+                .map(|t| erase_newtypes_in_arg(t, ctx, preserve_niche))
+                .collect(),
+        ),
+        Type::Function(params, ret) => {
+            let mut next_params = (**params).clone();
+            next_params.types = params
+                .types
+                .iter()
+                .map(|p| erase_newtypes_in_arg(p, ctx, preserve_niche))
+                .collect();
+            Type::Function(
+                std::sync::Arc::new(next_params),
+                std::sync::Arc::new(erase_newtypes_in_arg(ret, ctx, preserve_niche)),
+            )
+        }
+        other => other.clone(),
+    }
 }

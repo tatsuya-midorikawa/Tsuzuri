@@ -48,6 +48,8 @@ mod prove;
 mod pure_functions;
 #[path = "recursive_types.rs"]
 mod recursive_types;
+#[path = "refinement_types.rs"]
+mod refinement_types;
 #[path = "specs.rs"]
 mod specs;
 #[path = "text_class.rs"]

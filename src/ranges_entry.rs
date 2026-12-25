@@ -766,6 +766,7 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
                 true,
                 plan,
                 entry,
+                module.refinement_entries.get(&func_id),
                 Some(&mut recorder),
             );
             if !recorder.exhausted {

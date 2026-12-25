@@ -40,6 +40,7 @@ struct Attributes {
     c_layout: Option<CLayoutMark>,
     packed: Option<PackedMark>,
     soa: Option<SoaMark>,
+    newtype: Option<NewtypeMark>,
     link: Option<LinkMark>,
     weak: Option<Span>,
     last_error: Option<Span>,
@@ -56,6 +57,11 @@ struct PackedMark {
 }
 
 struct SoaMark {
+    span: Span,
+    at: Span,
+}
+
+struct NewtypeMark {
     span: Span,
     at: Span,
 }
@@ -143,6 +149,7 @@ fn objc_self_free(ty: &TypeExpr) -> Result<(), Diagnostic> {
             | TypeExprKind::Variable(_)
             | TypeExprKind::Length(_)
             | TypeExprKind::ConstExpr(_) => {}
+            TypeExprKind::Refined(refined) => pending.push(&refined.base),
             TypeExprKind::Apply(head, arguments) => {
                 if head.text == "Self" {
                     return Err(Diagnostic::of(
@@ -913,6 +920,7 @@ impl Parser<'_> {
                     c_layout,
                     packed,
                     soa,
+                    newtype,
                     link,
                     weak,
                     last_error,
@@ -954,6 +962,15 @@ impl Parser<'_> {
                     return Err(Diagnostic::of(
                         DiagnosticKind::ExpectedToken,
                         "'@soa' applies to a record declaration",
+                        mark.span,
+                    ));
+                }
+                if let Some(mark) = &newtype
+                    && !self.at(&TokenKind::Type)
+                {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidNewtypeDeclaration,
+                        "'@newtype' applies to a 'type' declaration",
                         mark.span,
                     ));
                 }
@@ -1478,7 +1495,8 @@ impl Parser<'_> {
                 }
                 self.eat(&TokenKind::Semicolon);
             } else if self.eat(&TokenKind::Type) {
-                let mut declaration = self.type_alias(visibility, column)?;
+                let mut declaration =
+                    self.type_alias(visibility, column, newtype.map(|mark| mark.span))?;
                 declaration.doc = doc;
                 let index = CfgDeclaration::TypeAlias(program.type_aliases.len());
                 record_cfg(&mut program.cfg_attributes, &mut cfg, index, self.extent(start));
@@ -2156,11 +2174,14 @@ impl Parser<'_> {
         }
         function.contracts = contracts;
         if function.constant
-            && let Some(first) = function.contracts.first()
+            && let Some(first) = function
+                .contracts
+                .iter()
+                .find(|clause| !clause.kind.is_static())
         {
             return Err(Diagnostic::of(
                 DiagnosticKind::ContractOnConst,
-                "a 'const def' cannot have contract lines: the compiler evaluates it before the program runs; use a 'def' or remove the line",
+                "a 'const def' cannot have '@requires' or '@ensures' contract lines: use '@refines' / '@returns' for compile-time static contracts or remove the line",
                 first.span,
             ));
         }
@@ -2443,6 +2464,15 @@ impl Parser<'_> {
                     ));
                 }
                 attributes.soa = Some(soa);
+            } else if let Some(newtype) = self.newtype_attribute()? {
+                if attributes.newtype.is_some() {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidNewtypeDeclaration,
+                        "'@newtype' is written twice; remove one",
+                        newtype.at,
+                    ));
+                }
+                attributes.newtype = Some(newtype);
             } else if let Some(link) = self.link_attribute()? {
                 if attributes.link.is_some() {
                     return Err(Diagnostic::of(
@@ -2823,6 +2853,35 @@ impl Parser<'_> {
             ));
         }
         Ok(Some(SoaMark { span, at }))
+    }
+
+    /// `@newtype` before a `type` declaration (A60).
+    fn newtype_attribute(&mut self) -> Result<Option<NewtypeMark>, Diagnostic> {
+        if !self.at(&TokenKind::At)
+            || !matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(name)) if name == "newtype"
+            )
+        {
+            return Ok(None);
+        }
+        let at = self.take().span;
+        let mut span = at.through(self.take().span);
+        if !self.newline_before_current() && self.at(&TokenKind::LeftParen) {
+            span = span.through(self.take().span);
+            while !self.at(&TokenKind::RightParen) && !self.at(&TokenKind::End) {
+                span = span.through(self.take().span);
+            }
+            if self.at(&TokenKind::RightParen) {
+                span = span.through(self.take().span);
+            }
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidNewtypeDeclaration,
+                "'@newtype' takes no arguments; write '@newtype' before 'type'",
+                span,
+            ));
+        }
+        Ok(Some(NewtypeMark { span, at }))
     }
 
     /// `@link("name")` before an `extern` declaration with a link name (W17).
@@ -3286,6 +3345,7 @@ impl Parser<'_> {
         &mut self,
         visibility: Visibility,
         column: usize,
+        newtype: Option<Span>,
     ) -> Result<TypeAliasDecl, Diagnostic> {
         let name = self.ident()?;
         let parameters = self.type_parameters()?;
@@ -3293,13 +3353,25 @@ impl Parser<'_> {
         let outer = self.type_offside.replace(column);
         let target = self.type_expr()?;
         self.type_offside = outer;
+        let derives = self.derives()?;
+        if newtype.is_none()
+            && let Some((_, span)) = derives.first()
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::InvalidNewtypeDeclaration,
+                "'deriving' on a 'type' declaration requires '@newtype'",
+                *span,
+            ));
+        }
         self.eat(&TokenKind::Semicolon);
         Ok(TypeAliasDecl {
             doc: None,
             visibility,
+            newtype,
             name,
             parameters,
             target,
+            derives,
         })
     }
 
@@ -4475,6 +4547,7 @@ impl Parser<'_> {
                     TokenKind::Ident(_)
                         | TokenKind::TypeVariable(_)
                         | TokenKind::LeftParen
+                        | TokenKind::LeftBrace
                         | TokenKind::LeftBracket
                         | TokenKind::LeftList
                         | TokenKind::Ref
@@ -4544,6 +4617,8 @@ impl Parser<'_> {
             let list = self.take().kind == TokenKind::LeftList;
             let element = self.type_expr()?;
             self.close_bracket_type(list, element)?
+        } else if self.refined_type_ahead() {
+            self.refined_type()?
         } else if self.eat(&TokenKind::Dyn) {
             self.dyn_type()?
         } else {
@@ -4766,9 +4841,58 @@ impl Parser<'_> {
         })))
     }
 
+    /// Whether `{ ident :` starts at the current token (A60 refinement type).
+    fn refined_type_ahead(&self) -> bool {
+        self.at(&TokenKind::LeftBrace)
+            && matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(_))
+            )
+            && matches!(
+                self.tokens.get(self.position + 2).map(|token| &token.kind),
+                Some(TokenKind::Colon)
+            )
+    }
+
+    /// Parses `{ v: T | P }` (A60).
+    #[inline(never)]
+    fn refined_type(&mut self) -> Result<TypeExprKind, Diagnostic> {
+        self.expect(&TokenKind::LeftBrace, "'{'")?;
+        let binder = self.ident()?;
+        self.expect(&TokenKind::Colon, "':' after the refinement binder name")?;
+        let outer_offside = self.type_offside.take();
+        let outer_pattern_arrow = std::mem::replace(&mut self.pattern_type_arrow, false);
+        let outer_slice = self.slice_context.take();
+        let outer_stop_dotdot = std::mem::replace(&mut self.stop_at_slice_dotdot, false);
+        let delimited = self.enter_delimited();
+        let parsed = (|| -> Result<(TypeExpr, Expr), Diagnostic> {
+            let base = self.type_expr()?;
+            self.expect(&TokenKind::Pipe, "'|' before the refinement predicate")?;
+            let predicate = self.expression(0, false)?;
+            self.expect(&TokenKind::RightBrace, "'}' after the refinement predicate")?;
+            Ok((base, predicate))
+        })();
+        self.leave_delimited(delimited);
+        self.type_offside = outer_offside;
+        self.pattern_type_arrow = outer_pattern_arrow;
+        self.slice_context = outer_slice;
+        self.stop_at_slice_dotdot = outer_stop_dotdot;
+        let (base, predicate) = parsed?;
+        Ok(TypeExprKind::Refined(Box::new(RefinedTypeExpr {
+            binder,
+            base,
+            predicate,
+        })))
+    }
+
     fn reference_type(&mut self, start: Span) -> Result<TypeExprKind, Diagnostic> {
         let mutable = self.eat(&TokenKind::Mut);
-        let regions = if self.at(&TokenKind::LeftBrace) {
+        let empty_regions = self.at(&TokenKind::LeftBrace)
+            && self
+                .tokens
+                .get(self.position + 1)
+                .is_some_and(|token| token.kind == TokenKind::RightBrace);
+        let regions = if self.region_list_ahead() || empty_regions {
             self.region_list()?
         } else {
             Vec::new()
@@ -8571,6 +8695,13 @@ impl Parser<'_> {
                     mark.span,
                 ));
             }
+            if let Some(mark) = attributes.newtype {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::InvalidNewtypeDeclaration,
+                    "'@newtype' applies to a 'type' declaration",
+                    mark.span,
+                ));
+            }
             return Err(syntax(
                 "a method of an extern interface takes only '@count(position, length)'",
                 self.current().span,
@@ -8717,6 +8848,13 @@ impl Parser<'_> {
                     return Err(Diagnostic::of(
                         DiagnosticKind::ExpectedToken,
                         "'@soa' applies to a record declaration",
+                        mark.span,
+                    ));
+                }
+                if let Some(mark) = attributes.newtype {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::InvalidNewtypeDeclaration,
+                        "'@newtype' applies to a 'type' declaration",
                         mark.span,
                     ));
                 }

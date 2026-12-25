@@ -138,6 +138,7 @@ impl ResidentSnapshot {
             objc: Default::default(),
             com: Default::default(),
             generic_recursive_children: std::sync::OnceLock::new(),
+            refinement_entries: BTreeMap::new(),
         }
     }
 }
@@ -301,8 +302,306 @@ fn encoded_eq<T: syntax_codec::Wire>(a: &T, b: &T, source: usize, mode: Mode) ->
     }
 }
 
+fn snapshot_has_refinements(snap: &ResidentSnapshot) -> bool {
+    !snap.names.function_refinements.is_empty()
+        || !snap.names.record_field_refinements.is_empty()
+        || !snap.names.union_case_refinements.is_empty()
+        || !snap.names.alias_try_make_specs.is_empty()
+        || !snap.names.newtype_try_make_specs.is_empty()
+        || !snap.names.newtype_containers.is_empty()
+        || !snap.final_module.refinement_entries.is_empty()
+        || snap
+            .final_module
+            .records
+            .iter()
+            .any(|r| r.newtype.is_some())
+        || snap
+            .fn_compounds
+            .iter()
+            .any(|c| !c.local_refinements.is_empty())
+}
+
+fn type_expr_has_refinement(ty: &crate::syntax::TypeExpr) -> bool {
+    use crate::syntax::TypeExprKind;
+    match &ty.kind {
+        TypeExprKind::Refined(_) => true,
+        TypeExprKind::Apply(_, args) => args.iter().any(type_expr_has_refinement),
+        TypeExprKind::Regions(inner, _)
+        | TypeExprKind::Quantified(_, inner)
+        | TypeExprKind::Array(inner)
+        | TypeExprKind::ArrayView(inner)
+        | TypeExprKind::List(inner)
+        | TypeExprKind::Reference(inner, _)
+        | TypeExprKind::Own(inner)
+        | TypeExprKind::Mut(inner)
+        | TypeExprKind::Pure(inner) => type_expr_has_refinement(inner),
+        TypeExprKind::FixedArray(elem, _) => type_expr_has_refinement(elem),
+        TypeExprKind::Tuple(items) => items.iter().any(type_expr_has_refinement),
+        TypeExprKind::AnonymousUnion(items) => items.iter().any(type_expr_has_refinement),
+        TypeExprKind::Function(params, ret) => {
+            params.iter().any(type_expr_has_refinement) || type_expr_has_refinement(ret)
+        }
+        TypeExprKind::Named(_)
+        | TypeExprKind::Variable(_)
+        | TypeExprKind::Length(_)
+        | TypeExprKind::ConstExpr(_)
+        | TypeExprKind::Dyn(_) => false,
+    }
+}
+
+fn expr_has_refinement_annotation(expr: &crate::syntax::Expr) -> bool {
+    use crate::syntax::ExprKind;
+    match &expr.kind {
+        ExprKind::Block { bindings, result } => {
+            bindings.iter().any(|b| {
+                b.annotation.as_ref().is_some_and(type_expr_has_refinement)
+                    || expr_has_refinement_annotation(&b.value)
+                    || b.else_branch
+                        .as_ref()
+                        .is_some_and(|le| expr_has_refinement_annotation(&le.body))
+            }) || expr_has_refinement_annotation(result)
+        }
+        ExprKind::Lambda(_, body) => expr_has_refinement_annotation(body),
+        ExprKind::Cast(inner, ty) => {
+            type_expr_has_refinement(ty) || expr_has_refinement_annotation(inner)
+        }
+        ExprKind::NewArray(ty, a, b) | ExprKind::NewList(ty, a, b) => {
+            type_expr_has_refinement(ty)
+                || expr_has_refinement_annotation(a)
+                || expr_has_refinement_annotation(b)
+        }
+        ExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            expr_has_refinement_annotation(condition)
+                || expr_has_refinement_annotation(then_branch)
+                || expr_has_refinement_annotation(else_branch)
+        }
+        ExprKind::IfLet(il) => {
+            expr_has_refinement_annotation(&il.value)
+                || il
+                    .guard
+                    .as_ref()
+                    .is_some_and(expr_has_refinement_annotation)
+                || expr_has_refinement_annotation(&il.then_branch)
+                || expr_has_refinement_annotation(&il.else_branch)
+        }
+        ExprKind::Match { value, arms, .. } => {
+            expr_has_refinement_annotation(value)
+                || arms.iter().any(|a| {
+                    a.guard.as_ref().is_some_and(expr_has_refinement_annotation)
+                        || expr_has_refinement_annotation(&a.body)
+                })
+        }
+        ExprKind::Try(t) => {
+            expr_has_refinement_annotation(&t.body)
+                || t.arms.iter().any(|a| {
+                    a.guard.as_ref().is_some_and(expr_has_refinement_annotation)
+                        || expr_has_refinement_annotation(&a.body)
+                })
+                || t.finally
+                    .as_ref()
+                    .is_some_and(expr_has_refinement_annotation)
+        }
+        ExprKind::Call(callee, args) => {
+            expr_has_refinement_annotation(callee)
+                || args.iter().any(expr_has_refinement_annotation)
+        }
+        ExprKind::Binary(_, l, r)
+        | ExprKind::Assign(l, r)
+        | ExprKind::Index(l, r)
+        | ExprKind::OptionalIndex(l, r)
+        | ExprKind::PostfixAt(l, r)
+        | ExprKind::OptionalPostfixAt(l, r)
+        | ExprKind::OptionalPipe(l, r)
+        | ExprKind::CompoundAssign {
+            target: l,
+            value: r,
+            ..
+        } => expr_has_refinement_annotation(l) || expr_has_refinement_annotation(r),
+        ExprKind::Unary(_, e)
+        | ExprKind::Field(e, _)
+        | ExprKind::OptionalField(e, _)
+        | ExprKind::Borrow(e, _, _)
+        | ExprKind::Dereference(e, _)
+        | ExprKind::Checked(e)
+        | ExprKind::NewLiteral(e)
+        | ExprKind::FromEnd(e)
+        | ExprKind::ComputationBoundary(e) => expr_has_refinement_annotation(e),
+        ExprKind::Return(opt) => opt.as_deref().is_some_and(expr_has_refinement_annotation),
+        ExprKind::Array(es) | ExprKind::List(es) | ExprKind::Tuple(es) => {
+            es.iter().any(expr_has_refinement_annotation)
+        }
+        ExprKind::Record { fields, .. } => fields
+            .iter()
+            .any(|f| expr_has_refinement_annotation(&f.value)),
+        ExprKind::RecordUpdate { base, fields } => {
+            expr_has_refinement_annotation(base)
+                || fields
+                    .iter()
+                    .any(|f| expr_has_refinement_annotation(&f.value))
+        }
+        ExprKind::While { condition, body } => {
+            expr_has_refinement_annotation(condition) || expr_has_refinement_annotation(body)
+        }
+        ExprKind::WhileLet(wl) => {
+            expr_has_refinement_annotation(&wl.value)
+                || wl
+                    .guard
+                    .as_ref()
+                    .is_some_and(expr_has_refinement_annotation)
+                || expr_has_refinement_annotation(&wl.body)
+        }
+        ExprKind::For { source, body, .. } => {
+            expr_has_refinement_annotation(source) || expr_has_refinement_annotation(body)
+        }
+        ExprKind::Range {
+            start,
+            step,
+            finish,
+            ..
+        } => {
+            expr_has_refinement_annotation(start)
+                || step.as_deref().is_some_and(expr_has_refinement_annotation)
+                || expr_has_refinement_annotation(finish)
+        }
+        ExprKind::Slice { value, .. } | ExprKind::MultiIndex { value, .. } => {
+            expr_has_refinement_annotation(value)
+        }
+        ExprKind::ArenaCyclic(ac) => {
+            expr_has_refinement_annotation(&ac.arena)
+                || ac.bindings.iter().any(|(_, ty, val)| {
+                    ty.as_ref().is_some_and(type_expr_has_refinement)
+                        || expr_has_refinement_annotation(val)
+                })
+                || ac
+                    .result
+                    .as_ref()
+                    .is_some_and(expr_has_refinement_annotation)
+        }
+        ExprKind::TypeApply(callee, type_args) => {
+            expr_has_refinement_annotation(callee) || type_args.iter().any(type_expr_has_refinement)
+        }
+        ExprKind::Routine(body) => expr_has_refinement_annotation(body),
+        ExprKind::Select(arms) => arms.iter().any(|arm| {
+            expr_has_refinement_annotation(&arm.body)
+                || arm
+                    .guard
+                    .as_ref()
+                    .is_some_and(expr_has_refinement_annotation)
+                || match &arm.head {
+                    crate::syntax::SelectHead::Recv { channel, .. } => {
+                        expr_has_refinement_annotation(channel)
+                    }
+                    crate::syntax::SelectHead::Send { value, channel } => {
+                        expr_has_refinement_annotation(value)
+                            || expr_has_refinement_annotation(channel)
+                    }
+                    crate::syntax::SelectHead::Default => false,
+                }
+        }),
+        ExprKind::Computation(_, block) => computation_block_has_refinement(block),
+        ExprKind::Interpolated(interp) => interp
+            .holes
+            .iter()
+            .any(|h| expr_has_refinement_annotation(&h.value)),
+        _ => false,
+    }
+}
+
+fn computation_block_has_refinement(block: &crate::syntax::ComputationBlock) -> bool {
+    use crate::syntax::ComputationStatementKind;
+    let binding_has = |b: &crate::syntax::Binding| {
+        b.annotation.as_ref().is_some_and(type_expr_has_refinement)
+            || expr_has_refinement_annotation(&b.value)
+            || b.else_branch
+                .as_ref()
+                .is_some_and(|le| expr_has_refinement_annotation(&le.body))
+    };
+    block.statements.iter().any(|stmt| match &stmt.kind {
+        ComputationStatementKind::Let(binding, _) => binding_has(binding),
+        ComputationStatementKind::LetAnd(bindings) => bindings.iter().any(binding_has),
+        ComputationStatementKind::Match(val, arms) => {
+            expr_has_refinement_annotation(val)
+                || arms.iter().any(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .is_some_and(expr_has_refinement_annotation)
+                        || computation_block_has_refinement(&arm.body)
+                })
+        }
+        ComputationStatementKind::Do(e)
+        | ComputationStatementKind::Operation(_, e)
+        | ComputationStatementKind::Expression(e) => expr_has_refinement_annotation(e),
+        ComputationStatementKind::If(cond, yes, no) => {
+            expr_has_refinement_annotation(cond)
+                || computation_block_has_refinement(yes)
+                || no.as_ref().is_some_and(computation_block_has_refinement)
+        }
+        ComputationStatementKind::IfLet(il) => {
+            expr_has_refinement_annotation(&il.value)
+                || il
+                    .guard
+                    .as_ref()
+                    .is_some_and(expr_has_refinement_annotation)
+                || computation_block_has_refinement(&il.then_branch)
+                || il
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(computation_block_has_refinement)
+        }
+        ComputationStatementKind::For(_, src, body) => {
+            expr_has_refinement_annotation(src) || computation_block_has_refinement(body)
+        }
+        ComputationStatementKind::While(cond, body) => {
+            expr_has_refinement_annotation(cond) || computation_block_has_refinement(body)
+        }
+        ComputationStatementKind::WhileLet(wl) => {
+            expr_has_refinement_annotation(&wl.value)
+                || wl
+                    .guard
+                    .as_ref()
+                    .is_some_and(expr_has_refinement_annotation)
+                || computation_block_has_refinement(&wl.body)
+        }
+    })
+}
+
+fn program_has_refinements(prog: &Program) -> bool {
+    prog.type_aliases
+        .iter()
+        .any(|a| a.newtype.is_some() || type_expr_has_refinement(&a.target))
+        || prog
+            .records
+            .iter()
+            .any(|r| r.fields.iter().any(|f| type_expr_has_refinement(&f.ty)))
+        || prog.unions.iter().any(|u| {
+            u.cases
+                .iter()
+                .any(|c| c.payload.as_ref().is_some_and(type_expr_has_refinement))
+        })
+        || prog.functions.iter().any(|f| {
+            f.contracts.iter().any(|c| c.kind.is_static())
+                || f.parameters.iter().any(|p| type_expr_has_refinement(&p.ty))
+                || type_expr_has_refinement(&f.result)
+                || expr_has_refinement_annotation(&f.body)
+        })
+        || prog
+            .constants
+            .iter()
+            .any(|c| type_expr_has_refinement(&c.ty) || expr_has_refinement_annotation(&c.value))
+        || prog
+            .tests
+            .iter()
+            .any(|t| expr_has_refinement_annotation(&t.body))
+}
+
 fn module_body_only_eligible(new_prog: &Program, old_prog: &Program, source: usize) -> bool {
     new_prog.source_kind == old_prog.source_kind
+        && !program_has_refinements(new_prog)
+        && !program_has_refinements(old_prog)
         && new_prog.classes.is_empty()
         && old_prog.classes.is_empty()
         && new_prog.instances.is_empty()
@@ -530,6 +829,11 @@ pub(super) fn try_reuse_or_update(
             return None;
         }
     }
+    if snapshot_has_refinements(&snap) {
+        note_hit("miss-refinement-snapshot");
+        restore(snap);
+        return None;
+    }
     for &src in &changed_sources {
         if !module_body_only_eligible(modules[src].program, &snap.user_programs[src], src) {
             note_hit("miss-module-not-body-only");
@@ -736,6 +1040,11 @@ pub(super) fn try_reuse_or_update_inputs(
         let warnings = snap.final_module.warnings.clone();
         restore(snap);
         return Some(Ok(warnings));
+    }
+    if snapshot_has_refinements(&snap) {
+        note_hit("miss-refinement-snapshot");
+        restore(snap);
+        return None;
     }
     let mut meta = snap.source_meta.take().expect("matched source_meta");
     let mut old_user_programs = std::mem::take(&mut snap.user_programs);

@@ -63,6 +63,48 @@ pub(super) fn instances(
                 ));
             }
         }
+        for alias in &input.program.type_aliases {
+            if alias.newtype.is_none() || alias.derives.is_empty() {
+                continue;
+            }
+            let ty = declared_type(input.name, &alias.name, &alias.parameters, names)?;
+            let Type::Record(id, arguments) = &ty else {
+                unreachable!()
+            };
+            let rec = &types.records[*id];
+            let Some(nt_info) = rec.newtype.as_ref() else {
+                continue;
+            };
+            let base_fields = types.record_fields(*id, arguments);
+            let Some(base_ty) = base_fields.first() else {
+                continue;
+            };
+            for &(class, span) in &alias.derives {
+                if class == DeriveClass::Arbitrary && types.recursive(&ty) {
+                    return Err(recursive_arbitrary(span));
+                }
+                if class == DeriveClass::Default {
+                    newtype::validate_newtype_default(&alias.name.text, nt_info, base_ty, span)?;
+                }
+                let build = Build {
+                    span,
+                    nodes: Cell::new(0),
+                    module: input.name,
+                };
+                let methods = build.newtype_methods(alias, nt_info, base_ty, class)?;
+                let constraint_components = if class == DeriveClass::Arbitrary
+                    && newtype_integer_range(nt_info, base_ty).is_some()
+                {
+                    Vec::new()
+                } else {
+                    base_fields.clone()
+                };
+                output.push((
+                    input.name.to_owned(),
+                    build.instance(class, &ty, constraint_components, methods, types),
+                ));
+            }
+        }
         for union in &input.program.unions {
             json_names(
                 union
@@ -113,6 +155,56 @@ pub(super) fn instances(
         ));
     }
     Ok(output)
+}
+
+fn newtype_integer_range(
+    info: &newtype::NewtypeInfo,
+    base_ty: &Type,
+) -> Option<(i64, i64, &'static str)> {
+    let spec = info.refinement.as_ref()?;
+    let Type::Integer(bits, signed) = *base_ty else {
+        return None;
+    };
+    let type_name = match (bits, signed) {
+        (8, true) => "i8",
+        (8, false) => "ubyte",
+        (16, true) => "i16",
+        (16, false) => "i16u",
+        (32, true) => "i32",
+        (32, false) => "i32u",
+        (64, true) => "i64",
+        _ => return None,
+    };
+    let mut env = crate::refinement::FactEnv::default();
+    env.declare_var(crate::refinement::VarKey::SelfVal, base_ty);
+    env.assume_pred(&spec.pred);
+    if env.unreachable {
+        return None;
+    }
+    let &(lo, hi) = env.intervals.get(&crate::refinement::VarKey::SelfVal)?;
+    let lo64 = i64::try_from(lo).ok()?;
+    let hi64 = i64::try_from(hi).ok()?;
+    if lo64 > hi64 {
+        return None;
+    }
+    // Only use direct `Gen.range` when the full refinement predicate is statically proved to hold
+    // for every integer in `[lo64, hi64]` (rejects disjunctions with holes, `v != k`, modulus, etc.).
+    let mut interval_env = crate::refinement::FactEnv::default();
+    interval_env.declare_var(crate::refinement::VarKey::SelfVal, base_ty);
+    interval_env.assume_pred(&crate::refinement::RefPred::IntCmp {
+        op: crate::refinement::CmpOp::Ge,
+        lhs: crate::refinement::RefIntExpr::Var(crate::refinement::VarKey::SelfVal),
+        rhs: crate::refinement::RefIntExpr::Const(lo),
+    });
+    interval_env.assume_pred(&crate::refinement::RefPred::IntCmp {
+        op: crate::refinement::CmpOp::Le,
+        lhs: crate::refinement::RefIntExpr::Var(crate::refinement::VarKey::SelfVal),
+        rhs: crate::refinement::RefIntExpr::Const(hi),
+    });
+    if !interval_env.proves_pred(&spec.pred) {
+        return None;
+    }
+    Some((lo64, hi64, type_name))
 }
 
 fn recursive_arbitrary(span: Span) -> Diagnostic {
@@ -693,6 +785,230 @@ impl Build<'_> {
             },
         ))
     }
+    /// Synthesizes derived class methods for `@newtype type Name = ...` (A60).
+    fn newtype_methods(
+        &self,
+        alias: &TypeAliasDecl,
+        info: &newtype::NewtypeInfo,
+        base_ty: &Type,
+        class: DeriveClass,
+    ) -> Result<Vec<Definition>, Diagnostic> {
+        let nt_key = key_path(&format!("{}.{}", self.module, alias.name.text));
+        let wrap = |value: Expr| -> Result<Expr, Diagnostic> {
+            self.make(ExprKind::Record {
+                name: Box::new(self.ident(&nt_key)),
+                fields: vec![RecordField {
+                    name: self.ident("value"),
+                    value,
+                    shorthand: false,
+                }],
+            })
+        };
+        match class {
+            DeriveClass::Eq => {
+                let eq_body = self.call(
+                    "Eq",
+                    "eq",
+                    vec![
+                        self.field("$left", "value")?,
+                        self.field("$right", "value")?,
+                    ],
+                )?;
+                let ne_body = self.negate_equal()?;
+                Ok(vec![
+                    self.definition("eq", &["$left", "$right"], eq_body),
+                    self.definition("ne", &["$left", "$right"], ne_body),
+                ])
+            }
+            DeriveClass::Ord => self
+                .operators(class)?
+                .iter()
+                .map(|&(method, _)| {
+                    let body = self.call(
+                        "Ord",
+                        method,
+                        vec![
+                            self.field("$left", "value")?,
+                            self.field("$right", "value")?,
+                        ],
+                    )?;
+                    Ok(self.definition(method, &["$left", "$right"], body))
+                })
+                .collect(),
+            DeriveClass::Display => {
+                let body = self.call("Display", "display", vec![self.field("$value", "value")?])?;
+                Ok(vec![self.definition("display", &["$value"], body)])
+            }
+            DeriveClass::Hash => {
+                let body = self.call("Hash", "hash", vec![self.field("$value", "value")?])?;
+                Ok(vec![self.definition("hash", &["$value"], body)])
+            }
+            DeriveClass::Default => {
+                let def_val = self.call("Default", "default", Vec::new())?;
+                Ok(vec![self.definition("default", &[], wrap(def_val)?)])
+            }
+            DeriveClass::Encode => {
+                let encode_body =
+                    self.call("Encode", "encode", vec![self.field("$value", "value")?])?;
+                let encode_into_body = self.call(
+                    "Encode",
+                    "encode_into",
+                    vec![self.field("$value", "value")?, self.name("$out")?],
+                )?;
+                Ok(vec![
+                    self.definition("encode", &["$value"], encode_body),
+                    self.definition("encode_into", &["$value", "$out"], encode_into_body),
+                ])
+            }
+            DeriveClass::Decode => {
+                let try_make_fn = format!("{}.$newtype${}$try_make", self.module, alias.name.text);
+                let wrap_result = |decoded_expr: Expr| -> Result<Expr, Diagnostic> {
+                    let ok_pat = Pattern {
+                        kind: PatternKind::Apply(
+                            self.ident(key_path("Result.Result.Ok")),
+                            vec![Pattern {
+                                kind: PatternKind::Binding(self.ident("$raw")),
+                                span: self.span,
+                                depth: 1,
+                            }],
+                        ),
+                        span: self.span,
+                        depth: 2,
+                    };
+                    let err_pat = Pattern {
+                        kind: PatternKind::Apply(
+                            self.ident(key_path("Result.Result.Err")),
+                            vec![Pattern {
+                                kind: PatternKind::Binding(self.ident("$err")),
+                                span: self.span,
+                                depth: 1,
+                            }],
+                        ),
+                        span: self.span,
+                        depth: 2,
+                    };
+                    let tried = self.apply(&try_make_fn, vec![self.name("$raw")?])?;
+                    let some_pat = Pattern {
+                        kind: PatternKind::Apply(
+                            self.ident(key_path("Maybe.Maybe.Some")),
+                            vec![Pattern {
+                                kind: PatternKind::Binding(self.ident("$valid")),
+                                span: self.span,
+                                depth: 1,
+                            }],
+                        ),
+                        span: self.span,
+                        depth: 2,
+                    };
+                    let none_pat = Pattern {
+                        kind: PatternKind::Apply(
+                            self.ident(key_path("Maybe.Maybe.None")),
+                            Vec::new(),
+                        ),
+                        span: self.span,
+                        depth: 1,
+                    };
+                    let range_err = self.make(ExprKind::Record {
+                        name: Box::new(self.ident(key_path("Json.Error"))),
+                        fields: vec![
+                            RecordField {
+                                name: self.ident("kind"),
+                                value: self.case("Json.ErrorKind", "NumberRange")?,
+                                shorthand: false,
+                            },
+                            RecordField {
+                                name: self.ident("offset"),
+                                value: self.negative_one()?,
+                                shorthand: false,
+                            },
+                        ],
+                    })?;
+                    let check_maybe = self.make(ExprKind::Match {
+                        value: Box::new(tried),
+                        arms: vec![
+                            self.arm(
+                                some_pat,
+                                self.construct("Result.Result", "Ok", self.name("$valid")?)?,
+                            ),
+                            self.arm(none_pat, self.construct("Result.Result", "Err", range_err)?),
+                        ],
+                        origin: MatchOrigin::Explicit,
+                    })?;
+                    let err_pass = self.construct("Result.Result", "Err", self.name("$err")?)?;
+                    self.make(ExprKind::Match {
+                        value: Box::new(decoded_expr),
+                        arms: vec![self.arm(ok_pat, check_maybe), self.arm(err_pat, err_pass)],
+                        origin: MatchOrigin::Explicit,
+                    })
+                };
+                let dec = self.call("Decode", "decode", vec![self.name("$json")?])?;
+                let dec_from = self.call(
+                    "Decode",
+                    "decode_from",
+                    vec![self.name("$input")?, self.name("$reader")?],
+                )?;
+                Ok(vec![
+                    self.definition("decode", &["$json"], wrap_result(dec)?),
+                    self.definition(
+                        "decode_from",
+                        &["$input", "$reader"],
+                        wrap_result(dec_from)?,
+                    ),
+                ])
+            }
+            DeriveClass::Arbitrary => {
+                if let Some((lo, hi, target_name)) = newtype_integer_range(info, base_ty) {
+                    let lo_expr = self.signed_i64(lo)?;
+                    let hi_expr = self.signed_i64(hi)?;
+                    let generator = self.apply("Gen.range", vec![lo_expr, hi_expr])?;
+                    let v = self.name("$f0")?;
+                    let val = if target_name == "i64" {
+                        v
+                    } else {
+                        self.make(ExprKind::Cast(
+                            Box::new(v),
+                            TypeExpr {
+                                kind: TypeExprKind::Named(target_name.into()),
+                                span: self.span,
+                            },
+                        ))?
+                    };
+                    let body = self.apply(
+                        "Gen.map",
+                        vec![self.lambda(&["$f0"], wrap(val)?)?, generator],
+                    )?;
+                    Ok(vec![self.definition("arbitrary", &[], body)])
+                } else if info.refinement.is_some() {
+                    Err(Diagnostic::of(
+                        DiagnosticKind::DerivingUnavailable,
+                        format!(
+                            "deriving (Arbitrary) for refined '@newtype' '{}' requires a single contiguous i64-representable integer range proved to satisfy its predicate; implement 'instance Arbitrary<{}>' manually using '{}.try_make' or '{}.make'",
+                            alias.name.text, alias.name.text, alias.name.text, alias.name.text
+                        ),
+                        self.span,
+                    ))
+                } else {
+                    let body = wrap(self.name("$f0")?)?;
+                    Ok(vec![self.definition(
+                        "arbitrary",
+                        &[],
+                        self.mapped(1, body)?,
+                    )])
+                }
+            }
+        }
+    }
+
+    fn signed_i64(&self, value: i64) -> Result<Expr, Diagnostic> {
+        if value >= 0 {
+            self.make(ExprKind::Integer(value as u128, None))
+        } else {
+            let mag = value.unsigned_abs() as u128;
+            let lit = self.make(ExprKind::Integer(mag, None))?;
+            self.make(ExprKind::Unary(UnaryOp::Negate, Box::new(lit)))
+        }
+    }
+
     fn record(
         &self,
         record: &RecordDecl,

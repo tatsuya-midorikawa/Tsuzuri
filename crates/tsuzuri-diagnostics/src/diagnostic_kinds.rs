@@ -1163,6 +1163,24 @@ diagnostic_kinds! {
         (TzlibDownloadFailed, "tzlib_download_failed", "E2007"),
         (TzlibInvalid, "tzlib_invalid", "E2007"),
     }
+    since "2026.12.22+stable.1" {
+        // E0002
+        (InvalidNewtypeDeclaration, "invalid_newtype_declaration", "E0002"),
+        // E1003
+        (RefinementPostconditionUnproven, "refinement_postcondition_unproven", "E1003"),
+        (RefinementPreconditionUnproven, "refinement_precondition_unproven", "E1003"),
+        (RefinementUnproven, "refinement_unproven", "E1003"),
+        // E1005
+        (DependentRefinementPartialApplication, "dependent_refinement_partial_application", "E1005"),
+        // E1008
+        (RefinedTypeInFfi, "refined_type_in_ffi", "E1008"),
+        // E1017
+        (RefinementSolverLimit, "refinement_solver_limit", "E1017"),
+        // E1025
+        (NewtypeDefaultViolatesRefinement, "newtype_default_violates_refinement", "E1025"),
+        // E1033
+        (RefinementPredicateUnsupported, "refinement_predicate_unsupported", "E1033"),
+    }
 }
 
 impl DiagnosticKind {

@@ -1096,6 +1096,11 @@ impl<'a> Renaming<'a> {
                 }
                 Dyn(Box::new(dyn_type))
             }
+            Refined(refined) => Refined(Box::new(RefinedTypeExpr {
+                binder: refined.binder.clone(),
+                base: self.ty(&refined.base),
+                predicate: refined.predicate.clone(),
+            })),
         };
         TypeExpr {
             kind,
@@ -1487,6 +1492,7 @@ fn has_union(ty: &TypeExpr) -> bool {
         | Pure(inner) => has_union(inner),
         FixedArray(element, length) => has_union(element) || has_union(length),
         Function(parameters, result) => parameters.iter().any(has_union) || has_union(result),
+        Refined(refined) => has_union(&refined.base),
     }
 }
 
@@ -2101,16 +2107,23 @@ fn add_items(
                 .and_then(|resolved| resolved.requirements.get(&api_key(declaration.name.span)))
                 .map(|constraints| renaming.constraints(constraints))
                 .unwrap_or_default();
+            let prefix = if declaration.newtype.is_some() {
+                "@newtype type "
+            } else {
+                "type "
+            };
             format!(
-                "type {}{} = {}{}",
+                "{prefix}{}{} = {}{}",
                 declaration.name.text,
                 parameters_text(&names),
                 type_text(&target),
                 constraints_text(&constraints),
             )
         });
-        add(Item::new("type", qualified(&declaration.name.text), header)
-            .documented(declaration.doc.as_ref()));
+        let mut item = Item::new("type", qualified(&declaration.name.text), header)
+            .documented(declaration.doc.as_ref());
+        item.derives = derives(&declaration.derives);
+        add(item);
     }
     for declaration in constants {
         if declaration.visibility == Visibility::Private {
@@ -2936,6 +2949,7 @@ fn has_type_variable(ty: &TypeExpr, lengths: &Lengths<'_>) -> bool {
                 .any(|parameter| has_type_variable(parameter, lengths))
                 || has_type_variable(result, lengths)
         }
+        TypeExprKind::Refined(refined) => has_type_variable(&refined.base, lengths),
     }
 }
 
@@ -3050,11 +3064,15 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         changes.push(contract(
             line,
             Action::Removed,
-            line.starts_with("@ensures"),
+            line.starts_with("@ensures") || line.starts_with("@returns"),
         ));
     }
     for line in new.contracts.difference(&old.contracts) {
-        changes.push(contract(line, Action::Added, line.starts_with("@requires")));
+        changes.push(contract(
+            line,
+            Action::Added,
+            line.starts_with("@requires") || line.starts_with("@refines"),
+        ));
     }
     match (&old.deprecated, &new.deprecated) {
         (None, Some(note)) => changes.push(Change {

@@ -129,6 +129,9 @@ impl<'a> Checker<'a> {
             default_reads: BTreeMap::new(),
             read_value_parameters: BTreeSet::new(),
             read_conventions: names.borrowing_modules.contains(module),
+            checking_derived_newtype: false,
+            local_refinement_exprs: Vec::new(),
+            local_refinements: BTreeMap::new(),
             pure_values: false,
             poisoned: false,
             recovering: false,
@@ -1277,7 +1280,14 @@ impl<'a> Checker<'a> {
                 value.ty.clone()
             };
             self.require_use(binding, &ty)?;
-            let local = self.bind(&binding.name, ty, binding.mutable);
+            let local = self.bind(&binding.name, ty.clone(), binding.mutable);
+            if let Some(written) = &binding.annotation
+                && binding.name.provenance == Provenance::User
+                && newtype::type_expr_contains_refinement(written, self.module, self.names)
+            {
+                self.local_refinement_exprs
+                    .push((local.id, written.clone(), ty, written.span));
+            }
             checked.push((local, value));
         }
         Ok(checked)
@@ -3354,6 +3364,13 @@ impl<'a> Checker<'a> {
                 );
             }
             ExprKind::Cast(value, ty) => {
+                if newtype::type_expr_contains_refinement(ty, self.module, self.names) {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::RefinementUnproven,
+                        "cannot cast directly to a refinement type '{ v: T | P }'; cast to the underlying type and bind it with a refinement type annotation or validate it with 'try_make'",
+                        ty.span,
+                    ));
+                }
                 let target_ty = self.annotation(ty)?;
                 let literal_hint = match &target_ty {
                     Type::Record(id, _)
@@ -3440,6 +3457,7 @@ impl<'a> Checker<'a> {
             tuple_assign_arms: std::mem::take(&mut self.tuple_assign_arms)
                 .into_iter()
                 .collect(),
+            local_refinements: std::mem::take(&mut self.local_refinements),
         }
     }
 
@@ -14795,6 +14813,25 @@ impl<'a> Checker<'a> {
 
     pub(in crate::check) fn record_storage(&self, id: usize, span: Span) -> Result<(), Diagnostic> {
         let record = &self.types.records[id];
+        if record.newtype.is_some()
+            && !self
+                .function
+                .is_some_and(|fn_id| self.names.newtype_generated_fns.contains(&fn_id))
+            && !self.checking_derived_newtype
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::OpaqueTypeRepresentation,
+                format!(
+                    "the representation of '@newtype' '{}' is opaque; use '{}.make', '{}.try_make', '{}.get', or '{}.get_ref'",
+                    type_display(&record.name),
+                    type_display(&record.name),
+                    type_display(&record.name),
+                    type_display(&record.name),
+                    type_display(&record.name),
+                ),
+                span,
+            ));
+        }
         if record.soa_for.is_some()
             && !self
                 .function
@@ -15910,6 +15947,18 @@ impl<'a> Checker<'a> {
                 && let Some(&id) = self.names.com_calls.get(&(owner, member.to_owned()))
             {
                 return Ok(Some(self.function(id, span)?));
+            }
+            if let Some(owner) = self.names.newtype_container(self.module, owner_part, span) {
+                if self.indexing
+                    && let ExprKind::Field(receiver, _) = &expression.kind
+                    && let Some(rec_info) = self.names.records.get(&owner)
+                {
+                    self.name_uses
+                        .push((receiver.span, NameTarget::Record(rec_info.id)));
+                }
+                if let Some(&id) = self.names.newtype_calls.get(&(owner, member.to_owned())) {
+                    return Ok(Some(self.function(id, span)?));
+                }
             }
             if let Some(owner) = self.names.soa_container(self.module, owner_part, span) {
                 if self.indexing

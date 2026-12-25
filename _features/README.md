@@ -181,6 +181,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | A57 | [オプショナルパイプライン演算子（`\|?>`）とパイプトピックプレースホルダー（`$`）](_completed/A57-optional-pipe-and-pipe-topic.md) | P1 | M | B01, B02, A31, A55 | done（2026-12-10。`Maybe` 短絡パイプライン `\|?>`（自動平坦化・行頭継続）と、`\|>`・`\|?>` の右辺のトピック `$`（左辺の 1 回評価、入れ子の遮蔽。パイプ外は `E1005` `pipe_topic_outside_pipeline`）を実装） |
 | A58 | [パイプライン（`\|>` の `$` 段および `\|?>`）が、左辺の不変の場所をムーブせずにその場所として扱う](_completed/A58-pipe-topic-borrows-immutable-place.md) | P2 | S | A57 | done（2026-12-10。`\|>` の場所の段を `Rc`・`Arc`・不変 `ref mut` まで拡張し、`\|?>` の `borrowed` ビュー借用と所有不変 `Maybe<T>` ペイロード場所展開、および `ElidedExpr` による LSP ホバー・補完保全（GA02）を実装） |
 | A59 | [パイプトピック `$` を使う段が、左辺の不変の場所をムーブせずに、その場所として扱う](_completed/A59-pipe-topic-borrows-immutable-place.md) | P2 | S | A57 | done（2026-12-10。A58 として起票した時点（PR #281）の仕様の実装。A58 の番号は別端末のチケットが使うので、実装の記録を A59 とした。右辺が `$` を含み、左辺が不変の場所で非 `Copy` の `|>` の段は、束縛せずに、`$` をその場所として検査する（`s |> f $ y` は `f s y` と同じ）。意味の変更は、破棄の時点と、フィールドの場所をラムダ式が捕捉する場合の根の変数の捕捉の 2 点。`|?>` と、より広い場所は A58） |
+| A60 | [ゼロコスト・リファインメント型（篩型 `{ v: T \| P }`・`@newtype`）と静的篩契約（`@refines`／`@returns`）](_completed/A60-zero-cost-refinement-types-and-static-contracts.md) | P1 | XL | A20, A21, A45, A49 | done（2026-12-26。Phase 1〜4 完了: 透過リファインメント型 `{ v: T \| P }`・名目的 `@newtype` と随伴 4 関数・静的契約 `@refines`／`@returns`・内蔵決定論的ソルバー・単一単相化と 0 命令消去・`@no_trap` 免除・除算/`@checked` 分岐除去・`Maybe<@newtype>` 4B 整数ニッチ・`TSUZURI_RANGE_FLAGS=audit` 監査） |
 
 ### B. エラー処理・制御
 
@@ -2264,7 +2265,6 @@ Wave 6（親 [PW06](../_perfs/_completed/PW06-wave6-ownership-lowering-static-dr
 | --- | --- | --- | --- |
 | [GA56](_completed/GA56-macos-thinlto-link-leaves-temporary-directory.md) | 不具合（ビルドの後始末） | macOS の自動 ThinLTO のリンクが、一時ディレクトリ `thinlto-XXXXXX` を `$TMPDIR` に毎回残す | 不要 |
 | [GA57](_completed/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md) | 不具合（コンパイル時評価） | コンパイル時評価で、`while` の条件の中の `break`・`continue` が、外側のループではなくその `while` に働き、実行時と違う値が定数になる | 不要 |
-| [GA58](_completed/GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md) | 不具合（複製の一覧） | `match` の `when` ガードの中のラムダ式が、束縛した変数を捕捉して呼び出すと、暗黙の複製が `copies::sites` に載らず、dev ビルドのコンパイラが panic する | 不要 |
 | [GA59](_completed/GA59-mutual-tail-call-loses-guarantee-for-copy-aggregate-over-32-bytes.md) | 不具合（保証された末尾呼び出し） | 32 バイトを超える `Copy` の値を引数に持つ相互再帰が、引数が新しい値のとき保証された末尾呼び出しにならず、深さ 1,000,000 でスタックを使い切る | 不要（直さずに文書へ例外を書く場合は要） |
 
 ### 進め方
@@ -2653,3 +2653,11 @@ GA68〜GA88 の検証の続きです。型と名前の解決、構文解析と�
 | [GE09](GE09-e1042-fix-offered-for-temporary-base.md) | 不具合（診断の `certain` の修正案と助言の誤り） | `E1042` の `certain` の修正案 `(ref ...)` が一時値を基底にした添字にも付き、適用すると `E1013` になるので、`tsuzuri fix` がほかの修正も適用せずに `E2008` で止まる | 不要 |
 | [GE10](GE10-fft-parallel-2d-empty-axis-error.md) | 不具合（標準ライブラリ。並列版と直列版のエラー値の不一致） | 最後の 2 軸の長さがどちらも 0 のとき、`Fft.fwd2_parallel`・`inv2_parallel` が、`fwd2`・`inv2` と違う軸番号の `EmptyAxis` を返す | 不要 |
 | [GE11](GE11-docs-tensor-arange-and-regex-errors.md) | 文書（標準ライブラリの説明と参照先の欠落） | `Tensor.arange_f64`・`arange_f32` の説明は `stop` を含まないと書くが、丸めで `stop` 以上の要素が入ることがあり、`Regex.compile` の誤りの一覧は参照先のページにない | 承認済み（2026-12-24、D-76）: D1。`arange` の実装を変えず、説明を直す。`Regex.compile` の誤りの一覧は承認不要 |
+
+## 追加チケット（2026-12-26。ゼロコスト篩型と静的篩契約：A60）
+
+配列インデックスの関数間安全性、ドメインモデルのスマートコンストラクタ代替、および数値計算の安全性・高速化を、素のプリミティブ型と同一（検査除去箇所ではそれ以上）の実行時性能で実現する 4 Phase 構成のチケットを起票した（[GUIDE D-79](GUIDE.md#d-79-ゼロコスト篩型と静的篩契約の導入a60)）。
+
+| チケット | 分類 | 要旨 | 承認 |
+| --- | --- | --- | --- |
+| [A60](_completed/A60-zero-cost-refinement-types-and-static-contracts.md) | 機能（型システム・静的契約・最適化連携） | 透過篩型 `{ v: T \| P }`、タグ 0 byte の名目的篩型 `@newtype`（`make`／`try_make`／`get`／`get_ref` 自動導出）、および既存の動的契約 `@requires`／`@ensures` と非破壊共存する静的篩契約 `@refines`／`@returns` を導入し、外部 SMT 非依存の内蔵決定手続きと単相化前述語消去によりゼロコスト化する | 完了（2026-12-26、Phase 1〜4・D-79） |

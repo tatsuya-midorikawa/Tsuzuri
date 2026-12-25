@@ -109,7 +109,12 @@ impl RangeFacts {
             return;
         }
         if let Some(ty) = self.trackable(local) {
-            let known = self.value(module, value, ty, 0);
+            let mut known = self.value(module, value, ty, 0);
+            if let Some(&static_iv) = self.static_local_intervals.get(&local.id)
+                && let Some(tightened) = known.meet(static_iv)
+            {
+                known = tightened;
+            }
             self.values.insert(local.id, known);
         }
     }
@@ -290,6 +295,10 @@ impl RangeFacts {
         match &expression.kind {
             TypedExprKind::Int(pattern) => literal(ty, *pattern),
             TypedExprKind::Local(id) => self.values.get(id).copied(),
+            TypedExprKind::Dereference(inner) => self.compute(module, inner, ty, depth),
+            TypedExprKind::Index(arr, _) => self
+                .collection_target(arr)
+                .and_then(|t| self.elem_intervals.get(&t).copied()),
             TypedExprKind::Binary(BinaryOp::Pipe, _, callee) => {
                 is_collection_length_callee(module, callee)
                     .then(|| self.collection_length_interval(module, expression))

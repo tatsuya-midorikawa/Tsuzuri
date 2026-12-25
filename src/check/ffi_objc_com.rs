@@ -899,6 +899,7 @@ pub(in crate::check) fn recovery_module(
         objc: Default::default(),
         com: Default::default(),
         generic_recursive_children: std::sync::OnceLock::new(),
+        refinement_entries: BTreeMap::new(),
     }
 }
 
@@ -1810,6 +1811,9 @@ fn qualify_objc_type_from(
         | TypeExprKind::ArrayView(inner)
         | TypeExprKind::FixedArray(inner, _)
         | TypeExprKind::List(inner) => qualify_objc_type_from(inner, from_module, to_module, names),
+        TypeExprKind::Refined(refined) => {
+            qualify_objc_type_from(&mut refined.base, from_module, to_module, names)
+        }
         TypeExprKind::Tuple(items) => {
             for item in items.iter_mut() {
                 qualify_objc_type_from(item, from_module, to_module, names);
@@ -3420,6 +3424,7 @@ pub(in crate::check) fn synthesize_com_methods_records(
             packed: None,
             has_soa: false,
             soa_for: None,
+            newtype: None,
             com_methods_for: Some(qualified.clone()),
             region_count: 0,
             field_regions: Vec::new(),

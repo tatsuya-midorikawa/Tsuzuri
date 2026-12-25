@@ -2351,7 +2351,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                     BinaryOp::Divide | BinaryOp::Remainder
                         if integer || expression.ty.is_fixed_point() =>
                     {
-                        let exempt = match (&right.kind, &right.ty) {
+                        let literal_exempt = match (&right.kind, &right.ty) {
                             (K::Int(value), Type::Integer(bits, signed)) => {
                                 *value != 0
                                     && (!*signed
@@ -2364,8 +2364,19 @@ impl<'s, 'a> Scan<'s, 'a> {
                             }
                             _ => false,
                         };
-                        if exempt {
+                        if literal_exempt {
                             self.exempt(Effect::Trap, span, "literal-divisor");
+                        } else if self.facts.as_mut().is_some_and(|f| {
+                            let (nz, no_ovf) =
+                                f.division_safe(self.state.module, left, right, &expression.ty);
+                            nz && (no_ovf
+                                || matches!(
+                                    (operator, &expression.ty),
+                                    (BinaryOp::Divide, Type::FixedPoint(..))
+                                        | (_, Type::Integer(_, false))
+                                ))
+                        }) {
+                            self.exempt(Effect::Trap, span, "proven-divisor");
                         } else {
                             self.source(Effect::Trap, span, "integer-division");
                         }
@@ -2944,7 +2955,11 @@ impl<'s, 'a> Scan<'s, 'a> {
                 // (review 3 of #63).
                 self.value_call(None, &[initializer.as_ref()], span);
                 let non_negative = matches!(length.kind, K::Length(_) | K::StringLength(_))
-                    || matches!(length.kind, K::Int(value) if value < 1 << 63);
+                    || matches!(length.kind, K::Int(value) if value < 1 << 63)
+                    || self
+                        .facts
+                        .as_mut()
+                        .is_some_and(|f| f.non_negative_expr(self.state.module, length));
                 if non_negative {
                     self.exempt(Effect::Trap, span, "non-negative-length");
                 } else {
@@ -3065,8 +3080,16 @@ impl<'s, 'a> Scan<'s, 'a> {
                 }
                 false
             }
-            K::Checked(_) => {
-                self.source(Effect::Trap, span, "checked-arithmetic");
+            K::Checked(inner) => {
+                if self
+                    .facts
+                    .as_mut()
+                    .is_some_and(|f| f.checked_arithmetic_safe(self.state.module, inner))
+                {
+                    self.exempt(Effect::Trap, span, "proven-checked-arithmetic");
+                } else {
+                    self.source(Effect::Trap, span, "checked-arithmetic");
+                }
                 false
             }
             K::Return(_) | K::Try(_) => false,
@@ -3708,11 +3731,17 @@ fn scan_function(state: &mut State<'_>, id: usize) -> Result<Local, Diagnostic> 
         .enumerate()
         .map(|(index, parameter)| (parameter.id, index))
         .collect();
-    let facts = state
-        .options
-        .computed
-        .contains(Effect::Trap)
-        .then(|| crate::ranges::analyze(module, function, false));
+    let static_entry = module.refinement_entries.get(&id);
+    let facts = state.options.computed.contains(Effect::Trap).then(|| {
+        crate::ranges::analyze_with_static_entry(
+            module,
+            function,
+            static_entry.is_some(),
+            None,
+            None,
+            static_entry,
+        )
+    });
     let staying = if state.options.computed.contains(Effect::Alloc) {
         crate::llvm::staying_locals(&function.body)
     } else {

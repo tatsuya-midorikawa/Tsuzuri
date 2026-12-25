@@ -14,7 +14,7 @@ pub(super) use statics::{
 };
 
 use machine::{Machine, Value};
-pub(super) use rules::check_signature;
+pub(super) use rules::{check_signature, value_type};
 
 pub(super) fn failure(kind: DiagnosticKind, span: Span, message: impl Into<String>) -> Diagnostic {
     Diagnostic::of(kind, message, span)
@@ -161,8 +161,14 @@ fn syntactic_borrow_arg(name: &str, index: usize, total: usize) -> bool {
 }
 
 fn is_allowed_const_callee(callee: &Expr, const_names: &BTreeSet<String>) -> bool {
+    let newtype_const_member = matches!(
+        &callee.kind,
+        ExprKind::Field(_, member)
+            if matches!(member.text.as_str(), "make" | "try_make" | "get")
+    );
     !is_fnptr_of(callee)
         && (callee_name(callee).is_some_and(|name| const_names.contains(name))
+            || newtype_const_member
             || qualified_const_callee(callee).is_some())
 }
 
@@ -474,6 +480,7 @@ pub(super) fn fold_saving(
     const_functions: &BTreeSet<usize>,
     types: &TypeContext<'_>,
     save: Option<&mut Option<SavedConstants>>,
+    mut inlined_const_bodies: Option<&mut BTreeMap<usize, TypedExpr>>,
 ) -> Result<BTreeMap<usize, StaticData>, Diagnostic> {
     for &id in const_functions {
         rules::validate_function(id, functions, constants, const_functions, types)?;
@@ -560,6 +567,9 @@ pub(super) fn fold_saving(
         let mut remaining = 1 << 20;
         if constants.contains(&id) {
             inline(&mut function.body, &values, &mut remaining, 0)?;
+            if let Some(out_map) = inlined_const_bodies.as_deref_mut() {
+                out_map.insert(id, function.body.clone());
+            }
             function.body = values[&id].expr.clone();
             function.visibility = Visibility::Private;
         } else {
@@ -663,6 +673,7 @@ fn check_constant_lambdas_ownership(
         objc: Default::default(),
         com: Default::default(),
         generic_recursive_children: std::sync::OnceLock::new(),
+        refinement_entries: BTreeMap::new(),
     };
     crate::ownership::check(&shell)
 }

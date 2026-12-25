@@ -1,0 +1,136 @@
+/// A60: Zero-cost refinement types (`{ v: T | P }`), `@newtype`, `@refines` / `@returns`,
+/// `@no_trap` bounds & division trap elision, `@checked` elision, and `Maybe<@newtype>` niche.
+
+@newtype
+type Port = { v: i32 | v >= 1 && v <= 65535 } deriving (Eq, Ord, Hash, Display)
+
+@newtype
+type PosI32 = { v: i32 | v > 0 } deriving (Eq, Ord)
+
+@newtype
+type NonZeroI32 = { v: i32 | v != 0 }
+
+@newtype
+type NonEmptyBytes = { xs: [i32] | xs.length > 0 }
+
+type SmallI32 = { v: i32 | v >= 0 && v <= 1000 }
+
+@no_trap
+def at_safe :: i64 -> ref [i32] -> i32 = \i xs ->
+    @refines i >= 0 && i < xs.length
+    xs[i]
+
+@no_trap
+def dot_equal :: ref [i32] -> ref [i32] -> i32 = \xs ys ->
+    @refines xs.length == ys.length
+    let mut acc: i32 = 0
+    for i in 0 ..< xs.length do
+        acc = acc + xs[i] * ys[i]
+    acc
+
+@no_trap
+def clamp_index :: i64 -> ref [i32] -> i64 = \i xs ->
+    @refines xs.length > 0
+    @returns \r -> r >= 0 && r < xs.length
+    if i < 0 then 0
+    elif i >= xs.length then xs.length - 1
+    else i
+
+@no_trap
+def safe_div_pos :: i32 -> PosI32 -> i32 = \a d ->
+    a / PosI32.get d
+
+@no_trap
+def safe_checked_sum :: SmallI32 -> SmallI32 -> i32 = \a b ->
+    @checked (a + b)
+
+def rec tail_count :: i64 -> i64 -> i64 -> i64 = \n acc limit ->
+    @refines n >= 0 && acc >= 0 && acc <= limit && limit <= 10000000
+    @returns \r -> r >= 0
+    if n == 0 then acc
+    else
+        let next_acc = if acc < limit then acc + 1 else acc
+        tail_count (n - 1) next_acc limit
+
+def div_fix :: fix64<2> -> { d: fix64<2> | d > 0.0 } -> fix64<2> = \a d ->
+    a / d
+
+export def port_roundtrip :: i32 -> i32 = \x ->
+    match Port.try_make x with
+    | Some p -> Port.get p
+    | None -> -1
+
+export def port_const_and_ref :: i32 -> i32 = \x ->
+    let p = Port.make 8080
+    let r = Port.get_ref (ref p)
+    let base = deref r
+    match Port.try_make x with
+    | Some q -> if p == q then base else Port.get q
+    | None -> base
+
+export def maybe_port_niche :: i32 -> i32 = \x ->
+    let m: Maybe<Port> = Port.try_make x
+    match m with
+    | Some p -> Port.get p * 2
+    | None -> 0
+
+export def indexed_sum :: i64 -> i32 = \i ->
+    let xs = [10, 20, 30, 40]
+    let ys = [1, 2, 3, 4]
+    let idx = clamp_index i (ref xs)
+    at_safe idx (ref xs) + dot_equal (ref xs) (ref ys)
+
+export def div_and_checked :: i32 -> i32 -> i32 = \a b ->
+    let q = match PosI32.try_make b with
+        | Some d -> safe_div_pos a d
+        | None -> 0
+    let clamped_a = if a < 0 then 0 elif a > 1000 then 1000 else a
+    let clamped_b = if b < 0 then 0 elif b > 1000 then 1000 else b
+    q + safe_checked_sum clamped_a clamped_b
+
+export def tail_sum_entry :: i64 -> i64 = \n ->
+    if n >= 0 && n <= 1000000 then tail_count n 0 1000000 else 0
+
+export def non_empty_array_nt :: i32 -> i32 = \x ->
+    match NonEmptyBytes.try_make [x, x + 1, x + 2] with
+    | Some ne ->
+        let xs = NonEmptyBytes.get ne
+        xs[0] + xs[2]
+    | None -> 0
+
+export def alias_try_make_small :: i32 -> i32 = \x ->
+    match SmallI32.try_make x with
+    | Some v -> safe_checked_sum v 10
+    | None -> -1
+
+export def fix_div_entry :: i64 -> i64 = \n ->
+    if n > 0 then
+        let a: fix64<2> = 10.00
+        let d: fix64<2> = 2.50
+        let q = div_fix a d
+        if q == 4.00 then n else 0
+    else 0
+
+record MaybeBox<'a> { value: Maybe<'a> }
+
+union MaybeWrap<'a> =
+    | Wrapped of Maybe<'a>
+    | Missing
+
+def make_pos_f64 :: unit -> { v: f64 | v > 0.0 } = \() -> 1.0
+
+export def box_port_niche :: i32 -> i32 = \x ->
+    let bp: MaybeBox<Port> = MaybeBox { value: Port.try_make x }
+    let bi: MaybeBox<i32> = MaybeBox { value: Some x }
+    let wp: MaybeWrap<Port> = Wrapped (Port.try_make x)
+    let a = match bp.value with
+        | Some p -> Port.get p
+        | None -> 0
+    let b = match bi.value with
+        | Some n -> n
+        | None -> 0
+    let c = match wp with
+        | Wrapped (Some p) -> Port.get p
+        | _ -> 0
+    let f = make_pos_f64 ()
+    if f > 0.0 then a + b + c else -1

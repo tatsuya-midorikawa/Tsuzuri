@@ -303,7 +303,12 @@ unit_enum!(HandleKind {
 unit_enum!(DataAccess { Read, Address });
 unit_enum!(LinkKind { Library, Framework });
 unit_enum!(CfgKey { Os, Arch, Family });
-unit_enum!(ContractKind { Requires, Ensures });
+unit_enum!(ContractKind {
+    Requires,
+    Ensures,
+    Refines,
+    Returns
+});
 unit_enum!(FixLevel {
     Certain,
     Likely,
@@ -1218,24 +1223,30 @@ impl Wire for TypeAliasDecl {
         let TypeAliasDecl {
             doc,
             visibility,
+            newtype,
             name,
             parameters,
             target,
+            derives,
         } = self;
         put_doc(doc, out)?;
         visibility.put(out)?;
+        newtype.put(out)?;
         name.put(out)?;
         parameters.put(out)?;
-        target.put(out)
+        target.put(out)?;
+        derives.put(out)
     }
 
     fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
         Ok(TypeAliasDecl {
             doc: Option::get(input)?,
             visibility: Visibility::get(input)?,
+            newtype: Option::get(input)?,
             name: Ident::get(input)?,
             parameters: Vec::get(input)?,
             target: TypeExpr::get(input)?,
+            derives: Vec::get(input)?,
         })
     }
 }
@@ -1436,6 +1447,13 @@ impl Wire for FunctionDecl {
         if out.full() {
             body.put(out)?;
             contracts.put(out)?;
+        } else {
+            let static_contracts: Vec<ContractClause> = contracts
+                .iter()
+                .filter(|clause| clause.kind.is_static())
+                .cloned()
+                .collect();
+            static_contracts.put(out)?;
         }
         Ok(())
     }
@@ -2190,6 +2208,10 @@ impl Wire for TypeExprKind {
                 out.tag("TypeExprKind", 19);
                 expr.put(out)
             }
+            Refined(refined) => {
+                out.tag("TypeExprKind", 20);
+                refined.put(out)
+            }
         }
     }
 
@@ -2231,8 +2253,30 @@ impl Wire for TypeExprKind {
                 Ok(AnonymousUnion(Box::<[TypeExpr]>::get(input)?))
             }),
             19 => variant(input, |input| Ok(ConstExpr(Box::get(input)?))),
-            20..=u8::MAX => Err(Invalid),
+            20 => variant(input, |input| Ok(Refined(Box::get(input)?))),
+            21..=u8::MAX => Err(Invalid),
         }
+    }
+}
+
+impl Wire for RefinedTypeExpr {
+    fn put(&self, out: &mut Writer) -> Result<(), Invalid> {
+        let RefinedTypeExpr {
+            binder,
+            base,
+            predicate,
+        } = self;
+        binder.put(out)?;
+        base.put(out)?;
+        predicate.put(out)
+    }
+
+    fn get(input: &mut Reader<'_>) -> Result<Self, Invalid> {
+        Ok(RefinedTypeExpr {
+            binder: Ident::get(input)?,
+            base: TypeExpr::get(input)?,
+            predicate: Expr::get(input)?,
+        })
     }
 }
 
@@ -3903,6 +3947,19 @@ mod tests {
             )
             .unwrap(),
         );
+        // A60: `@newtype`, structural `{ v: T | P }`, and static `@refines` / `@returns`.
+        seen.extend(
+            round_trips(
+                "@newtype\ntype Port = { v: i32 | v >= 1 && v <= 65535 } deriving (Eq, Ord)\n\
+                 type PosI32 = { v: i32 | v > 0 }\n\
+                 def at :: i64 -> ref [i32] -> i32 = \\i xs ->\n\
+                     @refines i >= 0 && i < xs.length\n\
+                     @returns \\r -> r == r\n\
+                     xs[i]\n",
+                0,
+            )
+            .unwrap(),
+        );
         // E32: `@cfg` before every kind of top-level declaration, with every form of predicate.
         seen.extend(
             round_trips(
@@ -4052,7 +4109,7 @@ mod tests {
         for (name, count) in [
             ("ConstraintName", 2),
             ("Kind", 2),
-            ("TypeExprKind", 20),
+            ("TypeExprKind", 21),
             ("StringLiteral", 2),
             ("ExprKind", 63),
             ("IndexComponent", 3),
@@ -4069,7 +4126,7 @@ mod tests {
             ("HandleKind", 4),
             ("Recursion", 3),
             ("DeriveClass", 8),
-            ("ContractKind", 2),
+            ("ContractKind", 4),
             ("UnaryOp", 4),
             ("BinaryOp", 21),
             ("MatchOrigin", 11),
@@ -4490,6 +4547,39 @@ record Node<'a> {
 ";
         assert!(round_trips(source, 0).is_some());
         assert_ne!(interface(source), interface(&source.replace("@soa\n", "")));
+    }
+
+    #[test]
+    fn round_trips_refinements_and_interface_sees_them() {
+        let source = "\
+@newtype
+type Port = { v: i32 | v >= 1 && v <= 65535 } deriving (Eq, Ord)
+def at :: i64 -> ref [i32] -> i32 = \\i xs ->
+    @refines i >= 0 && i < xs.length
+    @returns \\r -> r >= 0
+    xs[i]
+";
+        assert!(round_trips(source, 0).is_some());
+        assert_ne!(
+            interface(source),
+            interface(&source.replace("v <= 65535", "v <= 8080"))
+        );
+        assert_ne!(
+            interface(source),
+            interface(
+                &source
+                    .replace("@newtype\n", "")
+                    .replace(" deriving (Eq, Ord)", "")
+            )
+        );
+        assert_ne!(
+            interface(source),
+            interface(&source.replace("i < xs.length", "i <= xs.length"))
+        );
+        assert_ne!(
+            interface(source),
+            interface(&source.replace("r >= 0", "r > 0"))
+        );
     }
 
     const GOLDEN: &str = concat!(

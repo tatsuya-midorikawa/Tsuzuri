@@ -216,6 +216,7 @@ struct Walk<'a, 'f> {
 
 /// Fills `facts.proven`, `facts.applied_entry`, and `facts.loop_non_negative` from the walk of
 /// `function.body`; the facts are as before it otherwise.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn prove(
     module: &CheckedModule,
     function: &CheckedFunction,
@@ -223,6 +224,7 @@ pub(super) fn prove(
     self_tail: Option<&crate::self_tail::Plan>,
     initial: &[usize],
     entry: Option<&EntryFacts>,
+    static_entry: Option<&crate::refinement::StaticEntryFacts>,
     mut site_recorder: Option<&mut entry::SiteRecorder>,
 ) {
     let body = &function.body;
@@ -249,6 +251,9 @@ pub(super) fn prove(
         }
         if let Some(entry) = entry {
             apply_entry_facts(function, facts, entry);
+        }
+        if let Some(static_entry) = static_entry {
+            apply_static_entry_facts(function, facts, static_entry);
         }
 
         let mut used_params = false;
@@ -354,6 +359,9 @@ pub(super) fn prove(
     facts.steps = steps;
     if let Some(entry) = entry {
         apply_entry_facts(function, facts, entry);
+    }
+    if let Some(static_entry) = static_entry {
+        apply_static_entry_facts(function, facts, static_entry);
     }
     for &(_, local_id, bits) in &facts.loop_non_negative {
         let max = (1_i128 << (bits - 1)) - 1;

@@ -1815,7 +1815,27 @@ type BorrowedText = ref string
 右辺に出現する型名、`dyn` のクラス名、および配列長・スケール・長さ引数に書いた定数名は宣言元のモジュール環境で解決され、適用される型引数は使用箇所のコンテキストで解決されるため、モジュール内の定義順序に依存しません。
 型別名は主に型注釈の簡潔化のために用いられ、レコードの構築リテラルやパターンマッチにおいては元となる正規のレコード名を使用します。
 モジュール内限定の `private type` も通常の可視性規則に従い、公開（public）別名の定義から private な型を漏洩させることは禁止されています。
-型別名を用いて宣言された型クラスインスタンスも、展開後の具象型に基づいて重複判定（overlap）が行われます。型システム上で明確に区別される新しい型（いわゆる newtype）が必要な場合は、単一 case を持つ union 型を使用してください。
+型別名を用いて宣言された型クラスインスタンスも、展開後の具象型に基づいて重複判定（overlap）が行われます。トップレベルの型別名が透過リファインメント型 `type Alias<...> = { v: T | P }` を指す場合、同一モジュール内に同名のモジュールや型が衝突しない限り動的変換関数 `Alias.try_make :: own T -> Maybe<Alias>` が自動導出されます。型システム上で明確に区別され、かつ基底型と同一のゼロコスト物理レイアウトを持つ新しい名目型が必要な場合は `@newtype` を使用してください。
+
+### 名目的リファインメント型（`@newtype`）
+
+```text
+@newtype
+[private] type Name<'a, const N: i64, ...> = { v: T | P }
+    [deriving (Eq, Ord, Hash, Display, Default, Arbitrary, Json)]
+```
+
+`@newtype` を付与した `type` 宣言は、実行時のサイズ・アライメント・ABI・配列 `[Name]` の連続メモリ配置を基底型 `T` と 1 bit 単位で同一（タグ 0 バイト）に保ったまま、型システム上で `T` や他の `@newtype` と厳密に区別される名目的不透明型を定義します。右辺にはリファインメント述語を省いた `= T` も記述できます。
+
+- **自動導出される随伴関数（D-59・D-70 準拠）**:
+  - `Name.make :: own { v: T | P } -> Name`（`pure`、`@no_alloc @no_copy @no_trap @terminates`、`const def` 可。述語 `P` の静的証明を要求し、実行時コストは 0 命令）
+  - `Name.try_make :: own T -> Maybe<Name>`（`pure`、`const def` 可。実行時に `P` を検査し、真なら無複製ムーブで `Some`、偽なら解放して `None`）
+  - `Name.get :: own Name -> { v: T | P }`（`pure`、`const def` 可、0 命令。リファインメント証明を保持したまま基底値を取り出す）
+  - `Name.get_ref { r } :: ref { r } Name -> ref { r } { v: T | P }`（`pure`、0 命令。共有借用を射影。不変条件保護のため `ref mut` 射影は導出しない）
+- **境界保護と制約**:
+  - `type` 以外への付与、重複属性、および Region パラメーターや借用参照を含む基底型への `@newtype` は `E0002`（`invalid_newtype_declaration`）で拒否されます。利用者定義 `Drop` の直接実装は `E1016` で拒否されます。
+  - `deriving (Default)` は基底型 `T` の既定値（`0`・`0.0`・`false`・空配列等）が述語 `P` をコンパイル時に満たす場合のみ受理され、満たさない場合は `E1025`（`newtype_default_violates_refinement`）となります。`deriving (Json)` の `Decode` は `Name.try_make` を経由して範囲外入力をデコードエラーにします。
+  - 公開 C / WASM FFI 境界（`export def` の引数および `extern def` の戻り値）へのリファインメント型またはリファインメント付き `@newtype` の直接配置は `E1008`（`refined_type_in_ffi`）で拒否されます。
 
 ### 共用体（union）
 

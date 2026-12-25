@@ -733,6 +733,17 @@ impl TypeReferences<'_> {
                 }
                 self.ty(result);
             }
+            TypeExprKind::Refined(refined) => {
+                self.ty(&refined.base);
+                const_type_expr::visit_referenced_consts(
+                    &refined.predicate,
+                    self.module,
+                    self.names,
+                    &mut |id| {
+                        self.references.insert(Dependency::Function(id));
+                    },
+                );
+            }
             // A dyn type names classes, which have no visibility (A14).
             TypeExprKind::Variable(_) | TypeExprKind::Length(_) | TypeExprKind::Dyn(_) => {}
         }
