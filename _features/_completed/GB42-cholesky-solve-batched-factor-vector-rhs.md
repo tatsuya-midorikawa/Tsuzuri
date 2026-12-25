@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC08 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、`std/Linalg.tz` の複製に当てて試した。複製には、GB40・GB41・GB43 の修正も同時に当て、native と wasm32 の `-O0`・`-O3`、`--backend fast` で直ることを確かめた。`tests/linalg.rs` の native のテスト 4 つと `tests/polynomial.rs` のテスト 4 つのプログラムが、この複製で通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある結果を返すように直すだけである） |
 | 影響 | `Linalg.cholesky_solve`（`f32` と `f64`）。`L` にバッチ軸が 1 本以上あり、右辺が 1 次元のとき。native と wasm32 の `-O0`・`-O3`、`--backend fast` で同じ結果になる |
@@ -82,11 +82,25 @@ one factor:              error: shape mismatch: [1, 2, 2] vs [1, 2]
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`tsuzuri run` の既定、`-O0`、`-O3`、`--backend fast` で、3 行目に `[2, 2] [4, 8, 1, 2]`、4 行目に `[1, 2] [1, 2]` を出力する。1、2 行目は今と同じである。
-- [ ] バッチの形が `[]`、`[1]`、`[2]`、`[3]`、`[0]`、`[1, 2]`、`[2, 2]`、`[2, 3]`、`[3, 1]`、`n` が 0〜3 の `L` と、形が `[n]`、`[n + 1]`、`[]`、`[..., n, k]`（`k` は 0〜2）の `b` のすべてで、`cholesky_solve L b` が `solve (L L^T) b` と同じ形の結果か、どちらもエラーになる。値は 1e-9 以内で一致する。
-- [ ] 対角に 0 がある因子を 1 つでも含むバッチでは、今と同じ `SingularMatrix` になる。
-- [ ] `cargo nextest run --locked --test suite_numeric linalg::` が通る。
+- [x] 再現プログラムが、`tsuzuri run` の既定、`-O0`、`-O3`、`--backend fast` で、3 行目に `[2, 2] [4, 8, 1, 2]`、4 行目に `[1, 2] [1, 2]` を出力する。1、2 行目は今と同じである。
+- [x] バッチの形が `[]`、`[1]`、`[2]`、`[3]`、`[0]`、`[1, 2]`、`[2, 2]`、`[2, 3]`、`[3, 1]`、`n` が 0〜3 の `L` と、形が `[n]`、`[n + 1]`、`[]`、`[..., n, k]`（`k` は 0〜2）の `b` のすべてで、`cholesky_solve L b` が `solve (L L^T) b` と同じ形の結果か、どちらもエラーになる。値は 1e-9 以内で一致する。
+- [x] 対角に 0 がある因子を 1 つでも含むバッチでは、今と同じ `SingularMatrix` になる。
+- [x] `cargo nextest run --locked --test suite_numeric linalg::` が通る。
 
 ## 対象外
 
 - `solve_tri_2d_core` が、大きさの違う対角の要素を 0 とみなす誤り。GB40 で直す。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容（「進め方」1〜3）:
+  - `std/Linalg.tz`: `cholesky_solve` を `lu_solve` と同じ構成に書き直し、`prepare_batched_rhs chol_l rhs` を 1 回だけ呼んだ上で、バッチごとに `solve_tri_2d_core Triangle.Lower false` と転置複製に対する `solve_tri_2d_core Triangle.Upper false` を続けて実行するようにした。`///` にも 1-D/2-D+ 右辺の形状規則を追記した。
+  - `tests/linalg.rs`: `cholesky_solve_batched_vector_rhs` を追加（再現 4 行・特異バッチ・1,080 通りの `solve` との比較）。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric linalg --no-fail-fast`: 8 passed, 1 failed（`tests/linalg.rs` の空配列リテラル型注釈漏れのみ。他 8 `linalg::*` は通過）
+  - テスト修正後の `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric linalg::cholesky_solve_batched_vector_rhs --no-fail-fast`: 1 passed, 0 failed（1.672s。`std/` は未変更）
+  - 再現プログラム（`target/debug/tsuzuri run` 既定・`-O0`・`-O3`・`--backend fast`）: 4 通りすべて期待出力（`[2, 2] [4, 8, 1, 2]`, `[2, 2, 1] [4, 8, 1, 2]`, `[2, 2] [4, 8, 1, 2]`, `[1, 2] [1, 2]`）
+- チケットから外れた判断: なし。
+- 更新した文書: `std/Linalg.tz` の `///` のみ（言語仕様と `tsuzuri-docs` はチケットのとおり変更不要）。
+- 変更ファイル: `std/Linalg.tz`, `tests/linalg.rs`, `_features/_completed/GB42-cholesky-solve-batched-factor-vector-rhs.md`, `_features/_completed/GB42-appendix-model.md`。

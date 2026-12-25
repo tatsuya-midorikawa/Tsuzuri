@@ -2314,6 +2314,7 @@ def lu_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> 
                 | _ -> Result.Error (Error.ShapeMismatch (Array.copy l_sh, Array.copy (Tensor.shape rhs)))
 
 /// Reuses a lower-triangular Cholesky factor `L` from `Linalg.cholesky` to solve `(L * L^T) * X = B`.
+/// A 1-D `rhs` `[n]` yields `[..., n]`; a 2-D+ `rhs` `[..., n, nrhs]` yields `[..., n, nrhs]`.
 ///
 /// ```tsuzuri run=[1,%201]
 /// let a = Tensor.of_array [2, 2] [4.0, 2.0, 2.0, 10.0]
@@ -2329,17 +2330,34 @@ def lu_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> 
 /// | Result.Error _ -> []
 /// ```
 def cholesky_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = \chol_l rhs ->
-    match solve_triangular Triangle.Lower false chol_l rhs with
+    match prepare_batched_rhs chol_l rhs with
     | Result.Error e -> Result.Error e
-    | Result.Ok y ->
-        let rank_l = Tensor.rank chol_l
-        let perm = new [i64](rank_l, \d ->
-            if d == rank_l - 2 then rank_l - 1
-            elif d == rank_l - 1 then rank_l - 2
-            else d)
-        let lt_view = Tensor.permute perm chol_l
-        let yv = Tensor.view (ref y)
-        solve_triangular Triangle.Upper false (ref lt_view) (ref yv)
+    | Result.Ok (batch, n, nrhs, is_vec, l_data, b_data) ->
+        let batch_n = prod_shape (ref batch)
+        let out_sh = if is_vec then append_dims (ref batch) [n] else append_dims (ref batch) [n, nrhs]
+        if batch_n == 0 || n == 0 || nrhs == 0 then Result.Ok (Tensor.of_array out_sh [])
+        else
+            let zero: 'a = 0i64 as 'a
+            let mut out = new ['a](batch_n * n * nrhs, \_ -> zero)
+            let mut err: Maybe<Error> = Maybe.None
+            for b in 0i64 ..< batch_n do
+                match err with
+                | Maybe.Some _ -> ()
+                | Maybe.None ->
+                    let l_sub = Array.sub (b * n * n) (n * n) (ref l_data)
+                    let r_sub = Array.sub (b * n * nrhs) (n * nrhs) (ref b_data)
+                    match solve_tri_2d_core Triangle.Lower false n nrhs (ref l_sub) (ref r_sub) with
+                    | Result.Error e -> err = Maybe.Some e
+                    | Result.Ok y ->
+                        let lt_sub = new ['a](n * n, \idx -> l_sub[(idx % n) * n + (idx / n)])
+                        match solve_tri_2d_core Triangle.Upper false n nrhs (ref lt_sub) (ref y) with
+                        | Result.Error e -> err = Maybe.Some e
+                        | Result.Ok xb ->
+                            for i in 0i64 ..< (n * nrhs) do
+                                Array.write (b * n * nrhs + i) xb[i] (ref mut out)
+            match err with
+            | Maybe.Some e -> Result.Error e
+            | Maybe.None -> Result.Ok (Tensor.of_array out_sh out)
 
 /// Solves a square linear system `A * X = B` (`np.linalg.solve`), returning `SingularMatrix` when any LU pivot satisfies `|U[k, k]| <= 4 * n * eps * (|L| * |U|)[k, k]` (including `NaN`/`Inf`).
 /// A 1-D `rhs` `[n]` yields `[..., n]`; a 2-D+ `rhs` `[..., n, nrhs]` yields `[..., n, nrhs]`.
