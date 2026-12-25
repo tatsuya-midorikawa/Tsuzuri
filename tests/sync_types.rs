@@ -193,6 +193,19 @@ fn a_result_of_a_lock_holds_no_borrow_of_the_locked_value() {
             "def first :: ref mut [i64] -> (unit -> i64) = \\v -> { let x = ref (deref v)[0]; \\() -> deref x }\ndef zero :: ref mut [i64] -> (unit -> i64) = \\_v -> { \\() -> 0 }\nlet lock = Mutex.create [5i64]\nlet cond = Cond.create ()\nlet mut f = zero\nif 1 > 0 then f = first\nlet kept = Cond.wait_with (ref cond) (ref lock) (\\_ -> true) f\nkept ()",
             "Cond.wait_with",
         ),
+        // GD70: pipeline topic `$` must not bypass RwMutex/Cond checks.
+        (
+            "def first :: ref [i64] -> (unit -> i64) = \\v -> { let x = ref v[0]; \\() -> deref x }\nlet lock = RwMutex.create [5i64]\nlet kept = first |> RwMutex.with_read (ref lock) $\nkept ()",
+            "RwMutex.with_read",
+        ),
+        (
+            "def first :: ref mut [i64] -> (unit -> i64) = \\v -> { let x = ref (deref v)[0]; \\() -> deref x }\nlet lock = RwMutex.create [5i64]\nlet kept = first |> RwMutex.with_write (ref lock) $\nkept ()",
+            "RwMutex.with_write",
+        ),
+        (
+            "def first :: ref mut [i64] -> (unit -> i64) = \\v -> { let x = ref (deref v)[0]; \\() -> deref x }\nlet lock = Mutex.create [5i64]\nlet cond = Cond.create ()\nlet kept = first |> Cond.wait_with (ref cond) (ref lock) (\\_ -> true) $\nkept ()",
+            "Cond.wait_with",
+        ),
     ] {
         let message = rejects(source, "E1013");
         assert!(
@@ -240,6 +253,17 @@ fn a_once_value_keeps_no_borrow_in_its_cell() {
     );
     assert!(
         message.contains("OnceValue.get must be fully applied directly"),
+        "{message}"
+    );
+    // GD70: pipeline topic `$` must not bypass `OnceValue.get`.
+    let message = rejects(
+        "def head :: ref [i64] -> (unit -> i64) = \\items -> { \\() -> items[0] }\nlet cell: OnceValue<unit -> i64> = OnceValue.create ()\nlet items = [5i64, 6]\nlet job = head (ref items)\nlet f = (\\() -> job) |> OnceValue.get (ref cell) $\n(deref f) ()\n",
+        "E1013",
+    );
+    assert!(
+        message.contains(
+            "OnceValue.get initializers must return values proven free of borrowed environments"
+        ),
         "{message}"
     );
 }

@@ -141,6 +141,27 @@ fn anchor_rejects_opaque_construction_private_release_capture_send_sync_and_borr
             "E1013",
             Some(DiagnosticKind::AnchorResultRetainsBorrow),
         ),
+        // GD70: pipeline topic `$` must not bypass Anchor checks.
+        (
+            "def head :: ref [i64] -> (unit -> i64) = \\items -> { \\() -> items[0] }\ndef main :: unit -> i32 = \\() ->\n    let items = [5i64, 6]\n    let _a = head (ref items) |> Anchor.create $\n    0\n",
+            "E1013",
+            Some(DiagnosticKind::AnchorValueRetainsBorrow),
+        ),
+        (
+            "def head :: ref [i64] -> (unit -> i64) = \\items -> { \\() -> items[0] }\ndef main :: unit -> i32 = \\() ->\n    let items = [5i64, 6]\n    let _a = head (ref items) |> Anchor.create_shared $\n    0\n",
+            "E1013",
+            Some(DiagnosticKind::AnchorValueRetainsBorrow),
+        ),
+        (
+            "def main :: unit -> i32 = \\() ->\n    let a = Anchor.create \"hi\"\n    let _r = (\\(s: ref string) -> s) |> Anchor.read $ (Anchor.token (ref a))\n    0\n",
+            "E1013",
+            Some(DiagnosticKind::AnchorResultRetainsBorrow),
+        ),
+        (
+            "def head :: ref [i64] -> (unit -> i64) = \\items -> { \\() -> items[0] }\ndef main :: unit -> i32 = \\() ->\n    let a = Anchor.create (\\() -> 0i64)\n    let items = [5i64, 6]\n    let job = head (ref items)\n    let next = \\(_old: unit -> i64) -> job\n    let _u = next |> { Anchor.update $ (Anchor.token (ref a)) }\n    0\n",
+            "E1013",
+            Some(DiagnosticKind::AnchorValueRetainsBorrow),
+        ),
         // pure def calling Anchor.read -> E1029
         (
             "pure def bad :: i64 -> i64 = \\tok ->\n    match Anchor.read (\\(n: ref i64) -> deref n) tok with\n    | Result.Ok v -> v\n    | Result.Error _ -> 0\ndef main :: unit -> i32 = \\() -> 0\n",

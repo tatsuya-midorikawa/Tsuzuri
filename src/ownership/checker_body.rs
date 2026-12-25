@@ -458,18 +458,14 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
-    /// Whether `argument` is a parameter of a generated function, which passes on what its
-    /// callers gave it.
-    pub(in crate::ownership) fn is_generated_parameter(&self, argument: &TypedExpr) -> bool {
-        matches!(&argument.kind, E::Local(id)
-            if self.state.locals.get(id).is_some_and(|(local, _)| local.provenance == crate::syntax::Provenance::Generated))
-    }
-
     /// A parameter of the generated function that applies a builtin to its own parameters
     /// (`$builtin`): it passes on what its callers gave it, and they are checked. Other generated
-    /// locals, such as the result of `do!`, hold what the program put in them (A30).
+    /// locals, such as the result of `do!` or the pipeline topic `$`, hold what the program put in
+    /// them (A30, GD70).
     pub(in crate::ownership) fn is_builtin_wrapper_parameter(&self, argument: &TypedExpr) -> bool {
-        self.builtin_wrapper && self.is_generated_parameter(argument)
+        self.builtin_wrapper
+            && matches!(&argument.kind, E::Local(id)
+                if self.state.locals.get(id).is_some_and(|(local, _)| local.provenance == crate::syntax::Provenance::Generated))
     }
 
     /// Whether the tasks of a parallel operation that share the borrow `argument`, which evaluated
@@ -10441,7 +10437,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     && index == *callback
                     && returned.carries_loans(&self.module.types())
                     && (!value.closed_result[0] || (kept && !value.loans.is_empty()))
-                    && !self.is_generated_parameter(argument)
+                    && !self.is_builtin_wrapper_parameter(argument)
                 {
                     let builtin = self.builtin_called(callee);
                     let name = builtin.map_or("Mutex.with_lock", |b| b.name());
@@ -10480,7 +10476,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     && let Some(item) = &anchored
                     && item.carries_loans(&self.module.types())
                     && (!value.loans.is_empty() || matches!(argument.kind, E::BorrowOperand(_)))
-                    && !self.is_generated_parameter(argument)
+                    && !self.is_builtin_wrapper_parameter(argument)
                 {
                     return Err(error(
                         DiagnosticKind::AnchorValueRetainsBorrow,
@@ -10519,7 +10515,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     && let Some(item) = &sent
                     && item.carries_loans(&self.module.types())
                     && !value.loans.is_empty()
-                    && !self.is_generated_parameter(argument)
+                    && !self.is_builtin_wrapper_parameter(argument)
                 {
                     return Err(error(
                         DiagnosticKind::ChannelItemHoldsBorrow,

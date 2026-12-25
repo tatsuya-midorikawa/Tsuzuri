@@ -173,6 +173,28 @@ fn an_item_holds_no_borrow() {
     );
     assert!(message.starts_with("DataChannel.send must be fully applied directly"));
     assert!(message.contains("with the sender and the item together"));
+
+    // GD70: pipeline topic `$` carries user values (`Provenance::Generated`), so channel checks must run.
+    let head = "def counter :: ref string -> (unit -> string) = \\text -> { \\() -> $\"{text.length} units: {text}\" }\ndef head :: ref [i64] -> (unit -> i64) = \\items -> { \\() -> items[0] }\ndef seen :: own (unit -> i64) -> i64 = \\f -> f ()\n";
+    for source in [
+        "def enqueue :: ref Channel<(unit -> string)> -> i64 -> unit = \\jobs n ->\n    let text = String.repeat n (ref \"job \")\n    counter (ref text) |> Channel.send jobs $\n0",
+        "let items = [5i64, 6]\nlet jobs: Channel<unit -> i64> = Channel.make 2\nlet job = head (ref items)\njob |> Channel.send (ref jobs) $\n0",
+        "let items = [5i64, 6]\nlet jobs: Channel<unit -> i64> = Channel.make 2\nlet _ = head (ref items) |> Channel.try_send (ref jobs) $\n0",
+        "let items = [5i64, 6]\nlet jobs: Channel<unit -> i64> = Channel.make 2\nlet _ = Some (head (ref items)) |?> Channel.send (ref jobs) $\n0",
+        "let items = [5i64, 6]\nlet jobs: Channel<unit -> i64> = Channel.make 2\nlet _ = head (ref items) |> { seen $; Channel.send (ref jobs) $ }\n0",
+        "let items = [5i64, 6]\nlet (sender, _recv): (DataChannel.Sender<unit -> i64> * DataChannel.Receiver<unit -> i64>) = DataChannel.bounded 2\nlet _ = head (ref items) |> DataChannel.send (ref sender) $\n0",
+        "def send_only :: ref SendOnly<unit -> i64> -> ref [i64] -> unit = \\tx items ->\n    head items |> SendOnly.send tx $\n0",
+        "def try_send_only :: ref SendOnly<unit -> i64> -> ref [i64] -> unit = \\tx items ->\n    let _ = head items |> SendOnly.try_send tx $\n    ()\n0",
+    ] {
+        rejects(
+            &format!("{head}{source}"),
+            "E1013",
+            "channel_item_holds_borrow",
+        );
+    }
+    accepts(
+        "def total :: own [i64] -> (unit -> i64) = \\items -> { \\() -> Array.sum (ref items) }\nlet jobs: Channel<unit -> i64> = Channel.make 4\ntotal [5, 5] |> Channel.send (ref jobs) $\nlet _ = Some (total [5, 1]) |?> Channel.send (ref jobs) $\n0\n",
+    );
 }
 
 #[test]
