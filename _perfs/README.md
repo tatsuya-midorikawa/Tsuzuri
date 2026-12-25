@@ -336,7 +336,7 @@ Blood `v0.0.22` との 10 言語・全 58 ワークロード・`build20`・`hell
 
 | Wave | 親 | 子チケット | 承認 |
 | --- | --- | --- | --- |
-| 29. Blood `v0.0.22` 横断ベンチマーク比較からの性能・省メモリ・単発増分検査の改善（11 件） | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) | [PB55](PB55-pre-analysis-warm-check-short-circuit.md)・[PB56](PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)・[PM30](PM30-streaming-string-join-producer-fusion.md)・[PM31](PM31-zero-copy-string-split-length-and-stack-views.md)・[PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md)・[PM33](PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md)・[PM34](PM34-pure-heap-early-free-and-slice-copy-new-array.md)・[PR98](PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md)・[PR99](PR99-tzroutine-scope-inline-caller-and-batch-multi-wakeup.md)・[D33](../_features/D33-integer-carrying-add-borrowing-sub-and-mul-wide.md)・[D34](../_features/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) | `PM32`（D1）・`D33`（D1）のみ要承認。ほか 9 件は不要 |
+| 29. Blood `v0.0.22` 横断ベンチマーク比較からの性能・省メモリ・単発増分検査の改善（11 件） | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) | [PB55](PB55-pre-analysis-warm-check-short-circuit.md)・[PB56](PB56-disk-persisted-root-incremental-check-and-kg-reuse.md)・[PM30](PM30-streaming-string-join-producer-fusion.md)・[PM31](PM31-zero-copy-string-split-length-and-stack-views.md)・[PM32](PM32-utf8string-inline-sso-and-untagged-borrow.md)・[PM33](PM33-sort-last-use-buffer-theft-and-single-scratch-mut-sort.md)・[PM34](PM34-pure-heap-early-free-and-slice-copy-new-array.md)・[PR98](PR98-range-proof-length-aliases-heap-sift-and-32bit-div-parse.md)・[PR99](PR99-tzroutine-scope-inline-caller-and-batch-multi-wakeup.md)・[D33](../_features/D33-integer-carrying-add-borrowing-sub-and-mul-wide.md)・[D34](../_features/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) | 承認済み（2026-12-25、D-78: PM32・D33）。ほか 9 件は不要 |
 
 - 5 本のファイル非重複レーン（① `PB55 → PB56`、② `PM30 → PM31 → PM32 → PM33 → PM34`、③ `PR98 → D33`、④ `D34`、⑤ `PR99`）で並列実装可能です。
 
@@ -1244,7 +1244,7 @@ graph LR
 | PR80 | 承認済み（2026-12-24、D-75）: D1。同じ変数への代入の形で値全体の複製をなくし、`O(1)` の記載を残す。`clone`・`of_slice`・`of_array` の記載は `O(n + k)` に直す |
 | PR89 | 承認済み（2026-12-24、D-75）: D1。グループの範囲を、スレッドごとの配列ではなく共有する記録に持たせ、一致の範囲だけを読む。仕様の計算量の文を変えずに、実装が守る |
 | PR93 | 承認済み（2026-12-24、D-75）: D1。掛け算が減るときだけ、貪欲法の順を最も安い順に置き換え、その規則を仕様に書く。段の計算の無駄な複製を省き、どの形も今より遅くしない |
-| PM32 | D1: 64-bit ターゲットの所有 `utf8string` への 15B インライン SSO 導入（`wasm32` と外部 C ABI は不変） |
+| PM32 | 承認済み（2026-12-25、D-78）: D1（案 A）。64-bit ターゲットの所有 `utf8string` への 15B インライン SSO と借用境界での無タグ解決を導入（`wasm32` と外部 C ABI は不変） |
 | PB55・PB56・PM30・PM31・PM33・PM34・PR98・PR99 | なし（言語の意味・公開 API・外部 ABI を変えない内部最適化） |
 
 第2フェーズの 7 件（PB01・PB02・PR01・PM06・PM07・PR04・PR05）の `要承認` は 2026-10-14 の依頼で、第3フェーズの 8 件

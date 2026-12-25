@@ -2444,6 +2444,16 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 - **替えなかったチケット**: GE03 は生成する IR が変わらない。GD81・GD87・GD94・GD99・GE02・GE07・GE11 は、検査・診断・文書・ツールの変更で、実行時の費用がない。この 8 件は、D-76 の承認のままとする。
 - **試していないこと**: GD84 の試作は、`wasm-ld` と Clang を呼び出す外側のスクリプトで、コンパイラには組み込んでいない。CI が使う LLVM 21・LLD 21 と、macOS arm64 以外のホストでは、GD84・GD96 とも確かめていない。リポジトリのテスト全体は、実装するときに実行する。
 
+### D-78 Wave 29 の要承認事項 2 件の承認（PM32・D33）
+
+- **経緯**: 2026-12-25、利用者の承認により、[PW29](../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md)（Blood `v0.0.22` 横断ベンチマーク比較から導出した改善 11 件）のうち要承認だった 2 件について、それぞれの推奨案（案 A）を採用決定した（起票コミット `9089cf09`、承認反映時 HEAD `df10c90e`）。
+- **承認したチケット**:
+
+| チケット | 決定事項 | 採用した案（案 A） | 不採用案と理由 |
+| --- | --- | --- | --- |
+| [PM32](../_perfs/PM32-utf8string-inline-sso-and-untagged-borrow.md) | D1 | 64-bit ターゲット（native / `wasm64`）の所有 `utf8string`（`%tz.utf8string = { ptr, i64 }`、16 B）に 1〜15 B のインライン SSO（`bit 61 = INLINE`、バイト 15 = `0x20 \| len`、`bit 63 = 0` で `Maybe<utf8string>::None` `{ null, -1 }` ニッチ保持、未使用バイト 0 埋め）を導入し、`utf8string → ref utf8string` の借用生成境界で 1 回だけ `select` で無タグ `{ ptr, i64 }` に解決する（`ref utf8string` 消費者の無分岐走査、`wasm32` の表現、`export def` C ABI の `@tz.utf8string.to_heap` 正規化を維持） | 24B ディスクリプタ拡張（案 B）は要素密度と既存 ABI を損なうため不採用 |
+| [D33](D33-integer-carrying-add-borrowing-sub-and-mul-wide.md) | D1 | `Int` モジュールに符号なし整数 `UnsignedInteger<'a>`（`ubyte`, `i16u`, `i32u`, `i64u`, `i128u`）を対象とする `@no_alloc @no_copy @no_trap @terminates` 純粋・`const def`・LLVM / `--backend fast` / WASM 全対応の公開組み込み関数 3 個 `Int.carrying_add :: 'a -> 'a -> bool -> ('a * bool)`・`Int.borrowing_sub :: 'a -> 'a -> bool -> ('a * bool)`・`Int.mul_wide :: 'a -> 'a -> ('a * 'a)`（`(lo, hi)`、`i128u` 対応）を追加する | 符号付き `SignedInteger` への `mul_wide` 拡張（案 B）は戻り値型の符号が非対称かつ 64-bit 以下は `Int.widening_mul` で対応済みのため不採用 |
+
 ## 10. 完了の定義（全チケット共通）
 
 - [ ] 仕様どおりに動作し、仕様外の入力は安定した診断コードで拒否される。
