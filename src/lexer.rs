@@ -537,11 +537,7 @@ impl Lexer<'_> {
                 || (byte == b':' && self.source.as_bytes().get(start + 1) != Some(&b':')))
         {
             let kind = self.hole_end(start)?;
-            let kind = if matches!(kind, TokenKind::InterpolationEnd(_)) {
-                self.no_byte_suffix(kind, start)?
-            } else {
-                kind
-            };
+            let kind = self.no_byte_suffix(kind, start)?;
             return Ok(Some(Token {
                 kind,
                 span: Span::new(start, self.position),
@@ -640,7 +636,9 @@ impl Lexer<'_> {
     }
 
     fn no_byte_suffix(&mut self, kind: TokenKind, start: usize) -> Result<TokenKind, Diagnostic> {
-        if self.at_byte_suffix() {
+        if matches!(kind, TokenKind::String(_) | TokenKind::InterpolationEnd(_))
+            && self.at_byte_suffix()
+        {
             self.position += 1;
             return Err(Diagnostic::of(
                 DiagnosticKind::ByteSuffixOnInterpolatedString,

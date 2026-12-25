@@ -5945,7 +5945,12 @@ impl Parser<'_> {
                 (false, false) => "Yield",
                 (false, true) => "YieldFrom",
             };
-            ComputationStatementKind::Operation(operation, self.expression_inner(0, true, true)?)
+            let value = if returns && !from && self.return_without_operand(Some(start)) {
+                self.make(ExprKind::Unit, start, 1)?
+            } else {
+                self.expression_inner(0, true, true)?
+            };
+            ComputationStatementKind::Operation(operation, value)
         } else if self.eat(&TokenKind::For) {
             let pattern = Box::new(self.pattern(0)?);
             self.expect(&TokenKind::In, "'in' after the loop binding")?;
@@ -7589,22 +7594,11 @@ impl Parser<'_> {
         self.make(ExprKind::Hole(name), question.through(end), 1)
     }
 
-    /// `return [expr]`: early return from the innermost function or lambda (B11).
-    fn return_expression(
-        &mut self,
-        allow_record: bool,
-        stop_at_newline: bool,
-    ) -> Result<Expr, Diagnostic> {
-        let start = self.take().span;
-        if self.at(&TokenKind::Bang) && self.current().span.start == start.end {
-            let bang = self.take().span;
-            return Err(Diagnostic::of(
-                DiagnosticKind::ReturnOutsideTaskEnd,
-                "'return!' is only allowed in a computation expression",
-                start.through(bang),
-            ));
-        }
-        let bare = self.newline_before_current()
+    fn return_without_operand(&self, allow_deeper_line: Option<Span>) -> bool {
+        let stop_by_newline = self.newline_before_current()
+            && allow_deeper_line
+                .is_none_or(|ret| self.column(self.current().span) <= self.line_indent(ret));
+        stop_by_newline
             || matches!(
                 self.current().kind,
                 TokenKind::End
@@ -7622,8 +7616,25 @@ impl Parser<'_> {
             )
             || (self.stop_at_arm && self.at(&TokenKind::Pipe))
             || (self.in_handler
-                && matches!(&self.current().kind, TokenKind::Ident(name) if name == "finally"));
-        if bare {
+                && matches!(&self.current().kind, TokenKind::Ident(name) if name == "finally"))
+    }
+
+    /// `return [expr]`: early return from the innermost function or lambda (B11).
+    fn return_expression(
+        &mut self,
+        allow_record: bool,
+        stop_at_newline: bool,
+    ) -> Result<Expr, Diagnostic> {
+        let start = self.take().span;
+        if self.at(&TokenKind::Bang) && self.current().span.start == start.end {
+            let bang = self.take().span;
+            return Err(Diagnostic::of(
+                DiagnosticKind::ReturnOutsideTaskEnd,
+                "'return!' is only allowed in a computation expression",
+                start.through(bang),
+            ));
+        }
+        if self.return_without_operand(None) {
             return self.make(ExprKind::Return(None), start, 1);
         }
         let value = self.expression_inner(0, allow_record, stop_at_newline)?;

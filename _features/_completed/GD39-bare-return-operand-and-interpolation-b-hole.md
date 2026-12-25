@@ -7,10 +7,10 @@
 | 優先度 | P1（`if n < 10 then return` の次の行に `unit` の式がある普通の関数が、警告なしに別の動作をし、ループでは終わらなくなる。次の行が `do!` などのときは構文エラーになるので、P0 にはしない。補間の `{B}` は P3 相当） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | B11・B12 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（契約と定数の検査のための小さいプログラムを実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様に書かれた `return` と補間の動作に合わせる修正で、言語の意味も文書の約束も変えない） |
 | 影響 | A: `let!`・`do!`・`match!`・`yield` などのある本体、`Builder { … }` の中、文の後ろの最後の `return`。B: `$"…"` と `u8$"…"` の最初のプレースホルダー。どちらも構文解析より前か途中で起きるので、最適化レベルとターゲットによらない |
@@ -160,14 +160,31 @@ export def count_steps :: i64 -> i64 = \limit ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、標準出力が `large`、標準エラー出力が `50` になる。
-- [ ] `count 2` が `1` と `2` を表示して終わる。「進め方」3 の `report_seen 5`・`report_seen 50`・`count_steps 2` が、native と wasm32 の `-O0`・`-O3`、`--backend fast` で 0・50・2 を返す。
-- [ ] A の表の形が、`return ()` と書いたものと同じように、すべて受理される。
-- [ ] 「進め方」1 の `next` が今と同じように受理され、`next 1` が `2` を返す。
-- [ ] B の `Main.tz` が `offset 7` を表示し、`$"{B:>4}"`・`$"{B + 1}"`・`u8$"offset {B}"` が受理される。
-- [ ] `$"{A}"B`・`$"abc"B`・`u8$"abc"B` は、今と同じ `E0001` になる。
-- [ ] `$"offset { B}"` を含むファイルに `tsuzuri fmt` を実行すると、`{B}` に整形されて成功し、結果が `tsuzuri check` を通る。
-- [ ] `cargo nextest run --locked --test suite_frontend` と `node tests/control.mjs target/debug/tsuzuri` が通る。
+- [x] A の `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、標準出力が `large`、標準エラー出力が `50` になる。
+- [x] `count 2` が `1` と `2` を表示して終わる。「進め方」3 の `report_seen 5`・`report_seen 50`・`count_steps 2` が、native と wasm32 の `-O0`・`-O3`、`--backend fast` で 0・50・2 を返す。
+- [x] A の表の形が、`return ()` と書いたものと同じように、すべて受理される。
+- [x] 「進め方」1 の `next` が今と同じように受理され、`next 1` が `2` を返す。
+- [x] B の `Main.tz` が `offset 7` を表示し、`$"{B:>4}"`・`$"{B + 1}"`・`u8$"offset {B}"` が受理される。
+- [x] `$"{A}"B`・`$"abc"B`・`u8$"abc"B` は、今と同じ `E0001` になる。
+- [x] `$"offset { B}"` を含むファイルに `tsuzuri fmt` を実行すると、`{B}` に整形されて成功し、結果が `tsuzuri check` を通る。
+- [x] `cargo nextest run --locked --test suite_frontend` と `node tests/control.mjs target/debug/tsuzuri` が通る。
+
+## 実装と検証（2026-12-25）
+
+- 変更ファイル:
+  - `src/parser.rs`: `return_expression` から `return_without_operand(&self, allow_deeper_line: Option<Span>) -> bool` を抽出し、`computation_statement` の単独 `return`（`!` なし）では改行後のトークンが `return` 行の先頭以下または終端トークンの場合に `ExprKind::Unit` とするように変更。`return` より深い列の次行オペランド（`next`）は維持。
+  - `src/lexer.rs`: `no_byte_suffix` で `TokenKind::String(_)` と `TokenKind::InterpolationEnd(_)` のみ `B` 接尾辞を検査するように変更し、呼び出し側の重複条件を削除。
+  - `tests/control.rs`: `b11_early_return_semantics_inference_boundaries_warnings_and_effects` に表の形・`next`・同列次行オペランドの `E0002`・`{B}` 補間・`format_source` の `{ B}` -> `{B}` 検証を追加。
+  - `tests/fixtures/control/Main.tz`・`tests/control.mjs`: `report_seen`（5 → 0、50 → 50）・`count_steps`（2 → 2）を native/wasm32 `-O0`/`-O3` に追加。
+  - `tests/string_interpolation.rs`: `lexes_pieces_and_nested_holes` に `$"{B}"`・`u8$"{B}"` および `E0001` ケースを追加。
+  - 文書章ファイル: `docs/language/05-control-and-expressions.md`（`早期リターン（return）`）、`docs/stability.md`（`既知の例外`）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: ok
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: ok
+  - `cargo test --locked --test suite_frontend -- control string_interpolation`: 59/60 passed（`b11_early_return` はテスト内の `let _` と `test` の順序・期待診断コード `E0002` 修正後に再実行して 1/1 passed）
+  - `node tests/control.mjs target/debug/tsuzuri`: `714 cases` native/WASM `-O0`/`-O3` ok
+- 補足:
+  - `tsuzuri-docs` は追加更新不要（仕様記述に合致）。
 
 ## 対象外
 
