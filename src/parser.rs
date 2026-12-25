@@ -432,6 +432,8 @@ struct Parser<'a> {
     /// Directly at the top level of `Program::entry` (outside any nested block or body), where
     /// `let ... else` is rejected (B15).
     in_entry_root: bool,
+    /// GD49 (D1): `(token_position, header_line_indent)` right after an inline body ended.
+    pub(super) ended_inline_body: Option<(usize, usize)>,
     stop_at_arm: bool,
     stop_at_arrow: bool,
     active_patterns: BTreeMap<String, ActivePattern>,
@@ -537,6 +539,7 @@ impl<'a> Parser<'a> {
             nesting: 0,
             in_routine: false,
             in_entry_root: false,
+            ended_inline_body: None,
             stop_at_arm: false,
             stop_at_arrow: false,
             active_patterns: BTreeMap::new(),
@@ -594,6 +597,7 @@ impl<'a> Parser<'a> {
             nesting: self.nesting,
             in_routine: self.in_routine,
             in_entry_root: self.in_entry_root,
+            ended_inline_body: None,
             stop_at_arm: self.stop_at_arm,
             stop_at_arrow: self.stop_at_arrow,
             active_patterns: BTreeMap::new(),
@@ -5286,14 +5290,109 @@ impl Parser<'_> {
         })
     }
 
+    pub(super) fn brace_is_whole_body(&self) -> bool {
+        if !self.at(&TokenKind::LeftBrace) {
+            return false;
+        }
+        if !self.newline_before_current() {
+            return true;
+        }
+        let brace_col = self.column(self.current().span);
+        if self.position > 0 && brace_col <= self.line_indent(self.tokens[self.position - 1].span) {
+            return true;
+        }
+        let mut depth = 0usize;
+        let mut after = self.position;
+        while after < self.tokens.len() {
+            match self.tokens[after].kind {
+                TokenKind::LeftBrace => depth += 1,
+                TokenKind::RightBrace => {
+                    depth -= 1;
+                    if depth == 0 {
+                        after += 1;
+                        break;
+                    }
+                }
+                TokenKind::End => return true,
+                _ => {}
+            }
+            after += 1;
+        }
+        if self
+            .tokens
+            .get(after)
+            .is_some_and(|t| t.kind == TokenKind::Semicolon)
+        {
+            after += 1;
+        }
+        let Some(next) = self.tokens.get(after) else {
+            return true;
+        };
+        if matches!(
+            next.kind,
+            TokenKind::End
+                | TokenKind::RightBrace
+                | TokenKind::RightParen
+                | TokenKind::RightBracket
+                | TokenKind::RightList
+                | TokenKind::Comma
+                | TokenKind::Else
+                | TokenKind::Elif
+                | TokenKind::Pipe
+                | TokenKind::Def
+                | TokenKind::Fn
+                | TokenKind::Export
+                | TokenKind::Private
+                | TokenKind::Record
+                | TokenKind::Union
+                | TokenKind::Test
+                | TokenKind::Bench
+                | TokenKind::Class
+                | TokenKind::Instance
+                | TokenKind::With
+                | TokenKind::And
+        ) || (self.in_handler
+            && matches!(&next.kind, TokenKind::Ident(name) if name == "finally"))
+        {
+            return true;
+        }
+        let prev_end = self.tokens[after - 1].span.end;
+        self.source[prev_end..next.span.start].contains(['\n', '\r'])
+            && self.column(next.span) < brace_col
+    }
+
+    pub(super) fn check_ended_inline_body(&self) -> Result<(), Diagnostic> {
+        if let Some((pos, header_indent)) = self.ended_inline_body
+            && pos == self.position
+            && self.newline_before_current()
+            && self.column(self.current().span) > header_indent
+        {
+            return Err(self.error_of(
+                DiagnosticKind::ExpectedBodyExpression,
+                "this line is indented deeper than the statement above, whose body has ended; start the body on its own line, or write it in '{ ... }'",
+            ));
+        }
+        Ok(())
+    }
+
     fn let_else_body(
         &mut self,
         let_span: Span,
         else_span: Span,
         stop_at_newline: bool,
     ) -> Result<Expr, Diagnostic> {
-        if self.at(&TokenKind::LeftBrace) {
-            return self.block();
+        let inline = !self.newline_before_current();
+        let header_indent = if self.position > 0 {
+            self.line_indent(self.tokens[self.position - 1].span)
+        } else {
+            self.column(let_span)
+        };
+        if self.at(&TokenKind::LeftBrace) && self.brace_is_whole_body() {
+            let body = self.block()?;
+            if inline {
+                self.ended_inline_body = Some((self.position, header_indent));
+            }
+            return Ok(body);
         }
         if stop_at_newline && self.newline_before_current() {
             let body_indent = self.column(self.current().span);
@@ -5323,9 +5422,17 @@ impl Parser<'_> {
             let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
             let body = self.implicit_computation(Some(self.column(self.current().span)), true);
             self.in_entry_root = outer_entry;
-            return body;
+            let body = body?;
+            if inline {
+                self.ended_inline_body = Some((self.position, header_indent));
+            }
+            return Ok(body);
         }
-        self.expression_inner(0, true, stop_at_newline)
+        let body = self.expression_inner(0, true, stop_at_newline)?;
+        if inline && stop_at_newline {
+            self.ended_inline_body = Some((self.position, header_indent));
+        }
+        Ok(body)
     }
 
     pub(super) fn wrap_checked_binding(&self, binding: &mut Binding) -> Result<(), Diagnostic> {
@@ -5638,11 +5745,20 @@ impl Parser<'_> {
     }
 
     fn computation_body(&mut self) -> Result<ComputationBlock, Diagnostic> {
-        if self.at(&TokenKind::LeftBrace) {
-            return self.computation_block();
+        let single = !self.newline_before_current();
+        let header_indent = if self.position > 0 {
+            self.line_indent(self.tokens[self.position - 1].span)
+        } else {
+            0
+        };
+        if self.at(&TokenKind::LeftBrace) && self.brace_is_whole_body() {
+            let body = self.computation_block()?;
+            if single {
+                self.ended_inline_body = Some((self.position, header_indent));
+            }
+            return Ok(body);
         }
         self.enter()?;
-        let single = !self.newline_before_current();
         let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
         let body = self.computation_sequence(Some(self.column(self.current().span)), single);
         self.in_entry_root = outer_entry;
@@ -5653,6 +5769,9 @@ impl Parser<'_> {
                 DiagnosticKind::ExpectedComputationBody,
                 "expected a computation body",
             ));
+        }
+        if single {
+            self.ended_inline_body = Some((self.position, header_indent));
         }
         Ok(body)
     }
@@ -5693,6 +5812,9 @@ impl Parser<'_> {
         let mut statements = Vec::new();
         let mut depth = 0;
         while !self.computation_end(indent) {
+            if indent.is_some() && !self.at(&TokenKind::And) {
+                self.check_ended_inline_body()?;
+            }
             let statement = self.computation_statement(ends_recursive_group(&statements))?;
             let pending = self.pending_statement.take();
             if !single && !self.computation_end(indent) {
