@@ -148,12 +148,14 @@ define i64 @tz_user(i64 %x) {\nentry:\n  %v = call i64 @tz.fn.$lambda.1(i64 %x)\
         assert!(syms.contains("tsuzuri_trap_hooks"));
         assert!(syms.contains("tz.abi.alloc"));
         assert!(syms.contains("tz.abi.free"));
+        assert!(syms.contains("tz.abi.take"));
         single_thread_public_allocator_in_place(&mut ir, Some(&mut syms));
         let expected = format!("{prefix}{}", host_abi::allocator());
         assert_eq!(ir, expected);
         assert!(!syms.contains("tsuzuri_trap_hooks"));
         assert!(!syms.contains("tz.abi.alloc"));
         assert!(!syms.contains("tz.abi.free"));
+        assert!(syms.contains("tz.abi.take"));
         assert!(syms.contains("tsuzuri_alloc"));
         assert!(syms.contains("tsuzuri_free"));
         assert_eq!(syms, crate::runtime_cache::RuntimeSymbols::collect(&ir));

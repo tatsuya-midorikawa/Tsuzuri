@@ -403,19 +403,21 @@ __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_net_close_hoo
 #endif
 
 #if defined(_WIN32)
-/* W35: on Windows, src/runtime/trap.c defines the hook structures strongly once; a translation unit
- * compiled without trap.c (`tsuzuri test`, a host of `--emit llvm`) sees weak undefined references,
- * whose address is NULL when trap.c is not linked. */
+/* W35 / W39 / GC80: on Windows COFF, src/runtime/trap.c defines the hook structures strongly once;
+ * a translation unit compiled without trap.c must name the same coalesced COMDAT fallback
+ * `tz.weak.tsuzuri_trap_hooks` that `llvm::with_coff_comdats` and the fast backend emit, so
+ * link.exe and lld-link see one weak-external default target across module.o and runtime.o. */
 #ifndef TSUZURI_TRAP_HOOKS_DEFINED
 #define TSUZURI_TRAP_HOOKS_DEFINED
-#define TZ_TRAP_HOOKS_PRESENT (&tsuzuri_trap_hooks != NULL)
 struct tz_trap_hooks {
     void *(*owner)(void);
-    void *reserved[2];
+    void (*disown)(void *);
+    void *reserved;
     void *(*allocate)(size_t);
     void (*release)(void *);
 };
-extern __attribute__((weak)) struct tz_trap_hooks tsuzuri_trap_hooks;
+__attribute__((selectany)) struct tz_trap_hooks tz_weak_trap_hooks __asm__("tz.weak.tsuzuri_trap_hooks");
+extern struct tz_trap_hooks tsuzuri_trap_hooks __attribute__((weak, alias("tz.weak.tsuzuri_trap_hooks")));
 #endif
 #ifndef TSUZURI_BOUNDARY_HOOKS_DEFINED
 #define TSUZURI_BOUNDARY_HOOKS_DEFINED
@@ -441,11 +443,13 @@ extern __attribute__((weak)) struct tz_boundary_hooks tsuzuri_boundary_hooks;
 #ifndef TSUZURI_TRAP_HOOKS_DEFINED
 #define TSUZURI_TRAP_HOOKS_DEFINED
 /* Five pointers, as the IR of the host ABI reads them (`[5 x ptr]`, src/llvm_abi.rs): the public
-   tsuzuri_alloc and tsuzuri_free call `allocate` and `release` when they are set. The two reserved
-   slots were the item and resume hooks of the task pool, which TZ12 removed. */
+   tsuzuri_alloc and tsuzuri_free call `allocate` and `release` when they are set, and `@tz.abi.take`
+   in an ordinary native object calls `disown` when a buffer crosses into code outside the boundary
+   (GC80). Slot 2 was the second hook of the task pool, which TZ12 removed. */
 struct tz_trap_hooks {
     void *(*owner)(void);
-    void *reserved[2];
+    void (*disown)(void *);
+    void *reserved;
     void *(*allocate)(size_t);
     void (*release)(void *);
 };
@@ -3835,11 +3839,7 @@ static int64_t tzr_addr_wake(void *addr, int64_t n) {
  * --trap-mode return). The trap frame is the thread's, so no other tzroutine may run an index for
  * it: such a call of Parallel runs every index on the caller, where a trap reaches the frame. */
 static int tzr_trap_boundary(void) {
-#if defined(_WIN32)
-    return TZ_TRAP_HOOKS_PRESENT && tsuzuri_trap_hooks.owner != NULL && tsuzuri_trap_hooks.owner() != NULL;
-#else
     return tsuzuri_trap_hooks.owner != NULL && tsuzuri_trap_hooks.owner() != NULL;
-#endif
 }
 
 /* One call of Parallel on the scheduler: the caller and its helpers claim the indices one at a

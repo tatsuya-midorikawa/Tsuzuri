@@ -351,6 +351,9 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
         | "@tsuzuri_tracked_malloc"
         | "@tsuzuri_tracked_realloc"
         | "@tsuzuri_tracked_free"
+        | "@tsuzuri_tracked_disown"
+        | "@tsuzuri_tracked_adopt"
+        | "@tsuzuri_tracked_release"
         | "@tz_small_alloc_slow"
         | "@tz_small_free_slow"
         | "@tz_small_realloc" => Some(2048),
@@ -1051,6 +1054,8 @@ fn analyze_function<'a>(
                     callees.extend(env_drops.iter().copied());
                 } else if fn_name == "@tz.closure.clone" {
                     callees.extend(env_clones.iter().copied());
+                } else if fn_name == "@tz.abi.take" {
+                    callees.insert("@tsuzuri_tracked_disown");
                 } else {
                     has_unbounded_op = true;
                 }
