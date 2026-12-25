@@ -12,7 +12,7 @@
 | 親 | [PW29](../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 状態 | todo |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と AArch64 機械語比較から起票） |
-| 承認 | 要承認（D1: `Int` モジュールへの公開組み込み関数 `carrying_add`・`borrowing_sub`・`mul_wide` の追加） |
+| 承認 | 承認済み（2026-12-25、D-78）: D1（案 A）。符号なし整数 `UnsignedInteger<'a>`（`ubyte`〜`i128u`）を対象に `Int.carrying_add`・`Int.borrowing_sub`・`Int.mul_wide` の 3 公開組み込み関数を追加する |
 | 主な影響ファイル | `src/check/builtins.rs`, `src/llvm/emitter_builtins.rs`, `src/const_machine.rs`, `crates/tsuzuri-fast-backend/src/lib.rs`, `docs/language/06-numerics-recursion-abi.md`, `tests/integers.rs` |
 
 ## 目的
@@ -48,11 +48,10 @@ Int.mul_wide      :: 'a -> 'a -> ('a * 'a)   // (lo, hi)
 
 ## 決定事項
 
-- **D1（要承認）**: `Int` モジュールへ `carrying_add`・`borrowing_sub`・`mul_wide` の 3 組み込み関数を追加する。`const def`・`--backend fast`・WASM を含む全ターゲットで同一意味とする。
+- **D1（承認済み: 2026-12-25、[GUIDE D-78](GUIDE.md#d-78-wave-29-の要承認事項-2-件の承認pm32d33)、案 A 採用）**: `Int` モジュールへ符号なし整数 `UnsignedInteger<'a>` 向けの `carrying_add`・`borrowing_sub`・`mul_wide` の 3 組み込み関数を追加する。`const def`・`--backend fast`・WASM を含む全ターゲットで同一意味とする。なお符号付き `SignedInteger` への `mul_wide` 拡張（案 B）は戻り値型 `(lo, hi)` の符号が非対称となり、64-bit 以下の符号付き拡幅は既存の `Int.widening_mul` で対応済みのため不採用とした。
 
 ## 受け入れ条件
 
-- [ ] D1 の承認後に着手すること。
 - [ ] 全 5 符号なし型（`ubyte`〜`i128u`）の境界値（`0`, `MAX`, `MAX + MAX + true`, `0 - 0 - true`, `MAX * MAX`）が native・wasm32（`-O0` / `-O3`）・`--backend fast`・`const def` で一致する。
 - [ ] `i64u` の `mul_wide` + `carrying_add` で記述した 128-bit 混合ループが AArch64 `-O3` で `madd` + `cinc` を生成し、既存 `i128u` 演算の IR を変えない。
 - [ ] `docs/language/06-numerics-recursion-abi.md` および `tsuzuri-docs` を同期更新する。

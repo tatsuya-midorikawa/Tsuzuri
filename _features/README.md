@@ -269,7 +269,7 @@ P3の全7件に実装を追加しました。各チケットの初期段階の�
 | D30 | [`Bytes` のゼロコピー分割・接頭辞／接尾辞・空白除去・SWAR/SIMD 大文字小文字無視 ASCII 比較 API](_completed/D30-bytes-zero-copy-split-trim-and-ascii-case-ops.md) | P2 | S | C03, D18, D25 | done（2026-12-08。`std/Bytes.tz` にゼロコピー分割・接頭辞／接尾辞・ASCII 空白トリム・16B SIMD ASCII 大文字小文字無視比較の 12 関数を追加、全関数 `@no_alloc @no_copy @no_trap @terminates pure`＋一時リテラル借用透過） |
 | D31 | [ゼロ確保インメモリバイト書式ライタ（`ByteWriter`）と SIMD 高速エスケープ書き出し（HTML・JSON・URL）](_completed/D31-byte-writer-and-simd-escaping-primitives.md) | P2 | M | C08, C14, D20, (D25) | done（2026-12-07。`std/ByteWriter.tz`（`Vec<ubyte>` / `SliceWriter` 計 35 関数）＋128-bit SIMD HTML/JSON/URL 高速エスケープ） |
 | D32 | [UTF-8 エラー位置特定・ゼロコピー借用検証・Lossy 置換（`U+FFFD`）・チャンク跨ぎストリーミングデコード API](_completed/D32-utf8-error-offset-lossy-and-streaming-decoder.md) | P2 | M | D02, C03, D19, (PR29) | done（2026-12-08。`Utf8String.Error`・`valid_up_to`・ゼロコピー借用 `validate`/`try_borrow`・WHATWG 準拠 `from_slice_lossy`/`String.from_utf8_lossy`・値型 `StreamDecoder`） |
-| D33 | [符号なし多倍長算術プリミティブ（`Int.carrying_add`・`Int.borrowing_sub`・`Int.mul_wide`）の追加](D33-integer-carrying-add-borrowing-sub-and-mul-wide.md) | P2 | M | – | todo（要承認: D1） |
+| D33 | [符号なし多倍長算術プリミティブ（`Int.carrying_add`・`Int.borrowing_sub`・`Int.mul_wide`）の追加](D33-integer-carrying-add-borrowing-sub-and-mul-wide.md) | P2 | M | – | todo（承認済み: 2026-12-25、D-78 D1） |
 | D34 | [`std/Regex` の 2-byte SIMD Teddy・単語境界多肢プレフィルタ・32B 開始状態スキップ・平坦 `i32` DFA・One-Pass キャプチャ DFA](D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) | P2 | L | GD17, PR89, (PR98) | todo |
 
 ### E. モジュール・ホスト連携

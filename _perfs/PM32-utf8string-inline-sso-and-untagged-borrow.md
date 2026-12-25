@@ -12,7 +12,7 @@
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 状態 | todo |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `src/` 監査から起票） |
-| 承認 | 要承認（D1: 64-bit ターゲットにおける所有 `utf8string` 16B ディスクリプタ内 `bit 61` インライン SSO の導入。外部 C ABI・`wasm32` 表現は不変） |
+| 承認 | 承認済み（2026-12-25、D-78）: D1（案 A）。64-bit ターゲット（native / `wasm64`）における所有 `utf8string` 16B ディスクリプタ内 `bit 61` インライン SSO（1〜15B）と借用境界での無タグ `{ ptr, i64 }` 解決を導入する。外部 C ABI・`wasm32` 表現は不変 |
 | 主な影響ファイル | `src/llvm_strings.rs`, `src/runtime/utf8string.ll`, `src/llvm/emitter_expr.rs`, `src/llvm/emitter_builtins.rs`, `src/llvm_bulk.rs`, `src/llvm_abi.rs`, `scripts/lldb/tsuzuri_lldb.py`, `src/runtime/tsuzuri.natvis`, `docs/architecture/04-ownership-and-lowering.md`, `tests/zutf8string.rs` |
 
 ## 目的
@@ -39,11 +39,10 @@
 
 ## 決定事項
 
-- **D1（要承認）**: 64-bit ターゲットにおける所有 `utf8string` 16B ディスクリプタ内 `bit 61` インライン SSO を導入する。`wasm32` の表現と外部 C ABI（`export` / `import`）は変えない。
+- **D1（承認済み: 2026-12-25、[GUIDE D-78](../_features/GUIDE.md#d-78-wave-29-の要承認事項-2-件の承認pm32d33)、案 A 採用）**: 64-bit ターゲットにおける所有 `utf8string` 16B ディスクリプタ内 `bit 61` インライン SSO と借用境界での無タグ `{ ptr, i64 }` 解決を導入する。`wasm32` の表現と外部 C ABI（`export` / `import`）は変えない。なお 24B ディスクリプタ拡張（案 B）は 16B 要素密度と既存 ABI を維持するため不採用とした。
 
 ## 受け入れ条件
 
-- [ ] D1 の承認後に着手すること。
 - [ ] 長さ `0, 1, 14, 15` バイトの所有 `utf8string`（`of_str`・`slice`・`trim`・`split`）のヒープ確保が native / `wasm64` で 0 回になる（`16` バイト以上は従来どおりヒープ確保）。
 - [ ] `Maybe<utf8string>` のサイズ（16 B）と `None` ニッチ、`cpp/utf8_roundtrip` の性能が維持され、長文字列に対する退行がない。
 - [ ] `tests/zutf8string.rs`・`tests/debugger_static.mjs`・`wasm64` `-O0` / `-O3`・ASan/UBSan・`--allocator counting` が通過し、C ABI 往復でヒープ正規化される。
