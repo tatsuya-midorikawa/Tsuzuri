@@ -365,6 +365,7 @@ static struct tz_block *tz_block_untrack(struct tz_boundary *owner, void *pointe
 static void tz_domain_hand_over(struct tz_boundary *domain, struct tz_boundary *outer) {
     struct tz_block *block = domain->blocks;
     domain->blocks = NULL;
+    if (outer && block) tz_boundary_ensure_registered(outer);
     while (block) {
         struct tz_block *next = block->next;
         if (outer) {

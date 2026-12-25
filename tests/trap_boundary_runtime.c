@@ -501,11 +501,37 @@ static void *swap_thread(void *argument) {
     return NULL;
 }
 
+static void domain_alloc_thunk(void *argument) {
+    void **slot = argument;
+    *slot = tsuzuri_tracked_malloc(64);
+    assert(*slot);
+    memset(*slot, 0x77, 64);
+}
+
+static void domain_handover_thunk(void *argument) {
+    int mode = *(int *)argument;
+    void *block = NULL;
+    tsuzuri_trap_info inner_trap = { 0, 0 };
+    /* The outer boundary has no tracked blocks yet, so handover must register it. */
+    CHECK(tsuzuri_domain_run(domain_alloc_thunk, &block, &inner_trap) == 0);
+    CHECK(block != NULL);
+    struct cross_item item = { block, mode };
+    tz_test_thread worker;
+    assert(tz_test_thread_start(&worker, cross_worker, &item) == 0);
+    assert(tz_test_thread_join(worker) == 0);
+    tsuzuri_trap_raise(91, 5);
+}
+
 static void gc80_cross_thread(void) {
     tsuzuri_trap_info trap;
     for (int mode = 0; mode < 2; ++mode) {
         CHECK(tsuzuri_boundary_run(cross_release_thunk, &mode, &trap) == 1);
         CHECK(trap.site == 77 && trap.kind == 1);
+        check_clean();
+    }
+    for (int mode = 0; mode < 2; ++mode) {
+        CHECK(tsuzuri_boundary_run(domain_handover_thunk, &mode, &trap) == 1);
+        CHECK(trap.site == 91 && trap.kind == 5);
         check_clean();
     }
     for (int fail_meta = 0; fail_meta < 2; ++fail_meta) {
