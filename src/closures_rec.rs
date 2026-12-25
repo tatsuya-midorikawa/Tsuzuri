@@ -163,20 +163,15 @@ fn mutated(body: &TypedExpr) -> BTreeSet<usize> {
     let mut recursive = false;
     let mut pending = vec![body];
     while let Some(expression) = pending.pop() {
-        let target = match &expression.kind {
-            TypedExprKind::Assign(target, _) | TypedExprKind::Borrow(target, true) => Some(target),
-            TypedExprKind::BorrowOperand(target)
-                if matches!(expression.ty, Type::Reference(_, true)) =>
-            {
-                Some(target)
-            }
-            TypedExprKind::Lambda(lam) => {
+        let target = if let Some(place) = crate::check::closures::exclusive_place(expression) {
+            Some(place)
+        } else {
+            if let TypedExprKind::Lambda(lam) = &expression.kind {
                 recursive |= !lam.recursive.is_empty();
-                None
             }
-            _ => None,
+            None
         };
-        if let Some(mut place) = target.map(|target| &**target) {
+        if let Some(mut place) = target {
             loop {
                 match &place.kind {
                     TypedExprKind::Local(id) => {
