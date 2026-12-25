@@ -2635,7 +2635,7 @@ impl HolderReach {
 
 /// A31: the values whose types do not show that dropping them may run a user `Drop.drop`
 /// (`drop_environments`, `Checker::drop_reads`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::ownership) struct DropEnvironments {
     /// The types (`sink_type`) of the function values whose environment may hold a value with a
     /// user `Drop` instance: those of the closures and partial applications that bind such a value,
