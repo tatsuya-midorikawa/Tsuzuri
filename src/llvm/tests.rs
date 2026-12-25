@@ -3105,4 +3105,101 @@ bad:
         assert!(out.contains("  call void @tz.free(ptr %data, i32 %tz.context)\n"));
         assert!(!out.contains("  call void @tz.free(ptr %data)\n"));
     }
+
+    #[test]
+    fn gd29_windows_extern_deduplicates_runtime_declarations() {
+        let names = [
+            (
+                "RaiseFailFastException",
+                "i64 -> i64 -> i32u -> unit",
+                "f 0 0 1i32u",
+            ),
+            ("GetStdHandle", "i32 -> i64", "let _ = f (-11i32)"),
+            (
+                "WriteFile",
+                "i64 -> i64 -> i32u -> i64 -> i64 -> i32",
+                "let _ = f 0 0 0i32u 0 0",
+            ),
+            ("OutputDebugStringW", "i64 -> unit", "f 0"),
+            (
+                "MultiByteToWideChar",
+                "i32 -> i32 -> i64 -> i32 -> i64 -> i32 -> i32",
+                "let _ = f 0 0 0 0 0 0",
+            ),
+            ("_get_osfhandle", "i32 -> i64", "let _ = f 0"),
+            (
+                "_set_thread_local_invalid_parameter_handler",
+                "i64 -> i64",
+                "let _ = f 0",
+            ),
+            ("SetThreadStackGuarantee", "i64 -> i32", "let _ = f 0"),
+            (
+                "AddVectoredExceptionHandler",
+                "i32 -> i64 -> i64",
+                "let _ = f 1 0",
+            ),
+        ];
+        let _plat = crate::target::PlatformScope::enter(crate::target::Platform::new(Some(
+            crate::target::Triple::X86_64WindowsMsvc,
+        )));
+        for (sym, sig, call) in names {
+            for debug_on in [false, true] {
+                for trap_info in [false, true] {
+                    for executable in [false, true] {
+                        let dbg = if debug_on {
+                            "    Debug.print (ref \"x\")\n"
+                        } else {
+                            ""
+                        };
+                        let source = if executable {
+                            format!(
+                                "@link(\"kernel32\")\nextern \"{sym}\" def f :: {sig}\ndef main :: unit -> i32 = \\() ->\n    {call}\n{dbg}    1 / 0\n"
+                            )
+                        } else {
+                            format!(
+                                "@link(\"kernel32\")\nextern \"{sym}\" def f :: {sig}\nexport def run :: i32 -> i32\nfn run x =\n    if x < 0 then\n        {call}\n{dbg}    10 / x\n"
+                            )
+                        };
+                        let module = analyze(&source).unwrap();
+                        let entry = if executable {
+                            Entry::Console
+                        } else {
+                            Entry::Library
+                        };
+                        let opts = EmitOptions {
+                            entry,
+                            wasm: false,
+                            debug_output: false,
+                            runtime_objects: false,
+                            wasm_simd128: false,
+                            allocator: Allocator::System,
+                            f16: F16Path::Soft,
+                        };
+                        let instrumented = if trap_info {
+                            let sources = [TrapSource {
+                                path: "Main.tz",
+                                text: &source,
+                            }];
+                            emit_with_trap_info(&module, opts, &sources).unwrap().ir
+                        } else {
+                            emit_with_options(&module, opts).unwrap()
+                        };
+                        let out = windows_abi(instrumented, &module, executable);
+                        assert!(
+                            out.lines().any(|line| {
+                                line.starts_with("declare dllimport ")
+                                    && line.contains(&format!("@{sym}("))
+                            }),
+                            "{sym} debug={debug_on} trap={trap_info} exe={executable}: user dllimport missing:\n{out}"
+                        );
+                        let dups = duplicate_declarations(&out);
+                        assert!(
+                            dups.is_empty(),
+                            "{sym} debug={debug_on} trap={trap_info} exe={executable}: duplicates {dups:?}\n{out}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1185,9 +1185,7 @@ pub(crate) fn ensure_windows_report_writer(output: &mut String) {
         "declare void @OutputDebugStringW(ptr)",
         "declare i32 @MultiByteToWideChar(i32, i32, ptr, i32, ptr, i32)",
     ] {
-        if !output.contains(declaration) {
-            let _ = writeln!(output, "{declaration}");
-        }
+        crate::llvm::push_declaration_if_missing(output, declaration);
     }
 }
 
