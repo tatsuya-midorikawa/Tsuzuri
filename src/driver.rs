@@ -9773,6 +9773,18 @@ fn native_c_source(cfg: &NativeCConfig<'_>) -> String {
         },
         arguments_source
     );
+    // GD02: reserve closed standard descriptors 0..=2 before main in POSIX executables that may
+    // open descriptors, keeping io.c/cpu.c-only units identical to the prebuilt runtimes.
+    let reserve_std = !cfg.platform.windows()
+        && cfg.options.emit == Emit::Executable
+        && (!os_source.is_empty()
+            || net_part
+            || !cfg.gpu_source.is_empty()
+            || cfg.tzroutine_runtime);
+    if reserve_std {
+        source.insert(0, '\n');
+        source.insert_str(0, include_str!("runtime/std-reserve.c"));
+    }
     // After the nine parts, and only when used: the prebuilt runtimes are matched by the text
     // of the other programs' units (TZ02). The scheduler's feature macros go before every
     // include of the unit, as glibc fixes its features at the first header.

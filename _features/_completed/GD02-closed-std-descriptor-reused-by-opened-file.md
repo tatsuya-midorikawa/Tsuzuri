@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | W08・E27・W32・M19・G98・PM17 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（ランタイムが記述子を作る場所を調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。下のすべての形が直り、`tests/io.mjs`・`tests/os.mjs`・`tests/net.mjs` と `os_api::` のテストが通った。Linux とリポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりに `IO.Unavailable` を返す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 標準ファイルディスクリプタ 0〜2 のどれかを閉じて起動した、POSIX のネイティブの実行ファイル。最適化レベルとバックエンドによらない。Linux も同じソースを通る（実行していない）。Windows は記述子ではなくハンドルを使うので、この形では起きない |
@@ -101,12 +101,36 @@ __attribute__((constructor)) static void tz_std_reserve(void) {
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムを `./app >&-` で起動すると、`-O0`・`-O3`・`--backend fast` のどれでも、`no standard output` を出力し、`data.txt` の中身が `DATA` だけになる。`./app` では、今と同じく `log: started` と `logged` を出力する。
-- [ ] 表の 5 つの形で、`IO.try_gets`・`IO.try_eputs`・`IO.try_puts` が `IO.Unavailable` を、`File.write_slice (File.stdout ())` が `other (os error 9)` を返し、ファイルと通信相手には、プログラムが `File.write` と `Net.write` で書いたものだけが届く（2 行目の `Debug.print` は、標準エラー出力がないときの今の動作と同じく、トラップする。`IO.try_eputs` は、`Debug.print` を消して確かめる）。
-- [ ] `>&-` と `<&-` で起動したプログラムで、`File.write_slice (File.stdout ())`（空のスライスと 1 バイト）、`File.flush (File.stdout ())`、`File.read (File.stdin ()) 10` が、今と同じく `other (os error 9)` を返す（先に何も開いていないとき）。
-- [ ] `tsuzuri build Main.tz --emit object` のオブジェクトに `tz_std_reserve` がない。
-- [ ] macOS arm64 で、`node tests/size.mjs target/debug/tsuzuri` の PM17 と PM22 の検査が通る（`IO.puts` だけの実行ファイルが大きくならず、`__DATA,__data` ができない）。
-- [ ] `node tests/io.mjs target/debug/tsuzuri`、`node tests/os.mjs target/debug/tsuzuri`、`node tests/net.mjs target/debug/tsuzuri`、`sh scripts/check-runtime-includes.sh` が通る。
+- [x] 再現プログラムを `./app >&-` で起動すると、`-O0`・`-O3`・`--backend fast` のどれでも、`no standard output` を出力し、`data.txt` の中身が `DATA` だけになる。`./app` では、今と同じく `log: started` と `logged` を出力する。
+- [x] 表の 5 つの形で、`IO.try_gets`・`IO.try_eputs`・`IO.try_puts` が `IO.Unavailable` を、`File.write_slice (File.stdout ())` が `other (os error 9)` を返し、ファイルと通信相手には、プログラムが `File.write` と `Net.write` で書いたものだけが届く（2 行目の `Debug.print` は、標準エラー出力がないときの今の動作と同じく、トラップする。`IO.try_eputs` は、`Debug.print` を消して確かめる）。
+- [x] `>&-` と `<&-` で起動したプログラムで、`File.write_slice (File.stdout ())`（空のスライスと 1 バイト）、`File.flush (File.stdout ())`、`File.read (File.stdin ()) 10` が、今と同じく `other (os error 9)` を返す（先に何も開いていないとき）。
+- [x] `tsuzuri build Main.tz --emit object` のオブジェクトに `tz_std_reserve` がない。
+- [x] macOS arm64 で、`node tests/size.mjs target/debug/tsuzuri` の PM17 と PM22 の検査が通る（`IO.puts` だけの実行ファイルが大きくならず、`__DATA,__data` ができない）。
+- [x] `node tests/io.mjs target/debug/tsuzuri`、`node tests/os.mjs target/debug/tsuzuri`、`node tests/net.mjs target/debug/tsuzuri`、`sh scripts/check-runtime-includes.sh` が通る（`net.mjs` は `portable` を実行）。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容:
+  - `src/runtime/std-reserve.c`（新規）: POSIX の実行ファイルで `main` より前に実行される `__attribute__((constructor)) tz_std_reserve` を定義し、起動時に閉じている記述子 0〜2 を `/dev/null`（0 は `O_WRONLY`、1・2 は `O_RDONLY`、すべて `O_CLOEXEC`）で埋めて `tz_std_absent` に記録する（`#define TZ_STD_RESERVE`）。
+  - `src/driver.rs`: `native_c_source` で、`!cfg.platform.windows() && cfg.options.emit == Emit::Executable` かつ `os.c`・`net.c`・`gpu.c`・`tzroutine.c` のいずれかを含む翻訳単位の先頭に `src/runtime/std-reserve.c` を挿入する（オブジェクト・共有ライブラリ・`io.c`/`cpu.c` のみの単位は対象外）。
+  - `src/runtime/io.c`: `tz_io_absent` で `TZ_STD_RESERVE` 定義時に `tz_std_absent` のビットを確認する。
+  - `src/runtime/io.c`（GD01 で混入した PM22 回帰の同時修正）: `TZ_NO_BLOCKING_HOOKS` 定義かつ `TSUZURI_TRAP_HOOKS_DEFINED` 未定義の単独実行ファイルでは弱シンボル `tsuzuri_trap_hooks` の定義を省き（`TZ_IO_ALLOCATE` が `tsuzuri_alloc` を直接呼ぶ）、Mach-O の `__DATA,__data` 発生を防いだ。
+  - `src/runtime/os.c`: `tz_os_std_absent` を追加し、`tz_os_handle_file`（空書き込み・`File.flush`）と `tz_os_write_slice_file`（空書き込み）の 3 か所で `TZ_STD_RESERVE` 定義時に `tz_std_absent` を確認して `EBADF` を返す。
+  - `tests/io.mjs`: W08 の非 Windows 節に、再現プログラム、`--emit object` に `tz_std_reserve` がないことの確認、表の 1〜3・5 行目（`Debug.print` のトラップを含む）、および何も開く前の空書き込み・1 バイト書き込み・`File.flush`・`File.read` の `other (os error 9)` を `-O0`・`-O3` で追加した。
+  - `tests/net.mjs`: `portable` 節の非 Windows 経路に、表の 4 行目（`>&-` で `Net.connect` 後に `IO.try_puts` と `Net.write`）を追加した。
+  - `docs/architecture/02-build-cache-and-platform.md`: 「標準入出力」に `std-reserve.c` と `tz_std_absent` の説明を追加した（`docs/architecture.md` の再生成はバッチトレイン統合時に実施）。
+- 変更前再現（HEAD `3c36db79`、macOS arm64）:
+  - `./app >&-`: `logged` を出力し、`data.txt` に `log: started` と `DATA` が混入。
+- 変更後検証（macOS arm64）:
+  - 再現プログラム（`-O0`・`-O3`・`--backend fast`）: `>&-` で `no standard output` かつ `data.txt` が `DATA` のみ、通常起動で `log: started` / `logged`。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 73 files`。
+  - `cargo fmt --all -- --check` / `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `node tests/size.mjs target/debug/tsuzuri`: PM17・PM22 を含め全通過（`io -O3` の `__DATA,__data` 解消を確認）。
+  - `node tests/os.mjs target/debug/tsuzuri`: 通過。
+  - `node tests/io.mjs target/debug/tsuzuri`: 通過（`-O0`・`-O3` の GD02 予約検証・PR32/GD01 ハーネス・ASan/UBSan すべて通過）。
+  - `node tests/net.mjs target/debug/tsuzuri portable`: 通過（GD02 `Net.connect` 検証を含む）。
+- `tsuzuri-docs` 同期: 不要（既存の `docs/language/02-io-trap-debug-test.md` の記載どおり）。
+- 変更したファイル: `src/runtime/std-reserve.c`, `src/driver.rs`, `src/runtime/io.c`, `src/runtime/os.c`, `tests/io.mjs`, `tests/net.mjs`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GD02-closed-std-descriptor-reused-by-opened-file.md`。
 
 ## 対象外
 

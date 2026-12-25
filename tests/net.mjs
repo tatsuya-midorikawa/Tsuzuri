@@ -2031,6 +2031,55 @@ def main :: Array<string> -> i32 = \\args ->
       );
     }
 
+    // GD02: on POSIX, closing stdout before launch must not let the first Net.connect socket reuse fd 1.
+    if (process.platform !== "win32") {
+      const gd02NetDir = mkdtempSync(join(tmpdir(), "tsuzuri-net-gd02-"));
+      try {
+        const gd02NetSrc = join(gd02NetDir, "Main.tz");
+        const gd02NetExe = join(gd02NetDir, "app");
+        writeFileSync(gd02NetSrc, `def main :: Array<string> -> i32 = \\args ->
+    let address = Maybe.get (Net.parse_address (ref args[0]))
+    let! connected = Net.connect address (Maybe.Some 5000)
+    let stream = Result.get connected
+    let! logged = IO.try_puts "log: started"
+    let! _ = Net.write stream "HELLO"B (Maybe.Some 5000)
+    let! _ = Net.close stream
+    do! IO.eputs (match logged with
+        | Result.Ok _ -> "logged"
+        | Result.Error IO.Unavailable -> "no standard output"
+        | Result.Error _ -> "failed")
+    0
+`);
+        execute(compiler, ["build", gd02NetSrc, "-O3", "-o", gd02NetExe]);
+        let received = "";
+        let doneReceiving;
+        const allReceived = new Promise(r => { doneReceiving = r; });
+        const server = await listen(socket => {
+          socket.on("data", chunk => { received += chunk.toString("utf8"); });
+          socket.on("end", doneReceiving);
+          socket.on("error", () => {});
+        });
+        const port = server.address().port;
+        const netClosed = await new Promise((resolvePromise, rejectPromise) => {
+          const child = spawn("sh", ["-c", 'exec "$1" "$2" >&-', "sh", gd02NetExe, `127.0.0.1:${port}`], {
+            stdio: ["ignore", "ignore", "pipe"],
+          });
+          let stderr = "";
+          child.stderr.on("data", c => { stderr += c.toString("utf8"); });
+          child.on("error", rejectPromise);
+          child.on("close", code => resolvePromise({ code, stderr }));
+        });
+        await allReceived;
+        await stop(server);
+        assert.equal(netClosed.code, 0, netClosed.stderr);
+        assert.equal(netClosed.stderr, "no standard output\n");
+        assert.equal(received, "HELLO");
+      } finally {
+        rmSync(gd02NetDir, { recursive: true, force: true });
+      }
+      console.log("Net portable: GD02 closed stdout does not capture Net.connect traffic");
+    }
+
     console.log("Net portable: connect, accept (after a reset too), read, write, datagrams (to a closed port too), timeouts, closing, E24 BufIo, and E26 send_file passed at -O0 and -O3");
   }
 
