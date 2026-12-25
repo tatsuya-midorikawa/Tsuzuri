@@ -4719,8 +4719,10 @@ entry:\n\
         || instrumentation.allocator == Allocator::Counting
         || (wasm && spawning)
     {
-        if wasm || crate::target::current_platform().windows() || instrumentation.trap_return {
+        if wasm {
             runtime_symbols.append(&mut output, host_abi::allocator());
+        } else if instrumentation.trap_return {
+            runtime_symbols.append(&mut output, host_abi::trap_return_allocator());
         } else {
             runtime_symbols.append(&mut output, &host_abi::native_allocator());
         }

@@ -402,10 +402,163 @@ static void concurrent_hosts(void) {
     check_clean();
 }
 
+struct cross_item {
+    void *pointer;
+    int mode; /* 0: release, 1: disown + free */
+};
+
+static void *cross_worker(void *argument) {
+    struct cross_item *item = argument;
+    if (item->mode == 0) {
+        tsuzuri_tracked_release(item->pointer);
+    } else {
+        tsuzuri_tracked_disown(item->pointer);
+        TZ_TRAP_FREE(item->pointer);
+    }
+    return NULL;
+}
+
+static void cross_release_thunk(void *argument) {
+    int mode = *(int *)argument;
+    void *block = tsuzuri_tracked_malloc(64);
+    assert(block);
+    memset(block, 0x42, 64);
+    struct cross_item item = { block, mode };
+    tz_test_thread worker;
+    assert(tz_test_thread_start(&worker, cross_worker, &item) == 0);
+    assert(tz_test_thread_join(worker) == 0);
+    tsuzuri_trap_raise(77, 1);
+}
+
+struct adopt_arg {
+    void *pointer;
+    int fail_meta;
+    int32_t ok;
+};
+
+static void adopt_thunk(void *argument) {
+    struct adopt_arg *arg = argument;
+    if (arg->fail_meta) atomic_store(&fail_after, 0);
+    arg->ok = tsuzuri_tracked_adopt(arg->pointer);
+    tsuzuri_trap_raise(88, 2);
+}
+
+static void *adopt_worker(void *argument) {
+    struct adopt_arg *arg = argument;
+    tsuzuri_trap_info trap = { 0, 0 };
+    assert(tsuzuri_boundary_run(adopt_thunk, arg, &trap) == 1);
+    return NULL;
+}
+
+static void adopt_owner_thunk(void *argument) {
+    int fail_meta = *(int *)argument;
+    void *block = tsuzuri_tracked_malloc(48);
+    assert(block);
+    struct adopt_arg arg = { block, fail_meta, -1 };
+    tz_test_thread worker;
+    assert(tz_test_thread_start(&worker, adopt_worker, &arg) == 0);
+    assert(tz_test_thread_join(worker) == 0);
+    CHECK(arg.ok == (fail_meta ? 0 : 1));
+    tsuzuri_trap_raise(89, 2);
+}
+
+struct swap_shared {
+    atomic_uintptr_t slot[4];
+    atomic_int finished;
+    atomic_int drained;
+};
+
+struct swap_worker_arg {
+    struct swap_shared *shared;
+    unsigned id;
+};
+
+static void swap_thunk(void *argument) {
+    struct swap_worker_arg *arg = argument;
+    unsigned next = (arg->id + 1) % 4;
+    for (int round = 0; round < 200; ++round) {
+        void *block = tsuzuri_tracked_malloc(32);
+        assert(block);
+        void *old = (void *)atomic_exchange(&arg->shared->slot[next], (uintptr_t)block);
+        if (old) tsuzuri_tracked_release(old);
+        void *mine = (void *)atomic_exchange(&arg->shared->slot[arg->id], 0);
+        if (mine) tsuzuri_tracked_release(mine);
+    }
+    /* Wait until all 4 threads leave the exchange loop, then drain while all boundaries are still live. */
+    atomic_fetch_add(&arg->shared->finished, 1);
+    while (atomic_load(&arg->shared->finished) < 4) {}
+    void *left = (void *)atomic_exchange(&arg->shared->slot[arg->id], 0);
+    if (left) tsuzuri_tracked_release(left);
+    atomic_fetch_add(&arg->shared->drained, 1);
+    while (atomic_load(&arg->shared->drained) < 4) {}
+    tsuzuri_trap_raise(90, 3);
+}
+
+static void *swap_thread(void *argument) {
+    struct swap_worker_arg *arg = argument;
+    tsuzuri_trap_info trap = { 0, 0 };
+    assert(tsuzuri_boundary_run(swap_thunk, arg, &trap) == 1);
+    return NULL;
+}
+
+static void domain_alloc_thunk(void *argument) {
+    void **slot = argument;
+    *slot = tsuzuri_tracked_malloc(64);
+    assert(*slot);
+    memset(*slot, 0x77, 64);
+}
+
+static void domain_handover_thunk(void *argument) {
+    int mode = *(int *)argument;
+    void *block = NULL;
+    tsuzuri_trap_info inner_trap = { 0, 0 };
+    /* The outer boundary has no tracked blocks yet, so handover must register it. */
+    CHECK(tsuzuri_domain_run(domain_alloc_thunk, &block, &inner_trap) == 0);
+    CHECK(block != NULL);
+    struct cross_item item = { block, mode };
+    tz_test_thread worker;
+    assert(tz_test_thread_start(&worker, cross_worker, &item) == 0);
+    assert(tz_test_thread_join(worker) == 0);
+    tsuzuri_trap_raise(91, 5);
+}
+
+static void gc80_cross_thread(void) {
+    tsuzuri_trap_info trap;
+    for (int mode = 0; mode < 2; ++mode) {
+        CHECK(tsuzuri_boundary_run(cross_release_thunk, &mode, &trap) == 1);
+        CHECK(trap.site == 77 && trap.kind == 1);
+        check_clean();
+    }
+    for (int mode = 0; mode < 2; ++mode) {
+        CHECK(tsuzuri_boundary_run(domain_handover_thunk, &mode, &trap) == 1);
+        CHECK(trap.site == 91 && trap.kind == 5);
+        check_clean();
+    }
+    for (int fail_meta = 0; fail_meta < 2; ++fail_meta) {
+        CHECK(tsuzuri_boundary_run(adopt_owner_thunk, &fail_meta, &trap) == 1);
+        CHECK(trap.site == 89 && trap.kind == 2);
+        check_clean();
+    }
+    struct swap_shared shared;
+    for (int i = 0; i < 4; ++i) atomic_store(&shared.slot[i], 0);
+    atomic_store(&shared.finished, 0);
+    atomic_store(&shared.drained, 0);
+    tz_test_thread threads[4];
+    struct swap_worker_arg args[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        args[i].shared = &shared;
+        args[i].id = i;
+        assert(tz_test_thread_start(&threads[i], swap_thread, &args[i]) == 0);
+    }
+    for (unsigned i = 0; i < 4; ++i) assert(tz_test_thread_join(threads[i]) == 0);
+    check_clean();
+}
+
 int main(void) {
     single_calls();
     groups();
     concurrent_hosts();
+    gc80_cross_thread();
     CHECK(atomic_load(&total) > 1000);
     check_clean();
     printf("trap boundary runtime: %u checks passed\n", checks);

@@ -409,6 +409,196 @@ int main(int argc, char **argv) {
     console.log(`trap_return darwin footprint: 5 cycles=${five} B, 25 cycles=${twentyFive} B`);
   }
 
+  // GC80: buffers returned through ordinary objects (`File.read_all`, `Vec.push_mut`, `extern`),
+  // cross-thread `tsuzuri_free`, and cross-thread Tsuzuri `extern` results must be removed from the
+  // boundary's tracking table so a later trap neither double-frees nor frees a reused host block.
+  if (!isWindows) {
+    const gc80Dir = join(root, "gc80");
+    const gc80Lib = join(gc80Dir, "lib");
+    const gc80Plain = join(gc80Dir, "plain");
+    mkdirSync(gc80Lib, { recursive: true });
+    mkdirSync(gc80Plain, { recursive: true });
+    const limitFile = join(gc80Dir, "limit.txt");
+    writeFileSync(limitFile, "x".repeat(64));
+    writeFileSync(join(gc80Lib, "Main.tz"), `extern "limit" def limit :: i64 -> i64
+extern "log_total" def log_total :: i64 -> unit
+extern "give_bytes" def give_bytes :: i64 -> [i64]
+extern "cross_take" def cross_take :: i64 -> i64
+
+export def share :: i64 -> i64
+fn share people = limit people / people
+
+export def line :: i64 -> string
+fn line total = "total " + str total
+
+export def mean :: i64 -> i64 -> i64
+fn mean total people =
+    log_total total
+    total / people
+
+export def sum_given :: i64 -> i64
+fn sum_given count = Array.sum (ref (give_bytes count))
+
+export def cross_mean :: i64 -> i64 -> i64
+fn cross_mean total people =
+    let _ = cross_take total
+    total / people
+`);
+    writeFileSync(join(gc80Plain, "Main.tz"), `extern "take_nums" def take_nums :: i64 -> [i64]
+
+export def size :: ref string -> i64
+fn size path =
+    let! read = File.read_all (strdup path)
+    match read with
+    | Result.Ok bytes -> bytes.length
+    | Result.Error _ -> -1
+
+export def grown_size :: ref string -> i64
+fn grown_size path =
+    let! read = File.read_all (strdup path)
+    match read with
+    | Result.Ok bytes ->
+        let mut v = Vec.of_array bytes
+        for i in 0 ..< 128 do Vec.push_mut ((i % 256) as ubyte) (ref mut v)
+        Vec.len (ref v)
+    | Result.Error _ -> -1
+
+export def plain_take_sum :: i64 -> i64
+fn plain_take_sum count = Array.sum (ref (take_nums count))
+`);
+    const gc80LibHdr = join(gc80Dir, "lib.h");
+    const gc80PlainHdr = join(gc80Dir, "plain.h");
+    build(gc80Lib, ["--emit", "header", "--trap-mode", "return"], gc80LibHdr);
+    build(gc80Plain, ["--emit", "header"], gc80PlainHdr);
+    const gc80Host = join(gc80Dir, "host.c");
+    const limitEscaped = limitFile.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+    writeFileSync(gc80Host, `#undef NDEBUG
+#include <assert.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "lib.h"
+#include "plain.h"
+
+static int g_mode = 0; /* 0: file, 1: vec, 2: extern */
+static char *g_note = NULL;
+static const uint16_t g_path[] = u"${limitEscaped}";
+static const int64_t g_path_len = (int64_t)(sizeof(g_path) / sizeof(g_path[0]) - 1);
+
+static void fill_nums(tsuzuri_i64_buffer *out, int64_t count) {
+    out->ptr = tsuzuri_alloc((size_t)count * sizeof(int64_t));
+    out->len = count;
+    for (int64_t i = 0; i < count; ++i) out->ptr[i] = i + 1;
+}
+
+void take_nums(tsuzuri_i64_buffer *out, int64_t count) { fill_nums(out, count); }
+void give_bytes(tsuzuri_i64_buffer *out, int64_t count) { fill_nums(out, count); }
+
+int64_t limit(int64_t people) {
+    (void)people;
+    int64_t value = 0;
+    if (g_mode == 0) value = tz_size(g_path, g_path_len);
+    else if (g_mode == 1) value = tz_grown_size(g_path, g_path_len);
+    else value = tz_plain_take_sum(16);
+    g_note = malloc(64);
+    assert(g_note);
+    strcpy(g_note, "note of the host");
+    return value;
+}
+
+static void *writer(void *arg) {
+    tsuzuri_string_buffer *text = arg;
+    assert(text->len == 8);
+    tsuzuri_free(text->ptr);
+    return NULL;
+}
+
+void log_total(int64_t total) {
+    tsuzuri_string_buffer text = { NULL, 0 };
+    pthread_t thread;
+    tz_line(&text, total);
+    assert(pthread_create(&thread, NULL, writer, &text) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+}
+
+static void *cross_consumer(void *arg) {
+    (void)arg;
+    int64_t out = tz_sum_given(16);
+    assert(out == 136);
+    return NULL;
+}
+
+int64_t cross_take(int64_t total) {
+    (void)total;
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, cross_consumer, NULL) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    const char *which = argv[1];
+    tsuzuri_trap_info trap = { 0, 0 };
+    int64_t result = 0;
+    if (!strcmp(which, "b")) {
+        for (int64_t people = 1; people >= 0; --people) {
+            int32_t status = tsuzuri_try_mean(&trap, &result, 60, people);
+            printf("people %lld: status %d\\n", (long long)people, status);
+        }
+        return 0;
+    }
+    if (!strcmp(which, "cross")) {
+        for (int64_t people = 1; people >= 0; --people) {
+            int32_t status = tsuzuri_try_cross_mean(&trap, &result, 60, people);
+            printf("people %lld: status %d\\n", (long long)people, status);
+        }
+        return 0;
+    }
+    g_mode = !strcmp(which, "file") ? 0 : !strcmp(which, "vec") ? 1 : 2;
+    for (int64_t people = 1; people >= 0; --people) {
+        int32_t status = tsuzuri_try_share(&trap, &result, people);
+        printf("people %lld: status %d\\n%s\\n", (long long)people, status, g_note);
+        free(g_note);
+        g_note = NULL;
+    }
+    return 0;
+}
+`);
+    const extraLink = process.platform === "darwin" ? ["-framework", "CoreFoundation"] : [];
+    for (const [label, flags] of [["O0", ["-O0"]], ["O3", ["-O3"]], ["fast", ["--backend", "fast"]]]) {
+      const libObj = join(gc80Dir, `lib-${label}.o`);
+      const plainObj = join(gc80Dir, `plain-${label}.o`);
+      build(gc80Lib, ["--emit", "object", "--trap-mode", "return", ...flags, "--no-cache"], libObj);
+      build(gc80Plain, ["--emit", "object", ...flags, "--no-cache"], plainObj);
+      for (const [order, objs] of [["lib-first", [libObj, plainObj]], ["plain-first", [plainObj, libObj]]]) {
+        const exe = join(gc80Dir, `gc80-${label}-${order}`);
+        execute(clang, ["-std=c11", "-O1", "-pthread", `-I${gc80Dir}`, gc80Host, ...objs, ...extraLink, "-o", exe]);
+        for (const mode of ["file", "vec", "extern"]) {
+          assert.equal(execute(exe, [mode]).stdout, "people 1: status 0\nnote of the host\npeople 0: status 1\nnote of the host\n", `${label} ${order} ${mode}`);
+        }
+        for (const mode of ["b", "cross"]) {
+          assert.equal(execute(exe, [mode]).stdout, "people 1: status 0\npeople 0: status 1\n", `${label} ${order} ${mode}`);
+        }
+      }
+    }
+    if (sanitizers) {
+      const libObj = join(gc80Dir, "lib-O3.o");
+      const plainObj = join(gc80Dir, "plain-O3.o");
+      const asanExe = join(gc80Dir, "gc80-asan");
+      execute(clang, ["-std=c11", "-O1", "-g", "-fsanitize=address", "-pthread", `-I${gc80Dir}`, gc80Host, libObj, plainObj, ...extraLink, "-o", asanExe]);
+      for (const mode of ["file", "vec", "extern", "b", "cross"]) {
+        execute(asanExe, [mode]);
+      }
+    }
+    // net_tzroutine keeps all 6 sized tzroutine spawns (indirect call in `@tz.abi.take` resolved).
+    const netLl = join(gc80Dir, "net.ll");
+    build(join(repository, "tests/fixtures/net_tzroutine"), ["--emit", "llvm", "-O3"], netLl);
+    const sizedCalls = (readFileSync(netLl, "utf8").match(/call .*@tsuzuri_tz_spawn_sized\(/g) ?? []).length;
+    assert.equal(sizedCalls, 6, `net_tzroutine tsuzuri_tz_spawn_sized calls: ${sizedCalls}`);
+  }
+
   console.log(`trap_return: 2 optimization levels x (object, counted object, linked IR, both mixed link orders with/without counting), ${sanitizers ? "4" : "2 (no sanitizers)"} runtime builds, ${sanitizers ? "4" : "2"} domain runtime builds, option errors, header`);
 } finally {
   rmSync(root, { recursive: true, force: true });

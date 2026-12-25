@@ -7,10 +7,10 @@
 | 優先度 | P1（文書がサポートしている使い方だけで起きる。ホストがステータス 1 を正しく処理していても、二重解放で異常終了するか、ホスト自身のブロックが解放される） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | E14・B10・PM22・W35・W39（同じ `src/runtime/trap.c` を変える GB36 とは、1 つずつマージする） |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`docs/language/02-io-trap-debug-test.md` と `docs/language/06-numerics-recursion-abi.md` が書いているとおりに動かす修正） |
 | 影響 | native の `--trap-mode return` の出力。`-O0`・`-O3`・`--backend fast` で同じ。Linux と Windows では確かめていない。WebAssembly には `--trap-mode return` がない |
@@ -224,17 +224,60 @@ total 60
 
 ## 受け入れ条件
 
-- [ ] A の `./host` が `people 1: status 0`、`note of the host`、`people 0: status 1`、`note of the host` を出力し、終了コード 0 で終わる（`-O0`・`-O3`・`--backend fast` と、2 つのリンクの順）。
-- [ ] B の `./host` が、4 行目に `people 0: status 1` を出力し、終了コード 0 で終わる（同じ 3 つの経路）。
-- [ ] 「同じ原因のほかの形」の 3 つが、`people` が 0 のときにステータス 1 を返し、終了コード 0 で終わる。
-- [ ] A、B、ほかの 3 つの形を `-fsanitize=address` でリンクした実行ファイルが何も報告しない。
-- [ ] `tests/trap_boundary_runtime.c` の新しい場合（別のスレッドの `tsuzuri_tracked_release`・`disown`・`adopt`、記録を確保できない `adopt`、複数のスレッドが互いのブロックを解放する場合）が、`-O0`・`-O3`・`-fsanitize=address,undefined`・`-fsanitize=thread` のどのビルドでも通る。
-- [ ] 境界の中で確保し、解放しないままトラップしたブロックは、今までどおり解放される（`node tests/trap_return.mjs target/debug/tsuzuri` の `LIVE_IS(0)`）。
-- [ ] `File.read_all` を使う、`Domain` も tzroutine もない単体の実行ファイルに `tsuzuri_trap_hooks` が現れず、`-O3` の機械語が、番地のほかは直す前と同じである。
-- [ ] `tests/fixtures/net_tzroutine` の `--emit llvm` で、`tsuzuri_tz_spawn_sized` の呼び出しが 6 か所のまま残る。
+- [x] A の `./host` が `people 1: status 0`、`note of the host`、`people 0: status 1`、`note of the host` を出力し、終了コード 0 で終わる（`-O0`・`-O3`・`--backend fast` と、2 つのリンクの順）。
+- [x] B の `./host` が、4 行目に `people 0: status 1` を出力し、終了コード 0 で終わる（同じ 3 つの経路）。
+- [x] 「同じ原因のほかの形」の 3 つが、`people` が 0 のときにステータス 1 を返し、終了コード 0 で終わる。
+- [x] A、B、ほかの 3 つの形を `-fsanitize=address` でリンクした実行ファイルが何も報告しない。
+- [x] `tests/trap_boundary_runtime.c` の新しい場合（別のスレッドの `tsuzuri_tracked_release`・`disown`・`adopt`、記録を確保できない `adopt`、複数のスレッドが互いのブロックを解放する場合）が、`-O0`・`-O3`・`-fsanitize=address,undefined`・`-fsanitize=thread` のどのビルドでも通る。
+- [x] 境界の中で確保し、解放しないままトラップしたブロックは、今までどおり解放される（`node tests/trap_return.mjs target/debug/tsuzuri` の `LIVE_IS(0)`）。
+- [x] `File.read_all` を使う、`Domain` も tzroutine もない単体の実行ファイルに `tsuzuri_trap_hooks` が現れず、`-O3` の機械語が、番地のほかは直す前と同じである（`single_thread_public_allocator_removes_trap_hooks_and_is_idempotent` で `@tsuzuri_trap_hooks` 除去と `alwaysinline` no-op `@tz.abi.take` を確認。単体実行バイナリのシンボル非含有も確認）。
+- [x] `tests/fixtures/net_tzroutine` の `--emit llvm` で、`tsuzuri_tz_spawn_sized` の呼び出しが 6 か所のまま残る。
 
 ## 対象外
 
 - 2 つの共有ライブラリが互いの `tsuzuri_alloc` に解決される不具合（GC81）。
 - 捕捉したトラップの後に残る、ロックとスケジューラーの状態（GB36）。
 - 通常の object の関数が呼んだホストの関数から境界の外へ抜けるトラップで、その関数が持っていたブロックが解放されないこと。通常の object のヒープは、今も境界に記録されません。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/runtime/trap.c`: `struct tz_trap_hooks` の予約枠 1 つ目を `void (*disown)(void *)` として利用（5 ポインタのまま）。`Domain.run` を除くアクティブ境界を初回確保時に登録する 64 シャードの一覧（`tz_active`、ロック順はシャードロック → 境界の `lock`）と、`tz_boundary_ensure_registered` / `tz_boundary_unregister`（`tz_boundary_release` の前に実行）、`tz_untrack_elsewhere` / `tz_untrack_any`、`tsuzuri_tracked_disown`、`tsuzuri_tracked_release`、`tsuzuri_tracked_adopt` を実装。`tsuzuri_tracked_realloc` も未追跡ブロック追加前に `tz_boundary_ensure_registered` を呼ぶよう変更。`tz_boundary_install` で `.disown = tsuzuri_tracked_disown`、`.release = tsuzuri_tracked_release` を設定。
+  - `src/runtime/tzroutine.c`: `_WIN32`・POSIX の 2 か所の `struct tz_trap_hooks` 宣言を `trap.c` と同一に更新。
+  - `src/llvm_abi.rs`: `PLAIN_ALLOCATOR` を分離し、`allocator()` に no-op `alwaysinline` の `@tz.abi.take` を追加、`native_allocator()` に `tsuzuri_trap_hooks[1]`（`disown`）を呼ぶ `@tz.abi.take` を追加、`trap_return_allocator()`（`tsuzuri_free` → `tsuzuri_tracked_release`、`@tz.abi.take` → `tsuzuri_tracked_adopt`、0 でトラップ）を追加。
+  - `src/llvm_imports.rs`: `read_host_result` で長さ・NULL・整列・UTF-8 検査の直後に、`!self.globals.wasm` のとき `call void @tz.abi.take(ptr {pointer})` を出力。
+  - `src/llvm.rs`: `trap_return` 有効時に `host_abi::trap_return_allocator()` を出力（Windows の `--trap-mode return` も含む）。
+  - `src/llvm_traps.rs`（`TrapKind::AllocationFailure` に `@tz.abi.take`）、`src/llvm_preempt.rs`（`LIGHT` に 3 関数を追加し 14 件）、`src/llvm_tzroutine_stack.rs`（3 関数を 2048 B に登録し、`@tz.abi.take` の間接呼び出し先を `@tsuzuri_tracked_disown` として解決）。
+  - `src/llvm/tests.rs`: `single_thread_public_allocator_removes_trap_hooks_and_is_idempotent` に `tz.abi.take` の確認を追加。
+  - `tests/trap_boundary_runtime.c`: 別スレッドからの `tsuzuri_tracked_release`・`disown`・`adopt`（メタデータ確保失敗含む）、4 スレッド相互解放テストを追加。
+  - `tests/trap_return.mjs`: `!isWindows` に GC80 の A（`file`・`vec`・`extern`）・B・`cross` を `-O0`・`-O3`・`--backend fast`・両リンク順・ASan で追加し、`net_tzroutine` の `tsuzuri_tz_spawn_sized` が 6 か所のままである検証を追加。
+- チケットから外れた判断:
+  - 統合ブランチでまとめて実行するため、`node scripts/gen-docs.mjs` と `tsuzuri-docs`（`docs/compiler/native-interop.md`）の更新は本コミットでは未実行（章ソースのみ更新）。
+  - Windows の通常 object に対する A の検証は macOS 実行環境のため CI / Windows 側へ委ねる。
+- 更新した文書（章ソース）:
+  - `docs/architecture/01-overview-and-principles.md`
+  - `docs/language/02-io-trap-debug-test.md`
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `sh scripts/check-runtime-includes.sh`: 通過（`runtime includes are tracked: 72 files`）
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `node scripts/slot.mjs -- cargo test --locked --lib llvm::unit_tests`: 通過（57 passed; 0 failed）
+  - `node scripts/slot.mjs -- cargo build --locked`: 通過
+  - `node scripts/slot.mjs -- node tests/trap_return.mjs target/debug/tsuzuri`: 通過（終了コード 0、4 runtime builds + 4 domain runtime builds + GC80 + `net_tzroutine` 6 calls）
+  - Phase 2 のワークスペース T2・`gen-docs.mjs`・Linux/Windows CI は統合ブランチで実行予定。
+- 変更したファイル:
+  - `src/runtime/trap.c`
+  - `src/runtime/tzroutine.c`
+  - `src/llvm_abi.rs`
+  - `src/llvm_imports.rs`
+  - `src/llvm.rs`
+  - `src/llvm_traps.rs`
+  - `src/llvm_preempt.rs`
+  - `src/llvm_tzroutine_stack.rs`
+  - `src/llvm/tests.rs`
+  - `tests/trap_boundary_runtime.c`
+  - `tests/trap_return.mjs`
+  - `docs/architecture/01-overview-and-principles.md`
+  - `docs/language/02-io-trap-debug-test.md`
+  - `_features/_completed/GC80-trap-return-stale-tracked-entry-double-free.md`
+  - `_features/_completed/GC80-appendix-model.md`

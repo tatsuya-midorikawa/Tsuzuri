@@ -1599,6 +1599,9 @@ impl FunctionEmitter<'_, '_> {
         if buffer == Buffer::Utf8String {
             self.validate_host_utf8(&pointer, &length);
         }
+        if !self.globals.wasm {
+            self.instruction(format!("call void @tz.abi.take(ptr {pointer})"));
+        }
         let result = self.value(format!(
             "insertvalue {} zeroinitializer, ptr {pointer}, 0",
             self.ty(ty)

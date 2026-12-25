@@ -105,11 +105,11 @@ fn native_ir_follows_the_target_it_is_emitted_for() {
             "{}",
             triple.name()
         );
-        // The allocator without ELF-style weak hooks is the one of COFF targets.
         let windows = triple.os() == Os::Windows;
-        assert_eq!(
+        // GC80: every native target (including Windows COFF, lowered to COMDAT by `windows_abi`)
+        // emits `@tsuzuri_trap_hooks` so ordinary objects untrack buffers from trap boundaries.
+        assert!(
             ir.contains("@tsuzuri_trap_hooks = weak hidden global"),
-            !windows,
             "{}",
             triple.name()
         );
