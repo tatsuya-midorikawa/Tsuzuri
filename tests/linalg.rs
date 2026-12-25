@@ -1049,3 +1049,183 @@ test "pivot_scaling_exhaustive_3x3_0_to_3" =
 "#,
     );
 }
+
+#[test]
+fn svd_rotation_convergence() {
+    run_tz_test(
+        r#"using std
+
+def close_rel :: own f64 -> own f64 -> own f64 -> bool = \actual expected tol ->
+    Math.abs (actual - expected) <= tol * Math.abs expected
+
+def make_intercept_group :: own i64 -> own i64 -> Tensor<f64> = \m ones ->
+    Tensor.init [m, 2] (\idx ->
+        let r = idx / 2
+        let c = idx % 2
+        if c == 0 then 1.0
+        elif r < ones then 1.0
+        else 0.0)
+
+test "svd_convergence_repro_and_variants" =
+    let a = Tensor.of_array [3, 2] [4.0, 5.0, 2.0, 0.0, 6.0, 2.0]
+    let va = Tensor.view (ref a)
+    match Linalg.svdvals (ref va) with
+    | Result.Ok s ->
+        let sv = Tensor.as_array (ref s)
+        assert (close_rel sv[0] 8.788123233866516 1e-14)
+        assert (close_rel sv[1] 2.787272865432355 1e-14)
+    | Result.Error _ -> assert false
+
+    match Linalg.svd (Linalg.SvdOptions { full_matrices: false }) (ref va) with
+    | Result.Ok _ -> ()
+    | Result.Error _ -> assert false
+    match Linalg.pinv 1e-12 (ref va) with
+    | Result.Ok _ -> ()
+    | Result.Error _ -> assert false
+    match Linalg.matrix_rank 0.0 (ref va) with
+    | Result.Ok r -> assert ((Tensor.as_array (ref r))[0] == 2i64)
+    | Result.Error _ -> assert false
+    match Linalg.matrix_norm Linalg.MatrixNorm.Spectral (ref va) with
+    | Result.Ok n -> assert (close_rel (Tensor.as_array (ref n))[0] 8.788123233866516 1e-14)
+    | Result.Error _ -> assert false
+    match Linalg.matrix_norm Linalg.MatrixNorm.Nuclear (ref va) with
+    | Result.Ok n -> assert (close_rel (Tensor.as_array (ref n))[0] (8.788123233866516 + 2.787272865432355) 1e-14)
+    | Result.Error _ -> assert false
+    match Linalg.cond Linalg.MatrixNorm.Spectral (ref va) with
+    | Result.Ok c -> assert (close_rel (Tensor.as_array (ref c))[0] (8.788123233866516 / 2.787272865432355) 1e-14)
+    | Result.Error _ -> assert false
+
+    let rhs = Tensor.of_array [3] [9.0, 2.0, 8.0]
+    let vrhs = Tensor.view (ref rhs)
+    match Linalg.lstsq (ref va) (ref vrhs) with
+    | Result.Ok res ->
+        let xs = Tensor.as_array (ref res.solution)
+        assert (close_rel xs[0] 1.0 1e-13)
+        assert (close_rel xs[1] 1.0 1e-13)
+        assert ((Tensor.as_array (ref res.rank))[0] == 2i64)
+    | Result.Error _ -> assert false
+
+    let m3 = Tensor.of_array [3, 3] [2.0, 0.0, 1.0, 2.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+    let vm3 = Tensor.view (ref m3)
+    match Linalg.svdvals (ref vm3) with
+    | Result.Ok s ->
+        let sv = Tensor.as_array (ref s)
+        assert (close_rel sv[0] 3.0 1e-14)
+        assert (close_rel sv[1] 1.0 1e-14)
+        assert (Math.abs sv[2] <= 1e-14)
+    | Result.Error _ -> assert false
+    match Linalg.matrix_rank 0.0 (ref vm3) with
+    | Result.Ok r -> assert ((Tensor.as_array (ref r))[0] == 2i64)
+    | Result.Error _ -> assert false
+
+    // Intercept + group: 21 rows (7 ones), plus m = 4..400 (1,587 cases) and large sizes
+    let g21 = make_intercept_group 21 7
+    let vg21 = Tensor.view (ref g21)
+    match Linalg.svdvals (ref vg21) with
+    | Result.Ok s ->
+        let sv = Tensor.as_array (ref s)
+        assert (close_rel sv[0] 4.8887109688149559 1e-13)
+        assert (close_rel sv[1] 2.0249703858052679 1e-13)
+    | Result.Error _ -> assert false
+    let y21 = Tensor.init [21] (\i -> if i < 7 then 3.0 else 1.0)
+    let vy21 = Tensor.view (ref y21)
+    match Linalg.lstsq (ref vg21) (ref vy21) with
+    | Result.Ok res ->
+        let xs = Tensor.as_array (ref res.solution)
+        assert (close_rel xs[0] 1.0 1e-13)
+        assert (close_rel xs[1] 2.0 1e-13)
+    | Result.Error _ -> assert false
+
+    for m in 4i64 ..= 400i64 do
+        for div in [2i64, 3i64, 4i64, 5i64] do
+            let ones = m / div
+            if ones >= 1 then
+                let g = make_intercept_group m ones
+                let vg = Tensor.view (ref g)
+                match Linalg.svdvals (ref vg) with
+                | Result.Ok _ -> ()
+                | Result.Error _ -> assert false
+
+    for pair in [(343i64, 68i64), (461i64, 153i64), (10000i64, 2500i64)] do
+        let (m, ones) = pair
+        let g = make_intercept_group m ones
+        let vg = Tensor.view (ref g)
+        match Linalg.svdvals (ref vg) with
+        | Result.Ok _ -> ()
+        | Result.Error _ -> assert false
+
+    // lstsq line x = i / 10 at previously failing point counts
+    for m in [135i64, 511i64, 569i64, 592i64] do
+        let xmat = Tensor.init [m, 2] (\idx -> if idx % 2 == 0 then 1.0 else ((idx / 2) as f64) / 10.0)
+        let yvec = Tensor.init [m] (\i -> 1.0 + 2.0 * ((i as f64) / 10.0))
+        let vx = Tensor.view (ref xmat)
+        let vy = Tensor.view (ref yvec)
+        match Linalg.lstsq (ref vx) (ref vy) with
+        | Result.Ok res ->
+            let xs = Tensor.as_array (ref res.solution)
+            assert (Math.abs (xs[0] - 1.0) <= 1e-10)
+            assert (Math.abs (xs[1] - 2.0) <= 1e-10)
+        | Result.Error _ -> assert false
+
+    // min(i, j) + 1 (700 x 2)
+    let min_mat = Tensor.init [700, 2] (\idx ->
+        let r = idx / 2
+        let c = idx % 2
+        let mv = if r < c then r else c
+        (mv + 1) as f64)
+    let vmin = Tensor.view (ref min_mat)
+    match Linalg.svdvals (ref vmin) with
+    | Result.Ok _ -> ()
+    | Result.Error _ -> assert false
+
+    // f32 subnormal-square columns
+    let tiny32 = Tensor.of_array [3, 3] [1.0f, 0.0f, 0.0f, 0.0f, 1e-20f, 1e-20f, 0.0f, 2e-20f, 0.0f]
+    let vt32 = Tensor.view (ref tiny32)
+    match Linalg.svdvals (ref vt32) with
+    | Result.Ok _ -> ()
+    | Result.Error _ -> assert false
+
+    // Already-converging reference matrix stays unchanged
+    let ref_m = Tensor.of_array [3, 2] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    let vref = Tensor.view (ref ref_m)
+    match Linalg.svdvals (ref vref) with
+    | Result.Ok s ->
+        let sv = Tensor.as_array (ref s)
+        assert (close_rel sv[0] 9.525518091565104 1e-15)
+        assert (close_rel sv[1] 0.5143005806586443 1e-14)
+    | Result.Error _ -> assert false
+
+    // NaN and Inf keep DidNotConverge
+    let nan_m = Tensor.of_array [2, 2] [1.0, 0.0 / 0.0, 0.0, 1.0]
+    let vnan = Tensor.view (ref nan_m)
+    match Linalg.svdvals (ref vnan) with
+    | Result.Error Linalg.Error.DidNotConverge -> ()
+    | _ -> assert false
+    let inf_m = Tensor.of_array [2, 2] [1.0, 1.0 / 0.0, 0.0, 1.0]
+    let vinf = Tensor.view (ref inf_m)
+    match Linalg.svdvals (ref vinf) with
+    | Result.Error Linalg.Error.DidNotConverge -> ()
+    | _ -> assert false
+
+test "svd_convergence_exhaustive_3x3_0_to_2" =
+    let mut e = new [f64](9, \_ -> 0.0)
+    for code in 0i64 ..< 19683i64 do
+        let mut t = code
+        let mut frob2 = 0.0
+        for idx in 0i64 ..< 9i64 do
+            let v = (t % 3) as f64
+            Array.write idx v (ref mut e)
+            frob2 = frob2 + v * v
+            t = t / 3
+        let m = Tensor.of_array [3, 3] (Array.copy (ref e))
+        let vm = Tensor.view (ref m)
+        match Linalg.svdvals (ref vm) with
+        | Result.Ok s ->
+            let sv = Tensor.as_array (ref s)
+            let s2 = sv[0] * sv[0] + sv[1] * sv[1] + sv[2] * sv[2]
+            if frob2 == 0.0 then assert (s2 == 0.0)
+            else assert (Math.abs (s2 - frob2) <= 1e-13 * frob2)
+        | Result.Error _ -> assert false
+"#,
+    );
+}

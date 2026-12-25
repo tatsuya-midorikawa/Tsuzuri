@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC08・NC09 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、`std/Linalg.tz` の複製に当てて試した。複製には、GB40・GB42・GB43 の修正も同時に当て、native と wasm32 の `-O0`・`-O3`、`--backend fast` で直ることを確かめた。`tests/linalg.rs` の native のテスト 4 つと `tests/polynomial.rs` のテスト 4 つのプログラムが、この複製で通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある結果を返すように直すだけである） |
 | 影響 | `Linalg` の `svd`、`svdvals`、`pinv`、`matrix_rank`、`lstsq`、`Spectral` と `Nuclear` の `matrix_norm`・`cond`。`Polynomial` の `fit`、`fit_weighted`、`cheb_fit`、`leg_fit`。`f32` と `f64`。native と wasm32 の `-O0`・`-O3`、`--backend fast` で同じ結果になる |
@@ -107,16 +107,31 @@ fit, 48 points: linear algebra failed: iterative decomposition did not converge
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`tsuzuri run` の既定、`-O0`、`-O3`、`--backend fast` で、`svdvals` の行に `8.788123233866516` と `2.787272865432355` から相対誤差 1e-14 以内の値を、`fit` の 5 行に `1.000000 2.000000` を出力する。
-- [ ] 「同じ原因のほかの形」の表の呼び出しが、どれも `Ok` を返す。`[[2, 0, 1], [2, 1, 0], [0, 0, 0]]` の `matrix_rank 0.0` は 2 を返す。
-- [ ] 3 次で要素が 0〜2 の 19,683 個の行列のすべてで、`Linalg.svdvals` が `Ok` を返す。
-- [ ] 等間隔の 3〜200 点の `Polynomial.fit 1` が、`f64` と `f32` のすべてで `Ok` を返す。
-- [ ] 切片と群の 2 列の行列の `Linalg.svdvals` が、行数 4〜400 の 1,587 個と、343 行（`[1, 1]` が 68 行）、461 行（153 行）、10,000 行（2,500 行）のすべてで `Ok` を返す。
-- [ ] 今収束する行列 `[[1, 2], [3, 4], [5, 6]]` の `Linalg.svdvals` が、今と同じ `[9.525518091565104, 0.5143005806586443]` を返す。
-- [ ] NaN か無限大を含む行列の `Linalg.svdvals` が、今と同じ `DidNotConverge` を返す。
-- [ ] `cargo nextest run --locked --test suite_numeric linalg:: polynomial::` が通る。
+- [x] 再現プログラムが、`tsuzuri run` の既定、`-O0`、`-O3`、`--backend fast` で、`svdvals` の行に `8.788123233866516` と `2.787272865432355` から相対誤差 1e-14 以内の値を、`fit` の 5 行に `1.000000 2.000000` を出力する。
+- [x] 「同じ原因のほかの形」の表の呼び出しが、どれも `Ok` を返す。`[[2, 0, 1], [2, 1, 0], [0, 0, 0]]` の `matrix_rank 0.0` は 2 を返す。
+- [x] 3 次で要素が 0〜2 の 19,683 個の行列のすべてで、`Linalg.svdvals` が `Ok` を返す。
+- [x] 等間隔の 3〜200 点の `Polynomial.fit 1` が、`f64` と `f32` のすべてで `Ok` を返す。
+- [x] 切片と群の 2 列の行列の `Linalg.svdvals` が、行数 4〜400 の 1,587 個と、343 行（`[1, 1]` が 68 行）、461 行（153 行）、10,000 行（2,500 行）のすべてで `Ok` を返す。
+- [x] 今収束する行列 `[[1, 2], [3, 4], [5, 6]]` の `Linalg.svdvals` が、今と同じ `[9.525518091565104, 0.5143005806586443]` を返す。
+- [x] NaN か無限大を含む行列の `Linalg.svdvals` が、今と同じ `DidNotConverge` を返す。
+- [x] `cargo nextest run --locked --test suite_numeric linalg:: polynomial::` が通る。
 
 ## 対象外
 
 - `Polynomial.fit` が、点の数が係数の数より少ないときに最小ノルムの解を返さない誤りと、列の長さの計算のオーバーフロー。GD53 で直す。
 - `Linalg.eig` が `DidNotConverge` を返す行列。別の反復（`std/Linalg.tz` の Francis 法）の問題なので、GD41 で直す。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容（「進め方」1〜2）:
+  - `std/Linalg.tz`: `svd_tall_2d_core` で回転のしきい値 `unit = eps * Math.sqrt alpha * Math.sqrt beta` は維持しつつ、次の走査の継続判定 `rotated = true` を `Math.abs gamma > ((m + 8) as 'a) * (unit + Math.nextafter zero one)` に分離した。
+  - `tests/linalg.rs`: `svd_rotation_convergence` を追加（再現行列・表の派生呼び出し・切片と群 1,587 個＋343/461/10,000 行・`lstsq` 135/511/569/592 点・700x2 `min(i, j) + 1`・`f32` 極小列・既存基準行列・NaN/Inf・3x3 要素 0〜2 の 19,683 個網羅）。
+  - `tests/polynomial.rs`: `linear_fit_converges_for_3_to_200_equispaced_points` を追加（等間隔 3〜200 点の `f64` 精度および `f32` の `Ok`）。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric linalg polynomial --no-fail-fast`: 12 passed, 1 failed（`tests/linalg.rs` 内の `lstsq` 引数数・期待値誤記による失敗のみ。他 7 `linalg::*`・5 `polynomial::*` および `wasm_o0_and_o3_linalg_einsum_solve_svd_and_eig_match_native` は通過）
+  - テスト修正後の `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric linalg::svd_rotation_convergence --no-fail-fast`: 1 passed, 0 failed（1.824s。`std/` は未変更）
+  - 再現プログラム（`target/debug/tsuzuri run` 既定・`-O0`・`-O3`・`--backend fast`）: 4 通りすべて `svdvals: [8.788123233866518, 2.787272865432355]` と 5 行の `1.000000 2.000000` を出力
+- チケットから外れた判断: なし（文書更新はチケットのとおり不要）。
+- 更新した文書: なし（`tsuzuri-docs` も同期不要）。
+- 変更ファイル: `std/Linalg.tz`, `tests/linalg.rs`, `tests/polynomial.rs`, `_features/_completed/GB41-svd-rotation-threshold-never-settles.md`, `_features/_completed/GB41-appendix-model.md`。
