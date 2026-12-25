@@ -487,6 +487,14 @@ impl FunctionEmitter<'_, '_> {
             (slot, None)
         } else {
             let buffer = self.value(format!("call ptr @tz.alloc(i64 {capacity})"));
+            if self.can_jump_out() {
+                let with_data = self.value(format!("insertvalue %tz.array undef, ptr {buffer}, 0"));
+                let array = self.value(format!(
+                    "insertvalue %tz.array {with_data}, i64 {capacity}, 1"
+                ));
+                let byte_array = Type::Array(Box::new(Type::Integer(8, false)));
+                self.remember_temporary(&byte_array, &array, &[]);
+            }
             (buffer.clone(), Some(Owned::Buffer(buffer)))
         };
         let style = match spec.kind {

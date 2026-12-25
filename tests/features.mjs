@@ -1893,6 +1893,18 @@ const suites = {
           for (let index = 0n; index < count; index++) total += BigInt(`${index}:2:seven`.length);
           return total;
         })()]),
+        // GB10: jumping out of a later hole frees heap-allocated numeric formatting buffers.
+        ["gb10_by_return", [3n], 0n], ["gb10_by_return", [4n], 7n],
+        ["gb10_by_raise", [3n], 0n], ["gb10_by_raise", [4n], 7n],
+        ["gb10_by_continue", [3n], 0n], ["gb10_by_continue", [4n], 70n],
+        ["gb10_by_break", [3n], 0n], ["gb10_by_break", [4n], 70n],
+        ["gb10_two_buffers", [3n], 0n], ["gb10_two_buffers", [4n], 13n],
+        ["gb10_inner_literal", [3n], 0n], ["gb10_inner_literal", [4n], 14n],
+        ["gb10_utf8_literal", [3n], 0n], ["gb10_utf8_literal", [4n], 7n],
+        ["gb10_long_f64", [3n], 0n], ["gb10_long_f64", [4n], 192n],
+        ["gb10_long_d64", [3n], 0n], ["gb10_long_d64", [4n], 116n],
+        ["gb10_long_exponent", [3n], 0n], ["gb10_long_exponent", [4n], 495n],
+        ["gb10_leave_loop", [3000n], 0n],
       ];
     })(),
     inspect(ir) {
