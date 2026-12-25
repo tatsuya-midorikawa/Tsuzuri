@@ -3,8 +3,10 @@
    allocation made since the call is freed, and the host gets status 1. Tsuzuri code never
    unwinds, so no destructor is skipped; the runtime releases its own locks before any callback
    runs, and the one lock that Tsuzuri code holds while it runs, Mutex.with_lock's, is released
-   by the boundary through `tsuzuri_sync_hooks` (F10). A domain (B10, `Domain.run`) is the same
-   frame for the call of a pure closure; it nests inside a boundary or another domain. */
+   by the boundary through `tsuzuri_boundary_hooks` (F10, GB36), which saves the caller thread's
+   state on entry and restores it (releasing only the locks taken inside the boundary) on trap.
+   A domain (B10, `Domain.run`) is the same frame for the call of a pure closure; it nests inside
+   a boundary or another domain. */
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE
 #endif
@@ -105,18 +107,28 @@ __attribute__((weak, visibility("hidden"))) struct tz_trap_hooks tsuzuri_trap_ho
 #endif
 #endif
 
-/* The runtime of Mutex.with_lock (tzroutine.c, TZ12) installs this when it starts: the boundary calls
-   it on the thread whose call trapped, so that the locks that thread took in the call are released. */
-#ifndef TSUZURI_SYNC_HOOKS_DEFINED
-#define TSUZURI_SYNC_HOOKS_DEFINED
-#define TZ_SYNC_HOOKS_PRESENT 1
-struct tz_sync_hooks {
-    _Atomic(void (*)(void)) abandon;
+/* The runtime of Mutex.with_lock and tzroutines (tzroutine.c, TZ12, GB36) installs this when it
+   starts: `enter` records the caller thread's state before setjmp, and `abandon` restores it after
+   a trap that a boundary caught (releasing only the locks taken inside the boundary). */
+#ifndef TSUZURI_BOUNDARY_HOOKS_DEFINED
+#define TSUZURI_BOUNDARY_HOOKS_DEFINED
+#define TZ_BOUNDARY_HOOKS_PRESENT 1
+typedef struct {
+    void *spawn_scope;
+    uint32_t held_count;
+    uint32_t locks;
+    int32_t syscall_depth;
+    int32_t host_depth;
+    int32_t outside;
+} tsuzuri_boundary_state;
+struct tz_boundary_hooks {
+    _Atomic(void (*)(tsuzuri_boundary_state *)) enter;
+    _Atomic(void (*)(const tsuzuri_boundary_state *)) abandon;
 };
 #if defined(_WIN32)
-struct tz_sync_hooks tsuzuri_sync_hooks;
+struct tz_boundary_hooks tsuzuri_boundary_hooks;
 #else
-__attribute__((weak, visibility("hidden"))) struct tz_sync_hooks tsuzuri_sync_hooks;
+__attribute__((weak, visibility("hidden"))) struct tz_boundary_hooks tsuzuri_boundary_hooks;
 #endif
 #endif
 
@@ -192,6 +204,10 @@ int32_t tsuzuri_boundary_run(void (*thunk)(void *), void *argument, tsuzuri_trap
     boundary->buckets = NULL;
     boundary->capacity = 0;
     boundary->count = 0;
+    tsuzuri_boundary_state saved = { NULL, 0, 0, 0, 0, 1 };
+    void (*enter)(tsuzuri_boundary_state *) =
+        atomic_load_explicit(&tsuzuri_boundary_hooks.enter, memory_order_acquire);
+    if (enter) enter(&saved);
     struct tz_frame frame;
     frame.owner = boundary;
     frame.outer = NULL;
@@ -203,8 +219,9 @@ int32_t tsuzuri_boundary_run(void (*thunk)(void *), void *argument, tsuzuri_trap
     else trapped = 1;
     tz_frame = NULL;
     if (trapped) {
-        void (*abandon)(void) = atomic_load_explicit(&tsuzuri_sync_hooks.abandon, memory_order_acquire);
-        if (abandon) abandon();
+        void (*abandon)(const tsuzuri_boundary_state *) =
+            atomic_load_explicit(&tsuzuri_boundary_hooks.abandon, memory_order_acquire);
+        if (abandon) abandon(&saved);
     }
     /* A finished call hands what is left (results the host owns) over; a trapped one drops it all. */
     tz_boundary_release(boundary, trapped);
@@ -301,7 +318,7 @@ static void tz_domain_hand_over(struct tz_boundary *domain, struct tz_boundary *
 /* B10: 0: the closure finished (the blocks that are left belong to the caller), 1: it trapped
    (`trap` is filled and every block allocated inside is freed). Unlike tsuzuri_boundary_run it
    nests: a domain may run inside a boundary or another domain, and a trap goes to
-   the innermost frame. It never calls tsuzuri_sync_hooks.abandon: a lock that the caller holds
+   the innermost frame. It never calls tsuzuri_boundary_hooks.abandon: a lock that the caller holds
    is not the domain's to release (a pure closure takes none). */
 TZ_TRAP_API
 int32_t tsuzuri_domain_run(void (*thunk)(void *), void *argument, tsuzuri_trap_info *trap) {
