@@ -1374,3 +1374,16 @@ let preserved = (0xFFf, 0xFFb, 0x10il, 0b101uy, 1_000m, 12.50fx, 1200fx2, 12.50q
     );
     tsuzuri::analyze(&once.formatted).unwrap();
 }
+
+#[test]
+fn gd49_brace_first_body_formats_idempotently() {
+    let source = "def double :: i64 -> i64 = \\n -> n * 2\ndef looped :: unit -> i64 = \\() ->\n    let mut x = 0\n    for _i in 0 ..< 3 do\n        { x = x + 1 }\n        x = x + 10\n    x\ndef branch :: bool -> i64 = \\c ->\n    let mut x = 0\n    if c then\n        { x = x + 1 }\n        x = x + 10\n    x\ndef pick :: Maybe<i64> -> i64 = \\m ->\n    match m with\n    | None -> 100\n    | Some n ->\n        { n + 1 } |> double\n";
+    let first = format_source("Main.tz", source, SourceKind::Code).unwrap();
+    let second = format_source("Main.tz", &first.formatted, SourceKind::Code).unwrap();
+    assert_eq!(first.formatted, second.formatted);
+    assert!(!second.changed);
+    assert_eq!(
+        ast_fingerprint(parser::parse(source).unwrap()),
+        ast_fingerprint(parser::parse(&first.formatted).unwrap()),
+    );
+}

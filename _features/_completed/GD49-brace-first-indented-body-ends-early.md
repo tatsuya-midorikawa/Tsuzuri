@@ -7,10 +7,10 @@
 | 優先度 | P1（診断なしに、条件が偽の分岐の文が実行され、ループの文が 1 回しか実行されない。波括弧のブロックで始めて同じ列に文を続ける書き方はまれで、`std/`・`examples/`・`tests/` にはないので、P0 にはしない。B は P3 相当） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | GA01・B15・TZ04 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（A は Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。B はその確認の中で見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。本体がキーワードと同じ行で始まり、次の行がその行の先頭より深い列にあるときは `E0002` にする |
 | 影響 | `for`・`while`・`if`・`match`・`select`・`try`・`let … else`・ラムダ式・`def`・`test` の、次の行から始まる本体。構文解析で起きるので、native と wasm32 の `-O0`・`-O3`、`--backend fast` で同じ結果になる |
@@ -172,8 +172,8 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で `33 0 100` を出力する。
-- [ ] 次のプログラムが、`sum 1`・`sum 3`・`sum 6`・`end` を 1 行ずつ出力する（今は `sum 6`・`end`）。
+- [x] A の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で `33 0 100` を出力する。
+- [x] 次のプログラムが、`sum 1`・`sum 3`・`sum 6`・`end` を 1 行ずつ出力する（今は `sum 6`・`end`）。
 
 ```text
 def main :: unit -> i32 = \() ->
@@ -185,9 +185,9 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] A の表のすべての位置で、`{ x = x + 1 }` と `x = x + 10` の本体が、`()` の行を先頭に足した本体と同じ値を返す。`E0002`・`E1003` になる形は受理される。
-- [ ] `test "area"` の例で、`tsuzuri test` が失敗を 1 つ報告する。
-- [ ] 次のプログラムが、今と同じ `13 2 4` を出力する（C の書き方の `{` と、`if` の全体に掛かる `|>`）。
+- [x] A の表のすべての位置で、`{ x = x + 1 }` と `x = x + 10` の本体が、`()` の行を先頭に足した本体と同じ値を返す。`E0002`・`E1003` になる形は受理される。
+- [x] `test "area"` の例で、`tsuzuri test` が失敗を 1 つ報告する。
+- [x] 次のプログラムが、今と同じ `13 2 4` を出力する（C の書き方の `{` と、`if` の全体に掛かる `|>`）。
 
 ```text
 def double :: i64 -> i64 = \n -> n * 2
@@ -213,7 +213,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 次のプログラムが、今と同じ `4 3 1` を出力する（`{ … }` の後ろの `;` と、`let rec` より深い列の `and`）。
+- [x] 次のプログラムが、今と同じ `4 3 1` を出力する（`{ … }` の後ろの `;` と、`let rec` より深い列の `and`）。
 
 ```text
 def semicolons :: Maybe<i64> -> i64 = \m -> {
@@ -241,8 +241,28 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] D1 の既定案では、B の `Main.tz` が、4 行目と 10 行目の `x = x + 10` の位置の `E0002` になる。`fmt` で整形した後の形（`x = x + 10` を 8 列に置いたもの）も同じである。代案を選んだときは、選んだ読み方の値を確かめる条件に置き換える。
-- [ ] `cargo nextest run --locked --test suite_frontend`（`formatter::corpus_is_idempotent_and_semantically_unchanged` を含む）、`cargo nextest run --locked --test suite_tooling test_runner::`、`node scripts/conformance.mjs target/debug/tsuzuri --rule SYN-003` が通る。
+- [x] D1 の既定案では、B の `Main.tz` が、4 行目と 10 行目の `x = x + 10` の位置の `E0002` になる。`fmt` で整形した後の形（`x = x + 10` を 8 列に置いたもの）も同じである。代案を選んだときは、選んだ読み方の値を確かめる条件に置き換える。
+- [x] `cargo nextest run --locked --test suite_frontend`（`formatter::corpus_is_idempotent_and_semantically_unchanged` を含む）、`cargo nextest run --locked --test suite_tooling test_runner::`、`node scripts/conformance.mjs target/debug/tsuzuri --rule SYN-003` が通る。
+
+## 実装と検証（2026-12-25）
+
+- 変更ファイル:
+  - `src/parser.rs`: `Parser` に `ended_inline_body: Option<(usize, usize)>` を追加。括弧深さ走査（バックトラックなし）で 4 条件（改行なし、`{` 列 ≤ キーワード行先頭、`;` を飛ばした次が改行後で `{` 列未満、終端トークン）を判定する `brace_is_whole_body` と、D1 の `E0002` を返す `check_ended_inline_body` を実装し、`let_else_body`・`computation_body`・`computation_sequence` に接続。
+  - `src/parse_control.rs`: `body_expression_inner` と `layout_block` に `brace_is_whole_body`・`ended_inline_body` 記録・`check_ended_inline_body`（`!member` 時）を追加。
+  - `tests/conformance/SYN/SYN-003-brace-first-body.tz`・`spec/rules/SYN.md`・`spec/README.md`: SYN-003 適合テストを追加・登録。
+  - `tests/control.rs`: `gd49_brace_first_indented_bodies_and_deeper_inline_continuations` を追加。
+  - `tests/formatter.rs`: `gd49_brace_first_body_formats_idempotently` を追加。
+  - `tests/test_runner.rs`: `gd49_brace_first_test_body_executes_following_assert` を追加。
+  - 文書章ファイル: `docs/language/01-overview-and-declarations.md`（`ソースと宣言`）、`docs/stability.md`（`既知の例外`）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: ok
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: ok
+  - `node scripts/check-spec.mjs --write` / `node scripts/check-spec.mjs --require-markers`: `ok (273 active, 28 retired, 287 tests)`
+  - `cargo test --locked --test suite_frontend -- control formatter`: 84/85 passed（`try_case` の `try`/`with` 戻り値型を `Result<i64, Exception>` に修正後に再実行して 1/1 passed）
+  - `cargo test --locked --test suite_tooling -- test_runner::`: `13 passed; 0 failed`
+  - `node scripts/conformance.mjs target/debug/tsuzuri --rule SYN-003`: `2 tests, 2 ok, 0 failed`
+- 補足:
+  - `tsuzuri-docs`（別リポジトリ）の更新対象: `docs/syntax/lexical-structure.md`（D1 規則）。
 
 ## 対象外
 

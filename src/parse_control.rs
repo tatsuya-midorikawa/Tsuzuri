@@ -411,12 +411,22 @@ impl Parser<'_> {
                     self.site_contracts = self.contract_clauses()?;
                 }
             }
-            if self.at(&TokenKind::LeftBrace) {
-                if lambda {
+            let inline = !self.newline_before_current();
+            let header_indent = if self.position > 0 {
+                self.line_indent(self.tokens[self.position - 1].span)
+            } else {
+                0
+            };
+            if self.at(&TokenKind::LeftBrace) && self.brace_is_whole_body() {
+                let body = if lambda {
                     self.expression_inner(0, true, true)
                 } else {
                     self.block()
+                }?;
+                if inline {
+                    self.ended_inline_body = Some((self.position, header_indent));
                 }
+                Ok(body)
             } else if self.newline_before_current() {
                 let start = self.position;
                 let body = self.layout_block(self.column(self.current().span))?;
@@ -428,9 +438,14 @@ impl Parser<'_> {
                 }
                 Ok(body)
             } else if self.implicit_computation_ahead(Some(self.column(self.current().span))) {
-                self.implicit_computation(Some(self.column(self.current().span)), true)
+                let body =
+                    self.implicit_computation(Some(self.column(self.current().span)), true)?;
+                self.ended_inline_body = Some((self.position, header_indent));
+                Ok(body)
             } else {
-                self.expression_inner(0, true, true)
+                let body = self.expression_inner(0, true, true)?;
+                self.ended_inline_body = Some((self.position, header_indent));
+                Ok(body)
             }
         })();
         self.in_entry_root = outer_entry;
@@ -476,6 +491,9 @@ impl Parser<'_> {
                     && matches!(&self.current().kind, TokenKind::Ident(name) if name == "finally"))
             {
                 break;
+            }
+            if !member {
+                self.check_ended_inline_body()?;
             }
             if let Some(value) = result.take() {
                 bindings.push(Binding {
