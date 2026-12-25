@@ -163,6 +163,33 @@ impl<'a, 'run> Checker<'a, 'run> {
         if let Some(id) = known_callee(self.module, head) {
             let count = self.module.functions[id].parameters.len();
             if bound.len() + 1 < count {
+                if self
+                    .facts
+                    .stores
+                    .get(id)
+                    .is_some_and(|s| !s.calls.is_empty())
+                {
+                    let mut all: Vec<Arg<'_>> = match arguments {
+                        Some(values) if values.len() == bound.len() => bound
+                            .iter()
+                            .zip(values)
+                            .map(|(argument, value)| Arg::of(Some(argument), value))
+                            .collect(),
+                        _ => bound
+                            .iter()
+                            .map(|argument| {
+                                let own = self.bound_value(argument, callee);
+                                Arg {
+                                    approximate: true,
+                                    pointing: own.is_some(),
+                                    ..Arg::of(Some(argument), own.unwrap_or_else(|| callee.clone()))
+                                }
+                            })
+                            .collect(),
+                    };
+                    all.push(self.argument(left, value.clone(), live));
+                    self.bound_calls(id, &all, span);
+                }
                 return;
             }
             if bound.len() + 1 == count {
@@ -3292,7 +3319,10 @@ impl<'a, 'run> Checker<'a, 'run> {
         seen: bool,
         overwritten: bool,
     ) -> Diagnostic {
-        let subject = callee.map_or_else(|| "the callee".to_owned(), |id| self.callee_subject(id));
+        let subject = callee.map_or_else(
+            || "the function value".to_owned(),
+            |id| self.callee_subject(id),
+        );
         // A31: a borrow of the target of a 'ref mut' parameter that the callee writes afterwards.
         if overwritten {
             let message = if seen {
@@ -5924,6 +5954,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         level,
                         keeps,
                         reach,
+                        contents_from_outer,
                     } = argument;
                     let Value {
                         loans,
@@ -5961,7 +5992,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                             | u16::from(*locked) << 9
                             | u16::from(*approximate) << 10
                             | u16::from(*pointing) << 11
-                            | u16::from(*non_direct_share) << 12,
+                            | u16::from(*non_direct_share) << 12
+                            | u16::from(*contents_from_outer) << 13,
                     }
                 })
                 .collect(),
@@ -6080,6 +6112,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             let dropping = std::mem::replace(&mut self.dropping, dropping_part);
             if source.local
+                && (part == Part::Value || !source.contents_from_outer)
                 && (target.external
                     || target.keeps.is_some_and(|k| k < source.level)
                     || (from != to && self.has_targets(&target.reach)))
@@ -6261,7 +6294,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.apply_opaque(None, arguments, span, false, Some(named));
                 return;
             };
-            if source.local {
+            if source.local && (part == Part::Value || !source.contents_from_outer) {
                 self.defer(self.callee_borrow_stored(Some(named), span, false, source.overwritten));
             }
             if source.locked && part == Part::Value {
@@ -6290,154 +6323,226 @@ impl<'a, 'run> Checker<'a, 'run> {
             self.store_hidden(&stored, span);
         }
         for call in &stores.calls {
-            let Some(callee) = arguments.get(call.callee) else {
-                self.apply_opaque(None, arguments, span, false, Some(named));
-                return;
+            self.apply_higher_call(id, call, arguments, span, depth, named);
+        }
+    }
+
+    /// GD22: substitutes a single `HigherOrderCall` fact of function `id` with `arguments`.
+    /// Shared by `apply_facts_once` and `bound_calls`.
+    fn apply_higher_call<'e>(
+        &mut self,
+        id: usize,
+        call: &'run HigherOrderCall,
+        arguments: &[Arg<'e>],
+        span: Span,
+        depth: usize,
+        named: usize,
+    ) where
+        'a: 'e,
+    {
+        let Some(callee) = arguments.get(call.callee) else {
+            self.apply_opaque(None, arguments, span, false, Some(named));
+            return;
+        };
+        let mut sources = Vec::with_capacity(call.arguments.len());
+        for source in &call.arguments {
+            let mut value = Value::default();
+            let mut reach = Value::default();
+            let mut local_raw = source.local && !source.contents_from_outer;
+            let mut local_ref = source.local && source.contents_from_outer;
+            let mut overwritten = source.overwritten;
+            let mut external = false;
+            let mut dying = source.dying;
+            let mut locked = source.locked;
+            let mut level = if source.local || source.overwritten || source.locked {
+                depth + 1
+            } else {
+                0
             };
-            let mut sources = Vec::with_capacity(call.arguments.len());
-            for source in &call.arguments {
-                let mut value = Value::default();
-                let mut reach = Value::default();
-                let mut local = source.local;
-                let mut overwritten = source.overwritten;
-                let mut external = false;
-                let mut dying = source.dying;
-                let mut locked = source.locked;
-                let mut level = if source.local || source.overwritten || source.locked {
-                    depth + 1
-                } else {
-                    0
-                };
-                let mut keeps = source.keeps.then_some(depth + 1);
-                // The value passed is at the level of a temporary's contents when the callee
-                // passed a temporary, or passed on the value of an argument that is one.
-                let mut temporary = source.temporary;
-                // It points at the place of one of its loans when the callee's did, place for
-                // place, and the arguments that it replaces do (`Source::pointing`).
-                let mut pointing = source.pointing && !source.local && !source.overwritten;
-                for &(index, part) in &source.parameters {
-                    if let Some(argument) = arguments.get(index) {
-                        let points = self.argument_points(argument);
-                        pointing &= part == Part::Value && points;
-                        let mut passed = self.argument_part(argument, part);
-                        // Shared borrows of parts of what the parameter points at: those parts
-                        // of the argument's place (`Source::paths`, and `element_paths` for an
-                        // argument that points at its place).
-                        let paths = (part == Part::Value)
-                            .then(|| {
-                                source.paths.get(&index).or_else(|| {
-                                    points.then(|| source.element_paths.get(&index)).flatten()
-                                })
+            let mut keeps = source.keeps.then_some(depth + 1);
+            let mut temporary = source.temporary;
+            let mut pointing = source.pointing && !source.local && !source.overwritten;
+            for &(index, part) in &source.parameters {
+                if let Some(argument) = arguments.get(index) {
+                    let points = self.argument_points(argument);
+                    pointing &= part == Part::Value && points;
+                    let mut passed = self.argument_part(argument, part);
+                    let paths = (part == Part::Value)
+                        .then(|| {
+                            source.paths.get(&index).or_else(|| {
+                                points.then(|| source.element_paths.get(&index)).flatten()
                             })
-                            .flatten();
-                        if let Some(paths) = paths {
-                            let pointed = match self.module.functions[id]
-                                .parameters
-                                .get(index)
-                                .map(|p| &p.ty)
-                            {
-                                Some(Type::Reference(target, _)) => Some(without_views(target)),
-                                _ => None,
-                            };
-                            // A path that stands for a larger part than a borrowed place names
-                            // no exact place (`Source::coarse`).
-                            let coarse = source.coarse.contains(&index);
-                            passed =
-                                self.path_copy(&passed, paths, pointed.as_ref(), points, coarse);
-                        } else if part == Part::Value
-                            && source.shared.contains(&index)
-                            && Self::fresh_exclusive(argument)
+                        })
+                        .flatten();
+                    if let Some(paths) = paths {
+                        let pointed = match self.module.functions[id]
+                            .parameters
+                            .get(index)
+                            .map(|p| &p.ty)
                         {
-                            // A fresh exclusive borrow of which the callee passes on only shared
-                            // borrows of what it points at, as for the stores above.
-                            passed = self.shared_copy(&passed);
+                            Some(Type::Reference(target, _)) => Some(without_views(target)),
+                            _ => None,
+                        };
+                        let coarse = source.coarse.contains(&index);
+                        passed = self.path_copy(&passed, paths, pointed.as_ref(), points, coarse);
+                    } else if part == Part::Value
+                        && source.shared.contains(&index)
+                        && Self::fresh_exclusive(argument)
+                    {
+                        passed = self.shared_copy(&passed);
+                    }
+                    value.absorb(&passed);
+                    if argument.local && !argument.overwritten {
+                        if argument.contents_from_outer && part == Part::Value {
+                            local_ref = true;
+                        } else {
+                            local_raw = true;
                         }
-                        value.absorb(&passed);
-                        local |= argument.local && !argument.overwritten;
-                        overwritten |= argument.overwritten;
-                        external |= argument.external || argument.expression.is_some();
-                        temporary |= argument.temporary && part == Part::Value;
-                        dying |= argument.dying && part == Part::Value;
-                        locked |= argument.locked && part == Part::Value;
-                        level = level.max(argument.level);
-                        if let Some(k) = argument.keeps
-                            && source
-                                .ty
-                                .as_ref()
-                                .is_none_or(|ty| may_reach_store(ty, &self.module.types()))
-                        {
-                            keeps = Some(keeps.map_or(k, |current| current.min(k)));
-                        }
-                        if source
+                    }
+                    overwritten |= argument.overwritten;
+                    external |= argument.external || argument.expression.is_some();
+                    temporary |= argument.temporary && part == Part::Value;
+                    dying |= argument.dying && part == Part::Value;
+                    locked |= argument.locked && part == Part::Value;
+                    level = level.max(argument.level);
+                    if let Some(k) = argument.keeps
+                        && source
                             .ty
                             .as_ref()
                             .is_none_or(|ty| may_reach_store(ty, &self.module.types()))
-                        {
-                            reach.hold(argument.reach.loans.iter().copied());
-                        }
-                    } else {
-                        pointing = false;
+                    {
+                        keeps = Some(keeps.map_or(k, |current| current.min(k)));
                     }
-                }
-                if source
-                    .ty
-                    .as_ref()
-                    .is_none_or(|ty| may_reach_store(ty, &self.module.types()))
-                {
-                    for &index in &source.reaches {
-                        if let Some(argument) = arguments.get(index) {
-                            reach.hold(self.argument_part(argument, Part::Value).loans);
-                            reach.hold(argument.reach.loans.iter().copied());
-                        }
+                    if source
+                        .ty
+                        .as_ref()
+                        .is_none_or(|ty| may_reach_store(ty, &self.module.types()))
+                    {
+                        reach.hold(argument.reach.loans.iter().copied());
                     }
+                } else {
+                    pointing = false;
                 }
-                // A parameter that the callee passes on unchanged is the caller's argument.
-                let origin = source
-                    .passed
-                    .and_then(|index| arguments.get(index))
-                    .and_then(|argument| argument.expression.or(argument.origin));
-                // A shared borrow of one part of what one argument points at.
-                let part = match (source.parameters.iter().next(), source.parameters.len()) {
-                    (Some(&(index, Part::Value)), 1) => source
-                        .paths
-                        .get(&index)
-                        .filter(|paths| paths.len() == 1)
-                        .and_then(|paths| paths.first())
-                        .zip(arguments.get(index))
-                        .and_then(|(path, argument)| {
-                            argument
-                                .expression
-                                .or(argument.origin)
-                                .map(|outer| (outer, path.clone()))
-                        }),
-                    _ => None,
-                };
-                sources.push(Arg {
-                    expression: None,
-                    value,
-                    local: local || overwritten,
-                    overwritten: overwritten && !local,
-                    external,
-                    temporary,
-                    dying,
-                    reference: None,
-                    environment: false,
-                    lent: source.lent,
-                    hides: source.hides,
-                    target: source.target,
-                    locked,
-                    ty: source.ty.clone(),
-                    origin,
-                    part,
-                    approximate: false,
-                    pointing: pointing && !temporary && !dying,
-                    level,
-                    keeps,
-                    reach,
-                });
             }
-            let callee = callee.clone();
-            self.apply_higher_once(&callee, &call.path, &sources, span, depth + 1, Some(named));
+            if source
+                .ty
+                .as_ref()
+                .is_none_or(|ty| may_reach_store(ty, &self.module.types()))
+            {
+                for &index in &source.reaches {
+                    if let Some(argument) = arguments.get(index) {
+                        reach.hold(self.argument_part(argument, Part::Value).loans);
+                        reach.hold(argument.reach.loans.iter().copied());
+                    }
+                }
+            }
+            let origin = source
+                .passed
+                .and_then(|index| arguments.get(index))
+                .and_then(|argument| argument.expression.or(argument.origin));
+            let part = match (source.parameters.iter().next(), source.parameters.len()) {
+                (Some(&(index, Part::Value)), 1) => source
+                    .paths
+                    .get(&index)
+                    .filter(|paths| paths.len() == 1)
+                    .and_then(|paths| paths.first())
+                    .zip(arguments.get(index))
+                    .and_then(|(path, argument)| {
+                        argument
+                            .expression
+                            .or(argument.origin)
+                            .map(|outer| (outer, path.clone()))
+                    }),
+                _ => None,
+            };
+            let local = local_raw || local_ref;
+            let contents_from_outer = local_ref && !local_raw;
+            sources.push(Arg {
+                expression: None,
+                value,
+                local: local || overwritten,
+                overwritten: overwritten && !local,
+                external,
+                temporary,
+                dying,
+                reference: None,
+                environment: false,
+                lent: source.lent,
+                hides: source.hides,
+                target: source.target,
+                locked,
+                ty: source.ty.clone(),
+                origin,
+                part,
+                approximate: false,
+                pointing: pointing && !temporary && !dying,
+                level,
+                keeps,
+                reach,
+                contents_from_outer,
+            });
+        }
+        let callee = callee.clone();
+        self.apply_higher_once(&callee, &call.path, &sources, span, depth + 1, Some(named));
+    }
+
+    /// GD22 (C): when constructing a closure or partial application of `id` with `bound`
+    /// arguments, substitute each higher-order call whose callee is one of `bound`.
+    fn bound_calls<'e>(&mut self, id: usize, bound: &[Arg<'e>], span: Span)
+    where
+        'a: 'e,
+    {
+        let facts: &CallFacts = self.facts;
+        let Some(stores) = facts.stores.get(id) else {
+            return;
+        };
+        if stores.calls.is_empty() {
+            return;
+        }
+        let types = self.module.types();
+        let params = &self.module.functions[id].parameters;
+        let relevant: Vec<&'run HigherOrderCall> = stores
+            .calls
+            .iter()
+            .filter(|call| {
+                call.callee < bound.len()
+                    && call.arguments.iter().any(|source| {
+                        source.local
+                            || source.overwritten
+                            || source.dying
+                            || source.locked
+                            || source.keeps
+                            || (source
+                                .ty
+                                .as_ref()
+                                .is_none_or(|ty| may_reach_store(ty, &types))
+                                && source.parameters.iter().any(|&(p, _)| {
+                                    p < bound.len()
+                                        || params.get(p).is_some_and(|param| {
+                                            may_reach_store_beside_code(&param.ty, &types)
+                                        })
+                                }))
+                    })
+            })
+            .collect();
+        if relevant.is_empty() {
+            return;
+        }
+        let mut all: Vec<Arg<'e>> = bound.to_vec();
+        for param in &params[bound.len()..] {
+            let mut fake = Arg::of(None, Value::default());
+            fake.ty = Some(param.ty.clone());
+            fake.lent = matches!(param.ty, Type::Reference(..));
+            let (target, hides) = self.argument_type(&param.ty);
+            fake.target = target;
+            fake.hides = hides;
+            if may_reach_store_beside_code(&param.ty, &types) {
+                fake.keeps = Some(0);
+            }
+            all.push(fake);
+        }
+        for call in relevant {
+            self.apply_higher_call(id, call, &all, span, 0, id);
         }
     }
 
@@ -6534,6 +6639,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     ty: None,
                     origin: None,
                     part: None,
+                    contents_from_outer: false,
                 })
                 .collect()
         };
@@ -6717,6 +6823,24 @@ impl<'a, 'run> Checker<'a, 'run> {
                         source.pointing &= self.argument_points(argument);
                         source.keeps = self.keeps_local(argument);
                         source.reaches = self.reaches_of(passed);
+                        source.contents_from_outer = source.local
+                            && !source.overwritten
+                            && !source.dying
+                            && argument.lent
+                            && !passed.loans.is_empty()
+                            && passed.loans.iter().all(|&loan| {
+                                let place = &self.loans[loan].place;
+                                !self.loans[loan].mutable
+                                    && place.fields.is_empty()
+                                    && self
+                                        .parameter_roots
+                                        .contains_key(&(usize::MAX - place.root))
+                                    && !self
+                                        .declarations
+                                        .get(&place.root)
+                                        .is_some_and(|local| local.mutable)
+                            })
+                            && !self.source_of(&self.contents_value(passed)).local;
                         source
                     })
                     .collect(),
@@ -6807,6 +6931,9 @@ impl<'a, 'run> Checker<'a, 'run> {
 
     /// GD23: whether a write through `argument` may reach a local variable of this body.
     fn keeps_local(&mut self, argument: &Arg<'_>) -> bool {
+        if argument.keeps.is_some() {
+            return true;
+        }
         if let Some(expression) = argument.expression {
             let mut ty = &expression.ty;
             while let Type::Reference(inner, _) = ty {
@@ -7374,6 +7501,148 @@ impl<'a, 'run> Checker<'a, 'run> {
             // environments are as hidden as that of the function value that runs.
             self.store_hidden(&stored, span);
         }
+        if !local_only && self.unseen_depth < 2 {
+            self.unseen_calls(callee, arguments, &environment, span);
+        }
+    }
+
+    /// GD22 (A/B): assumes an unseen function value may call callable values found in its
+    /// arguments (directly or inside tuples, records, or union payloads up to
+    /// `HIGHER_ORDER_PATH`), passing synthetic `local`/`locked` or `keeps = Some(0)` arguments
+    /// according to `lend_types`, `lock_types`, `sink_types`, and the other arguments' targets.
+    fn unseen_calls<'e>(
+        &mut self,
+        callee: Option<&Arg<'e>>,
+        arguments: &[Arg<'e>],
+        environment: &Value,
+        span: Span,
+    ) where
+        'a: 'e,
+    {
+        let mut callee_ty = callee.and_then(Self::value_type);
+        while let Some(Type::Reference(inner, _)) = callee_ty {
+            callee_ty = Some(*inner);
+        }
+        let facts: &CallFacts = self.facts;
+        let lends = match &callee_ty {
+            Some(ty) => owned_suffix(ty, arguments.len(), &facts.lend_types),
+            None => !facts.lend_types.is_empty(),
+        };
+        let locks = match &callee_ty {
+            Some(ty) => owned_suffix(ty, arguments.len(), &facts.lock_types),
+            None => !facts.lock_types.is_empty(),
+        };
+        let types = self.module.types();
+        let mut targets: Vec<(usize, Vec<usize>, Type)> = Vec::new();
+        for (arg_index, argument) in arguments.iter().enumerate() {
+            let Some(ty) = Self::value_type(argument) else {
+                continue;
+            };
+            let mut seen: BTreeSet<(Vec<usize>, Type)> = BTreeSet::new();
+            let mut stack = vec![(Vec::new(), ty)];
+            while let Some((path, current)) = stack.pop() {
+                let mut inner = &current;
+                while let Type::Reference(next, _) = inner {
+                    inner = next;
+                }
+                match inner {
+                    Type::Function(..) => {
+                        let key = (path.clone(), sink_type(inner));
+                        if seen.insert(key) {
+                            targets.push((arg_index, path, inner.clone()));
+                        }
+                    }
+                    Type::Tuple(items) if path.len() < HIGHER_ORDER_PATH => {
+                        for (index, item) in items.iter().enumerate() {
+                            let mut next_path = path.clone();
+                            next_path.push(index);
+                            stack.push((next_path, item.clone()));
+                        }
+                    }
+                    Type::Record(id, args) if path.len() < HIGHER_ORDER_PATH => {
+                        for (index, field_ty) in
+                            types.record_fields(*id, args).into_iter().enumerate()
+                        {
+                            let mut next_path = path.clone();
+                            next_path.push(index);
+                            stack.push((next_path, field_ty));
+                        }
+                    }
+                    Type::Union(id, args) if path.len() < HIGHER_ORDER_PATH => {
+                        for payload in types.union_payloads(*id, args).into_iter().flatten() {
+                            let mut next_path = path.clone();
+                            next_path.push(PAYLOAD);
+                            stack.push((next_path, payload));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        self.unseen_depth += 1;
+        for (arg_index, path, fn_ty) in targets {
+            let Type::Function(params, _) = fn_ty else {
+                continue;
+            };
+            let mut target_loans = environment.clone();
+            for (other_index, other) in arguments.iter().enumerate() {
+                if other_index == arg_index && path.is_empty() {
+                    continue;
+                }
+                target_loans.hold(self.argument_part(other, Part::Value).loans);
+                target_loans.hold(other.reach.loans.iter().copied());
+            }
+            let target_has_stores = self.has_targets(&target_loans);
+            let mut fake_args = Vec::with_capacity(params.types.len());
+            let mut any_keeps = false;
+            for param_ty in &params.types {
+                let carries = param_ty.carries_loans(&types) || param_ty.contains_unknown();
+                let reaches_store = may_reach_store(param_ty, &types);
+                let mut param_inner = param_ty;
+                while let Type::Reference(next, _) = param_inner {
+                    param_inner = next;
+                }
+                let plain = without_views(param_inner);
+                let param_sink = self.facts.sinks
+                    && (owned_suffix(param_inner, usize::MAX, &self.facts.sink_types)
+                        || matches!(plain, Type::Dyn(_))
+                        || plain.is_owned_function(&types));
+                let mut fake = Arg::of(
+                    None,
+                    if reaches_store {
+                        target_loans.clone()
+                    } else {
+                        Value::default()
+                    },
+                );
+                fake.ty = Some(param_ty.clone());
+                fake.lent = matches!(param_ty, Type::Reference(..));
+                let (target, hides) = self.argument_type(param_ty);
+                fake.target = target;
+                fake.hides = hides;
+                if lends && carries {
+                    fake.local = true;
+                    fake.level = usize::MAX;
+                }
+                if locks && carries {
+                    fake.locked = true;
+                    fake.level = usize::MAX;
+                }
+                if param_sink || (reaches_store && target_has_stores) {
+                    fake.keeps = Some(0);
+                    any_keeps = true;
+                }
+                fake_args.push(fake);
+            }
+            if !lends && !locks && !any_keeps {
+                continue;
+            }
+            self.apply_higher_once(&arguments[arg_index], &path, &fake_args, span, 0, None);
+        }
+        self.unseen_depth -= 1;
     }
 
     /// A31: the stores of a call that the facts of a named callee do not cover (`eval_call`, whose
@@ -7396,6 +7665,17 @@ impl<'a, 'run> Checker<'a, 'run> {
             return;
         }
         let (callee, first) = match (known, boundary) {
+            (Some(id), None) if arguments.len() < self.module.functions[id].parameters.len() => {
+                let bound: Vec<Arg<'_>> = arguments
+                    .iter()
+                    .enumerate()
+                    .map(|(at, argument)| {
+                        self.argument(argument, self.held[start + 1 + at].clone(), live)
+                    })
+                    .collect();
+                self.bound_calls(id, &bound, span);
+                return;
+            }
             (Some(_), Some(boundary)) if arguments.len() > boundary => (None, boundary),
             (None, _) if !matches!(callee.kind, E::CaseConstructor { .. }) => (Some(callee), 0),
             _ => return,
@@ -11859,15 +12139,16 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.eval_scoped(right, Use::Consume, &during)?;
                 self.merge_reachable(&before, before_reachable);
             }
-            E::Closure(_, captures) => {
+            E::Closure(id, captures) => {
                 result.closed_result = std::array::from_fn(|index| {
                     self.callback_returns_closed(expression, index + 1)
                 });
+                let mut bound = Vec::with_capacity(captures.len());
                 for capture in captures {
                     // A31: whether the capture is an immutable local that points at its loans'
                     // places here, where the lambda is made (`bound_value`).
                     let pointing = match &capture.kind {
-                        E::Local(id) => Some(self.pointing_local(*id)),
+                        E::Local(local_id) => Some(self.pointing_local(*local_id)),
                         _ => None,
                     };
                     let value = self.eval(capture, Use::Consume, &during)?;
@@ -11881,6 +12162,10 @@ impl<'a, 'run> Checker<'a, 'run> {
                         self.note_capture(capture, pointing, &value);
                     }
                     result.absorb(&value);
+                    bound.push(self.argument(capture, value, &during));
+                }
+                if self.tracks_stores() && !bound.is_empty() {
+                    self.bound_calls(*id, &bound, expression.span);
                 }
             }
             E::RoutineGo(value) => {
