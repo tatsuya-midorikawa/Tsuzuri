@@ -2159,12 +2159,22 @@ private def solve_tri_2d_core :: Elementary<'a> => own Triangle -> own bool -> o
 
 // Whether some pivot `U[k, k]` is not larger than `4 * n * eps * (|L| * |U|)[k, k]`, a multiple of its own rounding error.
 private def lost_pivot :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] -> bool = \n l u ->
+    let zero: 'a = 0i64 as 'a
+    let one: 'a = 1i64 as 'a
     let tol = machine_eps () * ((4 * n) as 'a)
     let mut lost = false
     for k in 0i64 ..< n do
-        let mut size = Math.abs u[k * n + k]
-        for j in 0i64 ..< k do size = size + Math.abs l[k * n + j] * Math.abs u[j * n + k]
-        if !(Math.abs u[k * n + k] > tol * size) then lost = true
+        let piv = Math.abs u[k * n + k]
+        let mut scale = piv
+        let mut sum = if piv > zero then one else zero
+        for j in 0i64 ..< k do
+            let term = Math.abs l[k * n + j] * Math.abs u[j * n + k]
+            if term > scale then
+                sum = sum * (scale / term) + one
+                scale = term
+            elif scale > zero then
+                sum = sum + term / scale
+        if !(piv > zero && piv / scale > tol * sum) then lost = true
     lost
 
 // Normalizes RHS `b` against square `[batch_a..., n, n]` into `(bcast_batch, nrhs, is_vec_1d, a_bcast_data, b_bcast_data)`.

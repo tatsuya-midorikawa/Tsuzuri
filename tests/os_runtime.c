@@ -872,8 +872,8 @@ int main(int argc, char **argv) {
         int release_fd = open(hold_fifo, O_RDWR);
         CHECK(release_fd >= 0);
         CHECK(write(release_fd, "R", 1) == 1);
-        CHECK(close(release_fd) == 0);
         CHECK(pthread_join(overlap_thread, NULL) == 0);
+        CHECK(close(release_fd) == 0);
         CHECK(unlink(hold_fifo) == 0);
 
         CHECK(holder_still_running);

@@ -465,7 +465,7 @@ int main(void) {
     ...([-15, -7, -3, 0, 7, 25, 99].flatMap((i) => [1, 3, 7, 10, 33].map((j) => [i / 10.0, j / 10.0]))),
   ];
   const gb35F32Pairs = [
-    [1102893184.0, 1.9286786], [-1.0, -5.0], [-0.0, 5.0], [2.5, 0.7], [9.9, 3.3],
+    [1102893184.0, 1.9286786], [50331652.0, 3.0], [-1.0, -5.0], [-0.0, 5.0], [2.5, 0.7], [9.9, 3.3],
     ...([1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 19].flatMap((a) => [3, 7, 11, 15, 19].map((b) => [a * 1.401298464324817e-45, b * 1.401298464324817e-45]))),
   ].map(([x, y]) => [Math.fround(x), Math.fround(y)]);
   for (const op of [2, 3, 4, 5]) {
@@ -515,6 +515,13 @@ int main(void) {
     if (op === 3) { // floor_div
       const fq = neg ? (r === 0n ? q : q + 1n) : q;
       if (fq === 0n) return encode(0n, 0, neg, fmt);
+      if (bits === 32) {
+        // floor_div_f32 widens to f64, applies the 2^53 cutoff there, and rounds back to f32.
+        const raw64 = fq >= (1n << 53n) ? roundedRational(ax, ay, 0, neg, f64Fmt) : roundedRational(fq, 1n, 0, neg, f64Fmt);
+        const buf = new ArrayBuffer(8), view = new DataView(buf);
+        view.setBigUint64(0, raw64, true);
+        return numberBits(Math.fround(view.getFloat64(0, true)), 32);
+      }
       if (fq >= (1n << BigInt(fmt.precision))) return roundedRational(ax, ay, 0, neg, fmt);
       return roundedRational(fq, 1n, 0, neg, fmt);
     }

@@ -955,6 +955,16 @@ test "pivot_scaling_repro_and_variants" =
     | Result.Ok d -> assert ((Tensor.as_array (ref d))[0] == inf_val)
     | Result.Error _ -> assert false
 
+    // Huge off-diagonal entry must not overflow lost_pivot accumulation.
+    let huge = Math.ldexp 1.0 1023
+    let huge_a = Tensor.of_array [2, 2] [1.0, huge, 1.0, 0.0]
+    let huge_b = Tensor.of_array [2] [0.0, 1.0]
+    let vhuge_a = Tensor.view (ref huge_a)
+    let vhuge_b = Tensor.view (ref huge_b)
+    match Linalg.solve (ref vhuge_a) (ref vhuge_b) with
+    | Result.Ok sol -> assert (Tensor.as_array (ref sol) == [1.0, -(Math.ldexp 1.0 (-1023))])
+    | Result.Error _ -> assert false
+
     // Other forms of the same bug
     match Linalg.matrix_power (-1) (ref va) with
     | Result.Ok mp -> assert (Tensor.as_array (ref mp) == [1e-10, 0.0, 0.0, 1e8])

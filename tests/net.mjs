@@ -2054,26 +2054,44 @@ def main :: Array<string> -> i32 = \\args ->
         let received = "";
         let doneReceiving;
         const allReceived = new Promise(r => { doneReceiving = r; });
+        const sockets = new Set();
         const server = await listen(socket => {
+          sockets.add(socket);
           socket.on("data", chunk => { received += chunk.toString("utf8"); });
-          socket.on("end", doneReceiving);
+          socket.once("close", () => { sockets.delete(socket); doneReceiving(); });
           socket.on("error", () => {});
         });
         const port = server.address().port;
-        const netClosed = await new Promise((resolvePromise, rejectPromise) => {
-          const child = spawn("sh", ["-c", 'exec "$1" "$2" >&-', "sh", gd02NetExe, `127.0.0.1:${port}`], {
-            stdio: ["ignore", "ignore", "pipe"],
+        let child;
+        try {
+          const netClosed = await new Promise((resolvePromise, rejectPromise) => {
+            child = spawn("sh", ["-c", 'exec "$1" "$2" >&-', "sh", gd02NetExe, `127.0.0.1:${port}`], {
+              stdio: ["ignore", "ignore", "pipe"],
+            });
+            let stderr = "";
+            const timer = setTimeout(() => {
+              child.kill("SIGKILL");
+              rejectPromise(new Error(`GD02 net child timed out; stderr=${stderr}`));
+            }, 15_000);
+            child.stderr.on("data", c => { stderr += c.toString("utf8"); });
+            child.on("error", err => { clearTimeout(timer); rejectPromise(err); });
+            child.on("close", (code, signal) => { clearTimeout(timer); resolvePromise({ code, signal, stderr }); });
           });
-          let stderr = "";
-          child.stderr.on("data", c => { stderr += c.toString("utf8"); });
-          child.on("error", rejectPromise);
-          child.on("close", code => resolvePromise({ code, stderr }));
-        });
-        await allReceived;
-        await stop(server);
-        assert.equal(netClosed.code, 0, netClosed.stderr);
-        assert.equal(netClosed.stderr, "no standard output\n");
-        assert.equal(received, "HELLO");
+          assert.equal(netClosed.code, 0, `signal=${netClosed.signal} ${netClosed.stderr}`);
+          let receiveTimer;
+          await Promise.race([
+            allReceived,
+            new Promise((_, reject) => {
+              receiveTimer = setTimeout(() => reject(new Error("GD02 net server timed out waiting for socket close")), 5_000);
+            }),
+          ]).finally(() => clearTimeout(receiveTimer));
+          assert.equal(netClosed.stderr, "no standard output\n");
+          assert.equal(received, "HELLO");
+        } finally {
+          if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+          for (const socket of sockets) socket.destroy();
+          await stop(server).catch(() => {});
+        }
       } finally {
         rmSync(gd02NetDir, { recursive: true, force: true });
       }

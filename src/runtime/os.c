@@ -901,6 +901,7 @@ static void tz_os_quiet_end(void) {
 #endif
 
 static int64_t tz_os_write_fd_all(int descriptor, const unsigned char *data, int64_t data_length, int silent) {
+    if (data_length <= 0) return 0;
     if (silent) {
         int64_t offset = 0;
         while (offset < data_length) {

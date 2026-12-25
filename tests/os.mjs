@@ -2651,6 +2651,30 @@ def main :: unit -> i32 = \\() ->
           label === "mt-socket" ? expectedEpipeLines : [`other (os error ${errno.EPIPE})`],
         );
       }
+      const emptyWriteMtBin = program("broken-stdout-empty-write-mt", `
+def main :: unit -> i32 = \\() ->
+    tzroutine {
+        let! _ = Time.msleep 1000
+        ()
+    }
+    let empty: [ubyte] = []
+    let! wrote = File.write (File.stdout ()) empty
+    match wrote with
+    | Result.Ok _ -> do! IO.eputs "empty ok"
+    | Result.Error error -> do! IO.eputs (Os.message (ref error))
+    0
+`)(optimization);
+      const emptySockClosed = await new Promise((resolvePromise, rejectPromise) => {
+        const child = spawn(emptyWriteMtBin, [], { cwd: nativeDir, stdio: ["ignore", "pipe", "pipe"] });
+        let stderrText = "";
+        child.stderr.on("data", chunk => { stderrText += chunk.toString("utf8"); });
+        child.stdout.destroy();
+        child.on("error", rejectPromise);
+        child.on("close", (code, signal) => resolvePromise({ code, signal, stderrText }));
+      });
+      assert.equal(emptySockClosed.signal, null, `empty-mt-socket: ${JSON.stringify(emptySockClosed)}`);
+      assert.equal(emptySockClosed.code, 0, emptySockClosed.stderrText);
+      assert.equal(emptySockClosed.stderrText, "empty ok\n");
       const sockClosedAfter = await new Promise((resolvePromise, rejectPromise) => {
         const child = spawn(brokenPipeMtBin, [], { cwd: nativeDir, stdio: ["ignore", "pipe", "pipe"] });
         let stderrText = "";
