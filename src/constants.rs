@@ -1500,7 +1500,7 @@ fn float_binary<Binary: Float>(
             ));
         }
     };
-    // The 16- and 128-bit arithmetic of the program (`tz_soft_op` in numeric.c) answers an invalid
+    // The 16- and 128-bit arithmetic of the program (`tsuzuri_soft_op` in numeric.c) answers an invalid
     // operation or a NaN operand with the canonical quiet NaN, signed by the left operand for `+` and
     // `-` and by the product of the signs for `*` and `/`. APFloat keeps the operand's own NaN or
     // makes a positive one, which `Math.copysign` could tell apart, so a constant takes the rule of

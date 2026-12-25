@@ -508,7 +508,7 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         assert!(!recursive("export fn run() -> i64 { 6 * 7 }\nrun()"));
         // Only the program's own functions count, whatever the text around them looks like.
         assert!(!has_recursion(
-            "define internal i64 @tz_soft_format(i64 %x) {\nentry:\n  %v = call i64 @tz_soft_format(i64 %x)\n  ret i64 %v\n}\n"
+            "define internal i64 @tsuzuri_soft_format(i64 %x) {\nentry:\n  %v = call i64 @tsuzuri_soft_format(i64 %x)\n  ret i64 %v\n}\n"
         ));
         assert!(has_recursion(
             "define internal i64 @tz.fn.A(i64 %x) {\nentry:\n  %v = call i64 @tz.apply.B(i64 %x)\n  ret i64 %v\n}\n\
@@ -598,7 +598,7 @@ define i64 @\"q (r1)\"(i64 %x) alwaysinline {\n}\ndefine i64 @é1(i64 %x) always
         assert!(ir.contains("constant [4 x i16] [i16 116, i16 114, i16 117, i16 101]"));
         assert!(ir.contains("call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)"));
         assert!(ir.contains("br i1 %ascii, label %parse, label %none"));
-        assert!(ir.contains("call i32 @tz_soft_parse(ptr %slot, ptr %buffer, i64 %count"));
+        assert!(ir.contains("call i32 @tsuzuri_soft_parse(ptr %slot, ptr %buffer, i64 %count"));
         assert_eq!(ir.matches("declare void @llvm.trap()").count(), 1);
     }
 
@@ -862,7 +862,7 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
              fn run left right x = {\n    let low = Int.min left right;\n    str (x + (low as f64))\n}",
         );
         // The runtime of the number formatting is linked, and it declares `llvm.smin.i32` too.
-        assert!(ir.contains("define weak hidden i32 @tz_soft_format("));
+        assert!(ir.contains("define weak hidden i32 @tsuzuri_soft_format("));
         assert!(duplicate_declarations(&ir).is_empty());
         // The generated code's declaration wins; the runtime's carried an attribute group.
         assert_eq!(
@@ -884,8 +884,8 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         assert!(ir.contains("call i32 @tz.integer.format(ptr %end, i64 %wide, i1 false)"));
         assert!(ir.contains("call i32 @tz.integer.format128(ptr %end, i128 %x, i1 true)"));
         // Nothing of the numeric runtime: no formatter and no intrinsic declaration.
-        assert!(!ir.contains("tz_soft_"), "{ir}");
-        assert!(!ir.contains("tz_bid"), "{ir}");
+        assert!(!ir.contains("tsuzuri_soft_"), "{ir}");
+        assert!(!ir.contains("tsuzuri_bid"), "{ir}");
         // A float or a decimal, parsed or shown, still links it.
         for source in [
             "def run :: f64 -> string\nfn run x = str x",
@@ -894,7 +894,7 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         ] {
             let emitted = library(source);
             assert!(
-                emitted.contains("tz_soft_") || emitted.contains("tz_bid"),
+                emitted.contains("tsuzuri_soft_") || emitted.contains("tsuzuri_bid"),
                 "{source}"
             );
         }
@@ -906,7 +906,12 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         // the numeric runtime for its symbols; the integer runtime is part of that text.
         let runtime = include_str!("../runtime/integer.ll");
         for word in [
-            "fast", "contract", "reassoc", "fmuladd", "tz_soft_", "llvm.fma",
+            "fast",
+            "contract",
+            "reassoc",
+            "fmuladd",
+            "tsuzuri_soft_",
+            "llvm.fma",
         ] {
             assert!(!runtime.contains(word), "{word}");
         }
@@ -975,7 +980,7 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         assert!(ir.contains("i1 false, i32 48)"), "hexadecimal: {ir}");
         assert!(ir.contains("i1 false, i32 96)"), "binary: {ir}");
         // No numeric runtime, no ASCII copy of the text, and no 4 KiB buffer for it.
-        assert!(!ir.contains("tz_soft_"), "{ir}");
+        assert!(!ir.contains("tsuzuri_soft_"), "{ir}");
         assert!(!ir.contains("call i1 @tz.string.to_ascii("), "{ir}");
         // Float format specs select dedicated entry points statically (PM25).
         let emit_with_objects = |source: &str| {
@@ -996,53 +1001,53 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
         };
         let fixed_small = emit_with_objects("def run :: f64 -> string\nfn run x = $\"{x:.2}\"");
         assert!(
-            fixed_small.contains("call i32 @tz_soft_format_fixed_small("),
+            fixed_small.contains("call i32 @tsuzuri_soft_format_fixed_small("),
             "{fixed_small}"
         );
         assert!(
-            !fixed_small.contains("call i32 @tz_soft_format_spec(")
-                && !fixed_small.contains("call i32 @tz_soft_format_fixed(")
-                && !fixed_small.contains("call i32 @tz_soft_format_exponent("),
+            !fixed_small.contains("call i32 @tsuzuri_soft_format_spec(")
+                && !fixed_small.contains("call i32 @tsuzuri_soft_format_fixed(")
+                && !fixed_small.contains("call i32 @tsuzuri_soft_format_exponent("),
             "{fixed_small}"
         );
         assert!(!fixed_small.contains("tz.integer."), "{fixed_small}");
 
         let fixed_wide = emit_with_objects("def run :: f64 -> string\nfn run x = $\"{x:.23f}\"");
         assert!(
-            fixed_wide.contains("call i32 @tz_soft_format_fixed("),
+            fixed_wide.contains("call i32 @tsuzuri_soft_format_fixed("),
             "{fixed_wide}"
         );
         assert!(
-            !fixed_wide.contains("call i32 @tz_soft_format_spec(")
-                && !fixed_wide.contains("call i32 @tz_soft_format_fixed_small("),
+            !fixed_wide.contains("call i32 @tsuzuri_soft_format_spec(")
+                && !fixed_wide.contains("call i32 @tsuzuri_soft_format_fixed_small("),
             "{fixed_wide}"
         );
 
         let fixed_f128 = emit_with_objects("def run :: f128 -> string\nfn run x = $\"{x:.6f}\"");
         assert!(
-            fixed_f128.contains("call i32 @tz_soft_format_fixed("),
+            fixed_f128.contains("call i32 @tsuzuri_soft_format_fixed("),
             "{fixed_f128}"
         );
         assert!(
-            !fixed_f128.contains("call i32 @tz_soft_format_fixed_small(")
-                && !fixed_f128.contains("call i32 @tz_soft_format_spec("),
+            !fixed_f128.contains("call i32 @tsuzuri_soft_format_fixed_small(")
+                && !fixed_f128.contains("call i32 @tsuzuri_soft_format_spec("),
             "{fixed_f128}"
         );
 
         let exponent = emit_with_objects("def run :: f64 -> string\nfn run x = $\"{x:.3e}\"");
         assert!(
-            exponent.contains("call i32 @tz_soft_format_exponent("),
+            exponent.contains("call i32 @tsuzuri_soft_format_exponent("),
             "{exponent}"
         );
         assert!(
-            !exponent.contains("call i32 @tz_soft_format_spec(")
-                && !exponent.contains("call i32 @tz_soft_format_fixed("),
+            !exponent.contains("call i32 @tsuzuri_soft_format_spec(")
+                && !exponent.contains("call i32 @tsuzuri_soft_format_fixed("),
             "{exponent}"
         );
 
         let shortest_plus = emit_with_objects("def run :: f64 -> string\nfn run x = $\"{x:+}\"");
         assert!(
-            shortest_plus.contains("call i32 @tz_soft_format_spec("),
+            shortest_plus.contains("call i32 @tsuzuri_soft_format_spec("),
             "{shortest_plus}"
         );
     }
@@ -1928,15 +1933,14 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
         );
         assert!(!win_dll.contains("@tz.weak.tsuzuri_alloc"));
         assert!(!win_dll.contains("@tz.weak.tsuzuri_free"));
-        assert!(win_dll.contains("define hidden void @tz.weak.tz_small_stats("));
+        assert!(win_dll.contains("define hidden void @tz.weak.tsuzuri_small_stats("));
         assert!(win_dll.contains(
-            "@tz_small_stats = weak hidden alias void (ptr), ptr @tz.weak.tz_small_stats"
+            "@tsuzuri_small_stats = weak hidden alias void (ptr), ptr @tz.weak.tsuzuri_small_stats"
         ));
-        assert!(win_dll.contains("@tz.weak.tz_small_shared = hidden global"));
-        assert!(
-            win_dll
-                .contains("@tz_small_shared = weak hidden alias ptr, ptr @tz.weak.tz_small_shared")
-        );
+        assert!(win_dll.contains("@tz.weak.tsuzuri_small_shared = hidden global"));
+        assert!(win_dll.contains(
+            "@tsuzuri_small_shared = weak hidden alias ptr, ptr @tz.weak.tsuzuri_small_shared"
+        ));
         assert!(win_dll.contains("@__multi3 = weak hidden alias "));
     }
 

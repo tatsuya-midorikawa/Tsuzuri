@@ -316,7 +316,7 @@ fn main() {
       }
     }
   }
-  // PB48 D5: `--link` C object referencing an unreferenced family (`tz_rat64_op`) forces full
+  // PB48 D5: `--link` C object referencing an unreferenced family (`tsuzuri_rat64_op`) forces full
   // `numeric.ll` on both runtime-object and embedded (`--no-cache`) paths.
   const linkDir = join(directory, 'pb48-link');
   mkdirSync(linkDir);
@@ -325,10 +325,10 @@ fn main() {
   writeFileSync(
     hostC,
     '#include <stdint.h>\n'
-      + 'extern int32_t tz_rat64_op(int64_t *n, int64_t *d, int64_t an, int64_t ad, int64_t bn, int64_t bd, int32_t op);\n'
+      + 'extern int32_t tsuzuri_rat64_op(int64_t *n, int64_t *d, int64_t an, int64_t ad, int64_t bn, int64_t bd, int32_t op);\n'
       + 'int64_t tsuzuri_host_Main_pb48_host_rat(void) {\n'
       + '    int64_t n = 0, d = 1;\n'
-      + '    tz_rat64_op(&n, &d, 1, 2, 1, 3, 0);\n'
+      + '    tsuzuri_rat64_op(&n, &d, 1, 2, 1, 3, 0);\n'
       + '    return n * 10 + d;\n'
       + '}\n',
   );

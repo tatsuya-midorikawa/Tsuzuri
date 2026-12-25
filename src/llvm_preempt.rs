@@ -657,7 +657,7 @@ pub(crate) fn with_preemption_checks_for(
 }
 
 /// The headers of the runtime's functions in IR (not emitted from source) that read a thread's local
-/// storage (`@llvm.threadlocal.address`: the caches of `--allocator small`, `tz_small_realloc`) and
+/// storage (`@llvm.threadlocal.address`: the caches of `--allocator small`, `tsuzuri_small_realloc`) and
 /// are not `noinline` yet.
 fn thread_bound(lines: &[&str], functions: &[Definition<'_>]) -> BTreeSet<usize> {
     functions
@@ -1025,7 +1025,7 @@ define internal void @tz.parallel.chunk.0(ptr %context, i64 %start, i64 %end) {\
 define internal i64 @\"tz.fn.M.spin.cpu.avx2\"(i64 %arg0) nounwind {\nentry:\n  ret i64 0\n}\n\
 define internal i64 @tz.callback.Main.spin(i64 %arg0) nounwind {\nentry:\n  ret i64 0\n}\n\
 define i64 @tz_spin_export(i64 %arg0) nounwind {\nentry:\n  ret i64 0\n}\n\
-define internal ptr @tz_small_realloc(ptr %block, i64 %size) nounwind {\nentry:\n  ret ptr null\n}\n";
+define internal ptr @tsuzuri_small_realloc(ptr %block, i64 %size) nounwind {\nentry:\n  ret ptr null\n}\n";
         let exports = BTreeSet::from(["tz_spin_export".to_owned()]);
         let elf = with_generated_section(ir.to_owned(), false, &exports);
         // The adapter and the entry of a tzroutine, into which -O3 inlines a body that is only a
@@ -1049,7 +1049,7 @@ define internal ptr @tz_small_realloc(ptr %block, i64 %size) nounwind {\nentry:\
         // a runtime function with the same `tz_` prefix (Copilot on #91)
         assert!(elf.contains("@tz.callback.Main.spin(i64 %arg0) nounwind section \"tz_text\" {\n"));
         assert!(elf.contains("@tz_spin_export(i64 %arg0) nounwind section \"tz_text\" {\n"));
-        assert!(elf.contains("@tz_small_realloc(ptr %block, i64 %size) nounwind {\n"));
+        assert!(elf.contains("@tsuzuri_small_realloc(ptr %block, i64 %size) nounwind {\n"));
         assert_eq!(mach_o.matches(MACH_O_SECTION).count(), 8);
         assert_eq!(with_generated_section(elf.clone(), false, &exports), elf);
     }

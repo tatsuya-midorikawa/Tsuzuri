@@ -22,15 +22,15 @@ fn object_runtime_emission_is_deterministic_and_preserves_intrinsic_wrappers() {
     for wasm in [false, true] {
         let ir = llvm::emit_with_options(&module, options(wasm)).unwrap();
         assert_eq!(ir, llvm::emit_with_options(&module, options(wasm)).unwrap());
-        assert!(ir.contains("declare hidden i32 @tz_soft_format("));
-        assert!(ir.contains("declare hidden double @tz_math_sin_f64("));
-        assert!(ir.contains("define internal noundef double @tz_math_sqrt_f64("));
-        assert!(!ir.contains("define weak hidden i32 @tz_soft_format("));
-        assert!(!ir.contains("define internal double @tz_math_sin_f64("));
+        assert!(ir.contains("declare hidden i32 @tsuzuri_soft_format("));
+        assert!(ir.contains("declare hidden double @tsuzuri_math_sin_f64("));
+        assert!(ir.contains("define internal noundef double @tsuzuri_math_sqrt_f64("));
+        assert!(!ir.contains("define weak hidden i32 @tsuzuri_soft_format("));
+        assert!(!ir.contains("define internal double @tsuzuri_math_sin_f64("));
         assert!(llvm::duplicate_declarations(&ir).is_empty());
         let embedded = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
-        assert!(embedded.contains("define weak hidden i32 @tz_soft_format("));
-        assert!(embedded.contains("define internal double @tz_math_sin_f64("));
+        assert!(embedded.contains("define weak hidden i32 @tsuzuri_soft_format("));
+        assert!(embedded.contains("define internal double @tsuzuri_math_sin_f64("));
     }
 }
 
@@ -41,7 +41,7 @@ fn integer_text_needs_no_numeric_runtime_object() {
     for wasm in [false, true] {
         let ir = llvm::emit_with_options(&module, options(wasm)).unwrap();
         assert!(ir.contains("define internal i32 @tz.integer.format("));
-        assert!(!ir.contains("@tz_soft_"), "{ir}");
+        assert!(!ir.contains("@tsuzuri_soft_"), "{ir}");
         assert!(llvm::duplicate_declarations(&ir).is_empty());
     }
 }
@@ -70,12 +70,12 @@ fn object_runtimes_reject_trap_instrumentation() {
 #[test]
 fn literal_runtime_names_do_not_select_runtime_modules() {
     let module =
-        analyze("export def message :: string = \"@tz_soft_op( @tz_math_sin_f64( @tz.rec.fake\"\n")
+        analyze("export def message :: string = \"@tsuzuri_soft_op( @tsuzuri_math_sin_f64( @tz.rec.fake\"\n")
             .unwrap();
     for wasm in [false, true] {
         let ir = llvm::emit_with_options(&module, options(wasm)).unwrap();
-        assert!(!ir.contains("declare hidden i32 @tz_soft_format("));
-        assert!(!ir.contains("declare hidden double @tz_math_sin_f64("));
+        assert!(!ir.contains("declare hidden i32 @tsuzuri_soft_format("));
+        assert!(!ir.contains("declare hidden double @tsuzuri_math_sin_f64("));
         assert!(!ir.contains("define internal ptr @tz.rec."));
         assert!(llvm::duplicate_declarations(&ir).is_empty());
     }
@@ -122,7 +122,7 @@ fn pb48_embedded_partition_keeps_full_numeric_for_object_emit_and_partitions_sta
             line.starts_with("define ") && (line.contains(&direct) || line.contains(&coff))
         })
     };
-    assert!(defines("tz_soft_format_fixed_small"));
-    assert!(defines("tz_rat64_op"));
+    assert!(defines("tsuzuri_soft_format_fixed_small"));
+    assert!(defines("tsuzuri_rat64_op"));
     fs::remove_dir_all(&dir).unwrap();
 }

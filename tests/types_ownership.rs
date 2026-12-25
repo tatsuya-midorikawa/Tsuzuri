@@ -264,7 +264,7 @@ fn lowers_common_numeric_casts_to_native_instructions() {
                 let declaration =
                     format!("declare i{bits} @llvm.fpto{sign}i.sat.i{bits}.f{float}({llvm_float})");
                 assert_eq!(ir.matches(&declaration).count(), 1);
-                assert!(!ir.contains("@tz_soft_"));
+                assert!(!ir.contains("@tsuzuri_soft_"));
             }
         }
     }
@@ -282,7 +282,7 @@ fn lowers_common_numeric_casts_to_native_instructions() {
             .count(),
         1
     );
-    assert!(!ir.contains("@tz_soft_"));
+    assert!(!ir.contains("@tsuzuri_soft_"));
 }
 
 #[test]
@@ -305,7 +305,10 @@ fn retains_exact_software_conversions_for_wide_and_decimal_types() {
         ))
         .unwrap();
         let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
-        assert!(ir.contains("call void @tz_soft_cast"), "{from} -> {to}");
+        assert!(
+            ir.contains("call void @tsuzuri_soft_cast"),
+            "{from} -> {to}"
+        );
     }
 }
 

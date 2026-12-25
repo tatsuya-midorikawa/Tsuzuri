@@ -13,10 +13,10 @@ directory = Path(__file__).resolve().parent
 clang = os.environ.get("TSUZURI_CLANG", "clang")
 
 # Defined in the module, so that LLVM can inline them and drop what a program does not use.
-internal = ["tz_small_alloc", "tz_small_free", "tz_small_realloc"]
+internal = ["tsuzuri_small_alloc", "tsuzuri_small_free", "tsuzuri_small_realloc"]
 # Shared between the objects of one program; the linker keeps one definition of each.
-shared_functions = ["tz_small_stats"]
-shared_globals = ["tz_small_shared"]
+shared_functions = ["tsuzuri_small_stats"]
+shared_globals = ["tsuzuri_small_shared"]
 # libc, and the intrinsics that the C builtins become.
 allowed_declarations = {"malloc", "realloc", "free"}
 kept_attributes = ("cold", "noinline", "nounwind")
@@ -74,14 +74,14 @@ text = re.sub(r"\n{3,}", "\n\n", text).strip() + "\n"
 
 # LLVM knows malloc and free as allocation functions: it removes an allocation that is freed unread, turns a short-lived one
 # into a stack slot, and knows that the result aliases nothing. The attributes give the same knowledge to the entry points
-# (family "tz_small"). They only count while the entry points are calls, so these are noinline: inlined, the fast path
+# (family "tsuzuri_small"). They only count while the entry points are calls, so these are noinline: inlined, the fast path
 # hides the allocation from the optimizer before it can drop the pair (record_sort ran twice as long that way) and every
 # allocation site carries the fast path (+5.2 KiB of code in a program that allocates, against +2.5 KiB). realloc is opaque.
 allocator_attributes = [
-    ("define internal ptr @tz_small_alloc(i64 noundef %0) local_unnamed_addr nounwind {",
-     'define internal noalias ptr @tz_small_alloc(i64 noundef %0) local_unnamed_addr nounwind noinline allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tz_small" {'),
-    ("define internal void @tz_small_free(ptr noundef %0) local_unnamed_addr nounwind {",
-     'define internal void @tz_small_free(ptr noundef allocptr %0) local_unnamed_addr nounwind noinline allockind("free") "alloc-family"="tz_small" {'),
+    ("define internal ptr @tsuzuri_small_alloc(i64 noundef %0) local_unnamed_addr nounwind {",
+     'define internal noalias ptr @tsuzuri_small_alloc(i64 noundef %0) local_unnamed_addr nounwind noinline allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tsuzuri_small" {'),
+    ("define internal void @tsuzuri_small_free(ptr noundef %0) local_unnamed_addr nounwind {",
+     'define internal void @tsuzuri_small_free(ptr noundef allocptr %0) local_unnamed_addr nounwind noinline allockind("free") "alloc-family"="tsuzuri_small" {'),
 ]
 for old, new in allocator_attributes:
     if text.count(old) != 1:
@@ -102,7 +102,7 @@ if any(not re.search(rf"^define (?:internal|weak hidden) .*@{re.escape(name)}\("
 declared = re.findall(r"^declare [^@]*@([^ (]+)", text, flags=re.M)
 if any(name not in allowed_declarations and not name.startswith("llvm.") for name in declared):
     raise RuntimeError(f"heap-small.ll has unresolved external dependencies: {declared}")
-if len(re.findall(r"\bthread_local\b", text)) != 1 or "@tz_small_shared = weak hidden global" not in text:
+if len(re.findall(r"\bthread_local\b", text)) != 1 or "@tsuzuri_small_shared = weak hidden global" not in text:
     raise RuntimeError("heap-small.ll must have one thread-local variable and the shared pointer")
 if re.search(r"\b(fast|reassoc|contract|afn|nnan|ninf)\b|x86_fp80|x86_|target-cpu", text):
     raise RuntimeError("heap-small.ll uses a target feature or a floating-point flag")

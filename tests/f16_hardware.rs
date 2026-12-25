@@ -68,7 +68,7 @@ fn default_emission_and_wasm_stay_soft() {
     let source = binary("+");
     let module = tsuzuri::analyze(&source).unwrap();
     let library = llvm::emit(&module, Entry::Library).unwrap();
-    assert!(library.contains("call void @tz_soft_op"));
+    assert!(library.contains("call void @tsuzuri_soft_op"));
     assert!(!has_half(&library));
     assert_eq!(library, emit_f16(&source, F16Path::Soft, false));
     assert_eq!(
@@ -78,7 +78,7 @@ fn default_emission_and_wasm_stay_soft() {
     // WASM has no `half` instructions: LLVM would call `__extendhfsf2` and `__truncsfhf2`.
     for path in PATHS {
         let wasm = emit_f16(&source, path, true);
-        assert!(wasm.contains("call void @tz_soft_op"), "{path:?}");
+        assert!(wasm.contains("call void @tsuzuri_soft_op"), "{path:?}");
         assert!(!has_half(&wasm), "{path:?}");
     }
 }
@@ -140,13 +140,13 @@ fn emits_half_arithmetic_when_enabled() {
         let ir = emit_f16(&binary(operator), F16Path::Hardware, false);
         let function = body(&ir, "f");
         assert!(function.contains(instruction), "{operator}\n{function}");
-        assert!(!function.contains("tz_soft_"), "{operator}");
+        assert!(!function.contains("tsuzuri_soft_"), "{operator}");
         // A NaN result is replaced by 0x7E00 with a sign taken from the operands, not the result.
         assert!(function.contains("icmp ugt i16"), "{operator}");
         assert!(function.contains(", 32256"), "{operator}");
         assert_eq!(function.contains("xor i16"), product, "{operator}");
         // The runtime is not even linked when nothing else needs it.
-        assert!(!ir.contains("@tz_soft_op"), "{operator}");
+        assert!(!ir.contains("@tsuzuri_soft_op"), "{operator}");
     }
 }
 
@@ -163,7 +163,7 @@ fn emits_half_comparisons_with_ordered_predicates() {
         let ir = emit_f16(&comparison(operator), F16Path::Hardware, false);
         let function = body(&ir, "f");
         assert!(function.contains(predicate), "{operator}\n{function}");
-        assert!(!function.contains("tz_soft_cmp"), "{operator}");
+        assert!(!function.contains("tsuzuri_soft_cmp"), "{operator}");
     }
 }
 
@@ -196,12 +196,12 @@ fn emits_half_sqrt_and_declares_intrinsic_once() {
         builtin.contains("call half @llvm.sqrt.f16(half"),
         "{builtin}"
     );
-    assert!(!builtin.contains("tz_soft_math_unary"), "{builtin}");
+    assert!(!builtin.contains("tsuzuri_soft_math_unary"), "{builtin}");
     // A NaN operand comes first: a signaling NaN stays as it is; a NaN result is 0x7E00.
     assert!(builtin.contains("i16 32256"), "{builtin}");
     assert!(builtin.contains("select i1"), "{builtin}");
     // Floor is not an operation of this path: it stays in the runtime.
-    assert!(ir.contains("call void @tz_soft_math_unary"));
+    assert!(ir.contains("call void @tsuzuri_soft_math_unary"));
     // The path that does not use `half` declares nothing of the sort.
     let soft = emit_f16(source, F16Path::Soft, false);
     assert!(!soft.contains("@llvm.sqrt.f16"));
@@ -218,7 +218,7 @@ fn emits_half_conversions_with_nan_canonicalization() {
     assert!(function.contains("fpext half"), "{function}");
     assert!(function.contains("to float"), "{function}");
     assert!(function.contains("2143289344"), "{function}");
-    assert!(!function.contains("tz_soft_cast"), "{function}");
+    assert!(!function.contains("tsuzuri_soft_cast"), "{function}");
     let widen64 = emit_f16(
         "def f :: f16 -> f64\nfn f x = x as f64",
         F16Path::Hardware,
@@ -228,7 +228,7 @@ fn emits_half_conversions_with_nan_canonicalization() {
     assert!(function.contains("fpext half"), "{function}");
     assert!(function.contains("to double"), "{function}");
     assert!(function.contains("9221120237041090560"), "{function}");
-    assert!(!function.contains("tz_soft_cast"), "{function}");
+    assert!(!function.contains("tsuzuri_soft_cast"), "{function}");
     let narrow32 = emit_f16(
         "def f :: f32 -> f16\nfn f x = x as f16",
         F16Path::Hardware,
@@ -238,7 +238,7 @@ fn emits_half_conversions_with_nan_canonicalization() {
     assert!(function.contains("fptrunc float"), "{function}");
     assert!(function.contains("fcmp uno float"), "{function}");
     assert!(function.contains("32256"), "{function}");
-    assert!(!function.contains("tz_soft_cast"), "{function}");
+    assert!(!function.contains("tsuzuri_soft_cast"), "{function}");
     // One instruction for a narrowing from f64: a detour through f32 would round twice.
     let narrow64 = emit_f16(
         "def f :: f64 -> f16\nfn f x = x as f16",
@@ -249,7 +249,7 @@ fn emits_half_conversions_with_nan_canonicalization() {
     assert!(function.contains("fptrunc double"), "{function}");
     assert!(function.contains("to half"), "{function}");
     assert!(!function.contains("to float"), "{function}");
-    assert!(!function.contains("tz_soft_cast"), "{function}");
+    assert!(!function.contains("tsuzuri_soft_cast"), "{function}");
 }
 
 #[test]
@@ -269,16 +269,16 @@ fn keeps_other_operations_in_the_runtime() {
         assert!(!has_half(&ir), "{path:?}");
         // The builtins are functions of their own, which the user functions call.
         for symbol in [
-            "call void @tz_soft_fma(",
-            "call void @tz_soft_math_binary(",
-            "call i32 @tz_soft_cmp(",
+            "call void @tsuzuri_soft_fma(",
+            "call void @tsuzuri_soft_math_binary(",
+            "call i32 @tsuzuri_soft_cmp(",
         ] {
             assert!(ir.contains(symbol), "{path:?} {symbol}");
         }
         for name in ["whole", "sized", "unsigned", "quad", "back", "decimal"] {
             let function = body(&ir, name);
             assert!(
-                function.contains("call void @tz_soft_cast("),
+                function.contains("call void @tsuzuri_soft_cast("),
                 "{path:?} {name}\n{function}"
             );
         }
@@ -329,11 +329,11 @@ fn conversions_path_converts_in_half_and_keeps_the_rest_soft() {
     // F16C has no instruction for binary64: LLVM would call `__truncdfhf2`, and a detour through
     // binary32 would round twice, so the runtime narrows it.
     let narrow64 = body(&ir, "narrow64");
-    assert!(narrow64.contains("tz_soft_cast"), "{narrow64}");
+    assert!(narrow64.contains("tsuzuri_soft_cast"), "{narrow64}");
     assert!(!narrow64.contains("fptrunc"), "{narrow64}");
-    assert!(body(&ir, "add").contains("tz_soft_op"));
-    assert!(body(&ir, "less").contains("tz_soft_cmp"));
-    assert!(ir.contains("call void @tz_soft_math_unary"));
+    assert!(body(&ir, "add").contains("tsuzuri_soft_op"));
+    assert!(body(&ir, "less").contains("tsuzuri_soft_cmp"));
+    assert!(ir.contains("call void @tsuzuri_soft_math_unary"));
     assert!(!ir.contains("@llvm.sqrt.f16"));
     assert!(!ir.contains("fadd half") && !ir.contains("fcmp olt half"));
 }
@@ -346,9 +346,9 @@ fn builtins_and_operators_choose_the_same_path() {
                   def f :: f16 -> f16\nfn f x = apply Math.sqrt x";
     let hardware = emit_f16(source, F16Path::Hardware, false);
     assert!(hardware.contains("call half @llvm.sqrt.f16(half"));
-    assert!(!hardware.contains("tz_soft_math_unary"));
+    assert!(!hardware.contains("tsuzuri_soft_math_unary"));
     let soft = emit_f16(source, F16Path::Soft, false);
-    assert!(soft.contains("tz_soft_math_unary") && !has_half(&soft));
+    assert!(soft.contains("tsuzuri_soft_math_unary") && !has_half(&soft));
 }
 
 /// Compiles `ir` for `target` with `-O<optimization>` and the extra `flags`, and returns the assembly.
@@ -617,5 +617,5 @@ fn driver_builds_follow_the_hosts_path() {
         assert!(has_half(&results[0]));
     }
     assert!(!has_half(&results[1]));
-    assert!(results[1].contains("@tz_soft_op"));
+    assert!(results[1].contains("@tsuzuri_soft_op"));
 }

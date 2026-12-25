@@ -427,7 +427,7 @@ try {
   if (irHasHalf) {
     for (const match of ir.matchAll(/^define [^\n]*@tz\.(?:fn\.Main\.op_|builtin\.Math\.sqrt\.f16)[^\n]*\{([\s\S]*?)^\}/gm)) {
       assert.ok(!/@(?:malloc|calloc|realloc|tz\.alloc)\(/.test(match[1]), "operation bodies do not allocate");
-      assert.ok(!/tz_soft_/.test(match[1]), "a hardware operation does not call the runtime");
+      assert.ok(!/tsuzuri_soft_/.test(match[1]), "a hardware operation does not call the runtime");
     }
     for (const needle of ["fadd half", "fsub half", "fmul half", "fdiv half", "@llvm.sqrt.f16", "fpext half", "fptrunc double"]) assert.ok(ir.includes(needle), needle);
   }
@@ -602,7 +602,7 @@ ${exportedNames.map((name, id) => {
       writeFileSync(join(probe, "Main.tz"), text);
       const object = join(temporary, `probe-${name}-${build}.o`);
       cli(["build", probe, "--emit", "object", "-O3", ...flags, "--no-cache", "-o", object]);
-      soft[name] = readFileSync(object).includes("tz_soft_");
+      soft[name] = readFileSync(object).includes("tsuzuri_soft_");
     }
     const arithmeticHardware = !soft.arithmetic, widenHardware = !soft.widen && !soft.narrow32, narrow64Hardware = !soft.narrow64;
     let path = "partial";

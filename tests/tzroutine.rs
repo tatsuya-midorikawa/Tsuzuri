@@ -1482,7 +1482,7 @@ fn f s1 s2 =
         "IO.puts routine should select Class 0 (<= 48 KiB), got {io_bytes}"
     );
 
-    // PM25 Phase 2 (D5): `{x:.6f}` lowers to `@tz_soft_format_fixed_small`, which stays in Class 0
+    // PM25 Phase 2 (D5): `{x:.6f}` lowers to `@tsuzuri_soft_format_fixed_small`, which stays in Class 0
     // (<= 48 KiB) both with embedded `numeric.ll` and with prebuilt runtime objects (`runtime_objects: true`).
     let fixed_module = accepts(
         "\

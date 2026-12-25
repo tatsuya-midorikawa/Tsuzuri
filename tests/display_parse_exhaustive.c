@@ -3,12 +3,12 @@
 #include <stdlib.h>
 #include <string.h>
 
-extern int tz_soft_format(char *, const unsigned char *, int);
-extern int tz_soft_format_spec(char *, const unsigned char *, int, int, int);
-extern int tz_soft_format_fixed(char *, const unsigned char *, int, int, int);
-extern int tz_soft_format_exponent(char *, const unsigned char *, int, int, int);
-extern int tz_soft_format_fixed_small(char *, const unsigned char *, int, int, int);
-extern int tz_soft_parse(unsigned char *, const char *, uint64_t, int);
+extern int tsuzuri_soft_format(char *, const unsigned char *, int);
+extern int tsuzuri_soft_format_spec(char *, const unsigned char *, int, int, int);
+extern int tsuzuri_soft_format_fixed(char *, const unsigned char *, int, int, int);
+extern int tsuzuri_soft_format_exponent(char *, const unsigned char *, int, int, int);
+extern int tsuzuri_soft_format_fixed_small(char *, const unsigned char *, int, int, int);
+extern int tsuzuri_soft_parse(unsigned char *, const char *, uint64_t, int);
 extern int tz_base_format(char *, const unsigned char *, int);
 extern int tz_base_parse(unsigned char *, const char *, uint64_t, int);
 
@@ -22,16 +22,16 @@ static uint64_t random_raw(uint64_t index) {
 static int compare_spec_case(int kind, const unsigned char *input, int style, int plus, int precision, int check_small) {
     static char ref_buf[12288], got_buf[12288];
     int flags = (plus & 1) | ((style & 15) << 4);
-    int len_ref = tz_soft_format_spec(ref_buf, input, kind, flags, precision);
+    int len_ref = tsuzuri_soft_format_spec(ref_buf, input, kind, flags, precision);
     int len_got = style == 1
-        ? tz_soft_format_fixed(got_buf, input, kind, flags, precision)
-        : tz_soft_format_exponent(got_buf, input, kind, flags, precision);
+        ? tsuzuri_soft_format_fixed(got_buf, input, kind, flags, precision)
+        : tsuzuri_soft_format_exponent(got_buf, input, kind, flags, precision);
     if (len_ref <= 0 || len_ref > (int)sizeof(ref_buf) || len_got != len_ref ||
         memcmp(ref_buf, got_buf, (size_t)len_ref) != 0) {
         return 1;
     }
     if (check_small) {
-        int len_small = tz_soft_format_fixed_small(got_buf, input, kind, flags, precision);
+        int len_small = tsuzuri_soft_format_fixed_small(got_buf, input, kind, flags, precision);
         if (len_small != len_ref || memcmp(ref_buf, got_buf, (size_t)len_ref) != 0) {
             return 2;
         }
@@ -117,11 +117,11 @@ int main(int argc, char **argv) {
         unsigned char input[16] = {0}, parsed[16] = {0}, old_parsed[16] = {0};
         for (int byte = 0; byte < width; ++byte) input[byte] = (unsigned char)(raw >> (8 * byte));
         char text[128], old_text[128];
-        int length = tz_soft_format(text, input, kind);
+        int length = tsuzuri_soft_format(text, input, kind);
         int old_length = tz_base_format(old_text, input, kind);
         int valid_length = length > 0 && length <= 128 && old_length > 0 && old_length <= 128;
         int same_text = valid_length && length == old_length && !memcmp(text, old_text, (size_t)length);
-        int ok = valid_length ? tz_soft_parse(parsed, text, (uint64_t)length, kind) : 0;
+        int ok = valid_length ? tsuzuri_soft_parse(parsed, text, (uint64_t)length, kind) : 0;
         int old_ok = valid_length ? tz_base_parse(old_parsed, text, (uint64_t)length, kind) : 0;
         int nan = kind == 1 ? (raw & UINT64_C(0x7fffffff)) > UINT64_C(0x7f800000)
                             : (raw & UINT64_C(0x7fffffffffffffff)) > UINT64_C(0x7ff0000000000000);

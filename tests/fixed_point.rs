@@ -133,7 +133,7 @@ fn add_sub_and_compare_lower_to_single_integer_instructions_without_runtime() {
          def scale3 :: fix64<2> -> i64 -> fix64<2>\nfn scale3 p q = p * q",
     );
     let user_ir = ir.split("; Generated from numeric.c").next().unwrap_or(&ir);
-    assert!(!user_ir.contains("@tz_soft_"), "{user_ir}");
+    assert!(!user_ir.contains("@tsuzuri_soft_"), "{user_ir}");
     let add_body = function(&ir, "add2");
     assert!(add_body.contains("add i64"), "{add_body}");
     assert!(!add_body.contains("call "), "{add_body}");
@@ -151,7 +151,7 @@ fn add_sub_and_compare_lower_to_single_integer_instructions_without_runtime() {
     assert!(ir.contains("udiv i64 %p64, 100"), "{ir}");
 
     let unused_ir = accepts("def plain :: i64 -> i64\nfn plain x = x + 1");
-    assert!(!unused_ir.contains("tz_fix"), "{unused_ir}");
+    assert!(!unused_ir.contains("tsuzuri_fix"), "{unused_ir}");
 }
 
 #[test]

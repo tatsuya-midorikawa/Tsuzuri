@@ -86,7 +86,7 @@ fn ordered_reductions_preserve_float_types_and_explicit_fusion() {
         let module = analyze(&source).unwrap_or_else(|error| panic!("{ty}: {error:?}"));
         for wasm in [false, true] {
             let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
-            assert!(ir.contains("@tz_soft_fma") || ir.contains("@llvm.fma."));
+            assert!(ir.contains("@tsuzuri_soft_fma") || ir.contains("@llvm.fma."));
             assert!(
                 !ir.contains(" contract ") && !ir.contains(" reassoc ") && !ir.contains(" fast ")
             );
@@ -113,7 +113,7 @@ fn ordered_reductions_preserve_float_types_and_explicit_fusion() {
     );
     let module = analyze("def separate :: f64 -> f64 -> f64 -> f64\nfn separate left right addend = left * right + addend\ndef dot :: ref [f64] -> ref [f64] -> f64\nfn dot left right = Array.dot left right").unwrap();
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
-    assert!(!ir.contains("@llvm.fma.") && !ir.contains("call void @tz_soft_fma("));
+    assert!(!ir.contains("@llvm.fma.") && !ir.contains("call void @tsuzuri_soft_fma("));
     assert!(ir.contains("fmul double") && ir.contains("fadd double"));
 }
 

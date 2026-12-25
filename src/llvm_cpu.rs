@@ -123,7 +123,7 @@ pub(super) fn multiversion(
     let wide_avx = simd::wide_types_for(&ir, &simd::WIDE_BOUNDARY_VECTORS);
     // Functions in `bodies` that transitively reach the software `Math.fma` wrappers (`f32`/`f64`),
     // so x86-64 `+fma` clones (`avx2`/`avx512`) lower them to `@llvm.fma.f32`/`@llvm.fma.f64` while
-    // baseline and `sse4.2` clones stay on `@tz_soft_fma` (NC13 Phase 1).
+    // baseline and `sse4.2` clones stay on `@tsuzuri_soft_fma` (NC13 Phase 1).
     let mut reaches_fma = BTreeSet::new();
     let mut reaches_swizzle = BTreeSet::new();
     let want_fma = bodies.contains_key(SOFT_FMA_F32) || bodies.contains_key(SOFT_FMA_F64);

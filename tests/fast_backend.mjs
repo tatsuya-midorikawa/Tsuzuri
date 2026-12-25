@@ -908,7 +908,7 @@ function programs(compilerArgument) {
   // half-precision hardware.
   const exported = (object) => execute(nmTool, [...nmArgs, object]).stdout.split(/\r?\n/)
     .map((line) => line.trim().split(/\s+/).at(-1))
-    .filter((name) => name && !isInternalCoffPool(name) && !/^_?tz_(?:soft_|bid|fix|rat)/.test(name))
+    .filter((name) => name && !isInternalCoffPool(name) && !/^_?tsuzuri_(?:soft_|bid|fix|rat)/.test(name))
     .sort();
   let same = 0;
   let libraries = 0;

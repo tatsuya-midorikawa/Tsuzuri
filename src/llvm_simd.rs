@@ -388,7 +388,7 @@ impl FunctionEmitter<'_, '_> {
         let b = self.spill(&ty, right);
         let out = self.slot(&ty);
         self.instruction(format!(
-            "call void @tz_soft_op(ptr {out}, ptr {a}, ptr {b}, i32 0, i32 0)"
+            "call void @tsuzuri_soft_op(ptr {out}, ptr {a}, ptr {b}, i32 0, i32 0)"
         ));
         self.value(format!("load i16, ptr {out}"))
     }

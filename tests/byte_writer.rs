@@ -53,7 +53,7 @@ fn exercise seed amount =
             "wasm={wasm}\n{ir}"
         );
         // Inspect only user/stdlib function definitions (skipping embedded `define weak hidden`
-        // numeric runtime bodies, which themselves contain `tz_soft_format_spec`).
+        // numeric runtime bodies, which themselves contain `tsuzuri_soft_format_spec`).
         let mut user_ir = String::new();
         let mut in_weak_runtime = false;
         for line in ir.lines() {
@@ -77,8 +77,8 @@ fn exercise seed amount =
             "@tz.fn.ByteWriter.find_json_special(",
             "@tz.fn.ByteWriter.find_url_special(",
             "@tz.fn.ByteWriter.find_url_decode_special(",
-            "@tz_soft_format(",
-            "@tz_soft_format_fixed(",
+            "@tsuzuri_soft_format(",
+            "@tsuzuri_soft_format_fixed(",
             "@tz.integer.format(",
             "@tz.integer.digits(",
             "@tz.integer.radix(",
@@ -89,8 +89,8 @@ fn exercise seed amount =
             );
         }
         assert!(
-            !user_ir.contains("call i32 @tz_soft_format_spec("),
-            "wasm={wasm}: ByteWriter fixed-point must not call tz_soft_format_spec\n{user_ir}"
+            !user_ir.contains("call i32 @tsuzuri_soft_format_spec("),
+            "wasm={wasm}: ByteWriter fixed-point must not call tsuzuri_soft_format_spec\n{user_ir}"
         );
     }
 

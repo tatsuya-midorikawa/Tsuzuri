@@ -189,11 +189,11 @@ fn windows_weak_definitions_are_comdat_any() {
             llvm::emit_with_export_style(&owned, small_options, llvm::ExportStyle::Dllexport)
                 .unwrap();
         let small_names = check_ir(&small_ir);
-        assert!(small_names.contains(&"tz.weak.tz_small_shared".to_owned()));
-        assert!(small_names.contains(&"tz.weak.tz_small_stats".to_owned()));
+        assert!(small_names.contains(&"tz.weak.tsuzuri_small_shared".to_owned()));
+        assert!(small_names.contains(&"tz.weak.tsuzuri_small_stats".to_owned()));
         assert!(
             small_ir.contains(
-                "@tz.weak.tz_small_shared = hidden global ptr @tz_small_own, comdat, align 8"
+                "@tz.weak.tsuzuri_small_shared = hidden global ptr @tsuzuri_small_own, comdat, align 8"
             ),
             "{small_ir}"
         );
@@ -201,7 +201,7 @@ fn windows_weak_definitions_are_comdat_any() {
         let soft_ir =
             llvm::emit_with_export_style(&soft, base, llvm::ExportStyle::Dllexport).unwrap();
         let soft_names = check_ir(&soft_ir);
-        assert!(soft_names.contains(&"tz.weak.tz_soft_op".to_owned()));
+        assert!(soft_names.contains(&"tz.weak.tsuzuri_soft_op".to_owned()));
     }
 
     let posix_ir = llvm::emit_with_options(&owned, base).unwrap();

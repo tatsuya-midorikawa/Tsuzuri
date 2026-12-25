@@ -155,7 +155,7 @@ fn matrix_ir_keeps_multiply_and_add_separate() {
     let forbidden = [
         "fmuladd",
         "llvm.fma",
-        "tz_soft_fma",
+        "tsuzuri_soft_fma",
         "Math.fma",
         " fast ",
         "contract",
@@ -245,16 +245,16 @@ fn explicit_fma_and_parallel_products_are_separate_apis() {
             // `Math.fma` is the intrinsic only in native code of a compiler built for AArch64
             // (`src/llvm_math.rs`); every other host, and every wasm32 build, calls the soft routine.
             let hardware = ir.contains(fma);
-            let software = ir.contains("@tz_soft_fma");
+            let software = ir.contains("@tsuzuri_soft_fma");
             if index == 0 {
                 assert!(
                     hardware != software,
-                    "{element}: {fma} xor @tz_soft_fma\n{ir}"
+                    "{element}: {fma} xor @tsuzuri_soft_fma\n{ir}"
                 );
             } else {
                 assert!(
                     software && !hardware,
-                    "{element}: wasm32 uses @tz_soft_fma\n{ir}"
+                    "{element}: wasm32 uses @tsuzuri_soft_fma\n{ir}"
                 );
             }
             for word in [

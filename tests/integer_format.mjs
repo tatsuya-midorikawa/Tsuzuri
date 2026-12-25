@@ -5,7 +5,7 @@
 // The expected results come from tests/integer_format_reference.py (Python's own text and its own reading of
 // the grammar, for boundary, repdigit, power, mutated, and seeded random inputs of all ten integer types),
 // and from the C library and BigInt for every value of the 8- and 16-bit types. The native builds also run
-// the numeric runtime's tz_soft_format, tz_soft_format_spec, and tz_soft_parse (the code the integer runtime
+// the numeric runtime's tsuzuri_soft_format, tsuzuri_soft_format_spec, and tsuzuri_soft_parse (the code the integer runtime
 // replaced for integers) on every input and require the same result. The runtime is built as a native
 // program and as a WebAssembly module at -O0, -O3, -Os, and -Oz; it must also write exactly the text it
 // returns and read nothing beyond the text it parses.

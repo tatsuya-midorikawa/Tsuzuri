@@ -52,7 +52,7 @@ impl FunctionEmitter<'_, '_> {
         }
         if let Type::Decimal(bits @ (32 | 64)) = ty {
             return self.value(format!(
-                "call i{bits} @tz_bid{bits}_minmax(i{bits} {left}, i{bits} {right}, i32 {})",
+                "call i{bits} @tsuzuri_bid{bits}_minmax(i{bits} {left}, i{bits} {right}, i32 {})",
                 u8::from(maximum)
             ));
         }
@@ -60,7 +60,7 @@ impl FunctionEmitter<'_, '_> {
         let right = self.spill(ty, right);
         let output = self.slot(ty);
         self.instruction(format!(
-            "call void @tz_soft_math_binary(ptr {output}, ptr {left}, ptr {right}, i32 {}, i32 {})",
+            "call void @tsuzuri_soft_math_binary(ptr {output}, ptr {left}, ptr {right}, i32 {}, i32 {})",
             numeric_kind(ty),
             u8::from(maximum)
         ));
@@ -117,7 +117,7 @@ impl FunctionEmitter<'_, '_> {
                 .collect::<Vec<_>>()
                 .join(", ");
             return self.value(format!(
-                "call {lowered} @tz_math_{name}_f{bits}({arguments})"
+                "call {lowered} @tsuzuri_math_{name}_f{bits}({arguments})"
             ));
         }
         if operation == MathLdexp {
@@ -125,7 +125,7 @@ impl FunctionEmitter<'_, '_> {
                 unreachable!()
             };
             return self.value(format!(
-                "call {lowered} @tz_math_scalbn_f{bits}({lowered} %arg0, i32 %arg1)"
+                "call {lowered} @tsuzuri_math_scalbn_f{bits}({lowered} %arg0, i32 %arg1)"
             ));
         }
         if operation == MathModf {
@@ -160,10 +160,10 @@ impl FunctionEmitter<'_, '_> {
             };
             let tuple_ty = self.ty(&Type::Tuple(vec![ty.clone(), Type::Integer(32, true)]));
             let mant = self.value(format!(
-                "call {lowered} @tz_math_frexp_mant_f{bits}({lowered} %arg0)"
+                "call {lowered} @tsuzuri_math_frexp_mant_f{bits}({lowered} %arg0)"
             ));
             let exp = self.value(format!(
-                "call i32 @tz_math_frexp_exp_f{bits}({lowered} %arg0)"
+                "call i32 @tsuzuri_math_frexp_exp_f{bits}({lowered} %arg0)"
             ));
             let pair0 = self.value(format!(
                 "insertvalue {tuple_ty} zeroinitializer, {lowered} {mant}, 0"
@@ -194,13 +194,13 @@ impl FunctionEmitter<'_, '_> {
             let is_neg = self.value(format!("icmp slt i{bits} {raw}, 0"));
             let ord = if matches!(ty, Type::Decimal(32 | 64)) {
                 self.value(format!(
-                    "call i32 @tz_bid{bits}_cmp(i{bits} %arg0, i{bits} {zero})"
+                    "call i32 @tsuzuri_bid{bits}_cmp(i{bits} %arg0, i{bits} {zero})"
                 ))
             } else {
                 let left = self.spill(ty, "%arg0");
                 let right = self.spill(ty, &zero);
                 self.value(format!(
-                    "call i32 @tz_soft_cmp(ptr {left}, ptr {right}, i32 {})",
+                    "call i32 @tsuzuri_soft_cmp(ptr {left}, ptr {right}, i32 {})",
                     numeric_kind(ty)
                 ))
             };
@@ -230,14 +230,14 @@ impl FunctionEmitter<'_, '_> {
             }
             if let Type::Decimal(bits @ (32 | 64)) = ty {
                 return self.value(format!(
-                    "call i{bits} @tz_bid{bits}_fma(i{bits} %arg0, i{bits} %arg1, i{bits} %arg2)"
+                    "call i{bits} @tsuzuri_bid{bits}_fma(i{bits} %arg0, i{bits} %arg1, i{bits} %arg2)"
                 ));
             }
             let left = self.spill(ty, "%arg0");
             let right = self.spill(ty, "%arg1");
             let addend = self.spill(ty, "%arg2");
             let output = self.slot(ty);
-            self.instruction(format!("call void @tz_soft_fma(ptr {output}, ptr {left}, ptr {right}, ptr {addend}, i32 {})", numeric_kind(ty)));
+            self.instruction(format!("call void @tsuzuri_soft_fma(ptr {output}, ptr {left}, ptr {right}, ptr {addend}, i32 {})", numeric_kind(ty)));
             return self.value(format!("load {lowered}, ptr {output}"));
         }
         if matches!(
@@ -292,14 +292,14 @@ impl FunctionEmitter<'_, '_> {
                 self.value(format!("fcmp ole {lowered} %arg1, %arg2"))
             } else if let Type::Decimal(bits @ (32 | 64)) = ty {
                 let order = self.value(format!(
-                    "call i32 @tz_bid{bits}_cmp(i{bits} %arg1, i{bits} %arg2)"
+                    "call i32 @tsuzuri_bid{bits}_cmp(i{bits} %arg1, i{bits} %arg2)"
                 ));
                 self.value(format!("icmp sle i32 {order}, 0"))
             } else {
                 let left = self.spill(ty, "%arg1");
                 let right = self.spill(ty, "%arg2");
                 let order = self.value(format!(
-                    "call i32 @tz_soft_cmp(ptr {left}, ptr {right}, i32 {})",
+                    "call i32 @tsuzuri_soft_cmp(ptr {left}, ptr {right}, i32 {})",
                     numeric_kind(ty)
                 ));
                 self.value(format!("icmp sle i32 {order}, 0"))
@@ -375,13 +375,13 @@ impl FunctionEmitter<'_, '_> {
         };
         if let Type::Decimal(bits @ (32 | 64)) = ty {
             return self.value(format!(
-                "call i{bits} @tz_bid{bits}_unary(i{bits} %arg0, i32 {opcode})"
+                "call i{bits} @tsuzuri_bid{bits}_unary(i{bits} %arg0, i32 {opcode})"
             ));
         }
         let input = self.spill(ty, "%arg0");
         let output = self.slot(ty);
         self.instruction(format!(
-            "call void @tz_soft_math_unary(ptr {output}, ptr {input}, i32 {}, i32 {opcode})",
+            "call void @tsuzuri_soft_math_unary(ptr {output}, ptr {input}, i32 {}, i32 {opcode})",
             numeric_kind(ty)
         ));
         self.value(format!("load {lowered}, ptr {output}"))

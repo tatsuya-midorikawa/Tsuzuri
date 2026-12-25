@@ -3771,7 +3771,7 @@ entry:
   ret i64 %v0
 }
 
-define weak hidden i64 @tz_soft_op(i64 %a) {
+define weak hidden i64 @tsuzuri_soft_op(i64 %a) {
 entry:
   ret i64 %a
 }
@@ -3831,7 +3831,7 @@ entry:
             "@tz.keep = hidden global i64 0, align 8",
             "@shared = weak hidden global i64 0, align 8",
             "@public = global i64 0, align 8",
-            "define weak hidden i64 @tz_soft_op(i64 %a) {",
+            "define weak hidden i64 @tsuzuri_soft_op(i64 %a) {",
             "define i64 @tz_exported(i64 %a) {",
             "define i32 @main() {",
         ] {

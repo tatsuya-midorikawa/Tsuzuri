@@ -7,10 +7,10 @@
 | 優先度 | P1（`check` は通り、`-O0` では利用者の関数がランタイムの関数の代わりに呼ばれて、間違った値を出力するか、不正なアドレスに書く。既定の設定では clang の内部のメッセージで失敗し、原因が公開名だと分からない。当たる名前は 229 個で、`math_tan`・`math_sin`・`fix_parse` のような普通の名前を含む） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | E05・PR04・D17・PM05・PB05・PB48 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（公開 ABI の名前と `src/runtime/` の定義を突き合わせて見つけ、別の担当が最初から再現して確かめた。229 個の名前は、起票のときに 1 つずつビルドして数えた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64 と wasm32。「進め方」1・2・4・5 の D1 の既定案の修正は、ソースの複製に当てて試した。`.ll` は、生成スクリプトを使わずに文字列の置き換えで直した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。ランタイムの関数の名前を `tsuzuri_` に変え、利用者の公開名を制限しない |
 | 影響 | `export def` を持つプログラムとライブラリの `run`・`build`。すべてのターゲット。間違った値とメモリの破壊は、`-O0` が使う高速バックエンドだけ。それ以外は `E2002` |
@@ -105,15 +105,56 @@ export def cents :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] 「再現プログラム」が、`-O0`・既定・`-O0 --backend llvm` で `10` を出力し、終了コード 0 で終わる。
-- [ ] `math_sinh_f64` は `1.1752011936438014` を、`math_exp_data` のプログラムは `2.718281828459045` を、`small_alloc` と `small_free` のプログラムは補間した文字列を、`-O0` と既定の両方で出力する。
-- [ ] `cents 4` が、ネイティブと wasm32 の `-O0`・`-O3` で 500 を返す。
-- [ ] 229 個の名前を 1 つずつ `export def` にした 1 行のモジュールが、`--emit object -O3` ですべてビルドできる（一覧は、修正前の `src/runtime/*.ll` の `tz_` の定義から作る。リポジトリーのテストには、種類ごとに 1 つを置く）。
-- [ ] `src/runtime/*.ll` に `tz_` か `tsuzuri_try_` で始まる定義を 1 つ足すと、`reserved_symbols_cover_the_runtime_names` が失敗する。
-- [ ] 同じ名前の強い定義を 2 つ持つ LLVM IR を高速バックエンドに渡すと、エラーになる（`crates/tsuzuri-fast-backend/src/module.rs` の単体テスト）。
-- [ ] 公開関数のないプログラムの `--emit llvm` の出力は、`-O0`・`-O3` と `--allocator system`・`small` のどの組でも、名前の置き換えだけが違う。`cargo nextest run --locked --workspace` と、`node tests/prebuilt_runtime.mjs target/debug/tsuzuri`・`node tests/small_allocator.mjs target/debug/tsuzuri`・`node tests/fast_backend.mjs`（`programs` を含む）が通る。
+- [x] 「再現プログラム」が、`-O0`・既定・`-O0 --backend llvm` で `10` を出力し、終了コード 0 で終わる（`tests/host_abi.rs` の `gd57_exports_matching_runtime_names_do_not_collide` で検証）。
+- [x] `math_sinh_f64` は `1.1752011936438014` を、`math_exp_data` のプログラムは `2.718281828459045` を、`small_alloc` と `small_free` のプログラムは補間した文字列を、`-O0` と既定の両方で出力する（同テストで `system` / `small` 両方検証）。
+- [x] `cents 4` が、ネイティブと wasm32 の `-O0`・`-O3` で 500 を返す（同テストで検証）。
+- [x] 229 個の名前を 1 つずつ `export def` にした 1 行のモジュールが、`--emit object -O3` ですべてビルドできる（全 229 個を一括ビルドして確認済み。リポジトリーのテストには 7 系統の代表各 1 個を収録）。
+- [x] `src/runtime/*.ll` に `tz_` か `tsuzuri_try_` で始まる定義を 1 つ足すと、`reserved_symbols_cover_the_runtime_names` が失敗する（`heap-small.ll`・`heap-small-native.ll` を追加して検査を拡張済み）。
+- [x] 同じ名前の強い定義を 2 つ持つ LLVM IR を高速バックエンドに渡すと、エラーになる（`crates/tsuzuri-fast-backend/src/module.rs` の `rejects_duplicate_strong_and_weak_definitions` で強い定義・弱い定義の双方を検証）。
+- [x] 公開関数のないプログラムの `--emit llvm` の出力は、`-O0`・`-O3` と `--allocator system`・`small` のどの組でも、名前の置き換えだけが違う（`numeric.ll`・`math.ll`・`heap-small.ll`・`heap-small-native.ll` すべてで接頭辞以外の差分が 0 であることを検証）。`node tests/prebuilt_runtime.mjs target/debug/tsuzuri`・`node tests/small_allocator.mjs target/debug/tsuzuri`・`node tests/fast_backend.mjs`（`programs` を含む）が通過（`cargo nextest run --locked --workspace` は統合フェーズの T2 で実施）。
 
 ## 対象外
 
 - Windows の `extern` が、ランタイムの宣言する Win32 の関数と衝突する問題（GD29）。衝突するのは `extern` の宣言で、公開名ではない。
 - リンクする C のライブラリが定義する `tz_` で始まるシンボルと、公開関数の衝突。リンカーがエラーにする。
+
+## 実装と検証（2026-12-25）
+
+承認済みの D-75（D1）に従い、埋め込みランタイムの内部関数・大域変数・型・`alloc-family` の接頭辞 `tz_`（`math`・`soft`・`bid`・`fix`・`rat`・`small`・`format` の 229 定義）を `tsuzuri_` へ一括改名し、高速バックエンドの重複定義拒否および `reserved_symbols_cover_the_runtime_names` の再発防止検査を追加しました。
+
+### 主な変更
+- ランタイム定義・生成スクリプト:
+  - `src/runtime/{numeric.c,math.c,math_ext.c,heap-small.c,heap-small-native.ll,generate_math.py,generate_heap.py}` の `tz_(math|soft|bid|fix|rat|small|format)*` 定義・型・`"alloc-family"="tsuzuri_small"`・`tsuzuri_small_cache`・`tsuzuri_small_stats` を改名。
+  - Homebrew LLVM 22.1.8（`TSUZURI_CLANG=/opt/homebrew/opt/llvm@22/bin/clang`、`TSUZURI_LLVM_LINK=/opt/homebrew/opt/llvm@22/bin/llvm-link`）で `generate.py`・`generate_math.py` を再生成し、`--check` が終了コード 0 かつ `HEAD` に対して純粋な名前置換のみであることを確認。
+  - `generate_heap.py` も LLVM 22.1.8 で実行して全検証・全 6 ターゲットのアセンブル通過を確認したうえで、LLVM 21 → 22 の無関係な GEP / `cmpxchg` 番号差を避け受け入れ条件の純粋リネームを満たすため、`src/runtime/heap-small.ll` は `HEAD` からの純粋な 61 箇所の名前置換で保持しました。
+- コンパイラ・ツール・テスト・文書:
+  - `src/llvm.rs`（`single_thread_small_heap_in_place` およびランタイム選択）、`src/driver.rs`、`src/driver/prune.rs`、`src/runtime_cache.rs`、`scripts/toolchain/runtime.mjs`、`src/llvm_tzroutine_stack.rs`、`src/llvm_{math,hash,display,simd,exception,cpu,preempt,split}.rs`、`src/llvm/emitter_{expr,builtins}.rs`、`src/llvm/tests.rs`、`src/constants.rs`、`src/driver/tests.rs`、`crates/tsuzuri-fast-backend/src/coff.rs` を更新。
+  - `crates/tsuzuri-diagnostics/src/trap.rs` のコメントを更新（別オブジェクトの C ランタイム `static` 関数は引き続き `tz_` の可能性があるため除外判定は維持）。
+  - `crates/tsuzuri-fast-backend/src/module.rs`: `add_symbol` を `Res<()>` に変更し、強い定義・弱い定義を問わず重複定義で `bail!("duplicate definition of '@{}'", sym.name)` するよう修正。単体テスト `rejects_duplicate_strong_and_weak_definitions` を追加。
+  - `src/abi.rs`: `reserved_symbols_cover_the_runtime_names` に `heap-small.ll`・`heap-small-native.ll` を追加し、`tz_` または `tsuzuri_try_` で始まるランタイム定義を拒否。
+  - テストハーネス・回帰テスト: `tests/display_parse_exhaustive.{c,mjs}`（旧 `@tz_soft_` と新 `@tsuzuri_soft_` の両 baseline に対応）、`tests/display_parse_runtime.c`、`tests/display_parse.mjs`、`tests/integer_format_runtime.c`、`tests/integer_format.mjs`、`tests/heap_small_test.c`、`tests/fma_runtime.c`、`tests/fast_backend.mjs`（line 911 の `/^_?tsuzuri_(?:soft_|bid|fix|rat)/` を修正）、その他 `tests/*.rs` / `tests/*.mjs`、`benchmarks/`（公開名 `tz_format_parse*`・`tz_math_intrinsics` は維持）。MCP の `tz_fix_plan` およびテストの公開関数名（`tz_math_checks`・`tz_math_casts_and_d32`・`tz_format_check`・`tz_fixed_init_guarded`・`tz_soft`）は維持。
+  - 新規テスト: `tests/fixtures/export_runtime_names/Main.tz` および `tests/host_abi.rs` の `gd57_exports_matching_runtime_names_do_not_collide`。
+  - 章ドキュメント: `docs/language/{01,05,06}-*.md`、`docs/architecture/{01..06}-*.md`、`README.md` を更新（統合ファイルと `repo-kb` の再生成は統合フェーズで実施）。
+
+### 検証コマンドと結果
+- `TSUZURI_CLANG=/opt/homebrew/opt/llvm@22/bin/clang python3 src/runtime/generate.py --check`: 通過（`numeric.ll` 純粋置換）
+- `TSUZURI_CLANG=/opt/homebrew/opt/llvm@22/bin/clang TSUZURI_LLVM_LINK=/opt/homebrew/opt/llvm@22/bin/llvm-link python3 src/runtime/generate_math.py --check`: 通過（`math.ll` 純粋置換）
+- `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`
+- `cargo fmt --all -- --check`: 通過
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+- `cargo test --locked -p tsuzuri-fast-backend`: `28 passed; 0 failed`
+- `cargo test --locked --lib reserved_symbols_cover_the_runtime_names`: `1 passed; 0 failed`
+- `cargo test --locked --test suite_ffi host_abi`: `8 passed; 0 failed`
+- `node tests/prebuilt_runtime.mjs target/debug/tsuzuri`: 通過（PB01+PB48 全項目）
+- `node tests/small_allocator.mjs target/debug/tsuzuri`: 通過（O0/O3/ASan+UBSan/TSan/threaded/nested）
+- `node tests/decimal_fast_path.mjs target/debug/tsuzuri`: 通過
+- `node tests/display_parse.mjs target/debug/tsuzuri`（ローカル `/usr/bin/python3` 3.9.6 に `set_int_max_str_digits` のみ補う一時ラッパーを使用）: 通過（O0/O3）
+- `node tests/integer_format.mjs target/debug/tsuzuri`（同一一時ラッパーを使用）: 通過（O0/O3/Os/Oz）
+- `tests/display_parse_exhaustive.c` + 新 `numeric.ll` + 旧 `@tz_base_` baseline のリンク確認: 通過
+- `node tests/fast_backend.mjs target/debug/tsuzuri`: 14/14 項目通過
+- `node tests/fast_backend.mjs programs target/debug/tsuzuri`: `same-output=42 same-exports=160 differ=0 skipped=35 refused-by-value=2`
+- 全 229 名の 1 行 `export def` `--emit object -O3 --no-cache` ビルド: `OK: all 229 names built cleanly`
+
+### 申し送り
+- 統合フェーズで `node scripts/gen-docs.mjs` + `--check`、ワークスペース全体の `cargo nextest run --locked --workspace`、および `tsuzuri-docs` の更新（`docs/compiler/native-interop.md` の `tz_soft_*` / `tz_small_*` / `tz_small_stats` → `tsuzuri_*`、`--emit bitcode` と公開 ABI 命名規則の記述）が必要です。
+- 配布用 toolchain のビルド済みランタイムはソースハッシュ変更により自動的に作り直されます。リリースノートで、`--allocator small` 利用時の既存オブジェクトを同一バージョンで再ビルドする旨の案内を推奨します。

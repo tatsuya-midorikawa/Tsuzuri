@@ -342,7 +342,7 @@ static u128 pack(const tzrt_big *n, const tzrt_big *d, int exponent, int negativ
 }
 
 __attribute__((visibility("hidden")))
-void tz_soft_op(unsigned char *out, const unsigned char *left, const unsigned char *right, int kind, int op) {
+void tsuzuri_soft_op(unsigned char *out, const unsigned char *left, const unsigned char *right, int kind, int op) {
     tzrt_format f = format(kind);
     tzrt_number a = decode(left, f), b = decode(right, f);
     if (op == 1) b.negative ^= 1;
@@ -385,7 +385,7 @@ void tz_soft_op(unsigned char *out, const unsigned char *left, const unsigned ch
 }
 
 __attribute__((visibility("hidden")))
-void tz_soft_fma(unsigned char *out, const unsigned char *left, const unsigned char *right, const unsigned char *addend, int kind) {
+void tsuzuri_soft_fma(unsigned char *out, const unsigned char *left, const unsigned char *right, const unsigned char *addend, int kind) {
     tzrt_format descriptor = format(kind);
     tzrt_number first = decode(left, descriptor);
     tzrt_number second = decode(right, descriptor);
@@ -435,7 +435,7 @@ void tz_soft_fma(unsigned char *out, const unsigned char *left, const unsigned c
 }
 
 __attribute__((visibility("hidden")))
-int tz_soft_cmp(const unsigned char *left, const unsigned char *right, int kind) {
+int tsuzuri_soft_cmp(const unsigned char *left, const unsigned char *right, int kind) {
     tzrt_format f = format(kind);
     tzrt_number a = decode(left, f), b = decode(right, f);
     if (a.special == 2 || b.special == 2) return 2;
@@ -453,7 +453,7 @@ int tz_soft_cmp(const unsigned char *left, const unsigned char *right, int kind)
 }
 
 __attribute__((visibility("hidden")))
-void tz_soft_hash_canonical(unsigned char *out, const unsigned char *input, int kind) {
+void tsuzuri_soft_hash_canonical(unsigned char *out, const unsigned char *input, int kind) {
     tzrt_format descriptor = format(kind);
     tzrt_number value = decode(input, descriptor);
     if (value.special) {
@@ -480,7 +480,7 @@ void tz_soft_hash_canonical(unsigned char *out, const unsigned char *input, int 
 }
 
 __attribute__((visibility("hidden")))
-void tz_soft_math_unary(unsigned char *out, const unsigned char *input, int kind, int operation) {
+void tsuzuri_soft_math_unary(unsigned char *out, const unsigned char *input, int kind, int operation) {
     tzrt_format descriptor = format(kind);
     tzrt_number value = decode(input, descriptor);
     u128 raw = load(input, descriptor.width);
@@ -538,7 +538,7 @@ void tz_soft_math_unary(unsigned char *out, const unsigned char *input, int kind
 }
 
 __attribute__((visibility("hidden")))
-void tz_soft_math_binary(unsigned char *out, const unsigned char *left, const unsigned char *right, int kind, int maximum) {
+void tsuzuri_soft_math_binary(unsigned char *out, const unsigned char *left, const unsigned char *right, int kind, int maximum) {
     tzrt_format descriptor = format(kind);
     tzrt_number first = decode(left, descriptor), second = decode(right, descriptor);
     if (first.special == 2 || second.special == 2) { store(out, special(descriptor, 2, 0), descriptor.width); return; }
@@ -548,12 +548,12 @@ void tz_soft_math_binary(unsigned char *out, const unsigned char *left, const un
         store(out, raw | ((u128)negative << (descriptor.width - 1)), descriptor.width);
         return;
     }
-    int order = tz_soft_cmp(left, right, kind);
+    int order = tsuzuri_soft_cmp(left, right, kind);
     store(out, load((maximum ? order >= 0 : order <= 0) ? left : right, descriptor.width), descriptor.width);
 }
 
 __attribute__((visibility("hidden")))
-void tz_soft_cast(unsigned char *out, const unsigned char *input, int from, int to) {
+void tsuzuri_soft_cast(unsigned char *out, const unsigned char *input, int from, int to) {
     tzrt_format source = format(from), target = format(to);
     tzrt_number value = decode(input, source);
     if (target.integer) {
@@ -643,7 +643,7 @@ static __attribute__((noinline)) int format_binary_fast(char *out, const unsigne
 
 /* The caller supplies 128 bytes. No locale, host FP, or allocation is used. */
 __attribute__((visibility("hidden")))
-int tz_soft_format(char *out, const unsigned char *input, int kind) {
+int tsuzuri_soft_format(char *out, const unsigned char *input, int kind) {
     tzrt_format f = format(kind);
     if (f.integer) {
         u128 value = load(input, f.width);
@@ -963,7 +963,7 @@ static __attribute__((noinline)) int format_exponent(char *out, const tzrt_numbe
    decimals once, to nearest with ties to even. The caller supplies enough
    space for the text (see FunctionEmitter::format_capacity). */
 __attribute__((visibility("hidden")))
-int tz_soft_format_spec(char *out, const unsigned char *input, int kind, int flags, int precision) {
+int tsuzuri_soft_format_spec(char *out, const unsigned char *input, int kind, int flags, int precision) {
     tzrt_format f = format(kind);
     int plus = flags & 1, style = (flags >> 4) & 15;
     if (f.integer) {
@@ -973,7 +973,7 @@ int tz_soft_format_spec(char *out, const unsigned char *input, int kind, int fla
         int base = style == 3 || style == 4 ? 16 : style == 5 ? 8 : style == 6 ? 2 : 10;
         if (base == 10) {
             int length = negative ? 0 : signed_prefix(out, 0, plus);
-            return length + tz_soft_format(out + length, input, kind);
+            return length + tsuzuri_soft_format(out + length, input, kind);
         }
         int length = signed_prefix(out, negative, plus);
         return length + radix_text(out + length, value, base, style == 4);
@@ -991,7 +991,7 @@ int tz_soft_format_spec(char *out, const unsigned char *input, int kind, int fla
     if (style == 1) return format_fixed(out, &value, f, plus, precision);
     if (style == 2) return format_exponent(out, &value, f, plus, precision);
     int length = value.negative ? 0 : signed_prefix(out, 0, plus);
-    return length + tz_soft_format(out + length, input, kind);
+    return length + tsuzuri_soft_format(out + length, input, kind);
 }
 
 static int digit_value(char c) {
@@ -1132,7 +1132,7 @@ static __attribute__((noinline)) int parse_binary_fast(unsigned char *out, const
 }
 
 __attribute__((visibility("hidden")))
-int tz_soft_parse(unsigned char *out, const char *input, u64 length, int kind) {
+int tsuzuri_soft_parse(unsigned char *out, const char *input, u64 length, int kind) {
     if (!length || length > 4096) return 0;
     tzrt_format f = format(kind);
     u64 index = 0;
@@ -1257,13 +1257,13 @@ static __attribute__((noinline)) int parse_float(unsigned char *out, const char 
 
 /* =========================================================================
    D17: Register-passed IEEE 754-2008 BID fast paths for d32 and d64.
-   Every entry point preserves 100% bit-for-bit identity with tz_soft_*
+   Every entry point preserves 100% bit-for-bit identity with tsuzuri_soft_*
    (including preferred quantum, subnormal clamping, ties-to-even rounding,
    non-canonical BID zeroing, signed zero, and NaN sign/quiet payload)
    without stack spills or tzrt_big[1400] multi-precision buffers.
    ========================================================================= */
 
-static const u64 tz_bid_pow10_u64[20] = {
+static const u64 tsuzuri_bid_pow10_u64[20] = {
     1ULL,
     10ULL,
     100ULL,
@@ -1286,35 +1286,35 @@ static const u64 tz_bid_pow10_u64[20] = {
     10000000000000000000ULL,
 };
 
-static inline u128 tz_bid_pow10_u128(int k) {
-    if (k <= 19) return tz_bid_pow10_u64[k];
-    return (u128)tz_bid_pow10_u64[19] * tz_bid_pow10_u64[k - 19];
+static inline u128 tsuzuri_bid_pow10_u128(int k) {
+    if (k <= 19) return tsuzuri_bid_pow10_u64[k];
+    return (u128)tsuzuri_bid_pow10_u64[19] * tsuzuri_bid_pow10_u64[k - 19];
 }
 
-static inline int tz_bid_clz64(u64 x) {
+static inline int tsuzuri_bid_clz64(u64 x) {
     u32 hi = (u32)(x >> 32);
     return hi ? __builtin_clz(hi) : 32 + __builtin_clz((u32)x);
 }
 
-static inline int tz_bid_digits64(u64 x) {
-    int bits_minus_one = 63 - tz_bid_clz64(x);
+static inline int tsuzuri_bid_digits64(u64 x) {
+    int bits_minus_one = 63 - tsuzuri_bid_clz64(x);
     int guess = (bits_minus_one * 1233) >> 12;
-    return guess + 1 + (guess + 1 < 20 && x >= tz_bid_pow10_u64[guess + 1]);
+    return guess + 1 + (guess + 1 < 20 && x >= tsuzuri_bid_pow10_u64[guess + 1]);
 }
 
-static inline int tz_bid_digits128(u128 x) {
+static inline int tsuzuri_bid_digits128(u128 x) {
     u64 hi = (u64)(x >> 64);
-    if (!hi) return tz_bid_digits64((u64)x);
-    int bits_minus_one = 64 + (63 - tz_bid_clz64(hi));
+    if (!hi) return tsuzuri_bid_digits64((u64)x);
+    int bits_minus_one = 64 + (63 - tsuzuri_bid_clz64(hi));
     int guess = (bits_minus_one * 1233) >> 12;
     if (guess >= 38) return 39;
-    return guess + 1 + (x >= tz_bid_pow10_u128(guess + 1));
+    return guess + 1 + (x >= tsuzuri_bid_pow10_u128(guess + 1));
 }
 
 /* Knuth / Hacker's Delight 128-by-64 unsigned division without emitting udiv i128 (__udivti3). */
-static u64 tz_bid_divlu2(u64 u1, u64 u0, u64 v, u64 *rem_out) {
+static u64 tsuzuri_bid_divlu2(u64 u1, u64 u0, u64 v, u64 *rem_out) {
     const u64 b = 1ULL << 32;
-    int s = tz_bid_clz64(v);
+    int s = tsuzuri_bid_clz64(v);
     if (s > 0) {
         v <<= s;
         u1 = (u1 << s) | (u0 >> (64 - s));
@@ -1341,7 +1341,7 @@ static u64 tz_bid_divlu2(u64 u1, u64 u0, u64 v, u64 *rem_out) {
     return q1 * b + q0;
 }
 
-static u64 tz_bid_div128_u64(u128 *value, u64 divisor) {
+static u64 tsuzuri_bid_div128_u64(u128 *value, u64 divisor) {
     u64 hi = (u64)(*value >> 64), lo = (u64)*value;
     if (!hi) {
         *value = lo / divisor;
@@ -1356,46 +1356,46 @@ static u64 tz_bid_div128_u64(u128 *value, u64 divisor) {
         rem_hi = hi % divisor;
     }
     u64 rem = 0;
-    u64 q_lo = tz_bid_divlu2(rem_hi, lo, divisor, &rem);
+    u64 q_lo = tsuzuri_bid_divlu2(rem_hi, lo, divisor, &rem);
     *value = ((u128)q_hi << 64) | q_lo;
     return rem;
 }
 
 /* Divides `n` (< 10^38) by `10^drop` (`1 <= drop <= 38`), rounding to nearest, ties to even. */
-static u128 tz_bid_round_pow10_u128(u128 n, int drop) {
+static u128 tsuzuri_bid_round_pow10_u128(u128 n, int drop) {
     if (drop <= 19) {
-        u64 d = tz_bid_pow10_u64[drop];
+        u64 d = tsuzuri_bid_pow10_u64[drop];
         u128 q = n;
-        u64 r = tz_bid_div128_u64(&q, d);
+        u64 r = tsuzuri_bid_div128_u64(&q, d);
         u64 half = d >> 1;
         if (r > half || (r == half && ((u64)q & 1))) ++q;
         return q;
     }
     /* Split 10^drop = 10^19 * 10^(drop - 19): low remainder becomes sticky. */
-    u64 d_lo = tz_bid_pow10_u64[19];
+    u64 d_lo = tsuzuri_bid_pow10_u64[19];
     u128 q1 = n;
-    u64 r_lo = tz_bid_div128_u64(&q1, d_lo);
-    u64 d_hi = tz_bid_pow10_u64[drop - 19];
+    u64 r_lo = tsuzuri_bid_div128_u64(&q1, d_lo);
+    u64 d_hi = tsuzuri_bid_pow10_u64[drop - 19];
     u128 q = q1;
-    u64 r_hi = tz_bid_div128_u64(&q, d_hi);
+    u64 r_hi = tsuzuri_bid_div128_u64(&q, d_hi);
     u64 half = d_hi >> 1;
     if (r_hi > half || (r_hi == half && (r_lo != 0 || ((u64)q & 1)))) ++q;
     return q;
 }
 
-static u64 tz_bid_round_pow10_u64(u64 n, int drop) {
-    u64 d = tz_bid_pow10_u64[drop];
+static u64 tsuzuri_bid_round_pow10_u64(u64 n, int drop) {
+    u64 d = tsuzuri_bid_pow10_u64[drop];
     u64 q = n / d, r = n % d;
     u64 half = d >> 1;
     if (r > half || (r == half && (q & 1))) ++q;
     return q;
 }
 
-typedef struct { u32 coeff; int exp; int neg; int special; } tz_bid32_dec;
-typedef struct { u64 coeff; int exp; int neg; int special; } tz_bid64_dec;
+typedef struct { u32 coeff; int exp; int neg; int special; } tsuzuri_bid32_dec;
+typedef struct { u64 coeff; int exp; int neg; int special; } tsuzuri_bid64_dec;
 
-static inline tz_bid32_dec tz_bid32_unpack(u32 raw) {
-    tz_bid32_dec d;
+static inline tsuzuri_bid32_dec tsuzuri_bid32_unpack(u32 raw) {
+    tsuzuri_bid32_dec d;
     d.neg = (int)(raw >> 31);
     u32 mag = raw & 0x7fffffffU;
     int comb = (int)(mag >> 26);
@@ -1417,8 +1417,8 @@ static inline tz_bid32_dec tz_bid32_unpack(u32 raw) {
     return d;
 }
 
-static inline tz_bid64_dec tz_bid64_unpack(u64 raw) {
-    tz_bid64_dec d;
+static inline tsuzuri_bid64_dec tsuzuri_bid64_unpack(u64 raw) {
+    tsuzuri_bid64_dec d;
     d.neg = (int)(raw >> 63);
     u64 mag = raw & 0x7fffffffffffffffULL;
     int comb = (int)(mag >> 58);
@@ -1440,15 +1440,15 @@ static inline tz_bid64_dec tz_bid64_unpack(u64 raw) {
     return d;
 }
 
-static inline u32 tz_bid32_special(int kind, int neg) {
+static inline u32 tsuzuri_bid32_special(int kind, int neg) {
     return ((u32)neg << 31) | ((u32)(kind == 2 ? 31 : 30) << 26);
 }
 
-static inline u64 tz_bid64_special(int kind, int neg) {
+static inline u64 tsuzuri_bid64_special(int kind, int neg) {
     return ((u64)neg << 63) | ((u64)(kind == 2 ? 31 : 30) << 58);
 }
 
-static inline u32 tz_bid32_encode(int neg, int quantum, u32 coeff) {
+static inline u32 tsuzuri_bid32_encode(int neg, int quantum, u32 coeff) {
     u32 sign = (u32)neg << 31;
     u32 enc = (u32)(quantum + 101);
     if (coeff >> 23) {
@@ -1457,7 +1457,7 @@ static inline u32 tz_bid32_encode(int neg, int quantum, u32 coeff) {
     return sign | (enc << 23) | coeff;
 }
 
-static inline u64 tz_bid64_encode(int neg, int quantum, u64 coeff) {
+static inline u64 tsuzuri_bid64_encode(int neg, int quantum, u64 coeff) {
     u64 sign = (u64)neg << 63;
     u64 enc = (u64)(quantum + 398);
     if (coeff >> 53) {
@@ -1466,244 +1466,244 @@ static inline u64 tz_bid64_encode(int neg, int quantum, u64 coeff) {
     return sign | (enc << 53) | coeff;
 }
 
-static u32 tz_bid32_pack_u64(u64 n, int exponent, int neg) {
+static u32 tsuzuri_bid32_pack_u64(u64 n, int exponent, int neg) {
     if (!n) {
         int q = exponent < -101 ? -101 : exponent > 90 ? 90 : exponent;
-        return tz_bid32_encode(neg, q, 0);
+        return tsuzuri_bid32_encode(neg, q, 0);
     }
-    int digits = tz_bid_digits64(n);
+    int digits = tsuzuri_bid_digits64(n);
     int quantum = digits + exponent - 7;
     if (quantum < -101) quantum = -101;
-    if (quantum > 90) return tz_bid32_special(1, neg);
+    if (quantum > 90) return tsuzuri_bid32_special(1, neg);
     int scale = exponent - quantum;
     u64 coeff;
     if (scale >= 0) {
         if (exponent <= 90) {
-            return tz_bid32_encode(neg, exponent, (u32)n);
+            return tsuzuri_bid32_encode(neg, exponent, (u32)n);
         }
-        coeff = n * tz_bid_pow10_u64[exponent - 90];
-        return tz_bid32_encode(neg, 90, (u32)coeff);
+        coeff = n * tsuzuri_bid_pow10_u64[exponent - 90];
+        return tsuzuri_bid32_encode(neg, 90, (u32)coeff);
     }
     int drop = -scale;
     if (drop > digits) {
-        return tz_bid32_encode(neg, quantum, 0);
+        return tsuzuri_bid32_encode(neg, quantum, 0);
     }
-    coeff = tz_bid_round_pow10_u64(n, drop);
+    coeff = tsuzuri_bid_round_pow10_u64(n, drop);
     if (coeff >= 10000000ULL) {
         coeff /= 10;
-        if (++quantum > 90) return tz_bid32_special(1, neg);
+        if (++quantum > 90) return tsuzuri_bid32_special(1, neg);
     }
-    return tz_bid32_encode(neg, quantum, (u32)coeff);
+    return tsuzuri_bid32_encode(neg, quantum, (u32)coeff);
 }
 
-static u64 tz_bid64_pack_u128(u128 n, int exponent, int neg) {
+static u64 tsuzuri_bid64_pack_u128(u128 n, int exponent, int neg) {
     if (!n) {
         int q = exponent < -398 ? -398 : exponent > 369 ? 369 : exponent;
-        return tz_bid64_encode(neg, q, 0);
+        return tsuzuri_bid64_encode(neg, q, 0);
     }
-    int digits = tz_bid_digits128(n);
+    int digits = tsuzuri_bid_digits128(n);
     int quantum = digits + exponent - 16;
     if (quantum < -398) quantum = -398;
-    if (quantum > 369) return tz_bid64_special(1, neg);
+    if (quantum > 369) return tsuzuri_bid64_special(1, neg);
     int scale = exponent - quantum;
     if (scale >= 0) {
         if (exponent <= 369) {
-            return tz_bid64_encode(neg, exponent, (u64)n);
+            return tsuzuri_bid64_encode(neg, exponent, (u64)n);
         }
-        u64 coeff = (u64)n * tz_bid_pow10_u64[exponent - 369];
-        return tz_bid64_encode(neg, 369, coeff);
+        u64 coeff = (u64)n * tsuzuri_bid_pow10_u64[exponent - 369];
+        return tsuzuri_bid64_encode(neg, 369, coeff);
     }
     int drop = -scale;
     if (drop > digits) {
-        return tz_bid64_encode(neg, quantum, 0);
+        return tsuzuri_bid64_encode(neg, quantum, 0);
     }
-    u128 q = tz_bid_round_pow10_u128(n, drop);
+    u128 q = tsuzuri_bid_round_pow10_u128(n, drop);
     if (q >= 10000000000000000ULL) {
         q = (u64)q / 10;
-        if (++quantum > 369) return tz_bid64_special(1, neg);
+        if (++quantum > 369) return tsuzuri_bid64_special(1, neg);
     }
-    return tz_bid64_encode(neg, quantum, (u64)q);
+    return tsuzuri_bid64_encode(neg, quantum, (u64)q);
 }
 
-static u32 tz_bid32_pack_u128(u128 n, int exponent, int neg) {
-    if (!(n >> 64)) return tz_bid32_pack_u64((u64)n, exponent, neg);
-    int digits = tz_bid_digits128(n);
+static u32 tsuzuri_bid32_pack_u128(u128 n, int exponent, int neg) {
+    if (!(n >> 64)) return tsuzuri_bid32_pack_u64((u64)n, exponent, neg);
+    int digits = tsuzuri_bid_digits128(n);
     int quantum = digits + exponent - 7;
     if (quantum < -101) quantum = -101;
-    if (quantum > 90) return tz_bid32_special(1, neg);
+    if (quantum > 90) return tsuzuri_bid32_special(1, neg);
     int drop = quantum - exponent;
-    if (drop > digits) return tz_bid32_encode(neg, quantum, 0);
-    u64 q = (u64)tz_bid_round_pow10_u128(n, drop);
+    if (drop > digits) return tsuzuri_bid32_encode(neg, quantum, 0);
+    u64 q = (u64)tsuzuri_bid_round_pow10_u128(n, drop);
     if (q >= 10000000ULL) {
         q /= 10;
-        if (++quantum > 90) return tz_bid32_special(1, neg);
+        if (++quantum > 90) return tsuzuri_bid32_special(1, neg);
     }
-    return tz_bid32_encode(neg, quantum, (u32)q);
+    return tsuzuri_bid32_encode(neg, quantum, (u32)q);
 }
 
-static u32 tz_bid32_add_zero(u32 c_nz, int e_nz, int neg_nz, int e_z) {
-    if (e_nz <= e_z) return tz_bid32_pack_u64(c_nz, e_nz, neg_nz);
+static u32 tsuzuri_bid32_add_zero(u32 c_nz, int e_nz, int neg_nz, int e_z) {
+    if (e_nz <= e_z) return tsuzuri_bid32_pack_u64(c_nz, e_nz, neg_nz);
     int delta = e_nz - e_z;
-    if (delta <= 9) return tz_bid32_pack_u64((u64)c_nz * tz_bid_pow10_u64[delta], e_z, neg_nz);
-    int d = tz_bid_digits64(c_nz);
+    if (delta <= 9) return tsuzuri_bid32_pack_u64((u64)c_nz * tsuzuri_bid_pow10_u64[delta], e_z, neg_nz);
+    int d = tsuzuri_bid_digits64(c_nz);
     int z = 7 - d;
-    return tz_bid32_pack_u64((u64)c_nz * tz_bid_pow10_u64[z], e_nz - z, neg_nz);
+    return tsuzuri_bid32_pack_u64((u64)c_nz * tsuzuri_bid_pow10_u64[z], e_nz - z, neg_nz);
 }
 
-static u64 tz_bid64_add_zero(u64 c_nz, int e_nz, int neg_nz, int e_z) {
-    if (e_nz <= e_z) return tz_bid64_pack_u128(c_nz, e_nz, neg_nz);
+static u64 tsuzuri_bid64_add_zero(u64 c_nz, int e_nz, int neg_nz, int e_z) {
+    if (e_nz <= e_z) return tsuzuri_bid64_pack_u128(c_nz, e_nz, neg_nz);
     int delta = e_nz - e_z;
-    if (delta <= 19) return tz_bid64_pack_u128((u128)c_nz * tz_bid_pow10_u64[delta], e_z, neg_nz);
-    int d = tz_bid_digits64(c_nz);
+    if (delta <= 19) return tsuzuri_bid64_pack_u128((u128)c_nz * tsuzuri_bid_pow10_u64[delta], e_z, neg_nz);
+    int d = tsuzuri_bid_digits64(c_nz);
     int z = 16 - d;
-    return tz_bid64_pack_u128((u128)(c_nz * tz_bid_pow10_u64[z]), e_nz - z, neg_nz);
+    return tsuzuri_bid64_pack_u128((u128)(c_nz * tsuzuri_bid_pow10_u64[z]), e_nz - z, neg_nz);
 }
 
-static u32 tz_bid32_addsub(u32 left, u32 right, int sub) {
-    tz_bid32_dec a = tz_bid32_unpack(left), b = tz_bid32_unpack(right);
+static u32 tsuzuri_bid32_addsub(u32 left, u32 right, int sub) {
+    tsuzuri_bid32_dec a = tsuzuri_bid32_unpack(left), b = tsuzuri_bid32_unpack(right);
     if (sub) b.neg ^= 1;
     if (a.special || b.special) {
-        if (a.special == 2 || b.special == 2) return tz_bid32_special(2, a.neg);
-        if (a.special && b.special && a.neg != b.neg) return tz_bid32_special(2, a.neg);
-        return tz_bid32_special(1, a.special ? a.neg : b.neg);
+        if (a.special == 2 || b.special == 2) return tsuzuri_bid32_special(2, a.neg);
+        if (a.special && b.special && a.neg != b.neg) return tsuzuri_bid32_special(2, a.neg);
+        return tsuzuri_bid32_special(1, a.special ? a.neg : b.neg);
     }
     if (!a.coeff && !b.coeff) {
         int exp = a.exp < b.exp ? a.exp : b.exp;
         int neg = a.neg == b.neg ? a.neg : 0;
-        return tz_bid32_pack_u64(0, exp, neg);
+        return tsuzuri_bid32_pack_u64(0, exp, neg);
     }
-    if (!a.coeff) return tz_bid32_add_zero(b.coeff, b.exp, b.neg, a.exp);
-    if (!b.coeff) return tz_bid32_add_zero(a.coeff, a.exp, a.neg, b.exp);
+    if (!a.coeff) return tsuzuri_bid32_add_zero(b.coeff, b.exp, b.neg, a.exp);
+    if (!b.coeff) return tsuzuri_bid32_add_zero(a.coeff, a.exp, a.neg, b.exp);
     if (a.exp == b.exp) {
         if (a.neg == b.neg) {
             u32 sum = a.coeff + b.coeff;
-            if (sum < 10000000U) return tz_bid32_encode(a.neg, a.exp, sum);
-            return tz_bid32_pack_u64(sum, a.exp, a.neg);
+            if (sum < 10000000U) return tsuzuri_bid32_encode(a.neg, a.exp, sum);
+            return tsuzuri_bid32_pack_u64(sum, a.exp, a.neg);
         }
-        if (a.coeff == b.coeff) return tz_bid32_encode(0, a.exp, 0);
-        if (a.coeff > b.coeff) return tz_bid32_encode(a.neg, a.exp, a.coeff - b.coeff);
-        return tz_bid32_encode(b.neg, a.exp, b.coeff - a.coeff);
+        if (a.coeff == b.coeff) return tsuzuri_bid32_encode(0, a.exp, 0);
+        if (a.coeff > b.coeff) return tsuzuri_bid32_encode(a.neg, a.exp, a.coeff - b.coeff);
+        return tsuzuri_bid32_encode(b.neg, a.exp, b.coeff - a.coeff);
     }
-    tz_bid32_dec hi = a.exp > b.exp ? a : b;
-    tz_bid32_dec lo = a.exp > b.exp ? b : a;
+    tsuzuri_bid32_dec hi = a.exp > b.exp ? a : b;
+    tsuzuri_bid32_dec lo = a.exp > b.exp ? b : a;
     int delta = hi.exp - lo.exp;
-    int d_hi = tz_bid_digits64(hi.coeff);
+    int d_hi = tsuzuri_bid_digits64(hi.coeff);
     if (d_hi + delta <= 18) {
-        u64 scaled = (u64)hi.coeff * tz_bid_pow10_u64[delta];
-        if (hi.neg == lo.neg) return tz_bid32_pack_u64(scaled + lo.coeff, lo.exp, hi.neg);
-        if (scaled == lo.coeff) return tz_bid32_pack_u64(0, lo.exp, 0);
-        if (scaled > lo.coeff) return tz_bid32_pack_u64(scaled - lo.coeff, lo.exp, hi.neg);
-        return tz_bid32_pack_u64(lo.coeff - scaled, lo.exp, lo.neg);
+        u64 scaled = (u64)hi.coeff * tsuzuri_bid_pow10_u64[delta];
+        if (hi.neg == lo.neg) return tsuzuri_bid32_pack_u64(scaled + lo.coeff, lo.exp, hi.neg);
+        if (scaled == lo.coeff) return tsuzuri_bid32_pack_u64(0, lo.exp, 0);
+        if (scaled > lo.coeff) return tsuzuri_bid32_pack_u64(scaled - lo.coeff, lo.exp, hi.neg);
+        return tsuzuri_bid32_pack_u64(lo.coeff - scaled, lo.exp, lo.neg);
     }
     int shift = 10 - d_hi;
-    u64 base = (u64)hi.coeff * tz_bid_pow10_u64[shift];
+    u64 base = (u64)hi.coeff * tsuzuri_bid_pow10_u64[shift];
     u64 adjusted = hi.neg == lo.neg ? base + 1 : base - 1;
-    return tz_bid32_pack_u64(adjusted, hi.exp - shift, hi.neg);
+    return tsuzuri_bid32_pack_u64(adjusted, hi.exp - shift, hi.neg);
 }
 
-static u64 tz_bid64_addsub(u64 left, u64 right, int sub) {
-    tz_bid64_dec a = tz_bid64_unpack(left), b = tz_bid64_unpack(right);
+static u64 tsuzuri_bid64_addsub(u64 left, u64 right, int sub) {
+    tsuzuri_bid64_dec a = tsuzuri_bid64_unpack(left), b = tsuzuri_bid64_unpack(right);
     if (sub) b.neg ^= 1;
     if (a.special || b.special) {
-        if (a.special == 2 || b.special == 2) return tz_bid64_special(2, a.neg);
-        if (a.special && b.special && a.neg != b.neg) return tz_bid64_special(2, a.neg);
-        return tz_bid64_special(1, a.special ? a.neg : b.neg);
+        if (a.special == 2 || b.special == 2) return tsuzuri_bid64_special(2, a.neg);
+        if (a.special && b.special && a.neg != b.neg) return tsuzuri_bid64_special(2, a.neg);
+        return tsuzuri_bid64_special(1, a.special ? a.neg : b.neg);
     }
     if (!a.coeff && !b.coeff) {
         int exp = a.exp < b.exp ? a.exp : b.exp;
         int neg = a.neg == b.neg ? a.neg : 0;
-        return tz_bid64_pack_u128(0, exp, neg);
+        return tsuzuri_bid64_pack_u128(0, exp, neg);
     }
-    if (!a.coeff) return tz_bid64_add_zero(b.coeff, b.exp, b.neg, a.exp);
-    if (!b.coeff) return tz_bid64_add_zero(a.coeff, a.exp, a.neg, b.exp);
+    if (!a.coeff) return tsuzuri_bid64_add_zero(b.coeff, b.exp, b.neg, a.exp);
+    if (!b.coeff) return tsuzuri_bid64_add_zero(a.coeff, a.exp, a.neg, b.exp);
     if (a.exp == b.exp) {
         if (a.neg == b.neg) {
             u64 sum = a.coeff + b.coeff;
-            if (sum < 10000000000000000ULL) return tz_bid64_encode(a.neg, a.exp, sum);
-            return tz_bid64_pack_u128(sum, a.exp, a.neg);
+            if (sum < 10000000000000000ULL) return tsuzuri_bid64_encode(a.neg, a.exp, sum);
+            return tsuzuri_bid64_pack_u128(sum, a.exp, a.neg);
         }
-        if (a.coeff == b.coeff) return tz_bid64_encode(0, a.exp, 0);
-        if (a.coeff > b.coeff) return tz_bid64_encode(a.neg, a.exp, a.coeff - b.coeff);
-        return tz_bid64_encode(b.neg, a.exp, b.coeff - a.coeff);
+        if (a.coeff == b.coeff) return tsuzuri_bid64_encode(0, a.exp, 0);
+        if (a.coeff > b.coeff) return tsuzuri_bid64_encode(a.neg, a.exp, a.coeff - b.coeff);
+        return tsuzuri_bid64_encode(b.neg, a.exp, b.coeff - a.coeff);
     }
-    tz_bid64_dec hi = a.exp > b.exp ? a : b;
-    tz_bid64_dec lo = a.exp > b.exp ? b : a;
+    tsuzuri_bid64_dec hi = a.exp > b.exp ? a : b;
+    tsuzuri_bid64_dec lo = a.exp > b.exp ? b : a;
     int delta = hi.exp - lo.exp;
-    int d_hi = tz_bid_digits64(hi.coeff);
+    int d_hi = tsuzuri_bid_digits64(hi.coeff);
     if (d_hi + delta <= 35) {
-        u128 scaled = (u128)hi.coeff * tz_bid_pow10_u128(delta);
-        if (hi.neg == lo.neg) return tz_bid64_pack_u128(scaled + lo.coeff, lo.exp, hi.neg);
-        if (scaled == lo.coeff) return tz_bid64_pack_u128(0, lo.exp, 0);
-        if (scaled > lo.coeff) return tz_bid64_pack_u128(scaled - lo.coeff, lo.exp, hi.neg);
-        return tz_bid64_pack_u128(lo.coeff - scaled, lo.exp, lo.neg);
+        u128 scaled = (u128)hi.coeff * tsuzuri_bid_pow10_u128(delta);
+        if (hi.neg == lo.neg) return tsuzuri_bid64_pack_u128(scaled + lo.coeff, lo.exp, hi.neg);
+        if (scaled == lo.coeff) return tsuzuri_bid64_pack_u128(0, lo.exp, 0);
+        if (scaled > lo.coeff) return tsuzuri_bid64_pack_u128(scaled - lo.coeff, lo.exp, hi.neg);
+        return tsuzuri_bid64_pack_u128(lo.coeff - scaled, lo.exp, lo.neg);
     }
     int shift = 19 - d_hi;
-    u64 base = hi.coeff * tz_bid_pow10_u64[shift];
+    u64 base = hi.coeff * tsuzuri_bid_pow10_u64[shift];
     u64 adjusted = hi.neg == lo.neg ? base + 1 : base - 1;
-    return tz_bid64_pack_u128(adjusted, hi.exp - shift, hi.neg);
+    return tsuzuri_bid64_pack_u128(adjusted, hi.exp - shift, hi.neg);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_add(u32 a, u32 b) { return tz_bid32_addsub(a, b, 0); }
+u32 tsuzuri_bid32_add(u32 a, u32 b) { return tsuzuri_bid32_addsub(a, b, 0); }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_sub(u32 a, u32 b) { return tz_bid32_addsub(a, b, 1); }
+u32 tsuzuri_bid32_sub(u32 a, u32 b) { return tsuzuri_bid32_addsub(a, b, 1); }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_add(u64 a, u64 b) { return tz_bid64_addsub(a, b, 0); }
+u64 tsuzuri_bid64_add(u64 a, u64 b) { return tsuzuri_bid64_addsub(a, b, 0); }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_sub(u64 a, u64 b) { return tz_bid64_addsub(a, b, 1); }
+u64 tsuzuri_bid64_sub(u64 a, u64 b) { return tsuzuri_bid64_addsub(a, b, 1); }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_mul(u32 left, u32 right) {
-    tz_bid32_dec a = tz_bid32_unpack(left), b = tz_bid32_unpack(right);
+u32 tsuzuri_bid32_mul(u32 left, u32 right) {
+    tsuzuri_bid32_dec a = tsuzuri_bid32_unpack(left), b = tsuzuri_bid32_unpack(right);
     int neg = a.neg ^ b.neg;
     if (a.special || b.special) {
-        if (a.special == 2 || b.special == 2) return tz_bid32_special(2, neg);
-        if ((!a.special && !a.coeff) || (!b.special && !b.coeff)) return tz_bid32_special(2, neg);
-        return tz_bid32_special(1, neg);
+        if (a.special == 2 || b.special == 2) return tsuzuri_bid32_special(2, neg);
+        if ((!a.special && !a.coeff) || (!b.special && !b.coeff)) return tsuzuri_bid32_special(2, neg);
+        return tsuzuri_bid32_special(1, neg);
     }
-    return tz_bid32_pack_u64((u64)a.coeff * b.coeff, a.exp + b.exp, neg);
+    return tsuzuri_bid32_pack_u64((u64)a.coeff * b.coeff, a.exp + b.exp, neg);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_mul(u64 left, u64 right) {
-    tz_bid64_dec a = tz_bid64_unpack(left), b = tz_bid64_unpack(right);
+u64 tsuzuri_bid64_mul(u64 left, u64 right) {
+    tsuzuri_bid64_dec a = tsuzuri_bid64_unpack(left), b = tsuzuri_bid64_unpack(right);
     int neg = a.neg ^ b.neg;
     if (a.special || b.special) {
-        if (a.special == 2 || b.special == 2) return tz_bid64_special(2, neg);
-        if ((!a.special && !a.coeff) || (!b.special && !b.coeff)) return tz_bid64_special(2, neg);
-        return tz_bid64_special(1, neg);
+        if (a.special == 2 || b.special == 2) return tsuzuri_bid64_special(2, neg);
+        if ((!a.special && !a.coeff) || (!b.special && !b.coeff)) return tsuzuri_bid64_special(2, neg);
+        return tsuzuri_bid64_special(1, neg);
     }
-    return tz_bid64_pack_u128((u128)a.coeff * b.coeff, a.exp + b.exp, neg);
+    return tsuzuri_bid64_pack_u128((u128)a.coeff * b.coeff, a.exp + b.exp, neg);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_div(u32 left, u32 right) {
-    tz_bid32_dec a = tz_bid32_unpack(left), b = tz_bid32_unpack(right);
+u32 tsuzuri_bid32_div(u32 left, u32 right) {
+    tsuzuri_bid32_dec a = tsuzuri_bid32_unpack(left), b = tsuzuri_bid32_unpack(right);
     int neg = a.neg ^ b.neg;
     int exponent = a.exp - b.exp;
-    if (a.special == 2 || b.special == 2) return tz_bid32_special(2, neg);
-    if (a.special && b.special) return tz_bid32_special(2, neg);
-    if (a.special) return tz_bid32_special(1, neg);
-    if (b.special) return tz_bid32_pack_u64(0, exponent, neg);
-    if (!b.coeff) return tz_bid32_special(a.coeff ? 1 : 2, neg);
-    if (!a.coeff) return tz_bid32_pack_u64(0, exponent, neg);
-    int da = tz_bid_digits64(a.coeff), db = tz_bid_digits64(b.coeff);
+    if (a.special == 2 || b.special == 2) return tsuzuri_bid32_special(2, neg);
+    if (a.special && b.special) return tsuzuri_bid32_special(2, neg);
+    if (a.special) return tsuzuri_bid32_special(1, neg);
+    if (b.special) return tsuzuri_bid32_pack_u64(0, exponent, neg);
+    if (!b.coeff) return tsuzuri_bid32_special(a.coeff ? 1 : 2, neg);
+    if (!a.coeff) return tsuzuri_bid32_pack_u64(0, exponent, neg);
+    int da = tsuzuri_bid_digits64(a.coeff), db = tsuzuri_bid_digits64(b.coeff);
     int mag;
     if (da >= db) {
-        mag = (u64)a.coeff >= (u64)b.coeff * tz_bid_pow10_u64[da - db] ? da - db : da - db - 1;
+        mag = (u64)a.coeff >= (u64)b.coeff * tsuzuri_bid_pow10_u64[da - db] ? da - db : da - db - 1;
     } else {
-        mag = (u64)a.coeff * tz_bid_pow10_u64[db - da] >= (u64)b.coeff ? da - db : da - db - 1;
+        mag = (u64)a.coeff * tsuzuri_bid_pow10_u64[db - da] >= (u64)b.coeff ? da - db : da - db - 1;
     }
     int quantum = mag + exponent - 6;
     if (quantum < -101) quantum = -101;
-    if (quantum > 90) return tz_bid32_special(1, neg);
+    if (quantum > 90) return tsuzuri_bid32_special(1, neg);
     int scale = exponent - quantum;
     u64 q;
     if (scale >= 0) {
-        u64 num = (u64)a.coeff * tz_bid_pow10_u64[scale];
+        u64 num = (u64)a.coeff * tsuzuri_bid_pow10_u64[scale];
         q = num / b.coeff;
         u64 rem = num % b.coeff;
         u64 twice = rem * 2;
@@ -1713,7 +1713,7 @@ u32 tz_bid32_div(u32 left, u32 right) {
         if (drop >= 9) {
             q = 0;
         } else {
-            u64 denom = (u64)b.coeff * tz_bid_pow10_u64[drop];
+            u64 denom = (u64)b.coeff * tsuzuri_bid_pow10_u64[drop];
             q = a.coeff / denom;
             u64 rem = a.coeff % denom;
             u64 twice = rem * 2;
@@ -1722,41 +1722,41 @@ u32 tz_bid32_div(u32 left, u32 right) {
     }
     if (q >= 10000000ULL) {
         q /= 10;
-        if (++quantum > 90) return tz_bid32_special(1, neg);
+        if (++quantum > 90) return tsuzuri_bid32_special(1, neg);
     }
     while (quantum < exponent && quantum < 90 && q && q % 10 == 0) {
         q /= 10;
         ++quantum;
     }
-    return tz_bid32_encode(neg, quantum, (u32)q);
+    return tsuzuri_bid32_encode(neg, quantum, (u32)q);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_div(u64 left, u64 right) {
-    tz_bid64_dec a = tz_bid64_unpack(left), b = tz_bid64_unpack(right);
+u64 tsuzuri_bid64_div(u64 left, u64 right) {
+    tsuzuri_bid64_dec a = tsuzuri_bid64_unpack(left), b = tsuzuri_bid64_unpack(right);
     int neg = a.neg ^ b.neg;
     int exponent = a.exp - b.exp;
-    if (a.special == 2 || b.special == 2) return tz_bid64_special(2, neg);
-    if (a.special && b.special) return tz_bid64_special(2, neg);
-    if (a.special) return tz_bid64_special(1, neg);
-    if (b.special) return tz_bid64_pack_u128(0, exponent, neg);
-    if (!b.coeff) return tz_bid64_special(a.coeff ? 1 : 2, neg);
-    if (!a.coeff) return tz_bid64_pack_u128(0, exponent, neg);
-    int da = tz_bid_digits64(a.coeff), db = tz_bid_digits64(b.coeff);
+    if (a.special == 2 || b.special == 2) return tsuzuri_bid64_special(2, neg);
+    if (a.special && b.special) return tsuzuri_bid64_special(2, neg);
+    if (a.special) return tsuzuri_bid64_special(1, neg);
+    if (b.special) return tsuzuri_bid64_pack_u128(0, exponent, neg);
+    if (!b.coeff) return tsuzuri_bid64_special(a.coeff ? 1 : 2, neg);
+    if (!a.coeff) return tsuzuri_bid64_pack_u128(0, exponent, neg);
+    int da = tsuzuri_bid_digits64(a.coeff), db = tsuzuri_bid_digits64(b.coeff);
     int mag;
     if (da >= db) {
-        mag = (u128)a.coeff >= (u128)b.coeff * tz_bid_pow10_u64[da - db] ? da - db : da - db - 1;
+        mag = (u128)a.coeff >= (u128)b.coeff * tsuzuri_bid_pow10_u64[da - db] ? da - db : da - db - 1;
     } else {
-        mag = (u128)a.coeff * tz_bid_pow10_u64[db - da] >= (u128)b.coeff ? da - db : da - db - 1;
+        mag = (u128)a.coeff * tsuzuri_bid_pow10_u64[db - da] >= (u128)b.coeff ? da - db : da - db - 1;
     }
     int quantum = mag + exponent - 15;
     if (quantum < -398) quantum = -398;
-    if (quantum > 369) return tz_bid64_special(1, neg);
+    if (quantum > 369) return tsuzuri_bid64_special(1, neg);
     int scale = exponent - quantum;
     u64 q;
     if (scale >= 0) {
-        u128 num = (u128)a.coeff * tz_bid_pow10_u128(scale);
-        u64 rem = tz_bid_div128_u64(&num, b.coeff);
+        u128 num = (u128)a.coeff * tsuzuri_bid_pow10_u128(scale);
+        u64 rem = tsuzuri_bid_div128_u64(&num, b.coeff);
         q = (u64)num;
         u64 twice = rem * 2;
         if (twice > b.coeff || (twice == b.coeff && (q & 1))) ++q;
@@ -1765,7 +1765,7 @@ u64 tz_bid64_div(u64 left, u64 right) {
         if (drop >= 17) {
             q = 0;
         } else {
-            u128 denom128 = (u128)b.coeff * tz_bid_pow10_u64[drop];
+            u128 denom128 = (u128)b.coeff * tsuzuri_bid_pow10_u64[drop];
             if (denom128 >> 64) {
                 q = 0;
             } else {
@@ -1779,18 +1779,18 @@ u64 tz_bid64_div(u64 left, u64 right) {
     }
     if (q >= 10000000000000000ULL) {
         q /= 10;
-        if (++quantum > 369) return tz_bid64_special(1, neg);
+        if (++quantum > 369) return tsuzuri_bid64_special(1, neg);
     }
     while (quantum < exponent && quantum < 369 && q && q % 10 == 0) {
         q /= 10;
         ++quantum;
     }
-    return tz_bid64_encode(neg, quantum, q);
+    return tsuzuri_bid64_encode(neg, quantum, q);
 }
 
 __attribute__((visibility("hidden")))
-int tz_bid32_cmp(u32 left, u32 right) {
-    tz_bid32_dec a = tz_bid32_unpack(left), b = tz_bid32_unpack(right);
+int tsuzuri_bid32_cmp(u32 left, u32 right) {
+    tsuzuri_bid32_dec a = tsuzuri_bid32_unpack(left), b = tsuzuri_bid32_unpack(right);
     if (a.special == 2 || b.special == 2) return 2;
     if (!a.special && !b.special && !a.coeff && !b.coeff) return 0;
     if (a.neg != b.neg) return a.neg ? -1 : 1;
@@ -1807,14 +1807,14 @@ int tz_bid32_cmp(u32 left, u32 right) {
         int delta = a.exp - b.exp;
         if (delta >= 7) order = 1;
         else {
-            u64 sa = (u64)a.coeff * tz_bid_pow10_u64[delta];
+            u64 sa = (u64)a.coeff * tsuzuri_bid_pow10_u64[delta];
             order = (sa > b.coeff) - (sa < b.coeff);
         }
     } else {
         int delta = b.exp - a.exp;
         if (delta >= 7) order = -1;
         else {
-            u64 sb = (u64)b.coeff * tz_bid_pow10_u64[delta];
+            u64 sb = (u64)b.coeff * tsuzuri_bid_pow10_u64[delta];
             order = (a.coeff > sb) - (a.coeff < sb);
         }
     }
@@ -1822,8 +1822,8 @@ int tz_bid32_cmp(u32 left, u32 right) {
 }
 
 __attribute__((visibility("hidden")))
-int tz_bid64_cmp(u64 left, u64 right) {
-    tz_bid64_dec a = tz_bid64_unpack(left), b = tz_bid64_unpack(right);
+int tsuzuri_bid64_cmp(u64 left, u64 right) {
+    tsuzuri_bid64_dec a = tsuzuri_bid64_unpack(left), b = tsuzuri_bid64_unpack(right);
     if (a.special == 2 || b.special == 2) return 2;
     if (!a.special && !b.special && !a.coeff && !b.coeff) return 0;
     if (a.neg != b.neg) return a.neg ? -1 : 1;
@@ -1840,14 +1840,14 @@ int tz_bid64_cmp(u64 left, u64 right) {
         int delta = a.exp - b.exp;
         if (delta >= 16) order = 1;
         else {
-            u128 sa = (u128)a.coeff * tz_bid_pow10_u64[delta];
+            u128 sa = (u128)a.coeff * tsuzuri_bid_pow10_u64[delta];
             order = (sa > b.coeff) - (sa < b.coeff);
         }
     } else {
         int delta = b.exp - a.exp;
         if (delta >= 16) order = -1;
         else {
-            u128 sb = (u128)b.coeff * tz_bid_pow10_u64[delta];
+            u128 sb = (u128)b.coeff * tsuzuri_bid_pow10_u64[delta];
             order = (a.coeff > sb) - (a.coeff < sb);
         }
     }
@@ -1857,38 +1857,38 @@ int tz_bid64_cmp(u64 left, u64 right) {
 /* ---- Phase 2: Math (minmax, fma, sqrt/round), Hash, Casts, Format & Parse ---- */
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_minmax(u32 left, u32 right, int maximum) {
-    tz_bid32_dec a = tz_bid32_unpack(left), b = tz_bid32_unpack(right);
-    if (a.special == 2 || b.special == 2) return tz_bid32_special(2, 0);
+u32 tsuzuri_bid32_minmax(u32 left, u32 right, int maximum) {
+    tsuzuri_bid32_dec a = tsuzuri_bid32_unpack(left), b = tsuzuri_bid32_unpack(right);
+    if (a.special == 2 || b.special == 2) return tsuzuri_bid32_special(2, 0);
     if (!a.special && !b.special && !a.coeff && !b.coeff) {
         int neg = maximum ? (a.neg && b.neg) : (a.neg || b.neg);
         return (left & 0x7fffffffU) | ((u32)neg << 31);
     }
-    int order = tz_bid32_cmp(left, right);
+    int order = tsuzuri_bid32_cmp(left, right);
     return (maximum ? order >= 0 : order <= 0) ? left : right;
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_minmax(u64 left, u64 right, int maximum) {
-    tz_bid64_dec a = tz_bid64_unpack(left), b = tz_bid64_unpack(right);
-    if (a.special == 2 || b.special == 2) return tz_bid64_special(2, 0);
+u64 tsuzuri_bid64_minmax(u64 left, u64 right, int maximum) {
+    tsuzuri_bid64_dec a = tsuzuri_bid64_unpack(left), b = tsuzuri_bid64_unpack(right);
+    if (a.special == 2 || b.special == 2) return tsuzuri_bid64_special(2, 0);
     if (!a.special && !b.special && !a.coeff && !b.coeff) {
         int neg = maximum ? (a.neg && b.neg) : (a.neg || b.neg);
         return (left & 0x7fffffffffffffffULL) | ((u64)neg << 63);
     }
-    int order = tz_bid64_cmp(left, right);
+    int order = tsuzuri_bid64_cmp(left, right);
     return (maximum ? order >= 0 : order <= 0) ? left : right;
 }
 
 /* Fixed 192-bit (`u64 w[3]`) helper for exact d64 FMA alignment up to 56 digits. */
-typedef struct { u64 w[3]; } tz_bid_u192;
+typedef struct { u64 w[3]; } tsuzuri_bid_u192;
 
-static inline tz_bid_u192 tz_bid_u192_from128(u128 v) {
-    tz_bid_u192 r = {{ (u64)v, (u64)(v >> 64), 0 }};
+static inline tsuzuri_bid_u192 tsuzuri_bid_u192_from128(u128 v) {
+    tsuzuri_bid_u192 r = {{ (u64)v, (u64)(v >> 64), 0 }};
     return r;
 }
 
-static void tz_bid_u192_mul_u64(tz_bid_u192 *a, u64 m) {
+static void tsuzuri_bid_u192_mul_u64(tsuzuri_bid_u192 *a, u64 m) {
     u128 p0 = (u128)a->w[0] * m;
     a->w[0] = (u64)p0;
     u128 p1 = (u128)a->w[1] * m + (p0 >> 64);
@@ -1896,12 +1896,12 @@ static void tz_bid_u192_mul_u64(tz_bid_u192 *a, u64 m) {
     a->w[2] = a->w[2] * m + (u64)(p1 >> 64);
 }
 
-static void tz_bid_u192_mul_pow10(tz_bid_u192 *a, int k) {
-    while (k >= 19) { tz_bid_u192_mul_u64(a, tz_bid_pow10_u64[19]); k -= 19; }
-    if (k > 0) tz_bid_u192_mul_u64(a, tz_bid_pow10_u64[k]);
+static void tsuzuri_bid_u192_mul_pow10(tsuzuri_bid_u192 *a, int k) {
+    while (k >= 19) { tsuzuri_bid_u192_mul_u64(a, tsuzuri_bid_pow10_u64[19]); k -= 19; }
+    if (k > 0) tsuzuri_bid_u192_mul_u64(a, tsuzuri_bid_pow10_u64[k]);
 }
 
-static void tz_bid_u192_add(tz_bid_u192 *a, const tz_bid_u192 *b) {
+static void tsuzuri_bid_u192_add(tsuzuri_bid_u192 *a, const tsuzuri_bid_u192 *b) {
     u128 s0 = (u128)a->w[0] + b->w[0];
     a->w[0] = (u64)s0;
     u128 s1 = (u128)a->w[1] + b->w[1] + (s0 >> 64);
@@ -1909,14 +1909,14 @@ static void tz_bid_u192_add(tz_bid_u192 *a, const tz_bid_u192 *b) {
     a->w[2] = a->w[2] + b->w[2] + (u64)(s1 >> 64);
 }
 
-static int tz_bid_u192_cmp(const tz_bid_u192 *a, const tz_bid_u192 *b) {
+static int tsuzuri_bid_u192_cmp(const tsuzuri_bid_u192 *a, const tsuzuri_bid_u192 *b) {
     if (a->w[2] != b->w[2]) return a->w[2] > b->w[2] ? 1 : -1;
     if (a->w[1] != b->w[1]) return a->w[1] > b->w[1] ? 1 : -1;
     if (a->w[0] != b->w[0]) return a->w[0] > b->w[0] ? 1 : -1;
     return 0;
 }
 
-static void tz_bid_u192_sub(tz_bid_u192 *a, const tz_bid_u192 *b) {
+static void tsuzuri_bid_u192_sub(tsuzuri_bid_u192 *a, const tsuzuri_bid_u192 *b) {
     u64 borrow0 = a->w[0] < b->w[0];
     a->w[0] -= b->w[0];
     u64 sub1 = b->w[1] + borrow0;
@@ -1925,7 +1925,7 @@ static void tz_bid_u192_sub(tz_bid_u192 *a, const tz_bid_u192 *b) {
     a->w[2] -= b->w[2] + borrow1;
 }
 
-static u64 tz_bid_u192_div_u32(tz_bid_u192 *a, u32 d) {
+static u64 tsuzuri_bid_u192_div_u32(tsuzuri_bid_u192 *a, u32 d) {
     u64 rem = 0;
     for (int i = 2; i >= 0; --i) {
         u64 hi = rem, lo = a->w[i];
@@ -1940,161 +1940,161 @@ static u64 tz_bid_u192_div_u32(tz_bid_u192 *a, u32 d) {
     return rem;
 }
 
-static u64 tz_bid64_pack_u192(tz_bid_u192 v, int exponent, int neg) {
+static u64 tsuzuri_bid64_pack_u192(tsuzuri_bid_u192 v, int exponent, int neg) {
     if (!v.w[2]) {
-        return tz_bid64_pack_u128(((u128)v.w[1] << 64) | v.w[0], exponent, neg);
+        return tsuzuri_bid64_pack_u128(((u128)v.w[1] << 64) | v.w[0], exponent, neg);
     }
     /* Compute exact decimal digit count via division of a scratch copy by 10^9 chunks. */
-    tz_bid_u192 tmp = v;
+    tsuzuri_bid_u192 tmp = v;
     int extra = 0;
     while (tmp.w[2]) {
-        tz_bid_u192_div_u32(&tmp, 1000000000U);
+        tsuzuri_bid_u192_div_u32(&tmp, 1000000000U);
         extra += 9;
     }
-    int digits = extra + tz_bid_digits128(((u128)tmp.w[1] << 64) | tmp.w[0]);
+    int digits = extra + tsuzuri_bid_digits128(((u128)tmp.w[1] << 64) | tmp.w[0]);
     int quantum = digits + exponent - 16;
     if (quantum < -398) quantum = -398;
-    if (quantum > 369) return tz_bid64_special(1, neg);
+    if (quantum > 369) return tsuzuri_bid64_special(1, neg);
     int drop = quantum - exponent;
-    if (drop > digits) return tz_bid64_encode(neg, quantum, 0);
+    if (drop > digits) return tsuzuri_bid64_encode(neg, quantum, 0);
     /* Drop digits in chunks of 9, tracking sticky remainder, until `drop <= 9`. */
     int sticky = 0;
     while (drop > 9) {
-        if (tz_bid_u192_div_u32(&v, 1000000000U) != 0) sticky = 1;
+        if (tsuzuri_bid_u192_div_u32(&v, 1000000000U) != 0) sticky = 1;
         drop -= 9;
     }
-    u32 d = (u32)tz_bid_pow10_u64[drop];
-    u64 rem = tz_bid_u192_div_u32(&v, d);
+    u32 d = (u32)tsuzuri_bid_pow10_u64[drop];
+    u64 rem = tsuzuri_bid_u192_div_u32(&v, d);
     u64 q = v.w[0];
     u64 half = d >> 1;
     if (rem > half || (rem == half && (sticky || (q & 1)))) ++q;
     if (q >= 10000000000000000ULL) {
         q /= 10;
-        if (++quantum > 369) return tz_bid64_special(1, neg);
+        if (++quantum > 369) return tsuzuri_bid64_special(1, neg);
     }
-    return tz_bid64_encode(neg, quantum, q);
+    return tsuzuri_bid64_encode(neg, quantum, q);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_fma(u32 left, u32 right, u32 addend) {
-    tz_bid32_dec a = tz_bid32_unpack(left), b = tz_bid32_unpack(right), c = tz_bid32_unpack(addend);
+u32 tsuzuri_bid32_fma(u32 left, u32 right, u32 addend) {
+    tsuzuri_bid32_dec a = tsuzuri_bid32_unpack(left), b = tsuzuri_bid32_unpack(right), c = tsuzuri_bid32_unpack(addend);
     int neg = a.neg ^ b.neg;
-    if (a.special == 2 || b.special == 2 || c.special == 2) return tz_bid32_special(2, neg);
+    if (a.special == 2 || b.special == 2 || c.special == 2) return tsuzuri_bid32_special(2, neg);
     if (a.special || b.special) {
-        if ((!a.special && !a.coeff) || (!b.special && !b.coeff)) return tz_bid32_special(2, neg);
-        if (c.special && c.neg != neg) return tz_bid32_special(2, neg);
-        return tz_bid32_special(1, neg);
+        if ((!a.special && !a.coeff) || (!b.special && !b.coeff)) return tsuzuri_bid32_special(2, neg);
+        if (c.special && c.neg != neg) return tsuzuri_bid32_special(2, neg);
+        return tsuzuri_bid32_special(1, neg);
     }
-    if (c.special) return tz_bid32_special(1, c.neg);
+    if (c.special) return tsuzuri_bid32_special(1, c.neg);
     u64 prod = (u64)a.coeff * b.coeff;
     int exp = a.exp + b.exp;
     if (!prod && !c.coeff) {
         if (neg != c.neg) neg = 0;
         if (c.exp < exp) exp = c.exp;
-        return tz_bid32_pack_u64(0, exp, neg);
+        return tsuzuri_bid32_pack_u64(0, exp, neg);
     }
-    if (!prod) return tz_bid32_pack_u64(c.coeff, c.exp, c.neg);
-    if (!c.coeff) return tz_bid32_pack_u64(prod, exp, neg);
+    if (!prod) return tsuzuri_bid32_pack_u64(c.coeff, c.exp, c.neg);
+    if (!c.coeff) return tsuzuri_bid32_pack_u64(prod, exp, neg);
     /* prod < 10^14, c.coeff < 10^7; u128 holds up to 38 digits! */
     if (exp >= c.exp) {
         int delta = exp - c.exp;
-        int dp = tz_bid_digits64(prod);
+        int dp = tsuzuri_bid_digits64(prod);
         if (dp + delta <= 36) {
-            u128 sp = (u128)prod * tz_bid_pow10_u128(delta);
-            if (neg == c.neg) return tz_bid32_pack_u128(sp + c.coeff, c.exp, neg);
-            if (sp == c.coeff) return tz_bid32_pack_u64(0, c.exp, 0);
-            if (sp > c.coeff) return tz_bid32_pack_u128(sp - c.coeff, c.exp, neg);
-            return tz_bid32_pack_u128(c.coeff - sp, c.exp, c.neg);
+            u128 sp = (u128)prod * tsuzuri_bid_pow10_u128(delta);
+            if (neg == c.neg) return tsuzuri_bid32_pack_u128(sp + c.coeff, c.exp, neg);
+            if (sp == c.coeff) return tsuzuri_bid32_pack_u64(0, c.exp, 0);
+            if (sp > c.coeff) return tsuzuri_bid32_pack_u128(sp - c.coeff, c.exp, neg);
+            return tsuzuri_bid32_pack_u128(c.coeff - sp, c.exp, c.neg);
         }
         int shift = 16 - dp;
-        u64 base = prod * tz_bid_pow10_u64[shift];
-        return tz_bid32_pack_u64(neg == c.neg ? base + 1 : base - 1, exp - shift, neg);
+        u64 base = prod * tsuzuri_bid_pow10_u64[shift];
+        return tsuzuri_bid32_pack_u64(neg == c.neg ? base + 1 : base - 1, exp - shift, neg);
     } else {
         int delta = c.exp - exp;
-        int dc = tz_bid_digits64(c.coeff);
+        int dc = tsuzuri_bid_digits64(c.coeff);
         if (dc + delta <= 36) {
-            u128 sc = (u128)c.coeff * tz_bid_pow10_u128(delta);
-            if (c.neg == neg) return tz_bid32_pack_u128(sc + prod, exp, c.neg);
-            if (sc == prod) return tz_bid32_pack_u64(0, exp, 0);
-            if (sc > prod) return tz_bid32_pack_u128(sc - prod, exp, c.neg);
-            return tz_bid32_pack_u128(prod - sc, exp, neg);
+            u128 sc = (u128)c.coeff * tsuzuri_bid_pow10_u128(delta);
+            if (c.neg == neg) return tsuzuri_bid32_pack_u128(sc + prod, exp, c.neg);
+            if (sc == prod) return tsuzuri_bid32_pack_u64(0, exp, 0);
+            if (sc > prod) return tsuzuri_bid32_pack_u128(sc - prod, exp, c.neg);
+            return tsuzuri_bid32_pack_u128(prod - sc, exp, neg);
         }
         int shift = 10 - dc;
-        u64 base = (u64)c.coeff * tz_bid_pow10_u64[shift];
-        return tz_bid32_pack_u64(c.neg == neg ? base + 1 : base - 1, c.exp - shift, c.neg);
+        u64 base = (u64)c.coeff * tsuzuri_bid_pow10_u64[shift];
+        return tsuzuri_bid32_pack_u64(c.neg == neg ? base + 1 : base - 1, c.exp - shift, c.neg);
     }
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_fma(u64 left, u64 right, u64 addend) {
-    tz_bid64_dec a = tz_bid64_unpack(left), b = tz_bid64_unpack(right), c = tz_bid64_unpack(addend);
+u64 tsuzuri_bid64_fma(u64 left, u64 right, u64 addend) {
+    tsuzuri_bid64_dec a = tsuzuri_bid64_unpack(left), b = tsuzuri_bid64_unpack(right), c = tsuzuri_bid64_unpack(addend);
     int neg = a.neg ^ b.neg;
-    if (a.special == 2 || b.special == 2 || c.special == 2) return tz_bid64_special(2, neg);
+    if (a.special == 2 || b.special == 2 || c.special == 2) return tsuzuri_bid64_special(2, neg);
     if (a.special || b.special) {
-        if ((!a.special && !a.coeff) || (!b.special && !b.coeff)) return tz_bid64_special(2, neg);
-        if (c.special && c.neg != neg) return tz_bid64_special(2, neg);
-        return tz_bid64_special(1, neg);
+        if ((!a.special && !a.coeff) || (!b.special && !b.coeff)) return tsuzuri_bid64_special(2, neg);
+        if (c.special && c.neg != neg) return tsuzuri_bid64_special(2, neg);
+        return tsuzuri_bid64_special(1, neg);
     }
-    if (c.special) return tz_bid64_special(1, c.neg);
+    if (c.special) return tsuzuri_bid64_special(1, c.neg);
     u128 prod = (u128)a.coeff * b.coeff;
     int exp = a.exp + b.exp;
     if (!prod && !c.coeff) {
         if (neg != c.neg) neg = 0;
         if (c.exp < exp) exp = c.exp;
-        return tz_bid64_pack_u128(0, exp, neg);
+        return tsuzuri_bid64_pack_u128(0, exp, neg);
     }
-    if (!prod) return tz_bid64_pack_u128(c.coeff, c.exp, c.neg);
-    if (!c.coeff) return tz_bid64_pack_u128(prod, exp, neg);
+    if (!prod) return tsuzuri_bid64_pack_u128(c.coeff, c.exp, c.neg);
+    if (!c.coeff) return tsuzuri_bid64_pack_u128(prod, exp, neg);
     if (exp >= c.exp) {
         int delta = exp - c.exp;
-        int dp = tz_bid_digits128(prod);
+        int dp = tsuzuri_bid_digits128(prod);
         if (dp + delta <= 56) {
-            tz_bid_u192 up = tz_bid_u192_from128(prod);
-            tz_bid_u192_mul_pow10(&up, delta);
-            tz_bid_u192 uc = tz_bid_u192_from128(c.coeff);
+            tsuzuri_bid_u192 up = tsuzuri_bid_u192_from128(prod);
+            tsuzuri_bid_u192_mul_pow10(&up, delta);
+            tsuzuri_bid_u192 uc = tsuzuri_bid_u192_from128(c.coeff);
             if (neg == c.neg) {
-                tz_bid_u192_add(&up, &uc);
-                return tz_bid64_pack_u192(up, c.exp, neg);
+                tsuzuri_bid_u192_add(&up, &uc);
+                return tsuzuri_bid64_pack_u192(up, c.exp, neg);
             }
-            int cmp = tz_bid_u192_cmp(&up, &uc);
-            if (!cmp) return tz_bid64_pack_u128(0, c.exp, 0);
+            int cmp = tsuzuri_bid_u192_cmp(&up, &uc);
+            if (!cmp) return tsuzuri_bid64_pack_u128(0, c.exp, 0);
             if (cmp > 0) {
-                tz_bid_u192_sub(&up, &uc);
-                return tz_bid64_pack_u192(up, c.exp, neg);
+                tsuzuri_bid_u192_sub(&up, &uc);
+                return tsuzuri_bid64_pack_u192(up, c.exp, neg);
             }
-            tz_bid_u192_sub(&uc, &up);
-            return tz_bid64_pack_u192(uc, c.exp, c.neg);
+            tsuzuri_bid_u192_sub(&uc, &up);
+            return tsuzuri_bid64_pack_u192(uc, c.exp, c.neg);
         }
         int shift = 35 - dp;
-        u128 base = prod * tz_bid_pow10_u128(shift);
-        return tz_bid64_pack_u128(neg == c.neg ? base + 1 : base - 1, exp - shift, neg);
+        u128 base = prod * tsuzuri_bid_pow10_u128(shift);
+        return tsuzuri_bid64_pack_u128(neg == c.neg ? base + 1 : base - 1, exp - shift, neg);
     } else {
         int delta = c.exp - exp;
-        int dc = tz_bid_digits64(c.coeff);
+        int dc = tsuzuri_bid_digits64(c.coeff);
         if (dc + delta <= 56) {
-            tz_bid_u192 uc = tz_bid_u192_from128(c.coeff);
-            tz_bid_u192_mul_pow10(&uc, delta);
-            tz_bid_u192 up = tz_bid_u192_from128(prod);
+            tsuzuri_bid_u192 uc = tsuzuri_bid_u192_from128(c.coeff);
+            tsuzuri_bid_u192_mul_pow10(&uc, delta);
+            tsuzuri_bid_u192 up = tsuzuri_bid_u192_from128(prod);
             if (c.neg == neg) {
-                tz_bid_u192_add(&uc, &up);
-                return tz_bid64_pack_u192(uc, exp, c.neg);
+                tsuzuri_bid_u192_add(&uc, &up);
+                return tsuzuri_bid64_pack_u192(uc, exp, c.neg);
             }
-            int cmp = tz_bid_u192_cmp(&uc, &up);
-            if (!cmp) return tz_bid64_pack_u128(0, exp, 0);
+            int cmp = tsuzuri_bid_u192_cmp(&uc, &up);
+            if (!cmp) return tsuzuri_bid64_pack_u128(0, exp, 0);
             if (cmp > 0) {
-                tz_bid_u192_sub(&uc, &up);
-                return tz_bid64_pack_u192(uc, exp, c.neg);
+                tsuzuri_bid_u192_sub(&uc, &up);
+                return tsuzuri_bid64_pack_u192(uc, exp, c.neg);
             }
-            tz_bid_u192_sub(&up, &uc);
-            return tz_bid64_pack_u192(up, exp, neg);
+            tsuzuri_bid_u192_sub(&up, &uc);
+            return tsuzuri_bid64_pack_u192(up, exp, neg);
         }
         int shift = 19 - dc;
-        u64 base = c.coeff * tz_bid_pow10_u64[shift];
-        return tz_bid64_pack_u128(c.neg == neg ? base + 1 : base - 1, c.exp - shift, c.neg);
+        u64 base = c.coeff * tsuzuri_bid_pow10_u64[shift];
+        return tsuzuri_bid64_pack_u128(c.neg == neg ? base + 1 : base - 1, c.exp - shift, c.neg);
     }
 }
 
-static u64 tz_bid_isqrt64(u64 n) {
+static u64 tsuzuri_bid_isqrt64(u64 n) {
     u64 lo = 0, hi = 10000000ULL;
     while (hi - lo > 1) {
         u64 mid = lo + ((hi - lo) >> 1);
@@ -2104,7 +2104,7 @@ static u64 tz_bid_isqrt64(u64 n) {
     return lo;
 }
 
-static u64 tz_bid_isqrt128_d64(u128 n) {
+static u64 tsuzuri_bid_isqrt128_d64(u128 n) {
     /* Result is in [0, 10^16). Binary search takes 54 mul-compare steps (~30 cycles, zero division). */
     u64 lo = 0, hi = 10000000000000000ULL;
     while (hi - lo > 1) {
@@ -2116,29 +2116,29 @@ static u64 tz_bid_isqrt128_d64(u128 n) {
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_unary(u32 raw, int operation) {
-    tz_bid32_dec v = tz_bid32_unpack(raw);
+u32 tsuzuri_bid32_unary(u32 raw, int operation) {
+    tsuzuri_bid32_dec v = tsuzuri_bid32_unpack(raw);
     if (v.special == 2 || (v.special == 1 && (operation != 0 || !v.neg)) || (!v.special && !v.coeff)) {
         return raw;
     }
     if (operation == 0) {
-        if (v.neg) return tz_bid32_special(2, 0);
-        int d = tz_bid_digits64(v.coeff);
+        if (v.neg) return tsuzuri_bid32_special(2, 0);
+        int d = tsuzuri_bid_digits64(v.coeff);
         int exp_sum = (d - 1) + v.exp;
         int quantum = (exp_sum >= 0 ? exp_sum / 2 : (exp_sum - 1) / 2) - 6;
         int scale = v.exp - 2 * quantum;
-        u64 num = (u64)v.coeff * tz_bid_pow10_u64[scale];
-        u64 root = tz_bid_isqrt64(num);
+        u64 num = (u64)v.coeff * tsuzuri_bid_pow10_u64[scale];
+        u64 root = tsuzuri_bid_isqrt64(num);
         if (num - root * root > root) ++root;
-        return tz_bid32_pack_u64(root, quantum, 0);
+        return tsuzuri_bid32_pack_u64(root, quantum, 0);
     }
     if (v.exp >= 0) return raw;
     int k = -v.exp;
     if (k > 7) {
         int inc = (operation == 1 && v.neg) || (operation == 2 && !v.neg);
-        return tz_bid32_encode(v.neg, 0, inc ? 1U : 0U);
+        return tsuzuri_bid32_encode(v.neg, 0, inc ? 1U : 0U);
     }
-    u32 denom = (u32)tz_bid_pow10_u64[k];
+    u32 denom = (u32)tsuzuri_bid_pow10_u64[k];
     u32 integral = v.coeff / denom, rem = v.coeff % denom;
     if (!rem) return raw;
     int inc = (operation == 1 && v.neg) || (operation == 2 && !v.neg);
@@ -2147,33 +2147,33 @@ u32 tz_bid32_unary(u32 raw, int operation) {
         inc = twice > denom || (twice == denom && (operation == 4 || (integral & 1)));
     }
     if (inc) ++integral;
-    return tz_bid32_encode(v.neg, 0, integral);
+    return tsuzuri_bid32_encode(v.neg, 0, integral);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_unary(u64 raw, int operation) {
-    tz_bid64_dec v = tz_bid64_unpack(raw);
+u64 tsuzuri_bid64_unary(u64 raw, int operation) {
+    tsuzuri_bid64_dec v = tsuzuri_bid64_unpack(raw);
     if (v.special == 2 || (v.special == 1 && (operation != 0 || !v.neg)) || (!v.special && !v.coeff)) {
         return raw;
     }
     if (operation == 0) {
-        if (v.neg) return tz_bid64_special(2, 0);
-        int d = tz_bid_digits64(v.coeff);
+        if (v.neg) return tsuzuri_bid64_special(2, 0);
+        int d = tsuzuri_bid_digits64(v.coeff);
         int exp_sum = (d - 1) + v.exp;
         int quantum = (exp_sum >= 0 ? exp_sum / 2 : (exp_sum - 1) / 2) - 15;
         int scale = v.exp - 2 * quantum;
-        u128 num = (u128)v.coeff * tz_bid_pow10_u128(scale);
-        u64 root = tz_bid_isqrt128_d64(num);
+        u128 num = (u128)v.coeff * tsuzuri_bid_pow10_u128(scale);
+        u64 root = tsuzuri_bid_isqrt128_d64(num);
         if (num - (u128)root * root > root) ++root;
-        return tz_bid64_pack_u128(root, quantum, 0);
+        return tsuzuri_bid64_pack_u128(root, quantum, 0);
     }
     if (v.exp >= 0) return raw;
     int k = -v.exp;
     if (k > 16) {
         int inc = (operation == 1 && v.neg) || (operation == 2 && !v.neg);
-        return tz_bid64_encode(v.neg, 0, inc ? 1ULL : 0ULL);
+        return tsuzuri_bid64_encode(v.neg, 0, inc ? 1ULL : 0ULL);
     }
-    u64 denom = tz_bid_pow10_u64[k];
+    u64 denom = tsuzuri_bid_pow10_u64[k];
     u64 integral = v.coeff / denom, rem = v.coeff % denom;
     if (!rem) return raw;
     int inc = (operation == 1 && v.neg) || (operation == 2 && !v.neg);
@@ -2182,25 +2182,25 @@ u64 tz_bid64_unary(u64 raw, int operation) {
         inc = twice > denom || (twice == denom && (operation == 4 || (integral & 1)));
     }
     if (inc) ++integral;
-    return tz_bid64_encode(v.neg, 0, integral);
+    return tsuzuri_bid64_encode(v.neg, 0, integral);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_hash_canonical(u32 raw) {
-    tz_bid32_dec v = tz_bid32_unpack(raw);
-    if (v.special) return tz_bid32_special(v.special, v.special == 2 ? 0 : v.neg);
+u32 tsuzuri_bid32_hash_canonical(u32 raw) {
+    tsuzuri_bid32_dec v = tsuzuri_bid32_unpack(raw);
+    if (v.special) return tsuzuri_bid32_special(v.special, v.special == 2 ? 0 : v.neg);
     if (!v.coeff) return 101U << 23;
     while (v.exp < 90 && v.coeff % 10 == 0) {
         v.coeff /= 10;
         ++v.exp;
     }
-    return tz_bid32_encode(v.neg, v.exp, v.coeff);
+    return tsuzuri_bid32_encode(v.neg, v.exp, v.coeff);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_hash_canonical(u64 raw) {
-    tz_bid64_dec v = tz_bid64_unpack(raw);
-    if (v.special) return tz_bid64_special(v.special, v.special == 2 ? 0 : v.neg);
+u64 tsuzuri_bid64_hash_canonical(u64 raw) {
+    tsuzuri_bid64_dec v = tsuzuri_bid64_unpack(raw);
+    if (v.special) return tsuzuri_bid64_special(v.special, v.special == 2 ? 0 : v.neg);
     if (!v.coeff) return 398ULL << 53;
     if (v.exp + 8 <= 369 && v.coeff % 100000000ULL == 0) { v.coeff /= 100000000ULL; v.exp += 8; }
     if (v.exp + 4 <= 369 && v.coeff % 10000ULL == 0) { v.coeff /= 10000ULL; v.exp += 4; }
@@ -2209,40 +2209,40 @@ u64 tz_bid64_hash_canonical(u64 raw) {
         v.coeff /= 10;
         ++v.exp;
     }
-    return tz_bid64_encode(v.neg, v.exp, v.coeff);
+    return tsuzuri_bid64_encode(v.neg, v.exp, v.coeff);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_from_i64(u64 raw, int is_signed) {
+u32 tsuzuri_bid32_from_i64(u64 raw, int is_signed) {
     int neg = is_signed && (raw >> 63);
     u64 mag = neg ? -raw : raw;
-    return tz_bid32_pack_u64(mag, 0, neg);
+    return tsuzuri_bid32_pack_u64(mag, 0, neg);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_from_i64(u64 raw, int is_signed) {
+u64 tsuzuri_bid64_from_i64(u64 raw, int is_signed) {
     int neg = is_signed && (raw >> 63);
     u64 mag = neg ? -raw : raw;
-    return tz_bid64_pack_u128(mag, 0, neg);
+    return tsuzuri_bid64_pack_u128(mag, 0, neg);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_from_i128(u64 lo, u64 hi, int is_signed) {
+u32 tsuzuri_bid32_from_i128(u64 lo, u64 hi, int is_signed) {
     u128 val = ((u128)hi << 64) | lo;
     int neg = is_signed && (hi >> 63);
     if (neg) val = -val;
-    return tz_bid32_pack_u128(val, 0, neg);
+    return tsuzuri_bid32_pack_u128(val, 0, neg);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_from_i128(u64 lo, u64 hi, int is_signed) {
+u64 tsuzuri_bid64_from_i128(u64 lo, u64 hi, int is_signed) {
     u128 val = ((u128)hi << 64) | lo;
     int neg = is_signed && (hi >> 63);
     if (neg) val = -val;
-    return tz_bid64_pack_u128(val, 0, neg);
+    return tsuzuri_bid64_pack_u128(val, 0, neg);
 }
 
-static u128 tz_bid_to_uint128(u64 coeff, int exp, int neg, int special, int width, int is_signed) {
+static u128 tsuzuri_bid_to_uint128(u64 coeff, int exp, int neg, int special, int width, int is_signed) {
     u128 maximum = mask(width - is_signed);
     if (is_signed && neg) maximum += 1;
     if ((!is_signed && neg) || special == 2) return 0;
@@ -2250,20 +2250,20 @@ static u128 tz_bid_to_uint128(u64 coeff, int exp, int neg, int special, int widt
     if (!coeff) return 0;
     u128 result;
     if (exp >= 0) {
-        int d = tz_bid_digits64(coeff);
+        int d = tsuzuri_bid_digits64(coeff);
         if (d + exp > 39) {
             result = maximum;
-        } else if (d + exp == 39 && coeff >= 3402823669209384635ULL / tz_bid_pow10_u64[19 - d]) {
+        } else if (d + exp == 39 && coeff >= 3402823669209384635ULL / tsuzuri_bid_pow10_u64[19 - d]) {
             /* Near 2^128: check with u128 if exp <= 38 else saturate. */
             if (exp > 38) result = maximum;
             else {
-                u128 p10 = tz_bid_pow10_u128(exp);
+                u128 p10 = tsuzuri_bid_pow10_u128(exp);
                 u128 lim_div = maximum;
-                tz_bid_div128_u64(&lim_div, coeff);
+                tsuzuri_bid_div128_u64(&lim_div, coeff);
                 result = p10 > lim_div ? maximum : (u128)coeff * p10;
             }
         } else {
-            u128 p10 = tz_bid_pow10_u128(exp);
+            u128 p10 = tsuzuri_bid_pow10_u128(exp);
             u128 prod = (u128)coeff * p10;
             result = prod >= maximum ? maximum : prod;
         }
@@ -2271,7 +2271,7 @@ static u128 tz_bid_to_uint128(u64 coeff, int exp, int neg, int special, int widt
         int drop = -exp;
         if (drop >= 17) result = 0;
         else {
-            u64 q = coeff / tz_bid_pow10_u64[drop];
+            u64 q = coeff / tsuzuri_bid_pow10_u64[drop];
             result = q >= maximum ? maximum : q;
         }
     }
@@ -2279,50 +2279,50 @@ static u128 tz_bid_to_uint128(u64 coeff, int exp, int neg, int special, int widt
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid32_to_i64(u32 raw, int width, int is_signed) {
-    tz_bid32_dec v = tz_bid32_unpack(raw);
-    return (u64)tz_bid_to_uint128(v.coeff, v.exp, v.neg, v.special, width, is_signed);
+u64 tsuzuri_bid32_to_i64(u32 raw, int width, int is_signed) {
+    tsuzuri_bid32_dec v = tsuzuri_bid32_unpack(raw);
+    return (u64)tsuzuri_bid_to_uint128(v.coeff, v.exp, v.neg, v.special, width, is_signed);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_to_i64(u64 raw, int width, int is_signed) {
-    tz_bid64_dec v = tz_bid64_unpack(raw);
-    return (u64)tz_bid_to_uint128(v.coeff, v.exp, v.neg, v.special, width, is_signed);
+u64 tsuzuri_bid64_to_i64(u64 raw, int width, int is_signed) {
+    tsuzuri_bid64_dec v = tsuzuri_bid64_unpack(raw);
+    return (u64)tsuzuri_bid_to_uint128(v.coeff, v.exp, v.neg, v.special, width, is_signed);
 }
 
 __attribute__((visibility("hidden")))
-void tz_bid32_to_i128(u64 *out_lo, u64 *out_hi, u32 raw, int is_signed) {
-    tz_bid32_dec v = tz_bid32_unpack(raw);
-    u128 res = tz_bid_to_uint128(v.coeff, v.exp, v.neg, v.special, 128, is_signed);
+void tsuzuri_bid32_to_i128(u64 *out_lo, u64 *out_hi, u32 raw, int is_signed) {
+    tsuzuri_bid32_dec v = tsuzuri_bid32_unpack(raw);
+    u128 res = tsuzuri_bid_to_uint128(v.coeff, v.exp, v.neg, v.special, 128, is_signed);
     *out_lo = (u64)res;
     *out_hi = (u64)(res >> 64);
 }
 
 __attribute__((visibility("hidden")))
-void tz_bid64_to_i128(u64 *out_lo, u64 *out_hi, u64 raw, int is_signed) {
-    tz_bid64_dec v = tz_bid64_unpack(raw);
-    u128 res = tz_bid_to_uint128(v.coeff, v.exp, v.neg, v.special, 128, is_signed);
+void tsuzuri_bid64_to_i128(u64 *out_lo, u64 *out_hi, u64 raw, int is_signed) {
+    tsuzuri_bid64_dec v = tsuzuri_bid64_unpack(raw);
+    u128 res = tsuzuri_bid_to_uint128(v.coeff, v.exp, v.neg, v.special, 128, is_signed);
     *out_lo = (u64)res;
     *out_hi = (u64)(res >> 64);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid32_to_bid64(u32 raw) {
-    tz_bid32_dec v = tz_bid32_unpack(raw);
-    if (v.special) return tz_bid64_special(v.special, v.neg);
-    return tz_bid64_pack_u128(v.coeff, v.exp, v.neg);
+u64 tsuzuri_bid32_to_bid64(u32 raw) {
+    tsuzuri_bid32_dec v = tsuzuri_bid32_unpack(raw);
+    if (v.special) return tsuzuri_bid64_special(v.special, v.neg);
+    return tsuzuri_bid64_pack_u128(v.coeff, v.exp, v.neg);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid64_to_bid32(u64 raw) {
-    tz_bid64_dec v = tz_bid64_unpack(raw);
-    if (v.special) return tz_bid32_special(v.special, v.neg);
-    return tz_bid32_pack_u64(v.coeff, v.exp, v.neg);
+u32 tsuzuri_bid64_to_bid32(u64 raw) {
+    tsuzuri_bid64_dec v = tsuzuri_bid64_unpack(raw);
+    if (v.special) return tsuzuri_bid32_special(v.special, v.neg);
+    return tsuzuri_bid32_pack_u64(v.coeff, v.exp, v.neg);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_to_f32(u32 raw) {
-    tz_bid32_dec v = tz_bid32_unpack(raw);
+u32 tsuzuri_bid32_to_f32(u32 raw) {
+    tsuzuri_bid32_dec v = tsuzuri_bid32_unpack(raw);
     u32 sign = (u32)v.neg << 31;
     if (v.special == 2) return sign | 0x7fc00000U;
     if (v.special == 1) return sign | 0x7f800000U;
@@ -2331,13 +2331,13 @@ u32 tz_bid32_to_f32(u32 raw) {
     if (eisel_lemire(v.coeff, v.exp, 23, &out)) return sign | (u32)out;
     unsigned char in_buf[4], out_buf[4];
     store(in_buf, raw, 32);
-    tz_soft_cast(out_buf, in_buf, 4, 1);
+    tsuzuri_soft_cast(out_buf, in_buf, 4, 1);
     return (u32)load(out_buf, 32);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid32_to_f64(u32 raw) {
-    tz_bid32_dec v = tz_bid32_unpack(raw);
+u64 tsuzuri_bid32_to_f64(u32 raw) {
+    tsuzuri_bid32_dec v = tsuzuri_bid32_unpack(raw);
     u64 sign = (u64)v.neg << 63;
     if (v.special == 2) return sign | 0x7ff8000000000000ULL;
     if (v.special == 1) return sign | 0x7ff0000000000000ULL;
@@ -2346,13 +2346,13 @@ u64 tz_bid32_to_f64(u32 raw) {
     if (eisel_lemire(v.coeff, v.exp, 52, &out)) return sign | out;
     unsigned char in_buf[4], out_buf[8];
     store(in_buf, raw, 32);
-    tz_soft_cast(out_buf, in_buf, 4, 2);
+    tsuzuri_soft_cast(out_buf, in_buf, 4, 2);
     return (u64)load(out_buf, 64);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid64_to_f32(u64 raw) {
-    tz_bid64_dec v = tz_bid64_unpack(raw);
+u32 tsuzuri_bid64_to_f32(u64 raw) {
+    tsuzuri_bid64_dec v = tsuzuri_bid64_unpack(raw);
     u32 sign = (u32)v.neg << 31;
     if (v.special == 2) return sign | 0x7fc00000U;
     if (v.special == 1) return sign | 0x7f800000U;
@@ -2361,13 +2361,13 @@ u32 tz_bid64_to_f32(u64 raw) {
     if (eisel_lemire(v.coeff, v.exp, 23, &out)) return sign | (u32)out;
     unsigned char in_buf[8], out_buf[4];
     store(in_buf, raw, 64);
-    tz_soft_cast(out_buf, in_buf, 5, 1);
+    tsuzuri_soft_cast(out_buf, in_buf, 5, 1);
     return (u32)load(out_buf, 32);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_to_f64(u64 raw) {
-    tz_bid64_dec v = tz_bid64_unpack(raw);
+u64 tsuzuri_bid64_to_f64(u64 raw) {
+    tsuzuri_bid64_dec v = tsuzuri_bid64_unpack(raw);
     u64 sign = (u64)v.neg << 63;
     if (v.special == 2) return sign | 0x7ff8000000000000ULL;
     if (v.special == 1) return sign | 0x7ff0000000000000ULL;
@@ -2376,11 +2376,11 @@ u64 tz_bid64_to_f64(u64 raw) {
     if (eisel_lemire(v.coeff, v.exp, 52, &out)) return sign | out;
     unsigned char in_buf[8], out_buf[8];
     store(in_buf, raw, 64);
-    tz_soft_cast(out_buf, in_buf, 5, 2);
+    tsuzuri_soft_cast(out_buf, in_buf, 5, 2);
     return (u64)load(out_buf, 64);
 }
 
-static const u64 tz_bid_pow5_small[28] = {
+static const u64 tsuzuri_bid_pow5_small[28] = {
     1ULL, 5ULL, 25ULL, 125ULL, 625ULL, 3125ULL, 15625ULL, 78125ULL,
     390625ULL, 1953125ULL, 9765625ULL, 48828125ULL, 244140625ULL, 1220703125ULL,
     6103515625ULL, 30517578125ULL, 152587890625ULL, 762939453125ULL,
@@ -2389,144 +2389,144 @@ static const u64 tz_bid_pow5_small[28] = {
     298023223876953125ULL, 1490116119384765625ULL, 7450580596923828125ULL,
 };
 
-static u32 tz_bid32_pack_dyadic(u128 v, int e, int neg) {
-    /* Packs exact value `v * 10^e` (`v > 0, e < 0`) with target preferred quantum `0`, matching `tz_soft_cast`. */
-    int digits = tz_bid_digits128(v);
+static u32 tsuzuri_bid32_pack_dyadic(u128 v, int e, int neg) {
+    /* Packs exact value `v * 10^e` (`v > 0, e < 0`) with target preferred quantum `0`, matching `tsuzuri_soft_cast`. */
+    int digits = tsuzuri_bid_digits128(v);
     int quantum = digits + e - 7;
     if (quantum < -101) quantum = -101;
-    if (quantum > 90) return tz_bid32_special(1, neg);
+    if (quantum > 90) return tsuzuri_bid32_special(1, neg);
     int scale = e - quantum;
     u64 q;
     if (scale >= 0) {
-        q = (u64)v * tz_bid_pow10_u64[scale];
+        q = (u64)v * tsuzuri_bid_pow10_u64[scale];
     } else {
         int drop = -scale;
-        q = drop > digits ? 0 : (u64)tz_bid_round_pow10_u128(v, drop);
+        q = drop > digits ? 0 : (u64)tsuzuri_bid_round_pow10_u128(v, drop);
     }
     if (q >= 10000000ULL) {
         q /= 10;
-        if (++quantum > 90) return tz_bid32_special(1, neg);
+        if (++quantum > 90) return tsuzuri_bid32_special(1, neg);
     }
     while (quantum < 0 && quantum < 90 && q && q % 10 == 0) {
         q /= 10;
         ++quantum;
     }
-    return tz_bid32_encode(neg, quantum, (u32)q);
+    return tsuzuri_bid32_encode(neg, quantum, (u32)q);
 }
 
-static u64 tz_bid64_pack_dyadic(u128 v, int e, int neg) {
-    /* Packs exact value `v * 10^e` (`v > 0, e < 0`) with target preferred quantum `0`, matching `tz_soft_cast`. */
-    int digits = tz_bid_digits128(v);
+static u64 tsuzuri_bid64_pack_dyadic(u128 v, int e, int neg) {
+    /* Packs exact value `v * 10^e` (`v > 0, e < 0`) with target preferred quantum `0`, matching `tsuzuri_soft_cast`. */
+    int digits = tsuzuri_bid_digits128(v);
     int quantum = digits + e - 16;
     if (quantum < -398) quantum = -398;
-    if (quantum > 369) return tz_bid64_special(1, neg);
+    if (quantum > 369) return tsuzuri_bid64_special(1, neg);
     int scale = e - quantum;
     u64 q;
     if (scale >= 0) {
-        q = (u64)v * tz_bid_pow10_u64[scale];
+        q = (u64)v * tsuzuri_bid_pow10_u64[scale];
     } else {
         int drop = -scale;
-        q = drop > digits ? 0 : (u64)tz_bid_round_pow10_u128(v, drop);
+        q = drop > digits ? 0 : (u64)tsuzuri_bid_round_pow10_u128(v, drop);
     }
     if (q >= 10000000000000000ULL) {
         q /= 10;
-        if (++quantum > 369) return tz_bid64_special(1, neg);
+        if (++quantum > 369) return tsuzuri_bid64_special(1, neg);
     }
     while (quantum < 0 && quantum < 369 && q && q % 10 == 0) {
         q /= 10;
         ++quantum;
     }
-    return tz_bid64_encode(neg, quantum, q);
+    return tsuzuri_bid64_encode(neg, quantum, q);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_from_f32(u32 raw) {
+u32 tsuzuri_bid32_from_f32(u32 raw) {
     int neg = (int)(raw >> 31);
     u32 mag = raw & 0x7fffffffU;
     int bexp = (int)(mag >> 23);
     u32 frac = mag & 0x7fffffU;
-    if (bexp == 255) return tz_bid32_special(frac ? 2 : 1, neg);
-    if (!mag) return tz_bid32_encode(neg, 0, 0);
+    if (bexp == 255) return tsuzuri_bid32_special(frac ? 2 : 1, neg);
+    if (!mag) return tsuzuri_bid32_encode(neg, 0, 0);
     int e = (bexp ? bexp - 150 : -149);
     u64 m = bexp ? (frac | (1U << 23)) : frac;
     int tz = __builtin_ctz((u32)m);
     m >>= tz;
     e += tz;
-    if (e >= 0 && e <= 40) return tz_bid32_pack_u64(m << e, 0, neg);
-    if (e < 0 && -e <= 27) return tz_bid32_pack_dyadic((u128)m * tz_bid_pow5_small[-e], e, neg);
+    if (e >= 0 && e <= 40) return tsuzuri_bid32_pack_u64(m << e, 0, neg);
+    if (e < 0 && -e <= 27) return tsuzuri_bid32_pack_dyadic((u128)m * tsuzuri_bid_pow5_small[-e], e, neg);
     unsigned char in_buf[4], out_buf[4];
     store(in_buf, raw, 32);
-    tz_soft_cast(out_buf, in_buf, 1, 4);
+    tsuzuri_soft_cast(out_buf, in_buf, 1, 4);
     return (u32)load(out_buf, 32);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_from_f32(u32 raw) {
+u64 tsuzuri_bid64_from_f32(u32 raw) {
     int neg = (int)(raw >> 31);
     u32 mag = raw & 0x7fffffffU;
     int bexp = (int)(mag >> 23);
     u32 frac = mag & 0x7fffffU;
-    if (bexp == 255) return tz_bid64_special(frac ? 2 : 1, neg);
-    if (!mag) return tz_bid64_encode(neg, 0, 0);
+    if (bexp == 255) return tsuzuri_bid64_special(frac ? 2 : 1, neg);
+    if (!mag) return tsuzuri_bid64_encode(neg, 0, 0);
     int e = (bexp ? bexp - 150 : -149);
     u64 m = bexp ? (frac | (1U << 23)) : frac;
     int tz = __builtin_ctz((u32)m);
     m >>= tz;
     e += tz;
-    if (e >= 0 && e <= 103) return tz_bid64_pack_u128((u128)m << e, 0, neg);
-    if (e < 0 && -e <= 27) return tz_bid64_pack_dyadic((u128)m * tz_bid_pow5_small[-e], e, neg);
+    if (e >= 0 && e <= 103) return tsuzuri_bid64_pack_u128((u128)m << e, 0, neg);
+    if (e < 0 && -e <= 27) return tsuzuri_bid64_pack_dyadic((u128)m * tsuzuri_bid_pow5_small[-e], e, neg);
     unsigned char in_buf[4], out_buf[8];
     store(in_buf, raw, 32);
-    tz_soft_cast(out_buf, in_buf, 1, 5);
+    tsuzuri_soft_cast(out_buf, in_buf, 1, 5);
     return (u64)load(out_buf, 64);
 }
 
 __attribute__((visibility("hidden")))
-u32 tz_bid32_from_f64(u64 raw) {
+u32 tsuzuri_bid32_from_f64(u64 raw) {
     int neg = (int)(raw >> 63);
     u64 mag = raw & 0x7fffffffffffffffULL;
     int bexp = (int)(mag >> 52);
     u64 frac = mag & ((1ULL << 52) - 1);
-    if (bexp == 2047) return tz_bid32_special(frac ? 2 : 1, neg);
-    if (!mag) return tz_bid32_encode(neg, 0, 0);
+    if (bexp == 2047) return tsuzuri_bid32_special(frac ? 2 : 1, neg);
+    if (!mag) return tsuzuri_bid32_encode(neg, 0, 0);
     int e = (bexp ? bexp - 1075 : -1074);
     u64 m = bexp ? (frac | (1ULL << 52)) : frac;
-    int tz = 63 - tz_bid_clz64(m & -m);
+    int tz = 63 - tsuzuri_bid_clz64(m & -m);
     m >>= tz;
     e += tz;
     if (e >= 0 && e <= 74) {
         u128 v = (u128)m << e;
-        return tz_bid32_from_i128((u64)v, (u64)(v >> 64), 0) | ((u32)neg << 31);
+        return tsuzuri_bid32_from_i128((u64)v, (u64)(v >> 64), 0) | ((u32)neg << 31);
     }
-    if (e < 0 && -e <= 27) return tz_bid32_pack_dyadic((u128)m * tz_bid_pow5_small[-e], e, neg);
+    if (e < 0 && -e <= 27) return tsuzuri_bid32_pack_dyadic((u128)m * tsuzuri_bid_pow5_small[-e], e, neg);
     unsigned char in_buf[8], out_buf[4];
     store(in_buf, raw, 64);
-    tz_soft_cast(out_buf, in_buf, 2, 4);
+    tsuzuri_soft_cast(out_buf, in_buf, 2, 4);
     return (u32)load(out_buf, 32);
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_bid64_from_f64(u64 raw) {
+u64 tsuzuri_bid64_from_f64(u64 raw) {
     int neg = (int)(raw >> 63);
     u64 mag = raw & 0x7fffffffffffffffULL;
     int bexp = (int)(mag >> 52);
     u64 frac = mag & ((1ULL << 52) - 1);
-    if (bexp == 2047) return tz_bid64_special(frac ? 2 : 1, neg);
-    if (!mag) return tz_bid64_encode(neg, 0, 0);
+    if (bexp == 2047) return tsuzuri_bid64_special(frac ? 2 : 1, neg);
+    if (!mag) return tsuzuri_bid64_encode(neg, 0, 0);
     int e = (bexp ? bexp - 1075 : -1074);
     u64 m = bexp ? (frac | (1ULL << 52)) : frac;
-    int tz = 63 - tz_bid_clz64(m & -m);
+    int tz = 63 - tsuzuri_bid_clz64(m & -m);
     m >>= tz;
     e += tz;
-    if (e >= 0 && e <= 74) return tz_bid64_pack_u128((u128)m << e, 0, neg);
-    if (e < 0 && -e <= 27) return tz_bid64_pack_dyadic((u128)m * tz_bid_pow5_small[-e], e, neg);
+    if (e >= 0 && e <= 74) return tsuzuri_bid64_pack_u128((u128)m << e, 0, neg);
+    if (e < 0 && -e <= 27) return tsuzuri_bid64_pack_dyadic((u128)m * tsuzuri_bid_pow5_small[-e], e, neg);
     unsigned char in_buf[8], out_buf[8];
     store(in_buf, raw, 64);
-    tz_soft_cast(out_buf, in_buf, 2, 5);
+    tsuzuri_soft_cast(out_buf, in_buf, 2, 5);
     return (u64)load(out_buf, 64);
 }
 
-static int tz_bid_digits_reversed(char *digits, u64 coeff) {
+static int tsuzuri_bid_digits_reversed(char *digits, u64 coeff) {
     int count = 0;
     while (coeff >= 100) {
         u32 pair = (u32)(coeff % 100);
@@ -2545,8 +2545,8 @@ static int tz_bid_digits_reversed(char *digits, u64 coeff) {
 }
 
 __attribute__((visibility("hidden")))
-int tz_bid32_format(char *out, u32 raw) {
-    tz_bid32_dec v = tz_bid32_unpack(raw);
+int tsuzuri_bid32_format(char *out, u32 raw) {
+    tsuzuri_bid32_dec v = tsuzuri_bid32_unpack(raw);
     if (v.special == 2) { out[0] = 'n'; out[1] = 'a'; out[2] = 'n'; return 3; }
     int length = 0;
     if (v.neg) out[length++] = '-';
@@ -2556,13 +2556,13 @@ int tz_bid32_format(char *out, u32 raw) {
     }
     if (!v.coeff) { out[length++] = '0'; return length; }
     char digits[16];
-    int count = tz_bid_digits_reversed(digits, v.coeff);
+    int count = tsuzuri_bid_digits_reversed(digits, v.coeff);
     return layout_decimal(out, length, digits, count, v.exp);
 }
 
 __attribute__((visibility("hidden")))
-int tz_bid64_format(char *out, u64 raw) {
-    tz_bid64_dec v = tz_bid64_unpack(raw);
+int tsuzuri_bid64_format(char *out, u64 raw) {
+    tsuzuri_bid64_dec v = tsuzuri_bid64_unpack(raw);
     if (v.special == 2) { out[0] = 'n'; out[1] = 'a'; out[2] = 'n'; return 3; }
     int length = 0;
     if (v.neg) out[length++] = '-';
@@ -2572,13 +2572,13 @@ int tz_bid64_format(char *out, u64 raw) {
     }
     if (!v.coeff) { out[length++] = '0'; return length; }
     char digits[24];
-    int count = tz_bid_digits_reversed(digits, v.coeff);
+    int count = tsuzuri_bid_digits_reversed(digits, v.coeff);
     return layout_decimal(out, length, digits, count, v.exp);
 }
 
 __attribute__((visibility("hidden")))
-int tz_bid32_format_spec(char *out, u32 raw, int flags, int precision) {
-    tz_bid32_dec v = tz_bid32_unpack(raw);
+int tsuzuri_bid32_format_spec(char *out, u32 raw, int flags, int precision) {
+    tsuzuri_bid32_dec v = tsuzuri_bid32_unpack(raw);
     int plus = flags & 1, style = (flags >> 4) & 15;
     if (v.special == 2) { out[0] = 'n'; out[1] = 'a'; out[2] = 'n'; return 3; }
     if (v.special) {
@@ -2588,16 +2588,16 @@ int tz_bid32_format_spec(char *out, u32 raw, int flags, int precision) {
     }
     if (style != 1 && style != 2) {
         int length = v.neg ? 0 : signed_prefix(out, 0, plus);
-        return length + tz_bid32_format(out + length, raw);
+        return length + tsuzuri_bid32_format(out + length, raw);
     }
     unsigned char buf[4];
     store(buf, raw, 32);
-    return tz_soft_format_spec(out, buf, 4, flags, precision);
+    return tsuzuri_soft_format_spec(out, buf, 4, flags, precision);
 }
 
 __attribute__((visibility("hidden")))
-int tz_bid64_format_spec(char *out, u64 raw, int flags, int precision) {
-    tz_bid64_dec v = tz_bid64_unpack(raw);
+int tsuzuri_bid64_format_spec(char *out, u64 raw, int flags, int precision) {
+    tsuzuri_bid64_dec v = tsuzuri_bid64_unpack(raw);
     int plus = flags & 1, style = (flags >> 4) & 15;
     if (v.special == 2) { out[0] = 'n'; out[1] = 'a'; out[2] = 'n'; return 3; }
     if (v.special) {
@@ -2607,15 +2607,15 @@ int tz_bid64_format_spec(char *out, u64 raw, int flags, int precision) {
     }
     if (style != 1 && style != 2) {
         int length = v.neg ? 0 : signed_prefix(out, 0, plus);
-        return length + tz_bid64_format(out + length, raw);
+        return length + tsuzuri_bid64_format(out + length, raw);
     }
     unsigned char buf[8];
     store(buf, raw, 64);
-    return tz_soft_format_spec(out, buf, 5, flags, precision);
+    return tsuzuri_soft_format_spec(out, buf, 5, flags, precision);
 }
 
 /* Fast BID parser for decimal strings without `_` separators: single-pass u64 with sticky digit. */
-static int tz_bid_parse_fast(const char *input, u64 length, int is_64, u64 *out_raw) {
+static int tsuzuri_bid_parse_fast(const char *input, u64 length, int is_64, u64 *out_raw) {
     if (!length || length > 4096) return 0;
     u64 index = 0;
     int neg = input[0] == '-';
@@ -2624,11 +2624,11 @@ static int tz_bid_parse_fast(const char *input, u64 length, int is_64, u64 *out_
     if (length - index == 3) {
         const char *p = input + index;
         if (p[0] == 'i' && p[1] == 'n' && p[2] == 'f') {
-            *out_raw = is_64 ? tz_bid64_special(1, neg) : tz_bid32_special(1, neg);
+            *out_raw = is_64 ? tsuzuri_bid64_special(1, neg) : tsuzuri_bid32_special(1, neg);
             return 1;
         }
         if (p[0] == 'n' && p[1] == 'a' && p[2] == 'n') {
-            *out_raw = is_64 ? tz_bid64_special(2, 0) : tz_bid32_special(2, 0);
+            *out_raw = is_64 ? tsuzuri_bid64_special(2, 0) : tsuzuri_bid32_special(2, 0);
             return 1;
         }
     }
@@ -2678,7 +2678,7 @@ static int tz_bid_parse_fast(const char *input, u64 length, int is_64, u64 *out_
     int precision = is_64 ? 16 : 7;
     if (!w) {
         int q = exp < min_exp ? min_exp : exp > max_exp ? max_exp : (int)exp;
-        *out_raw = is_64 ? tz_bid64_encode(neg, q, 0) : tz_bid32_encode(neg, q, 0);
+        *out_raw = is_64 ? tsuzuri_bid64_encode(neg, q, 0) : tsuzuri_bid32_encode(neg, q, 0);
         return 1;
     }
     int total_sig = sig_digits + extra_digits;
@@ -2687,7 +2687,7 @@ static int tz_bid_parse_fast(const char *input, u64 length, int is_64, u64 *out_
     int adj_min = min_exp - 1;
     if (adjusted > adj_max) return 0;
     if (adjusted < adj_min) {
-        *out_raw = is_64 ? tz_bid64_encode(neg, min_exp, 0) : tz_bid32_encode(neg, min_exp, 0);
+        *out_raw = is_64 ? tsuzuri_bid64_encode(neg, min_exp, 0) : tsuzuri_bid32_encode(neg, min_exp, 0);
         return 1;
     }
     u64 coeff_in = w;
@@ -2699,41 +2699,41 @@ static int tz_bid_parse_fast(const char *input, u64 length, int is_64, u64 *out_
         exp_in = (int)exp;
     }
     if (is_64) {
-        u64 raw = tz_bid64_pack_u128(coeff_in, exp_in, neg);
-        if ((raw & 0x7fffffffffffffffULL) == tz_bid64_special(1, 0)) return 0;
+        u64 raw = tsuzuri_bid64_pack_u128(coeff_in, exp_in, neg);
+        if ((raw & 0x7fffffffffffffffULL) == tsuzuri_bid64_special(1, 0)) return 0;
         *out_raw = raw;
     } else {
-        u32 raw = tz_bid32_pack_u64(coeff_in, exp_in, neg);
-        if ((raw & 0x7fffffffU) == tz_bid32_special(1, 0)) return 0;
+        u32 raw = tsuzuri_bid32_pack_u64(coeff_in, exp_in, neg);
+        if ((raw & 0x7fffffffU) == tsuzuri_bid32_special(1, 0)) return 0;
         *out_raw = raw;
     }
     return 1;
 }
 
 __attribute__((visibility("hidden")))
-int tz_bid32_parse(u32 *out, const char *input, u64 length) {
+int tsuzuri_bid32_parse(u32 *out, const char *input, u64 length) {
     u64 raw = 0;
-    int r = tz_bid_parse_fast(input, length, 0, &raw);
+    int r = tsuzuri_bid_parse_fast(input, length, 0, &raw);
     if (r >= 0) {
         if (r) *out = (u32)raw;
         return r;
     }
     unsigned char buf[4];
-    if (!tz_soft_parse(buf, input, length, 4)) return 0;
+    if (!tsuzuri_soft_parse(buf, input, length, 4)) return 0;
     *out = (u32)load(buf, 32);
     return 1;
 }
 
 __attribute__((visibility("hidden")))
-int tz_bid64_parse(u64 *out, const char *input, u64 length) {
+int tsuzuri_bid64_parse(u64 *out, const char *input, u64 length) {
     u64 raw = 0;
-    int r = tz_bid_parse_fast(input, length, 1, &raw);
+    int r = tsuzuri_bid_parse_fast(input, length, 1, &raw);
     if (r >= 0) {
         if (r) *out = raw;
         return r;
     }
     unsigned char buf[8];
-    if (!tz_soft_parse(buf, input, length, 5)) return 0;
+    if (!tsuzuri_soft_parse(buf, input, length, 5)) return 0;
     *out = (u64)load(buf, 64);
     return 1;
 }
@@ -2745,26 +2745,26 @@ int tz_bid64_parse(u64 *out, const char *input, u64 length) {
    symmetric round-to-nearest ties-to-even, truncation, or exact modes.
    ========================================================================= */
 
-typedef struct { u64 w[4]; } tz_fix_u256;
+typedef struct { u64 w[4]; } tsuzuri_fix_u256;
 
-static inline tz_fix_u256 tz_fix_u256_zero(void) {
-    tz_fix_u256 z = {{0, 0, 0, 0}};
+static inline tsuzuri_fix_u256 tsuzuri_fix_u256_zero(void) {
+    tsuzuri_fix_u256 z = {{0, 0, 0, 0}};
     return z;
 }
 
-static inline tz_fix_u256 tz_fix_u256_from128(u128 v) {
-    tz_fix_u256 r = {{ (u64)v, (u64)(v >> 64), 0, 0 }};
+static inline tsuzuri_fix_u256 tsuzuri_fix_u256_from128(u128 v) {
+    tsuzuri_fix_u256 r = {{ (u64)v, (u64)(v >> 64), 0, 0 }};
     return r;
 }
 
-static tz_fix_u256 tz_fix_u256_mul128(u128 a, u128 b) {
+static tsuzuri_fix_u256 tsuzuri_fix_u256_mul128(u128 a, u128 b) {
     u64 a0 = (u64)a, a1 = (u64)(a >> 64);
     u64 b0 = (u64)b, b1 = (u64)(b >> 64);
     u128 p00 = (u128)a0 * b0;
     u128 p01 = (u128)a0 * b1;
     u128 p10 = (u128)a1 * b0;
     u128 p11 = (u128)a1 * b1;
-    tz_fix_u256 r;
+    tsuzuri_fix_u256 r;
     r.w[0] = (u64)p00;
     u128 mid = (p00 >> 64) + (u64)p01 + (u64)p10;
     r.w[1] = (u64)mid;
@@ -2774,7 +2774,7 @@ static tz_fix_u256 tz_fix_u256_mul128(u128 a, u128 b) {
     return r;
 }
 
-static int tz_fix_u256_mul_u64(tz_fix_u256 *a, u64 m) {
+static int tsuzuri_fix_u256_mul_u64(tsuzuri_fix_u256 *a, u64 m) {
     u64 carry = 0;
     for (int i = 0; i < 4; ++i) {
         u128 prod = (u128)a->w[i] * m + carry;
@@ -2784,22 +2784,22 @@ static int tz_fix_u256_mul_u64(tz_fix_u256 *a, u64 m) {
     return carry != 0;
 }
 
-static int tz_fix_u256_mul_pow10(tz_fix_u256 *a, int k) {
+static int tsuzuri_fix_u256_mul_pow10(tsuzuri_fix_u256 *a, int k) {
     while (k >= 19) {
-        if (tz_fix_u256_mul_u64(a, tz_bid_pow10_u64[19])) return 1;
+        if (tsuzuri_fix_u256_mul_u64(a, tsuzuri_bid_pow10_u64[19])) return 1;
         k -= 19;
     }
-    if (k > 0 && tz_fix_u256_mul_u64(a, tz_bid_pow10_u64[k])) return 1;
+    if (k > 0 && tsuzuri_fix_u256_mul_u64(a, tsuzuri_bid_pow10_u64[k])) return 1;
     return 0;
 }
 
-static void tz_fix_u256_inc(tz_fix_u256 *a) {
+static void tsuzuri_fix_u256_inc(tsuzuri_fix_u256 *a) {
     for (int i = 0; i < 4; ++i) {
         if (++a->w[i] != 0) break;
     }
 }
 
-static u32 tz_fix_u256_div_u32(tz_fix_u256 *a, u32 d) {
+static u32 tsuzuri_fix_u256_div_u32(tsuzuri_fix_u256 *a, u32 d) {
     u64 rem = 0;
     for (int i = 3; i >= 0; --i) {
         u64 hi = (rem << 32) | (a->w[i] >> 32);
@@ -2813,21 +2813,21 @@ static u32 tz_fix_u256_div_u32(tz_fix_u256 *a, u32 d) {
     return (u32)rem;
 }
 
-static int tz_fix_u256_bits(const tz_fix_u256 *a) {
+static int tsuzuri_fix_u256_bits(const tsuzuri_fix_u256 *a) {
     for (int i = 3; i >= 0; --i) {
-        if (a->w[i]) return i * 64 + (64 - tz_bid_clz64(a->w[i]));
+        if (a->w[i]) return i * 64 + (64 - tsuzuri_bid_clz64(a->w[i]));
     }
     return 0;
 }
 
-static int tz_fix_u256_cmp(const tz_fix_u256 *a, const tz_fix_u256 *b) {
+static int tsuzuri_fix_u256_cmp(const tsuzuri_fix_u256 *a, const tsuzuri_fix_u256 *b) {
     for (int i = 3; i >= 0; --i) {
         if (a->w[i] != b->w[i]) return a->w[i] > b->w[i] ? 1 : -1;
     }
     return 0;
 }
 
-static void tz_fix_u256_shl(tz_fix_u256 *a, int s) {
+static void tsuzuri_fix_u256_shl(tsuzuri_fix_u256 *a, int s) {
     if (s <= 0) return;
     int words = s / 64, bits = s % 64;
     for (int i = 3; i >= 0; --i) {
@@ -2838,14 +2838,14 @@ static void tz_fix_u256_shl(tz_fix_u256 *a, int s) {
     }
 }
 
-static void tz_fix_u256_shr1(tz_fix_u256 *a) {
+static void tsuzuri_fix_u256_shr1(tsuzuri_fix_u256 *a) {
     a->w[0] = (a->w[0] >> 1) | (a->w[1] << 63);
     a->w[1] = (a->w[1] >> 1) | (a->w[2] << 63);
     a->w[2] = (a->w[2] >> 1) | (a->w[3] << 63);
     a->w[3] >>= 1;
 }
 
-static void tz_fix_u256_sub(tz_fix_u256 *a, const tz_fix_u256 *b) {
+static void tsuzuri_fix_u256_sub(tsuzuri_fix_u256 *a, const tsuzuri_fix_u256 *b) {
     u64 borrow = 0;
     for (int i = 0; i < 4; ++i) {
         u64 bi = b->w[i];
@@ -2856,50 +2856,50 @@ static void tz_fix_u256_sub(tz_fix_u256 *a, const tz_fix_u256 *b) {
     }
 }
 
-static tz_fix_u256 tz_fix_u256_div128(tz_fix_u256 *rem, u128 den128) {
-    tz_fix_u256 q = tz_fix_u256_zero();
-    tz_fix_u256 den = tz_fix_u256_from128(den128);
-    int dist = tz_fix_u256_bits(rem) - tz_fix_u256_bits(&den);
+static tsuzuri_fix_u256 tsuzuri_fix_u256_div128(tsuzuri_fix_u256 *rem, u128 den128) {
+    tsuzuri_fix_u256 q = tsuzuri_fix_u256_zero();
+    tsuzuri_fix_u256 den = tsuzuri_fix_u256_from128(den128);
+    int dist = tsuzuri_fix_u256_bits(rem) - tsuzuri_fix_u256_bits(&den);
     if (dist < 0) return q;
-    tz_fix_u256_shl(&den, dist);
+    tsuzuri_fix_u256_shl(&den, dist);
     for (int i = dist; i >= 0; --i) {
-        if (tz_fix_u256_cmp(rem, &den) >= 0) {
-            tz_fix_u256_sub(rem, &den);
+        if (tsuzuri_fix_u256_cmp(rem, &den) >= 0) {
+            tsuzuri_fix_u256_sub(rem, &den);
             q.w[i / 64] |= 1ULL << (i % 64);
         }
-        tz_fix_u256_shr1(&den);
+        tsuzuri_fix_u256_shr1(&den);
     }
     return q;
 }
 
 /* Divides `v` by `10^drop` (`0 <= drop <= 76`) according to `mode`:
    0 = ties-to-even, 1 = trunc, 2 = exact (returns 2 if remainder != 0). */
-static int tz_fix_u256_div_pow10_sticky(tz_fix_u256 *v, int drop, int mode, int sticky) {
+static int tsuzuri_fix_u256_div_pow10_sticky(tsuzuri_fix_u256 *v, int drop, int mode, int sticky) {
     if (drop <= 0) return (mode == 2 && sticky) ? 2 : 0;
     while (drop > 9) {
-        if (tz_fix_u256_div_u32(v, 1000000000U) != 0) sticky = 1;
+        if (tsuzuri_fix_u256_div_u32(v, 1000000000U) != 0) sticky = 1;
         drop -= 9;
     }
-    u32 d = (u32)tz_bid_pow10_u64[drop];
-    u32 rem = tz_fix_u256_div_u32(v, d);
+    u32 d = (u32)tsuzuri_bid_pow10_u64[drop];
+    u32 rem = tsuzuri_fix_u256_div_u32(v, d);
     if (mode == 2 && (rem != 0 || sticky != 0)) return 2;
     if (mode == 0) {
         u32 half = d >> 1;
         if (rem > half || (rem == half && (sticky || (v->w[0] & 1)))) {
-            tz_fix_u256_inc(v);
+            tsuzuri_fix_u256_inc(v);
         }
     }
     return 0;
 }
 
-static int tz_fix_u256_div_pow10(tz_fix_u256 *v, int drop, int mode) {
-    return tz_fix_u256_div_pow10_sticky(v, drop, mode, 0);
+static int tsuzuri_fix_u256_div_pow10(tsuzuri_fix_u256 *v, int drop, int mode) {
+    return tsuzuri_fix_u256_div_pow10_sticky(v, drop, mode, 0);
 }
 
 /* mode: 0 = ties-to-even, 1 = trunc, 2 = exact, 3 = saturating ties-to-even.
    status_out: 0 = ok, 1 = overflow, 2 = inexact, 3 = div_zero */
 __attribute__((visibility("hidden")))
-u64 tz_fix64_mul_mode(u64 a_raw, u64 b_raw, int scale, int mode, int *status_out) {
+u64 tsuzuri_fix64_mul_mode(u64 a_raw, u64 b_raw, int scale, int mode, int *status_out) {
     int neg_a = (int)(a_raw >> 63), neg_b = (int)(b_raw >> 63);
     int neg = neg_a ^ neg_b;
     u64 ma = neg_a ? -a_raw : a_raw;
@@ -2907,8 +2907,8 @@ u64 tz_fix64_mul_mode(u64 a_raw, u64 b_raw, int scale, int mode, int *status_out
     u128 prod = (u128)ma * mb;
     u128 q = prod;
     if (scale > 0) {
-        u64 d = tz_bid_pow10_u64[scale];
-        u64 rem = tz_bid_div128_u64(&q, d);
+        u64 d = tsuzuri_bid_pow10_u64[scale];
+        u64 rem = tsuzuri_bid_div128_u64(&q, d);
         if (mode == 2 && rem != 0) { *status_out = 2; return 0; }
         if (mode == 0 || mode == 3) {
             u64 half = d >> 1;
@@ -2924,14 +2924,14 @@ u64 tz_fix64_mul_mode(u64 a_raw, u64 b_raw, int scale, int mode, int *status_out
 }
 
 __attribute__((visibility("hidden")))
-u64 tz_fix64_div_mode(u64 a_raw, u64 b_raw, int scale, int mode, int *status_out) {
+u64 tsuzuri_fix64_div_mode(u64 a_raw, u64 b_raw, int scale, int mode, int *status_out) {
     if (!b_raw) { *status_out = 3; return 0; }
     int neg_a = (int)(a_raw >> 63), neg_b = (int)(b_raw >> 63);
     int neg = neg_a ^ neg_b;
     u64 ma = neg_a ? -a_raw : a_raw;
     u64 mb = neg_b ? -b_raw : b_raw;
-    u128 num = (u128)ma * tz_bid_pow10_u64[scale];
-    u64 rem = tz_bid_div128_u64(&num, mb);
+    u128 num = (u128)ma * tsuzuri_bid_pow10_u64[scale];
+    u64 rem = tsuzuri_bid_div128_u64(&num, mb);
     u128 q = num;
     if (mode == 2 && rem != 0) { *status_out = 2; return 0; }
     if (mode == 0) {
@@ -2946,16 +2946,16 @@ u64 tz_fix64_div_mode(u64 a_raw, u64 b_raw, int scale, int mode, int *status_out
 }
 
 __attribute__((visibility("hidden")))
-int tz_fix128_mul_mode(u64 *out_lo, u64 *out_hi, u64 a_lo, u64 a_hi, u64 b_lo, u64 b_hi, int scale, int mode) {
+int tsuzuri_fix128_mul_mode(u64 *out_lo, u64 *out_hi, u64 a_lo, u64 a_hi, u64 b_lo, u64 b_hi, int scale, int mode) {
     u128 a = ((u128)a_hi << 64) | a_lo;
     u128 b = ((u128)b_hi << 64) | b_lo;
     int neg_a = (int)(a_hi >> 63), neg_b = (int)(b_hi >> 63);
     int neg = neg_a ^ neg_b;
     u128 ma = neg_a ? -a : a;
     u128 mb = neg_b ? -b : b;
-    tz_fix_u256 prod = tz_fix_u256_mul128(ma, mb);
+    tsuzuri_fix_u256 prod = tsuzuri_fix_u256_mul128(ma, mb);
     int round_mode = (mode == 3) ? 0 : mode;
-    if (tz_fix_u256_div_pow10(&prod, scale, round_mode) == 2) {
+    if (tsuzuri_fix_u256_div_pow10(&prod, scale, round_mode) == 2) {
         *out_lo = 0; *out_hi = 0;
         return 2;
     }
@@ -2974,7 +2974,7 @@ int tz_fix128_mul_mode(u64 *out_lo, u64 *out_hi, u64 a_lo, u64 a_hi, u64 b_lo, u
 }
 
 __attribute__((visibility("hidden")))
-int tz_fix128_div_mode(u64 *out_lo, u64 *out_hi, u64 a_lo, u64 a_hi, u64 b_lo, u64 b_hi, int scale, int mode) {
+int tsuzuri_fix128_div_mode(u64 *out_lo, u64 *out_hi, u64 a_lo, u64 a_hi, u64 b_lo, u64 b_hi, int scale, int mode) {
     u128 b = ((u128)b_hi << 64) | b_lo;
     if (!b) { *out_lo = 0; *out_hi = 0; return 3; }
     u128 a = ((u128)a_hi << 64) | a_lo;
@@ -2982,21 +2982,21 @@ int tz_fix128_div_mode(u64 *out_lo, u64 *out_hi, u64 a_lo, u64 a_hi, u64 b_lo, u
     int neg = neg_a ^ neg_b;
     u128 ma = neg_a ? -a : a;
     u128 mb = neg_b ? -b : b;
-    tz_fix_u256 num = tz_fix_u256_from128(ma);
-    tz_fix_u256_mul_pow10(&num, scale);
-    tz_fix_u256 q_wide = tz_fix_u256_div128(&num, mb);
+    tsuzuri_fix_u256 num = tsuzuri_fix_u256_from128(ma);
+    tsuzuri_fix_u256_mul_pow10(&num, scale);
+    tsuzuri_fix_u256 q_wide = tsuzuri_fix_u256_div128(&num, mb);
     int rem_nz = (num.w[0] | num.w[1] | num.w[2] | num.w[3]) != 0;
     if (mode == 2 && rem_nz) {
         *out_lo = 0; *out_hi = 0;
         return 2;
     }
     if (mode == 0 && rem_nz) {
-        tz_fix_u256 twice = num;
-        tz_fix_u256_shl(&twice, 1);
-        tz_fix_u256 den_wide = tz_fix_u256_from128(mb);
-        int cmp = tz_fix_u256_cmp(&twice, &den_wide);
+        tsuzuri_fix_u256 twice = num;
+        tsuzuri_fix_u256_shl(&twice, 1);
+        tsuzuri_fix_u256 den_wide = tsuzuri_fix_u256_from128(mb);
+        int cmp = tsuzuri_fix_u256_cmp(&twice, &den_wide);
         if (cmp > 0 || (cmp == 0 && (q_wide.w[0] & 1))) {
-            tz_fix_u256_inc(&q_wide);
+            tsuzuri_fix_u256_inc(&q_wide);
         }
     }
     u128 q = ((u128)q_wide.w[1] << 64) | q_wide.w[0];
@@ -3015,7 +3015,7 @@ int tz_fix128_div_mode(u64 *out_lo, u64 *out_hi, u64 a_lo, u64 a_hi, u64 b_lo, u
 /* Rescales `(in_lo, in_hi)` of `fix<from_bits, from_scale>` to `fix<to_bits, to_scale>`.
    mode: 0 = ties-to-even, 1 = trunc, 2 = exact. saturate != 0 clamps on overflow (`as` cast). */
 __attribute__((visibility("hidden")))
-int tz_fix_rescale_mode(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi,
+int tsuzuri_fix_rescale_mode(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi,
                         int from_bits, int from_scale, int to_bits, int to_scale,
                         int mode, int saturate) {
     u128 raw = from_bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
@@ -3026,12 +3026,12 @@ int tz_fix_rescale_mode(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi,
         *out_lo = 0; *out_hi = 0;
         return 0;
     }
-    tz_fix_u256 w = tz_fix_u256_from128(mag);
+    tsuzuri_fix_u256 w = tsuzuri_fix_u256_from128(mag);
     int ovf_mul = 0;
     if (to_scale > from_scale) {
-        ovf_mul = tz_fix_u256_mul_pow10(&w, to_scale - from_scale);
+        ovf_mul = tsuzuri_fix_u256_mul_pow10(&w, to_scale - from_scale);
     } else if (to_scale < from_scale) {
-        if (tz_fix_u256_div_pow10(&w, from_scale - to_scale, mode) == 2) {
+        if (tsuzuri_fix_u256_div_pow10(&w, from_scale - to_scale, mode) == 2) {
             *out_lo = 0; *out_hi = 0;
             return 2;
         }
@@ -3052,7 +3052,7 @@ int tz_fix_rescale_mode(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi,
 
 /* Casts any Integer/Binary/Decimal (`from_kind`) to `fix<to_bits, to_scale>` (ties-to-even, saturating, NaN -> 0). */
 __attribute__((visibility("hidden")))
-void tz_fix_from_numeric(u64 *out_lo, u64 *out_hi, const unsigned char *input,
+void tsuzuri_fix_from_numeric(u64 *out_lo, u64 *out_hi, const unsigned char *input,
                          int from_kind, int to_bits, int to_scale) {
     tzrt_format src = format(from_kind);
     tzrt_number v = decode(input, src);
@@ -3081,7 +3081,7 @@ void tz_fix_from_numeric(u64 *out_lo, u64 *out_hi, const unsigned char *input,
 
 /* Casts `fix<from_bits, from_scale>` to any Integer/Binary/Decimal (`to_kind`). */
 __attribute__((visibility("hidden")))
-void tz_fix_to_numeric(unsigned char *out, u64 in_lo, u64 in_hi,
+void tsuzuri_fix_to_numeric(unsigned char *out, u64 in_lo, u64 in_hi,
                        int from_bits, int from_scale, int to_kind) {
     tzrt_format target = format(to_kind);
     u128 raw = from_bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
@@ -3091,8 +3091,8 @@ void tz_fix_to_numeric(unsigned char *out, u64 in_lo, u64 in_hi,
         u128 maximum = mask(target.width - target.sign);
         if (target.sign && neg) maximum += 1;
         if (!target.sign && neg) { store(out, 0, target.width); return; }
-        tz_fix_u256 w = tz_fix_u256_from128(mag);
-        tz_fix_u256_div_pow10(&w, from_scale, 1);
+        tsuzuri_fix_u256 w = tsuzuri_fix_u256_from128(mag);
+        tsuzuri_fix_u256_div_pow10(&w, from_scale, 1);
         u128 q = ((u128)w.w[1] << 64) | w.w[0];
         if ((w.w[3] | w.w[2]) != 0 || q > maximum) q = maximum;
         store(out, neg ? -q : q, target.width);
@@ -3109,7 +3109,7 @@ void tz_fix_to_numeric(unsigned char *out, u64 in_lo, u64 in_hi,
 
 /* Formats `fix<bits, scale>` preserving exact trailing decimal places `scale` (e.g. `120` in `fix64<2>` -> `"1.20"`). */
 __attribute__((visibility("hidden")))
-int tz_fix_format(char *out, u64 in_lo, u64 in_hi, int bits, int scale) {
+int tsuzuri_fix_format(char *out, u64 in_lo, u64 in_hi, int bits, int scale) {
     u128 raw = bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
     int neg = bits == 128 ? (int)(in_hi >> 63) : ((long long)in_lo < 0);
     u128 mag = neg ? -raw : raw;
@@ -3121,7 +3121,7 @@ int tz_fix_format(char *out, u64 in_lo, u64 in_hi, int bits, int scale) {
         digits[count++] = (char)('0' + pair / 10);
     }
     u64 rem64 = (u64)mag;
-    count += tz_bid_digits_reversed(digits + count, rem64);
+    count += tsuzuri_bid_digits_reversed(digits + count, rem64);
     int length = 0;
     if (neg) out[length++] = '-';
     if (scale == 0) {
@@ -3142,13 +3142,13 @@ int tz_fix_format(char *out, u64 in_lo, u64 in_hi, int bits, int scale) {
 }
 
 __attribute__((visibility("hidden")))
-int tz_fix_format_spec(char *out, u64 in_lo, u64 in_hi, int bits, int scale, int flags, int precision) {
+int tsuzuri_fix_format_spec(char *out, u64 in_lo, u64 in_hi, int bits, int scale, int flags, int precision) {
     int plus = flags & 1, style = (flags >> 4) & 15;
     u128 raw = bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
     int neg = bits == 128 ? (int)(in_hi >> 63) : ((long long)in_lo < 0);
     if (style != 1 && style != 2) {
         int length = neg ? 0 : signed_prefix(out, 0, plus);
-        return length + tz_fix_format(out + length, in_lo, in_hi, bits, scale);
+        return length + tsuzuri_fix_format(out + length, in_lo, in_hi, bits, scale);
     }
     u128 mag = neg ? -raw : raw;
     tzrt_number v = {0};
@@ -3160,7 +3160,7 @@ int tz_fix_format_spec(char *out, u64 in_lo, u64 in_hi, int bits, int scale, int
     return format_exponent(out, &v, f, plus, precision);
 }
 
-static inline void tz_fix_u256_mul10_add(tz_fix_u256 *a, u64 d) {
+static inline void tsuzuri_fix_u256_mul10_add(tsuzuri_fix_u256 *a, u64 d) {
     u64 carry = d;
     for (int i = 0; i < 4; ++i) {
         u128 p = (u128)a->w[i] * 10 + carry;
@@ -3170,20 +3170,20 @@ static inline void tz_fix_u256_mul10_add(tz_fix_u256 *a, u64 d) {
 }
 
 __attribute__((visibility("hidden")))
-int tz_fix_parse(u64 *out_lo, u64 *out_hi, const char *input, u64 length, int bits, int scale) {
+int tsuzuri_fix_parse(u64 *out_lo, u64 *out_hi, const char *input, u64 length, int bits, int scale) {
     if (!length || length > 4096) return 0;
     u64 idx = 0;
     int neg = input[0] == '-';
     if (neg || input[0] == '+') ++idx;
     if (idx == length) return 0;
-    tz_fix_u256 coeff = tz_fix_u256_zero();
+    tsuzuri_fix_u256 coeff = tsuzuri_fix_u256_zero();
     int sig_digits = 0, total_digits = 0, frac_exp = 0, sticky = 0;
     while (idx < length && input[idx] >= '0' && input[idx] <= '9') {
         int d = input[idx++] - '0';
         ++total_digits;
         if (sig_digits == 0 && d == 0) continue;
         if (sig_digits < 42) {
-            tz_fix_u256_mul10_add(&coeff, (u64)d);
+            tsuzuri_fix_u256_mul10_add(&coeff, (u64)d);
             ++sig_digits;
         } else {
             ++frac_exp;
@@ -3200,7 +3200,7 @@ int tz_fix_parse(u64 *out_lo, u64 *out_hi, const char *input, u64 length, int bi
                 continue;
             }
             if (sig_digits < 42) {
-                tz_fix_u256_mul10_add(&coeff, (u64)d);
+                tsuzuri_fix_u256_mul10_add(&coeff, (u64)d);
                 ++sig_digits;
                 --frac_exp;
             } else if (d != 0) {
@@ -3235,9 +3235,9 @@ int tz_fix_parse(u64 *out_lo, u64 *out_hi, const char *input, u64 length, int bi
         return 1;
     }
     if (shift > 0) {
-        if (tz_fix_u256_mul_pow10(&coeff, (int)shift)) return 0;
+        if (tsuzuri_fix_u256_mul_pow10(&coeff, (int)shift)) return 0;
     } else if (shift < 0) {
-        tz_fix_u256_div_pow10_sticky(&coeff, (int)(-shift), 0, sticky);
+        tsuzuri_fix_u256_div_pow10_sticky(&coeff, (int)(-shift), 0, sticky);
     }
     u128 q = ((u128)coeff.w[1] << 64) | coeff.w[0];
     if (!coeff.w[3] && !coeff.w[2] && !q) {
@@ -3256,7 +3256,7 @@ int tz_fix_parse(u64 *out_lo, u64 *out_hi, const char *input, u64 length, int bi
 /* Rounds `fix<bits, scale>` to an integral multiple of `1.0` (`10^scale`):
    mode: 0 = floor, 1 = ceil, 2 = trunc, 3 = round (ties away from zero), 4 = round_even. */
 __attribute__((visibility("hidden")))
-void tz_fix_round_unit(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi, int bits, int scale, int mode) {
+void tsuzuri_fix_round_unit(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi, int bits, int scale, int mode) {
     if (scale <= 0) {
         *out_lo = in_lo;
         *out_hi = in_hi;
@@ -3270,14 +3270,14 @@ void tz_fix_round_unit(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi, int bits,
         *out_hi = 0;
         return;
     }
-    tz_fix_u256 q = tz_fix_u256_from128(mag);
+    tsuzuri_fix_u256 q = tsuzuri_fix_u256_from128(mag);
     int sticky = 0, rem_s = scale;
     while (rem_s > 9) {
-        if (tz_fix_u256_div_u32(&q, 1000000000U) != 0) sticky = 1;
+        if (tsuzuri_fix_u256_div_u32(&q, 1000000000U) != 0) sticky = 1;
         rem_s -= 9;
     }
-    u32 d = (u32)tz_bid_pow10_u64[rem_s];
-    u32 rem = tz_fix_u256_div_u32(&q, d);
+    u32 d = (u32)tsuzuri_bid_pow10_u64[rem_s];
+    u32 rem = tsuzuri_fix_u256_div_u32(&q, d);
     int any_rem = (rem != 0 || sticky != 0);
     int inc = 0;
     if (mode == 0) inc = neg && any_rem;
@@ -3289,8 +3289,8 @@ void tz_fix_round_unit(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi, int bits,
         u32 half = d >> 1;
         inc = rem > half || (rem == half && (sticky || (q.w[0] & 1)));
     }
-    if (inc) tz_fix_u256_inc(&q);
-    tz_fix_u256_mul_pow10(&q, scale);
+    if (inc) tsuzuri_fix_u256_inc(&q);
+    tsuzuri_fix_u256_mul_pow10(&q, scale);
     u128 res_mag = ((u128)q.w[1] << 64) | q.w[0];
     u128 res = neg ? -res_mag : res_mag;
     if (bits == 64) res = (u64)res;
@@ -3306,56 +3306,56 @@ void tz_fix_round_unit(u64 *out_lo, u64 *out_hi, u64 in_lo, u64 in_hi, int bits,
    Every helper avoids C `u128 / u128` so `numeric.ll` emits zero libcalls.
    ========================================================================= */
 
-static inline int tz_rat_ctz64(u64 x) {
+static inline int tsuzuri_rat_ctz64(u64 x) {
     return (u32)x ? __builtin_ctz((u32)x) : 32 + __builtin_ctz((u32)(x >> 32));
 }
 
-static inline int tz_rat_ctz128(u128 x) {
+static inline int tsuzuri_rat_ctz128(u128 x) {
     u64 lo = (u64)x;
-    return lo ? tz_rat_ctz64(lo) : 64 + tz_rat_ctz64((u64)(x >> 64));
+    return lo ? tsuzuri_rat_ctz64(lo) : 64 + tsuzuri_rat_ctz64((u64)(x >> 64));
 }
 
-static u64 tz_rat_gcd64(u64 u, u64 v) {
+static u64 tsuzuri_rat_gcd64(u64 u, u64 v) {
     if (!u) return v;
     if (!v) return u;
-    int shift = tz_rat_ctz64(u | v);
-    u >>= tz_rat_ctz64(u);
+    int shift = tsuzuri_rat_ctz64(u | v);
+    u >>= tsuzuri_rat_ctz64(u);
     do {
-        v >>= tz_rat_ctz64(v);
+        v >>= tsuzuri_rat_ctz64(v);
         if (u > v) { u64 t = u; u = v; v = t; }
         v -= u;
     } while (v);
     return u << shift;
 }
 
-static u128 tz_rat_gcd128(u128 u, u128 v) {
+static u128 tsuzuri_rat_gcd128(u128 u, u128 v) {
     if (!u) return v;
     if (!v) return u;
-    if (!((u | v) >> 64)) return tz_rat_gcd64((u64)u, (u64)v);
-    int shift = tz_rat_ctz128(u | v);
-    u >>= tz_rat_ctz128(u);
+    if (!((u | v) >> 64)) return tsuzuri_rat_gcd64((u64)u, (u64)v);
+    int shift = tsuzuri_rat_ctz128(u | v);
+    u >>= tsuzuri_rat_ctz128(u);
     do {
-        v >>= tz_rat_ctz128(v);
+        v >>= tsuzuri_rat_ctz128(v);
         if (u > v) { u128 t = u; u = v; v = t; }
         v -= u;
     } while (v);
     return u << shift;
 }
 
-static u128 tz_rat_divmod128(u128 num, u128 den, u128 *rem_out) {
+static u128 tsuzuri_rat_divmod128(u128 num, u128 den, u128 *rem_out) {
     if (!(den >> 64)) {
         u128 q = num;
-        u64 r = tz_bid_div128_u64(&q, (u64)den);
+        u64 r = tsuzuri_bid_div128_u64(&q, (u64)den);
         if (rem_out) *rem_out = r;
         return q;
     }
-    tz_fix_u256 rem = tz_fix_u256_from128(num);
-    tz_fix_u256 q = tz_fix_u256_div128(&rem, den);
+    tsuzuri_fix_u256 rem = tsuzuri_fix_u256_from128(num);
+    tsuzuri_fix_u256 q = tsuzuri_fix_u256_div128(&rem, den);
     if (rem_out) *rem_out = ((u128)rem.w[1] << 64) | rem.w[0];
     return ((u128)q.w[1] << 64) | q.w[0];
 }
 
-static void tz_rat_u256_add(tz_fix_u256 *a, const tz_fix_u256 *b) {
+static void tsuzuri_rat_u256_add(tsuzuri_fix_u256 *a, const tsuzuri_fix_u256 *b) {
     u64 carry = 0;
     for (int i = 0; i < 4; ++i) {
         u128 s = (u128)a->w[i] + b->w[i] + carry;
@@ -3364,33 +3364,33 @@ static void tz_rat_u256_add(tz_fix_u256 *a, const tz_fix_u256 *b) {
     }
 }
 
-static tz_fix_u256 tz_rat_u256_div256(tz_fix_u256 *rem, const tz_fix_u256 *den_in) {
-    tz_fix_u256 q = tz_fix_u256_zero();
-    tz_fix_u256 den = *den_in;
-    int dist = tz_fix_u256_bits(rem) - tz_fix_u256_bits(&den);
+static tsuzuri_fix_u256 tsuzuri_rat_u256_div256(tsuzuri_fix_u256 *rem, const tsuzuri_fix_u256 *den_in) {
+    tsuzuri_fix_u256 q = tsuzuri_fix_u256_zero();
+    tsuzuri_fix_u256 den = *den_in;
+    int dist = tsuzuri_fix_u256_bits(rem) - tsuzuri_fix_u256_bits(&den);
     if (dist < 0) return q;
-    tz_fix_u256_shl(&den, dist);
+    tsuzuri_fix_u256_shl(&den, dist);
     for (int i = dist; i >= 0; --i) {
-        if (tz_fix_u256_cmp(rem, &den) >= 0) {
-            tz_fix_u256_sub(rem, &den);
+        if (tsuzuri_fix_u256_cmp(rem, &den) >= 0) {
+            tsuzuri_fix_u256_sub(rem, &den);
             q.w[i / 64] |= 1ULL << (i % 64);
         }
-        tz_fix_u256_shr1(&den);
+        tsuzuri_fix_u256_shr1(&den);
     }
     return q;
 }
 
-static u128 tz_rat_gcd_u256_u128(const tz_fix_u256 *n, u128 g) {
+static u128 tsuzuri_rat_gcd_u256_u128(const tsuzuri_fix_u256 *n, u128 g) {
     if (g <= 1) return 1;
-    tz_fix_u256 rem = *n;
-    (void)tz_fix_u256_div128(&rem, g);
+    tsuzuri_fix_u256 rem = *n;
+    (void)tsuzuri_fix_u256_div128(&rem, g);
     u128 r = ((u128)rem.w[1] << 64) | rem.w[0];
-    return tz_rat_gcd128(r, g);
+    return tsuzuri_rat_gcd128(r, g);
 }
 
-static int tz_rat_mul128_fits(u128 a, u128 b, u128 limit, u128 *out) {
+static int tsuzuri_rat_mul128_fits(u128 a, u128 b, u128 limit, u128 *out) {
     if (!a || !b) { *out = 0; return 1; }
-    tz_fix_u256 p = tz_fix_u256_mul128(a, b);
+    tsuzuri_fix_u256 p = tsuzuri_fix_u256_mul128(a, b);
     if (p.w[2] | p.w[3]) return 0;
     u128 v = ((u128)p.w[1] << 64) | p.w[0];
     if (v > limit) return 0;
@@ -3399,20 +3399,20 @@ static int tz_rat_mul128_fits(u128 a, u128 b, u128 limit, u128 *out) {
 }
 
 __attribute__((visibility("hidden")))
-void tz_rat64_canonical(u64 *out_n, u64 *out_d, u64 na, u64 da) {
+void tsuzuri_rat64_canonical(u64 *out_n, u64 *out_d, u64 na, u64 da) {
     if (!na) { *out_n = 0; *out_d = 1; return; }
     int neg_n = (int)(na >> 63), neg_d = (int)(da >> 63);
     int neg = neg_n ^ neg_d;
     u64 mn = neg_n ? -na : na;
     u64 md = neg_d ? -da : da;
-    u64 g = tz_rat_gcd64(mn, md);
+    u64 g = tsuzuri_rat_gcd64(mn, md);
     if (g > 1) { mn /= g; md /= g; }
     *out_n = neg ? -mn : mn;
     *out_d = md;
 }
 
 __attribute__((visibility("hidden")))
-void tz_rat128_canonical(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
+void tsuzuri_rat128_canonical(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
                          u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi) {
     u128 na = ((u128)na_hi << 64) | na_lo;
     if (!na) {
@@ -3425,10 +3425,10 @@ void tz_rat128_canonical(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     int neg = neg_n ^ neg_d;
     u128 mn = neg_n ? -na : na;
     u128 md = neg_d ? -da : da;
-    u128 g = tz_rat_gcd128(mn, md);
+    u128 g = tsuzuri_rat_gcd128(mn, md);
     if (g > 1) {
-        mn = tz_rat_divmod128(mn, g, 0);
-        md = tz_rat_divmod128(md, g, 0);
+        mn = tsuzuri_rat_divmod128(mn, g, 0);
+        md = tsuzuri_rat_divmod128(md, g, 0);
     }
     u128 sn = neg ? -mn : mn;
     *out_nlo = (u64)sn; *out_nhi = (u64)(sn >> 64);
@@ -3437,14 +3437,14 @@ void tz_rat128_canonical(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
 
 /* status: 0 = ok, 1 = overflow, 3 = div_zero */
 __attribute__((visibility("hidden")))
-int tz_rat64_make(u64 *out_n, u64 *out_d, u64 na, u64 da) {
+int tsuzuri_rat64_make(u64 *out_n, u64 *out_d, u64 na, u64 da) {
     if (!da) { *out_n = 0; *out_d = 1; return 3; }
     if (!na) { *out_n = 0; *out_d = 1; return 0; }
     int neg_n = (int)(na >> 63), neg_d = (int)(da >> 63);
     int neg = neg_n ^ neg_d;
     u64 mn = neg_n ? -na : na;
     u64 md = neg_d ? -da : da;
-    u64 g = tz_rat_gcd64(mn, md);
+    u64 g = tsuzuri_rat_gcd64(mn, md);
     if (g > 1) { mn /= g; md /= g; }
     u64 max64 = (1ULL << 63) - 1ULL;
     if (mn > max64 || md > max64) { *out_n = 0; *out_d = 1; return 1; }
@@ -3454,7 +3454,7 @@ int tz_rat64_make(u64 *out_n, u64 *out_d, u64 na, u64 da) {
 }
 
 __attribute__((visibility("hidden")))
-int tz_rat128_make(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
+int tsuzuri_rat128_make(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
                    u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi) {
     u128 da = ((u128)da_hi << 64) | da_lo;
     if (!da) {
@@ -3470,10 +3470,10 @@ int tz_rat128_make(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     int neg = neg_n ^ neg_d;
     u128 mn = neg_n ? -na : na;
     u128 md = neg_d ? -da : da;
-    u128 g = tz_rat_gcd128(mn, md);
+    u128 g = tsuzuri_rat_gcd128(mn, md);
     if (g > 1) {
-        mn = tz_rat_divmod128(mn, g, 0);
-        md = tz_rat_divmod128(md, g, 0);
+        mn = tsuzuri_rat_divmod128(mn, g, 0);
+        md = tsuzuri_rat_divmod128(md, g, 0);
     }
     u128 max128 = ((u128)1 << 127) - 1;
     if (mn > max128 || md > max128) {
@@ -3486,7 +3486,7 @@ int tz_rat128_make(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     return 0;
 }
 
-static inline u64 tz_rat64_op_gcd(u64 u, u64 v) {
+static inline u64 tsuzuri_rat64_op_gcd(u64 u, u64 v) {
     if (!u) return v;
     if (!v) return u;
     if (u > v) {
@@ -3500,10 +3500,10 @@ static inline u64 tz_rat64_op_gcd(u64 u, u64 v) {
             if (!v) return u;
         }
     }
-    int shift = tz_rat_ctz64(u | v);
-    u >>= tz_rat_ctz64(u);
+    int shift = tsuzuri_rat_ctz64(u | v);
+    u >>= tsuzuri_rat_ctz64(u);
     do {
-        v >>= tz_rat_ctz64(v);
+        v >>= tsuzuri_rat_ctz64(v);
         if (u > v) { u64 t = u; u = v; v = t; }
         v -= u;
     } while (v);
@@ -3513,11 +3513,11 @@ static inline u64 tz_rat64_op_gcd(u64 u, u64 v) {
 /* op: 0 = add, 1 = sub, 2 = mul, 3 = div, 4 = rem.
    status: 0 = ok, 1 = overflow, 3 = div_zero */
 __attribute__((visibility("hidden")))
-int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 raw_db, int op) {
+int tsuzuri_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 raw_db, int op) {
     u64 max64 = (1ULL << 63) - 1ULL;
     u64 can_na, can_da, can_nb, can_db;
-    tz_rat64_canonical(&can_na, &can_da, raw_na, raw_da);
-    tz_rat64_canonical(&can_nb, &can_db, raw_nb, raw_db);
+    tsuzuri_rat64_canonical(&can_na, &can_da, raw_na, raw_da);
+    tsuzuri_rat64_canonical(&can_nb, &can_db, raw_nb, raw_db);
     if ((op == 3 || op == 4) && !can_nb) {
         *out_n = 0; *out_d = 1;
         return 3;
@@ -3532,8 +3532,8 @@ int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 
             can_db = tmp;
         }
         if (!ma || !mb) { *out_n = 0; *out_d = 1; return 0; }
-        u64 g1 = tz_rat64_op_gcd(ma, can_db);
-        u64 g2 = tz_rat64_op_gcd(mb, can_da);
+        u64 g1 = tsuzuri_rat64_op_gcd(ma, can_db);
+        u64 g2 = tsuzuri_rat64_op_gcd(mb, can_da);
         u128 pn = (u128)(ma / g1) * (mb / g2);
         u128 pd = (u128)(can_da / g2) * (can_db / g1);
         if (pn > max64 || pd > max64) { *out_n = 0; *out_d = 1; return 1; }
@@ -3545,25 +3545,25 @@ int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 
     }
     if (op == 4) {
         if (!ma) { *out_n = 0; *out_d = 1; return 0; }
-        u64 g = tz_rat64_op_gcd(can_da, can_db);
+        u64 g = tsuzuri_rat64_op_gcd(can_da, can_db);
         u64 ua = can_da / g, ub = can_db / g;
         u128 lhs = (u128)ma * ub;
         u128 rhs = (u128)mb * ua;
         u128 rem = 0;
-        (void)tz_rat_divmod128(lhs, rhs, &rem);
+        (void)tsuzuri_rat_divmod128(lhs, rhs, &rem);
         if (!rem) { *out_n = 0; *out_d = 1; return 0; }
         /* Common denominator is L = ua * can_db = ua * ub * g. Reduce rem against ua, ub, g in turn. */
         u128 tmp = rem;
-        u64 ga = tz_rat64_op_gcd(tz_bid_div128_u64(&tmp, ua), ua);
-        rem = tz_rat_divmod128(rem, ga, 0);
+        u64 ga = tsuzuri_rat64_op_gcd(tsuzuri_bid_div128_u64(&tmp, ua), ua);
+        rem = tsuzuri_rat_divmod128(rem, ga, 0);
         ua /= ga;
         tmp = rem;
-        u64 gb = tz_rat64_op_gcd(tz_bid_div128_u64(&tmp, ub), ub);
-        rem = tz_rat_divmod128(rem, gb, 0);
+        u64 gb = tsuzuri_rat64_op_gcd(tsuzuri_bid_div128_u64(&tmp, ub), ub);
+        rem = tsuzuri_rat_divmod128(rem, gb, 0);
         ub /= gb;
         tmp = rem;
-        u64 gg = tz_rat64_op_gcd(tz_bid_div128_u64(&tmp, g), g);
-        rem = tz_rat_divmod128(rem, gg, 0);
+        u64 gg = tsuzuri_rat64_op_gcd(tsuzuri_bid_div128_u64(&tmp, g), g);
+        rem = tsuzuri_rat_divmod128(rem, gg, 0);
         g /= gg;
         u128 den128 = (u128)ua * ub;
         if ((den128 >> 64) != 0) { *out_n = 0; *out_d = 1; return 1; }
@@ -3578,7 +3578,7 @@ int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 
     if (op == 1) neg_b ^= 1;
     if (!ma) { *out_n = neg_b ? -mb : mb; *out_d = can_db; return 0; }
     if (!mb) { *out_n = neg_a ? -ma : ma; *out_d = can_da; return 0; }
-    u64 g = tz_rat64_op_gcd(can_da, can_db);
+    u64 g = tsuzuri_rat64_op_gcd(can_da, can_db);
     u64 ua = can_da / g, ub = can_db / g;
     u128 t1 = (u128)ma * ub;
     u128 t2 = (u128)mb * ua;
@@ -3597,10 +3597,10 @@ int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 
     if (!mag_n) { *out_n = 0; *out_d = 1; return 0; }
     if (g > 1) {
         u128 tmp = mag_n;
-        u64 r = tz_bid_div128_u64(&tmp, g);
-        u64 g2 = tz_rat64_op_gcd(r, g);
+        u64 r = tsuzuri_bid_div128_u64(&tmp, g);
+        u64 g2 = tsuzuri_rat64_op_gcd(r, g);
         if (g2 > 1) {
-            (void)tz_bid_div128_u64(&mag_n, g2);
+            (void)tsuzuri_bid_div128_u64(&mag_n, g2);
             can_db /= g2;
         }
     }
@@ -3613,13 +3613,13 @@ int tz_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb, u64 
 }
 
 __attribute__((visibility("hidden")))
-int tz_rat128_op(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
+int tsuzuri_rat128_op(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
                  u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi,
                  u64 nb_lo, u64 nb_hi, u64 db_lo, u64 db_hi, int op) {
     u128 max128 = ((u128)1 << 127) - 1;
     u64 cna_lo, cna_hi, cda_lo, cda_hi, cnb_lo, cnb_hi, cdb_lo, cdb_hi;
-    tz_rat128_canonical(&cna_lo, &cna_hi, &cda_lo, &cda_hi, na_lo, na_hi, da_lo, da_hi);
-    tz_rat128_canonical(&cnb_lo, &cnb_hi, &cdb_lo, &cdb_hi, nb_lo, nb_hi, db_lo, db_hi);
+    tsuzuri_rat128_canonical(&cna_lo, &cna_hi, &cda_lo, &cda_hi, na_lo, na_hi, da_lo, da_hi);
+    tsuzuri_rat128_canonical(&cnb_lo, &cnb_hi, &cdb_lo, &cdb_hi, nb_lo, nb_hi, db_lo, db_hi);
     u128 can_na = ((u128)cna_hi << 64) | cna_lo;
     u128 can_da = ((u128)cda_hi << 64) | cda_lo;
     u128 can_nb = ((u128)cnb_hi << 64) | cnb_lo;
@@ -3641,14 +3641,14 @@ int tz_rat128_op(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
             *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
             return 0;
         }
-        u128 g1 = tz_rat_gcd128(ma, can_db);
-        u128 g2 = tz_rat_gcd128(mb, can_da);
-        u128 a1 = g1 > 1 ? tz_rat_divmod128(ma, g1, 0) : ma;
-        u128 d2 = g1 > 1 ? tz_rat_divmod128(can_db, g1, 0) : can_db;
-        u128 b1 = g2 > 1 ? tz_rat_divmod128(mb, g2, 0) : mb;
-        u128 d1 = g2 > 1 ? tz_rat_divmod128(can_da, g2, 0) : can_da;
+        u128 g1 = tsuzuri_rat_gcd128(ma, can_db);
+        u128 g2 = tsuzuri_rat_gcd128(mb, can_da);
+        u128 a1 = g1 > 1 ? tsuzuri_rat_divmod128(ma, g1, 0) : ma;
+        u128 d2 = g1 > 1 ? tsuzuri_rat_divmod128(can_db, g1, 0) : can_db;
+        u128 b1 = g2 > 1 ? tsuzuri_rat_divmod128(mb, g2, 0) : mb;
+        u128 d1 = g2 > 1 ? tsuzuri_rat_divmod128(can_da, g2, 0) : can_da;
         u128 pn, pd;
-        if (!tz_rat_mul128_fits(a1, b1, max128, &pn) || !tz_rat_mul128_fits(d1, d2, max128, &pd)) {
+        if (!tsuzuri_rat_mul128_fits(a1, b1, max128, &pn) || !tsuzuri_rat_mul128_fits(d1, d2, max128, &pd)) {
             *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
             return 1;
         }
@@ -3662,29 +3662,29 @@ int tz_rat128_op(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
             *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
             return 0;
         }
-        u128 g = tz_rat_gcd128(can_da, can_db);
-        u128 ua = g > 1 ? tz_rat_divmod128(can_da, g, 0) : can_da;
-        u128 ub = g > 1 ? tz_rat_divmod128(can_db, g, 0) : can_db;
-        tz_fix_u256 lhs = tz_fix_u256_mul128(ma, ub);
-        tz_fix_u256 rhs = tz_fix_u256_mul128(mb, ua);
-        (void)tz_rat_u256_div256(&lhs, &rhs);
+        u128 g = tsuzuri_rat_gcd128(can_da, can_db);
+        u128 ua = g > 1 ? tsuzuri_rat_divmod128(can_da, g, 0) : can_da;
+        u128 ub = g > 1 ? tsuzuri_rat_divmod128(can_db, g, 0) : can_db;
+        tsuzuri_fix_u256 lhs = tsuzuri_fix_u256_mul128(ma, ub);
+        tsuzuri_fix_u256 rhs = tsuzuri_fix_u256_mul128(mb, ua);
+        (void)tsuzuri_rat_u256_div256(&lhs, &rhs);
         if (!(lhs.w[0] | lhs.w[1] | lhs.w[2] | lhs.w[3])) {
             *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
             return 0;
         }
-        u128 ga = tz_rat_gcd_u256_u128(&lhs, ua);
-        if (ga > 1) { lhs = tz_fix_u256_div128(&lhs, ga); ua = tz_rat_divmod128(ua, ga, 0); }
-        u128 gb = tz_rat_gcd_u256_u128(&lhs, ub);
-        if (gb > 1) { lhs = tz_fix_u256_div128(&lhs, gb); ub = tz_rat_divmod128(ub, gb, 0); }
-        u128 gg = tz_rat_gcd_u256_u128(&lhs, g);
-        if (gg > 1) { lhs = tz_fix_u256_div128(&lhs, gg); g = tz_rat_divmod128(g, gg, 0); }
+        u128 ga = tsuzuri_rat_gcd_u256_u128(&lhs, ua);
+        if (ga > 1) { lhs = tsuzuri_fix_u256_div128(&lhs, ga); ua = tsuzuri_rat_divmod128(ua, ga, 0); }
+        u128 gb = tsuzuri_rat_gcd_u256_u128(&lhs, ub);
+        if (gb > 1) { lhs = tsuzuri_fix_u256_div128(&lhs, gb); ub = tsuzuri_rat_divmod128(ub, gb, 0); }
+        u128 gg = tsuzuri_rat_gcd_u256_u128(&lhs, g);
+        if (gg > 1) { lhs = tsuzuri_fix_u256_div128(&lhs, gg); g = tsuzuri_rat_divmod128(g, gg, 0); }
         if (lhs.w[2] | lhs.w[3]) {
             *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
             return 1;
         }
         u128 rn = ((u128)lhs.w[1] << 64) | lhs.w[0];
         u128 pd_mid, pd;
-        if (rn > max128 || !tz_rat_mul128_fits(ua, ub, max128, &pd_mid) || !tz_rat_mul128_fits(pd_mid, g, max128, &pd)) {
+        if (rn > max128 || !tsuzuri_rat_mul128_fits(ua, ub, max128, &pd_mid) || !tsuzuri_rat_mul128_fits(pd_mid, g, max128, &pd)) {
             *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
             return 1;
         }
@@ -3706,24 +3706,24 @@ int tz_rat128_op(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
         *out_dlo = (u64)can_da; *out_dhi = (u64)(can_da >> 64);
         return 0;
     }
-    u128 g = tz_rat_gcd128(can_da, can_db);
-    u128 ua = g > 1 ? tz_rat_divmod128(can_da, g, 0) : can_da;
-    u128 ub = g > 1 ? tz_rat_divmod128(can_db, g, 0) : can_db;
-    tz_fix_u256 t1 = tz_fix_u256_mul128(ma, ub);
-    tz_fix_u256 t2 = tz_fix_u256_mul128(mb, ua);
-    tz_fix_u256 mag_n;
+    u128 g = tsuzuri_rat_gcd128(can_da, can_db);
+    u128 ua = g > 1 ? tsuzuri_rat_divmod128(can_da, g, 0) : can_da;
+    u128 ub = g > 1 ? tsuzuri_rat_divmod128(can_db, g, 0) : can_db;
+    tsuzuri_fix_u256 t1 = tsuzuri_fix_u256_mul128(ma, ub);
+    tsuzuri_fix_u256 t2 = tsuzuri_fix_u256_mul128(mb, ua);
+    tsuzuri_fix_u256 mag_n;
     int neg;
     if (neg_a == neg_b) {
         mag_n = t1;
-        tz_rat_u256_add(&mag_n, &t2);
+        tsuzuri_rat_u256_add(&mag_n, &t2);
         neg = neg_a;
-    } else if (tz_fix_u256_cmp(&t1, &t2) >= 0) {
+    } else if (tsuzuri_fix_u256_cmp(&t1, &t2) >= 0) {
         mag_n = t1;
-        tz_fix_u256_sub(&mag_n, &t2);
+        tsuzuri_fix_u256_sub(&mag_n, &t2);
         neg = neg_a;
     } else {
         mag_n = t2;
-        tz_fix_u256_sub(&mag_n, &t1);
+        tsuzuri_fix_u256_sub(&mag_n, &t1);
         neg = neg_b;
     }
     if (!(mag_n.w[0] | mag_n.w[1] | mag_n.w[2] | mag_n.w[3])) {
@@ -3731,10 +3731,10 @@ int tz_rat128_op(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
         return 0;
     }
     if (g > 1) {
-        u128 g2 = tz_rat_gcd_u256_u128(&mag_n, g);
+        u128 g2 = tsuzuri_rat_gcd_u256_u128(&mag_n, g);
         if (g2 > 1) {
-            mag_n = tz_fix_u256_div128(&mag_n, g2);
-            can_db = tz_rat_divmod128(can_db, g2, 0);
+            mag_n = tsuzuri_fix_u256_div128(&mag_n, g2);
+            can_db = tsuzuri_rat_divmod128(can_db, g2, 0);
         }
     }
     if (mag_n.w[2] | mag_n.w[3]) {
@@ -3743,7 +3743,7 @@ int tz_rat128_op(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     }
     u128 rn = ((u128)mag_n.w[1] << 64) | mag_n.w[0];
     u128 pd;
-    if (rn > max128 || !tz_rat_mul128_fits(ua, can_db, max128, &pd)) {
+    if (rn > max128 || !tsuzuri_rat_mul128_fits(ua, can_db, max128, &pd)) {
         *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
         return 1;
     }
@@ -3754,7 +3754,7 @@ int tz_rat128_op(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
 }
 
 __attribute__((visibility("hidden")))
-int tz_rat128_cmp(u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi,
+int tsuzuri_rat128_cmp(u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi,
                   u64 nb_lo, u64 nb_hi, u64 db_lo, u64 db_hi) {
     u128 na = ((u128)na_hi << 64) | na_lo;
     u128 nb = ((u128)nb_hi << 64) | nb_lo;
@@ -3767,24 +3767,24 @@ int tz_rat128_cmp(u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi,
     u128 mb = neg_b ? -nb : nb;
     u128 da = ((u128)da_hi << 64) | da_lo;
     u128 db = ((u128)db_hi << 64) | db_lo;
-    tz_fix_u256 lhs = tz_fix_u256_mul128(ma, db);
-    tz_fix_u256 rhs = tz_fix_u256_mul128(mb, da);
-    int c = tz_fix_u256_cmp(&lhs, &rhs);
+    tsuzuri_fix_u256 lhs = tsuzuri_fix_u256_mul128(ma, db);
+    tsuzuri_fix_u256 rhs = tsuzuri_fix_u256_mul128(mb, da);
+    int c = tsuzuri_fix_u256_cmp(&lhs, &rhs);
     return neg_a ? -c : c;
 }
 
 __attribute__((visibility("hidden")))
-int tz_rat_powi(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
+int tsuzuri_rat_powi(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
                 u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi, int bits, int exp) {
     u128 max_mag = (bits == 128 ? ((u128)1 << 127) : ((u128)1 << 63)) - 1;
     u64 cn_lo, cn_hi, cd_lo, cd_hi;
     if (bits == 64) {
         u64 cn, cd;
-        tz_rat64_canonical(&cn, &cd, na_lo, da_lo);
+        tsuzuri_rat64_canonical(&cn, &cd, na_lo, da_lo);
         cn_lo = cn; cn_hi = (cn >> 63) ? ~0ULL : 0ULL;
         cd_lo = cd; cd_hi = 0;
     } else {
-        tz_rat128_canonical(&cn_lo, &cn_hi, &cd_lo, &cd_hi, na_lo, na_hi, da_lo, da_hi);
+        tsuzuri_rat128_canonical(&cn_lo, &cn_hi, &cd_lo, &cd_hi, na_lo, na_hi, da_lo, da_hi);
     }
     if (exp == 0) {
         *out_nlo = 1; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
@@ -3813,14 +3813,14 @@ int tz_rat_powi(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     if (bd > 1 && e >= (u64)bits) { *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0; return 1; }
     while (e) {
         if (e & 1) {
-            if (!tz_rat_mul128_fits(rn, bn, max_mag, &rn) || !tz_rat_mul128_fits(rd, bd, max_mag, &rd)) {
+            if (!tsuzuri_rat_mul128_fits(rn, bn, max_mag, &rn) || !tsuzuri_rat_mul128_fits(rd, bd, max_mag, &rd)) {
                 *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
                 return 1;
             }
         }
         e >>= 1;
         if (e) {
-            if (!tz_rat_mul128_fits(bn, bn, max_mag, &bn) || !tz_rat_mul128_fits(bd, bd, max_mag, &bd)) {
+            if (!tsuzuri_rat_mul128_fits(bn, bn, max_mag, &bn) || !tsuzuri_rat_mul128_fits(bd, bd, max_mag, &bd)) {
                 *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
                 return 1;
             }
@@ -3835,23 +3835,23 @@ int tz_rat_powi(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
 
 /* mode: 0 = floor, 1 = ceil, 2 = trunc, 3 = round (ties away from zero), 4 = round_even */
 __attribute__((visibility("hidden")))
-void tz_rat_round_unit(u64 *out_lo, u64 *out_hi, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi, int bits, int mode) {
+void tsuzuri_rat_round_unit(u64 *out_lo, u64 *out_hi, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi, int bits, int mode) {
     u128 na = bits == 128 ? (((u128)na_hi << 64) | na_lo) : (u128)(long long)na_lo;
     int neg = bits == 128 ? (int)(na_hi >> 63) : ((long long)na_lo < 0);
     if (!na) { *out_lo = 0; *out_hi = 0; return; }
     u128 mn = neg ? -na : na;
     u128 md = bits == 128 ? (((u128)da_hi << 64) | da_lo) : da_lo;
     u128 rem = 0;
-    u128 q = tz_rat_divmod128(mn, md, &rem);
+    u128 q = tsuzuri_rat_divmod128(mn, md, &rem);
     int inc = 0;
     if (rem != 0) {
         if (mode == 0) inc = neg;
         else if (mode == 1) inc = !neg;
         else if (mode == 3 || mode == 4) {
-            tz_fix_u256 twice = tz_fix_u256_from128(rem);
-            tz_fix_u256_shl(&twice, 1);
-            tz_fix_u256 den_w = tz_fix_u256_from128(md);
-            int c = tz_fix_u256_cmp(&twice, &den_w);
+            tsuzuri_fix_u256 twice = tsuzuri_fix_u256_from128(rem);
+            tsuzuri_fix_u256_shl(&twice, 1);
+            tsuzuri_fix_u256 den_w = tsuzuri_fix_u256_from128(md);
+            int c = tsuzuri_fix_u256_cmp(&twice, &den_w);
             if (mode == 3) inc = (c >= 0);
             else inc = (c > 0) || (c == 0 && (q & 1));
         }
@@ -3865,7 +3865,7 @@ void tz_rat_round_unit(u64 *out_lo, u64 *out_hi, u64 na_lo, u64 na_hi, u64 da_lo
 
 /* Best rational approximation in [0, max_num] with denominator <= max_den (`max_den >= 1`)
    for exact positive `num / den` (`tzrt_big`). Uses exact continued-fraction convergents + semiconvergent. */
-static void tz_rat_approx_big(u128 *out_p, u128 *out_q, const tzrt_big *num_in, const tzrt_big *den_in,
+static void tsuzuri_rat_approx_big(u128 *out_p, u128 *out_q, const tzrt_big *num_in, const tzrt_big *den_in,
                               u128 max_num, u128 max_den) {
     if (!num_in->n) { *out_p = 0; *out_q = 1; return; }
     tzrt_big lim_num = small(max_num);
@@ -3880,8 +3880,8 @@ static void tz_rat_approx_big(u128 *out_p, u128 *out_q, const tzrt_big *num_in, 
         tzrt_big rem = r0;
         tzrt_big a_big = divide(&rem, &r1);
         /* Check if q0 + a * q1 > max_den or p0 + a * p1 > max_num */
-        u128 room_q = q1 ? tz_rat_divmod128(max_den - q0, q1, 0) : max_den;
-        u128 room_p = p1 ? tz_rat_divmod128(max_num - p0, p1, 0) : max_num;
+        u128 room_q = q1 ? tsuzuri_rat_divmod128(max_den - q0, q1, 0) : max_den;
+        u128 room_p = p1 ? tsuzuri_rat_divmod128(max_num - p0, p1, 0) : max_num;
         u128 k = room_q < room_p ? room_q : room_p;
         tzrt_big k_big = small(k);
         if (compare(&a_big, &k_big) > 0) {
@@ -3929,7 +3929,7 @@ static void tz_rat_approx_big(u128 *out_p, u128 *out_q, const tzrt_big *num_in, 
 
 /* Rational.approximate max_den x. Returns 1 if max_den <= 0, else 0. */
 __attribute__((visibility("hidden")))
-int tz_rat_approximate(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
+int tsuzuri_rat_approximate(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
                        u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi,
                        u64 maxd_lo, u64 maxd_hi, int bits) {
     int maxd_neg = bits == 128 ? (int)(maxd_hi >> 63) : ((long long)maxd_lo < 0);
@@ -3949,7 +3949,7 @@ int tz_rat_approximate(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     u128 md = bits == 128 ? (((u128)da_hi << 64) | da_lo) : da_lo;
     tzrt_big bn = small(mn), bd = small(md);
     u128 p = 0, q = 1;
-    tz_rat_approx_big(&p, &q, &bn, &bd, max_num, max_den);
+    tsuzuri_rat_approx_big(&p, &q, &bn, &bd, max_num, max_den);
     u128 sn = (p && neg) ? -p : p;
     if (bits == 64) sn = (u64)sn;
     *out_nlo = (u64)sn; *out_nhi = (u64)(sn >> 64);
@@ -3958,9 +3958,9 @@ int tz_rat_approximate(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
 }
 
 __attribute__((visibility("hidden")))
-void tz_rat128_to_rat64(u64 *out_n, u64 *out_d, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi) {
+void tsuzuri_rat128_to_rat64(u64 *out_n, u64 *out_d, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi) {
     u64 cna_lo, cna_hi, cda_lo, cda_hi;
-    tz_rat128_canonical(&cna_lo, &cna_hi, &cda_lo, &cda_hi, na_lo, na_hi, da_lo, da_hi);
+    tsuzuri_rat128_canonical(&cna_lo, &cna_hi, &cda_lo, &cda_hi, na_lo, na_hi, da_lo, da_hi);
     u128 cn = ((u128)cna_hi << 64) | cna_lo;
     if (!cn) { *out_n = 0; *out_d = 1; return; }
     int neg = (int)(cna_hi >> 63);
@@ -3975,14 +3975,14 @@ void tz_rat128_to_rat64(u64 *out_n, u64 *out_d, u64 na_lo, u64 na_hi, u64 da_lo,
     }
     tzrt_big bn = small(mn), bd = small(md);
     u128 p = 0, q = 1;
-    tz_rat_approx_big(&p, &q, &bn, &bd, max64, max64);
+    tsuzuri_rat_approx_big(&p, &q, &bn, &bd, max64, max64);
     u64 rn = (u64)p;
     *out_n = (rn && neg) ? -rn : rn;
     *out_d = (u64)q;
 }
 
 __attribute__((visibility("hidden")))
-void tz_rat_from_numeric(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
+void tsuzuri_rat_from_numeric(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
                          const unsigned char *input, int from_kind, int to_bits) {
     tzrt_format src = format(from_kind);
     tzrt_number v = decode(input, src);
@@ -3998,7 +3998,7 @@ void tz_rat_from_numeric(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     } else {
         tzrt_big num, den;
         rational(&v, src.base, &num, &den);
-        tz_rat_approx_big(&p, &q, &num, &den, max_mag, max_mag);
+        tsuzuri_rat_approx_big(&p, &q, &num, &den, max_mag, max_mag);
     }
     u128 sn = (p && v.negative) ? -p : p;
     if (to_bits == 64) sn = (u64)sn;
@@ -4007,7 +4007,7 @@ void tz_rat_from_numeric(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
 }
 
 __attribute__((visibility("hidden")))
-void tz_rat_to_numeric(unsigned char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi,
+void tsuzuri_rat_to_numeric(unsigned char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi,
                        int from_bits, int to_kind) {
     tzrt_format target = format(to_kind);
     u128 na = from_bits == 128 ? (((u128)na_hi << 64) | na_lo) : (u128)(long long)na_lo;
@@ -4018,7 +4018,7 @@ void tz_rat_to_numeric(unsigned char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 
         u128 maximum = mask(target.width - target.sign);
         if (target.sign && neg) maximum += 1;
         if (!target.sign && neg) { store(out, 0, target.width); return; }
-        u128 q = tz_rat_divmod128(mn, md, 0);
+        u128 q = tsuzuri_rat_divmod128(mn, md, 0);
         if (q > maximum) q = maximum;
         store(out, neg ? -q : q, target.width);
         return;
@@ -4028,7 +4028,7 @@ void tz_rat_to_numeric(unsigned char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 
 }
 
 __attribute__((visibility("hidden")))
-void tz_rat_from_fix(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
+void tsuzuri_rat_from_fix(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
                      u64 in_lo, u64 in_hi, int from_bits, int from_scale, int to_bits) {
     u128 raw = from_bits == 128 ? (((u128)in_hi << 64) | in_lo) : (u128)(long long)in_lo;
     if (!raw) {
@@ -4041,7 +4041,7 @@ void tz_rat_from_fix(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     tzrt_big num = small(mag), den = small(1);
     power(&den, 10, from_scale);
     u128 p = 0, q = 1;
-    tz_rat_approx_big(&p, &q, &num, &den, max_mag, max_mag);
+    tsuzuri_rat_approx_big(&p, &q, &num, &den, max_mag, max_mag);
     u128 sn = (p && neg) ? -p : p;
     if (to_bits == 64) sn = (u64)sn;
     *out_nlo = (u64)sn; *out_nhi = (u64)(sn >> 64);
@@ -4049,7 +4049,7 @@ void tz_rat_from_fix(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
 }
 
 __attribute__((visibility("hidden")))
-void tz_rat_to_fix(u64 *out_lo, u64 *out_hi, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi,
+void tsuzuri_rat_to_fix(u64 *out_lo, u64 *out_hi, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi,
                    int from_bits, int to_bits, int to_scale) {
     u128 na = from_bits == 128 ? (((u128)na_hi << 64) | na_lo) : (u128)(long long)na_lo;
     if (!na) { *out_lo = 0; *out_hi = 0; return; }
@@ -4068,7 +4068,7 @@ void tz_rat_to_fix(u64 *out_lo, u64 *out_hi, u64 na_lo, u64 na_hi, u64 da_lo, u6
     *out_hi = (u64)(res >> 64);
 }
 
-static int tz_rat_write_u128(char *out, u128 mag) {
+static int tsuzuri_rat_write_u128(char *out, u128 mag) {
     char digits[48];
     int count = 0;
     while (mag >> 64) {
@@ -4076,22 +4076,22 @@ static int tz_rat_write_u128(char *out, u128 mag) {
         digits[count++] = (char)('0' + pair % 10);
         digits[count++] = (char)('0' + pair / 10);
     }
-    count += tz_bid_digits_reversed(digits + count, (u64)mag);
+    count += tsuzuri_bid_digits_reversed(digits + count, (u64)mag);
     while (count > 1 && digits[count - 1] == '0') --count;
     for (int i = 0; i < count; ++i) out[i] = digits[count - 1 - i];
     return count;
 }
 
 __attribute__((visibility("hidden")))
-int tz_rat_format(char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi, int bits) {
+int tsuzuri_rat_format(char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi, int bits) {
     u64 cn_lo, cn_hi, cd_lo, cd_hi;
     if (bits == 64) {
         u64 cn, cd;
-        tz_rat64_canonical(&cn, &cd, na_lo, da_lo);
+        tsuzuri_rat64_canonical(&cn, &cd, na_lo, da_lo);
         cn_lo = cn; cn_hi = (cn >> 63) ? ~0ULL : 0ULL;
         cd_lo = cd; cd_hi = 0;
     } else {
-        tz_rat128_canonical(&cn_lo, &cn_hi, &cd_lo, &cd_hi, na_lo, na_hi, da_lo, da_hi);
+        tsuzuri_rat128_canonical(&cn_lo, &cn_hi, &cd_lo, &cd_hi, na_lo, na_hi, da_lo, da_hi);
     }
     u128 cn = ((u128)cn_hi << 64) | cn_lo;
     if (!cn) { out[0] = '0'; return 1; }
@@ -4100,31 +4100,31 @@ int tz_rat_format(char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi, int bit
     u128 md = ((u128)cd_hi << 64) | cd_lo;
     int len = 0;
     if (neg) out[len++] = '-';
-    len += tz_rat_write_u128(out + len, mn);
+    len += tsuzuri_rat_write_u128(out + len, mn);
     if (md != 1) {
         out[len++] = '/';
-        len += tz_rat_write_u128(out + len, md);
+        len += tsuzuri_rat_write_u128(out + len, md);
     }
     return len;
 }
 
 __attribute__((visibility("hidden")))
-int tz_rat_format_spec(char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi, int bits, int flags, int precision) {
+int tsuzuri_rat_format_spec(char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi, int bits, int flags, int precision) {
     int plus = flags & 1, style = (flags >> 4) & 15;
     u64 cn_lo, cn_hi, cd_lo, cd_hi;
     if (bits == 64) {
         u64 cn, cd;
-        tz_rat64_canonical(&cn, &cd, na_lo, da_lo);
+        tsuzuri_rat64_canonical(&cn, &cd, na_lo, da_lo);
         cn_lo = cn; cn_hi = (cn >> 63) ? ~0ULL : 0ULL;
         cd_lo = cd; cd_hi = 0;
     } else {
-        tz_rat128_canonical(&cn_lo, &cn_hi, &cd_lo, &cd_hi, na_lo, na_hi, da_lo, da_hi);
+        tsuzuri_rat128_canonical(&cn_lo, &cn_hi, &cd_lo, &cd_hi, na_lo, na_hi, da_lo, da_hi);
     }
     u128 cn = ((u128)cn_hi << 64) | cn_lo;
     int neg = (int)(cn_hi >> 63);
     if (style != 1 && style != 2) {
         int len = neg ? 0 : signed_prefix(out, 0, plus);
-        return len + tz_rat_format(out + len, cn_lo, cn_hi, cd_lo, cd_hi, bits);
+        return len + tsuzuri_rat_format(out + len, cn_lo, cn_hi, cd_lo, cd_hi, bits);
     }
     int length = signed_prefix(out, neg, plus);
     if (!cn) {
@@ -4186,7 +4186,7 @@ int tz_rat_format_spec(char *out, u64 na_lo, u64 na_hi, u64 da_lo, u64 da_hi, in
     return length;
 }
 
-static int tz_rat_parse_uint(const char *s, u64 len, tzrt_big *out) {
+static int tsuzuri_rat_parse_uint(const char *s, u64 len, tzrt_big *out) {
     if (!len) return 0;
     *out = small(0);
     for (u64 i = 0; i < len; ++i) {
@@ -4202,7 +4202,7 @@ static int tz_rat_parse_uint(const char *s, u64 len, tzrt_big *out) {
     return 1;
 }
 
-static void tz_rat_reduce_big(tzrt_big *num, tzrt_big *den) {
+static void tsuzuri_rat_reduce_big(tzrt_big *num, tzrt_big *den) {
     tzrt_big a = *num, b = *den;
     while (b.n) {
         tzrt_big r = a;
@@ -4219,7 +4219,7 @@ static void tz_rat_reduce_big(tzrt_big *num, tzrt_big *den) {
 /* Parses `"p/d"` fraction strings and `"[+-]digits[.digits][e[+-]exp]"` exact decimal strings.
    Rejects values whose reduced numerator or denominator exceeds `2^(bits-1)-1` or `den == 0`. */
 __attribute__((visibility("hidden")))
-int tz_rat_parse(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
+int tsuzuri_rat_parse(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
                  const char *input, u64 length, int bits) {
     if (!length || length > 4096) return 0;
     u128 max_mag = (bits == 128 ? ((u128)1 << 127) : ((u128)1 << 63)) - 1;
@@ -4236,14 +4236,14 @@ int tz_rat_parse(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
         if (neg || input[0] == '+') ++ni;
         if (ni >= slash || slash + 1 >= length) return 0;
         tzrt_big num, den;
-        if (!tz_rat_parse_uint(input + ni, slash - ni, &num)) return 0;
-        if (!tz_rat_parse_uint(input + slash + 1, length - (slash + 1), &den)) return 0;
+        if (!tsuzuri_rat_parse_uint(input + ni, slash - ni, &num)) return 0;
+        if (!tsuzuri_rat_parse_uint(input + slash + 1, length - (slash + 1), &den)) return 0;
         if (!den.n) return 0;
         if (!num.n) {
             *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
             return 1;
         }
-        tz_rat_reduce_big(&num, &den);
+        tsuzuri_rat_reduce_big(&num, &den);
         tzrt_big lim = small(max_mag);
         if (compare(&num, &lim) > 0 || compare(&den, &lim) > 0) return 0;
         u128 mn = narrow(&num), md = narrow(&den);
@@ -4302,7 +4302,7 @@ int tz_rat_parse(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     tzrt_big den = small(1);
     if (net > 0) power(&num, 10, (int)net);
     else if (net < 0) power(&den, 10, (int)(-net));
-    tz_rat_reduce_big(&num, &den);
+    tsuzuri_rat_reduce_big(&num, &den);
     tzrt_big lim = small(max_mag);
     if (compare(&num, &lim) > 0 || compare(&den, &lim) > 0) return 0;
     u128 mn = narrow(&num), md = narrow(&den);
@@ -4318,7 +4318,7 @@ int tz_rat_parse(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
    styles (PM25). Placed at the end of numeric.c so existing functions keep
    their LLVM IR attribute/metadata numbering. */
 __attribute__((visibility("hidden")))
-int tz_soft_format_fixed(char *out, const unsigned char *input, int kind, int flags, int precision) {
+int tsuzuri_soft_format_fixed(char *out, const unsigned char *input, int kind, int flags, int precision) {
     tzrt_format f = format(kind);
     int plus = flags & 1;
     tzrt_number value = decode(input, f);
@@ -4335,7 +4335,7 @@ int tz_soft_format_fixed(char *out, const unsigned char *input, int kind, int fl
 }
 
 __attribute__((visibility("hidden")))
-int tz_soft_format_exponent(char *out, const unsigned char *input, int kind, int flags, int precision) {
+int tsuzuri_soft_format_exponent(char *out, const unsigned char *input, int kind, int flags, int precision) {
     tzrt_format f = format(kind);
     int plus = flags & 1;
     tzrt_number value = decode(input, f);
@@ -4352,8 +4352,8 @@ int tz_soft_format_exponent(char *out, const unsigned char *input, int kind, int
 }
 
 /* Converts little-endian base-2^32 limbs w[0..n) into decimal digits at out.
-   Used by tz_soft_format_fixed_small so it needs neither tzrt_big nor u128 division. */
-static __attribute__((minsize)) int tz_format_limbs_decimal(char *out, u32 *w, int n) {
+   Used by tsuzuri_soft_format_fixed_small so it needs neither tzrt_big nor u128 division. */
+static __attribute__((minsize)) int tsuzuri_format_limbs_decimal(char *out, u32 *w, int n) {
     if (n <= 0) {
         out[0] = '0';
         return 1;
@@ -4396,7 +4396,7 @@ static __attribute__((minsize)) int tz_format_limbs_decimal(char *out, u32 *w, i
    fixed buffer for f64 integers with e > 75) with zero lookup tables and zero
    tzrt_big stack frames. */
 __attribute__((visibility("hidden"), minsize))
-int tz_soft_format_fixed_small(char *out, const unsigned char *input, int kind, int flags, int precision) {
+int tsuzuri_soft_format_fixed_small(char *out, const unsigned char *input, int kind, int flags, int precision) {
     int plus = flags & 1;
     int frac_bits, bias, exp_max, width;
     u64 raw = 0;
@@ -4479,7 +4479,7 @@ int tz_soft_format_fixed_small(char *out, const unsigned char *input, int kind, 
             n = word_shift + 3;
         }
         while (n > 0 && w[n - 1] == 0) --n;
-        length += tz_format_limbs_decimal(digits, w, n);
+        length += tsuzuri_format_limbs_decimal(digits, w, n);
         if (precision > 0) {
             out[length++] = '.';
             for (int i = 0; i < precision; ++i) out[length++] = '0';
@@ -4503,7 +4503,7 @@ int tz_soft_format_fixed_small(char *out, const unsigned char *input, int kind, 
     w[3] = (u32)(q >> 96);
     int n = 4;
     while (n > 0 && w[n - 1] == 0) --n;
-    int count = tz_format_limbs_decimal(digits, w, n);
+    int count = tsuzuri_format_limbs_decimal(digits, w, n);
     if (!precision) return length + count;
     if (count > precision) {
         for (int i = count - 1; i >= count - precision; --i) digits[i + 1] = digits[i];

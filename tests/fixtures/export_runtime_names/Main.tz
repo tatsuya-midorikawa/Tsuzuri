@@ -1,0 +1,29 @@
+export def bid64_mul :: i64 -> i64 -> i64 = \a b -> a * b
+
+export def bid64_add :: i64 -> i64 -> i64 = \a b -> a + b
+
+export def math_sinh_f64 :: f64 -> f64 = \x -> Math.sinh x
+
+export def math_exp_data :: i64 -> i64 = \x -> x + 1
+
+export def small_alloc :: i64 -> i64 = \x -> x + 2
+
+export def small_free :: i64 -> i64 = \x -> x + 3
+
+export def cents :: i64 -> i64 = \n ->
+    let price = 1.25d64
+    let mut total = 0.0d64
+    for _i in 1 ..= n do
+        total = total + price
+    (total * 100.0d64) as i64
+
+def area :: d64 -> d64 -> d64 = \w h -> w * h
+
+def main :: unit -> i32 = \() ->
+    let text = $"heap-{bid64_mul 3 4}-{bid64_add 2 5}-{small_alloc 1}-{small_free 1}-{math_exp_data 1}"
+    do! IO.puts (area 2.5d64 4.0d64)
+    do! IO.puts (math_sinh_f64 1.0)
+    do! IO.puts (Math.exp 1.0)
+    do! IO.puts text
+    do! IO.puts (cents 4)
+    0

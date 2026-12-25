@@ -74,7 +74,7 @@ void test_free(void *pointer);
 
 #define MAGIC UINT64_C(0x5a11c0de5a11c0de)
 #define HEADER 32
-#define CACHE_BYTES sizeof(struct tz_small_cache)
+#define CACHE_BYTES sizeof(struct tsuzuri_small_cache)
 #define LEAF_BYTES 16384
 #define REGION_BYTES (2u << 20)
 
@@ -131,9 +131,9 @@ void *test_realloc(void *pointer, size_t size) {
 }
 
 static void reset(void) {
-    memset(&tz_small_own, 0, sizeof tz_small_own);
-    tz_small_tc = NULL;
-    tz_small_limit = (uintptr_t)1 << TZ_SMALL_ADDRESS_BITS;
+    memset(&tsuzuri_small_own, 0, sizeof tsuzuri_small_own);
+    tsuzuri_small_tc = NULL;
+    tsuzuri_small_limit = (uintptr_t)1 << TZ_SMALL_ADDRESS_BITS;
     injected_failure = 0;
     malloc_calls = region_calls = leaf_calls = cache_calls = free_calls = realloc_calls = 0;
 }
@@ -141,8 +141,8 @@ static void reset(void) {
 struct stats { uint64_t carved, stocked, regions, caches, persistent; };
 
 static struct stats stats(void) {
-    tz_small_u64 out[5];
-    tz_small_stats(out);
+    tsuzuri_small_u64 out[5];
+    tsuzuri_small_stats(out);
     return (struct stats){out[0], out[1], out[2], out[3], out[4]};
 }
 
@@ -177,13 +177,13 @@ static void check_invariants(void *const *live, size_t live_count, int strict) {
     assert(seen);
 #define SEE(block, class_index) do { \
         uintptr_t address = (uintptr_t)(block); \
-        assert(address % 16 == 0 && tz_small_lookup(address) == (class_index) + 1); \
+        assert(address % 16 == 0 && tsuzuri_small_lookup(address) == (class_index) + 1); \
         if (stocked == capacity) { capacity *= 2; seen = realloc(seen, capacity * sizeof *seen); assert(seen); } \
         seen[stocked++] = address; \
     } while (0)
-    for (struct tz_small_cache *cache = tz_small_shared->caches; cache; cache = cache->next) {
+    for (struct tsuzuri_small_cache *cache = tsuzuri_small_shared->caches; cache; cache = cache->next) {
         for (unsigned class_index = 0; class_index < TZ_SMALL_CLASSES; class_index++) {
-            struct tz_small_slot *slot = &cache->slot[class_index];
+            struct tsuzuri_small_slot *slot = &cache->slot[class_index];
             /* A flush that finds the lock held keeps its blocks, so only a single thread must stay within the limit. */
             assert(slot->limit == 2 * batch_of(class_index) && (!strict || slot->count <= slot->limit));
             void *block = slot->head;
@@ -195,7 +195,7 @@ static void check_invariants(void *const *live, size_t live_count, int strict) {
         }
     }
     for (unsigned class_index = 0; class_index < TZ_SMALL_CLASSES; class_index++) {
-        struct tz_small_class *state = &tz_small_shared->classes[class_index];
+        struct tsuzuri_small_class *state = &tsuzuri_small_shared->classes[class_index];
         void *chain = state->chains;
         for (uint64_t index = 0; index < state->chain_count; index++, chain = ((void **)chain)[1]) {
             assert(chain);
@@ -213,7 +213,7 @@ static void check_invariants(void *const *live, size_t live_count, int strict) {
     for (size_t index = 1; index < stocked; index++) assert(seen[index - 1] != seen[index]);
     uint64_t used = 0;
     for (size_t index = 0; index < live_count; index++) {
-        unsigned found = tz_small_lookup((uintptr_t)live[index]);
+        unsigned found = tsuzuri_small_lookup((uintptr_t)live[index]);
         if (!found) continue;
         used += 16 * (uint64_t)found;
         assert(!bsearch(&(uintptr_t){(uintptr_t)live[index]}, seen, stocked, sizeof *seen, compare));
@@ -242,41 +242,41 @@ static void test_classes(void) {
     };
     void *blocks[sizeof cases / sizeof *cases];
     for (size_t index = 0; index < sizeof cases / sizeof *cases; index++) {
-        blocks[index] = tz_small_alloc(cases[index].size);
+        blocks[index] = tsuzuri_small_alloc(cases[index].size);
         assert(blocks[index] && (uintptr_t)blocks[index] % 16 == 0);
         assert(class_of(cases[index].size) == cases[index].class_index);
-        assert(tz_small_lookup((uintptr_t)blocks[index]) == cases[index].class_index + 1);
+        assert(tsuzuri_small_lookup((uintptr_t)blocks[index]) == cases[index].class_index + 1);
         fill(blocks[index], cases[index].size, (unsigned)index);
     }
     for (size_t index = 0; index < sizeof cases / sizeof *cases; index++) check_fill(blocks[index], cases[index].size, (unsigned)index);
     check_invariants(blocks, sizeof cases / sizeof *cases, 1);
-    for (size_t index = 0; index < sizeof cases / sizeof *cases; index++) tz_small_free(blocks[index]);
+    for (size_t index = 0; index < sizeof cases / sizeof *cases; index++) tsuzuri_small_free(blocks[index]);
     struct stats now = stats();
     assert(now.carved == now.stocked && now.regions == 9 && malloc_calls == region_calls + leaf_calls + cache_calls && now.persistent == persistent());
     /* 513 bytes and larger leave the size classes. */
     size_t before = malloc_calls;
-    void *large = tz_small_alloc(513);
-    assert(large && malloc_calls == before + 1 && last_malloc == 513 && !tz_small_lookup((uintptr_t)large) && live_foreign == 513);
-    tz_small_free(large);
+    void *large = tsuzuri_small_alloc(513);
+    assert(large && malloc_calls == before + 1 && last_malloc == 513 && !tsuzuri_small_lookup((uintptr_t)large) && live_foreign == 513);
+    tsuzuri_small_free(large);
     assert(live_foreign == 0);
-    large = tz_small_alloc((size_t)1 << 20);
-    assert(large && !tz_small_lookup((uintptr_t)large));
-    tz_small_free(large);
+    large = tsuzuri_small_alloc((size_t)1 << 20);
+    assert(large && !tsuzuri_small_lookup((uintptr_t)large));
+    tsuzuri_small_free(large);
     assert(live_foreign == 0);
-    tz_small_free(NULL);
-    assert(tz_small_lookup(0) == 0 && tz_small_lookup(1) == 0 && tz_small_lookup(16) == 0);
-    assert(tz_small_lookup((uintptr_t)-16) == 0 && tz_small_lookup((uintptr_t)1 << 48) == 0 && tz_small_lookup((uintptr_t)&blocks) == 0);
+    tsuzuri_small_free(NULL);
+    assert(tsuzuri_small_lookup(0) == 0 && tsuzuri_small_lookup(1) == 0 && tsuzuri_small_lookup(16) == 0);
+    assert(tsuzuri_small_lookup((uintptr_t)-16) == 0 && tsuzuri_small_lookup((uintptr_t)1 << 48) == 0 && tsuzuri_small_lookup((uintptr_t)&blocks) == 0);
     /* A region of the registry that nobody registered reads as 0: a leaf is zeroed when it is made (the hook fills what
        malloc gives it with 0xa5), and the 1 MiB regions 8192 places away are not regions. */
-    for (size_t index = 0; index < sizeof cases / sizeof *cases; index++) assert(!tz_small_lookup((uintptr_t)blocks[index] ^ ((uintptr_t)1 << 33)));
+    for (size_t index = 0; index < sizeof cases / sizeof *cases; index++) assert(!tsuzuri_small_lookup((uintptr_t)blocks[index] ^ ((uintptr_t)1 << 33)));
     /* Whatever the table holds, an address with a bit above the 48th is not in a region: every top entry, and the field
        after the table, point at a leaf of 7s. */
     static unsigned char sevens[TZ_SMALL_LEAF];
     memset(sevens, 7, sizeof sevens);
-    for (size_t index = 0; index < TZ_SMALL_TOP; index++) tz_small_own.top[index] = sevens;
-    tz_small_own.caches = (struct tz_small_cache *)sevens;
-    assert(tz_small_lookup(0x1000) == 7 && tz_small_lookup(((uintptr_t)1 << 48) - 16) == 7);
-    assert(tz_small_lookup((uintptr_t)1 << 48) == 0 && tz_small_lookup(((uintptr_t)1 << 48) + 0x1000) == 0 && tz_small_lookup((uintptr_t)-1) == 0);
+    for (size_t index = 0; index < TZ_SMALL_TOP; index++) tsuzuri_small_own.top[index] = sevens;
+    tsuzuri_small_own.caches = (struct tsuzuri_small_cache *)sevens;
+    assert(tsuzuri_small_lookup(0x1000) == 7 && tsuzuri_small_lookup(((uintptr_t)1 << 48) - 16) == 7);
+    assert(tsuzuri_small_lookup((uintptr_t)1 << 48) == 0 && tsuzuri_small_lookup(((uintptr_t)1 << 48) + 0x1000) == 0 && tsuzuri_small_lookup((uintptr_t)-1) == 0);
 }
 
 /* 10000 blocks of every class, the smallest and the largest request of the class: aligned, disjoint (the patterns
@@ -292,8 +292,8 @@ static void test_every_class(void) {
             size_t size = largest ? 16 * (class_index + 1) : (class_index ? 16 * class_index + 1 : 1);
             struct stats before = stats();
             for (size_t index = 0; index < COUNT; index++) {
-                blocks[index] = tz_small_alloc(size);
-                assert(blocks[index] && (uintptr_t)blocks[index] % 16 == 0 && tz_small_lookup((uintptr_t)blocks[index]) == class_index + 1);
+                blocks[index] = tsuzuri_small_alloc(size);
+                assert(blocks[index] && (uintptr_t)blocks[index] % 16 == 0 && tsuzuri_small_lookup((uintptr_t)blocks[index]) == class_index + 1);
                 fill(blocks[index], size, (unsigned)index);
             }
             for (size_t index = 0; index < COUNT; index++) check_fill(blocks[index], size, (unsigned)index);
@@ -307,7 +307,7 @@ static void test_every_class(void) {
                 blocks[index] = blocks[other];
                 blocks[other] = swap;
             }
-            for (size_t index = 0; index < COUNT; index++) tz_small_free(blocks[index]);
+            for (size_t index = 0; index < COUNT; index++) tsuzuri_small_free(blocks[index]);
             struct stats after = stats();
             assert(after.carved == after.stocked);
             check_invariants(NULL, 0, 1);
@@ -319,36 +319,36 @@ static void test_every_class(void) {
 /* Class 1 (32-byte blocks): batch 128, cache limit 256. Every count below is worked out by hand. */
 static void test_chains_and_flush(void) {
     reset();
-    void *first = tz_small_alloc(32);
-    struct tz_small_slot *slot = &tz_small_tc->slot[1];
-    struct tz_small_class *state = &tz_small_shared->classes[1];
+    void *first = tsuzuri_small_alloc(32);
+    struct tsuzuri_small_slot *slot = &tsuzuri_small_tc->slot[1];
+    struct tsuzuri_small_class *state = &tsuzuri_small_shared->classes[1];
     /* One chain of 128 blocks was cut; one block is out. */
     assert(state->carved == 128 && slot->count == 127 && state->chain_count == 0 && state->regions == 1);
-    tz_small_free(first);
+    tsuzuri_small_free(first);
     assert(slot->count == 128);
-    assert(tz_small_alloc(32) == first);
-    tz_small_free(first);
+    assert(tsuzuri_small_alloc(32) == first);
+    tsuzuri_small_free(first);
     /* 384 blocks need three chains. Freeing them: the 257th free finds 257 > 256 blocks and gives 128 away. */
     void **blocks = malloc(384 * sizeof *blocks);
     assert(blocks);
-    for (int index = 0; index < 384; index++) blocks[index] = tz_small_alloc(32);
+    for (int index = 0; index < 384; index++) blocks[index] = tsuzuri_small_alloc(32);
     assert(state->carved == 384 && slot->count == 0 && state->chain_count == 0);
-    for (int index = 0; index < 256; index++) tz_small_free(blocks[index]);
+    for (int index = 0; index < 256; index++) tsuzuri_small_free(blocks[index]);
     assert(slot->count == 256 && state->chain_count == 0);
-    tz_small_free(blocks[256]);
+    tsuzuri_small_free(blocks[256]);
     assert(slot->count == 129 && state->chain_count == 1);
-    for (int index = 257; index < 384; index++) tz_small_free(blocks[index]);
+    for (int index = 257; index < 384; index++) tsuzuri_small_free(blocks[index]);
     assert(slot->count == 256 && state->chain_count == 1);
     check_invariants(NULL, 0, 1);
     struct stats now = stats();
     assert(now.carved == 384 * 32 && now.stocked == 384 * 32);
     /* The chain in the central stack serves the next refill: 256 blocks come from the cache, the 257th from the chain. */
-    for (int index = 0; index < 256; index++) blocks[index] = tz_small_alloc(32);
+    for (int index = 0; index < 256; index++) blocks[index] = tsuzuri_small_alloc(32);
     assert(slot->count == 0 && state->chain_count == 1);
-    blocks[256] = tz_small_alloc(32);
+    blocks[256] = tsuzuri_small_alloc(32);
     assert(slot->count == 127 && state->chain_count == 0 && state->carved == 384);
     check_invariants(blocks, 257, 1);
-    for (int index = 0; index < 257; index++) tz_small_free(blocks[index]);
+    for (int index = 0; index < 257; index++) tsuzuri_small_free(blocks[index]);
     assert(stats().carved == stats().stocked);
     free(blocks);
 }
@@ -358,29 +358,29 @@ static void test_chains_and_flush(void) {
    Class 1 again: batch 128, limit 256. */
 static void test_contention(void) {
     reset();
-    void *first = tz_small_alloc(32);
-    struct tz_small_slot *slot = &tz_small_tc->slot[1];
-    struct tz_small_class *state = &tz_small_shared->classes[1];
-    tz_small_free(first);
+    void *first = tsuzuri_small_alloc(32);
+    struct tsuzuri_small_slot *slot = &tsuzuri_small_tc->slot[1];
+    struct tsuzuri_small_class *state = &tsuzuri_small_shared->classes[1];
+    tsuzuri_small_free(first);
     void **blocks = malloc(384 * sizeof *blocks);
     assert(blocks);
-    for (int index = 0; index < 128; index++) blocks[index] = tz_small_alloc(32);
+    for (int index = 0; index < 128; index++) blocks[index] = tsuzuri_small_alloc(32);
     assert(slot->count == 0 && state->carved == 128);
-    assert(tz_small_try_lock(state));
-    void *extra = tz_small_alloc(32);
-    assert(extra && !tz_small_lookup((uintptr_t)extra) && last_malloc == 32 && live_foreign == 32 && state->carved == 128);
-    tz_small_free(extra);
+    assert(tsuzuri_small_try_lock(state));
+    void *extra = tsuzuri_small_alloc(32);
+    assert(extra && !tsuzuri_small_lookup((uintptr_t)extra) && last_malloc == 32 && live_foreign == 32 && state->carved == 128);
+    tsuzuri_small_free(extra);
     assert(live_foreign == 0);
-    tz_small_unlock(state);
-    for (int index = 128; index < 384; index++) blocks[index] = tz_small_alloc(32);
+    tsuzuri_small_unlock(state);
+    for (int index = 128; index < 384; index++) blocks[index] = tsuzuri_small_alloc(32);
     assert(state->carved == 384 && slot->count == 0);
-    assert(tz_small_try_lock(state));
-    for (int index = 0; index < 384; index++) tz_small_free(blocks[index]);
+    assert(tsuzuri_small_try_lock(state));
+    for (int index = 0; index < 384; index++) tsuzuri_small_free(blocks[index]);
     assert(slot->count == 384 && state->chain_count == 0);
-    tz_small_unlock(state);
-    void *again = tz_small_alloc(32);
+    tsuzuri_small_unlock(state);
+    void *again = tsuzuri_small_alloc(32);
     assert(slot->count == 383);
-    tz_small_free(again);
+    tsuzuri_small_free(again);
     assert(slot->count == 256 && state->chain_count == 1);
     check_invariants(NULL, 0, 1);
     assert(stats().carved == 384 * 32 && stats().carved == stats().stocked);
@@ -397,13 +397,13 @@ static void test_regions(void) {
         void **blocks = malloc(count * sizeof *blocks);
         assert(blocks);
         size_t size = 16 * (cases[item].class_index + 1);
-        for (size_t index = 0; index < count; index++) blocks[index] = tz_small_alloc(size);
-        assert(tz_small_shared->classes[cases[item].class_index].regions == 2);
+        for (size_t index = 0; index < count; index++) blocks[index] = tsuzuri_small_alloc(size);
+        assert(tsuzuri_small_shared->classes[cases[item].class_index].regions == 2);
         uintptr_t region = (uintptr_t)blocks[0] >> TZ_SMALL_REGION_SHIFT;
         for (size_t index = 0; index < cases[item].blocks; index++) assert((uintptr_t)blocks[index] >> TZ_SMALL_REGION_SHIFT == region);
         assert((uintptr_t)blocks[cases[item].blocks] >> TZ_SMALL_REGION_SHIFT != region);
-        assert(tz_small_lookup((uintptr_t)blocks[cases[item].blocks]) == cases[item].class_index + 1);
-        for (size_t index = 0; index < count; index++) tz_small_free(blocks[index]);
+        assert(tsuzuri_small_lookup((uintptr_t)blocks[cases[item].blocks]) == cases[item].class_index + 1);
+        for (size_t index = 0; index < count; index++) tsuzuri_small_free(blocks[index]);
         free(blocks);
     }
     assert(region_calls == 6);
@@ -413,51 +413,51 @@ static void test_regions(void) {
 static void test_resize(void) {
     reset();
     /* Same class: the same block, whatever the direction. */
-    char *p = tz_small_alloc(20);
+    char *p = tsuzuri_small_alloc(20);
     fill(p, 20, 1);
-    assert(tz_small_realloc(p, 32) == p && tz_small_realloc(p, 17) == p);
+    assert(tsuzuri_small_realloc(p, 32) == p && tsuzuri_small_realloc(p, 17) == p);
     check_fill(p, 20, 1);
     /* Another class: a new block with the common prefix; the old block is the next one handed out for its class. */
-    char *q = tz_small_realloc(p, 33);
-    assert(q != p && tz_small_lookup((uintptr_t)q) == 3);
+    char *q = tsuzuri_small_realloc(p, 33);
+    assert(q != p && tsuzuri_small_lookup((uintptr_t)q) == 3);
     check_fill(q, 20, 1);
-    assert(tz_small_alloc(20) == p);
+    assert(tsuzuri_small_alloc(20) == p);
     fill(q, 33, 2);
-    char *r = tz_small_realloc(q, 100);
-    assert(tz_small_lookup((uintptr_t)r) == 7);
+    char *r = tsuzuri_small_realloc(q, 100);
+    assert(tsuzuri_small_lookup((uintptr_t)r) == 7);
     check_fill(r, 33, 2);
     fill(r, 100, 3);
-    char *s = tz_small_realloc(r, 40);
-    assert(s != r && tz_small_lookup((uintptr_t)s) == 3);
+    char *s = tsuzuri_small_realloc(r, 40);
+    assert(s != r && tsuzuri_small_lookup((uintptr_t)s) == 3);
     check_fill(s, 40, 3);
     /* Small to large and back to a foreign block. */
     fill(s, 48, 4);
-    char *large = tz_small_realloc(s, 513);
-    assert(!tz_small_lookup((uintptr_t)large) && live_foreign == 513);
+    char *large = tsuzuri_small_realloc(s, 513);
+    assert(!tsuzuri_small_lookup((uintptr_t)large) && live_foreign == 513);
     check_fill(large, 48, 4);
     fill(large, 513, 5);
-    char *grown = tz_small_realloc(large, 5000);
-    assert(!tz_small_lookup((uintptr_t)grown) && live_foreign == 5000);
+    char *grown = tsuzuri_small_realloc(large, 5000);
+    assert(!tsuzuri_small_lookup((uintptr_t)grown) && live_foreign == 5000);
     check_fill(grown, 513, 5);
     /* A foreign block stays with the C library when it shrinks below 512 bytes. */
-    char *kept = tz_small_realloc(grown, 40);
-    assert(!tz_small_lookup((uintptr_t)kept) && live_foreign == 40);
+    char *kept = tsuzuri_small_realloc(grown, 40);
+    assert(!tsuzuri_small_lookup((uintptr_t)kept) && live_foreign == 40);
     check_fill(kept, 40, 5);
-    assert(tz_small_realloc(kept, 0) == NULL && live_foreign == 0);
+    assert(tsuzuri_small_realloc(kept, 0) == NULL && live_foreign == 0);
     /* A block of the largest class grows into malloc with all 512 bytes. */
-    char *top = tz_small_alloc(512);
+    char *top = tsuzuri_small_alloc(512);
     fill(top, 512, 6);
-    char *beyond = tz_small_realloc(top, 513);
+    char *beyond = tsuzuri_small_realloc(top, 513);
     check_fill(beyond, 512, 6);
-    assert(tz_small_alloc(512) == top);
-    tz_small_free(beyond);
+    assert(tsuzuri_small_alloc(512) == top);
+    tsuzuri_small_free(beyond);
     /* NULL allocates; size 0 releases and returns NULL; the block is reused. */
-    char *fresh = tz_small_realloc(NULL, 24);
-    assert(fresh && tz_small_lookup((uintptr_t)fresh) == 2);
-    assert(tz_small_realloc(fresh, 0) == NULL);
-    assert(tz_small_alloc(24) == fresh);
-    char *zero = tz_small_realloc(NULL, 0);
-    assert(zero && tz_small_lookup((uintptr_t)zero) == 1);
+    char *fresh = tsuzuri_small_realloc(NULL, 24);
+    assert(fresh && tsuzuri_small_lookup((uintptr_t)fresh) == 2);
+    assert(tsuzuri_small_realloc(fresh, 0) == NULL);
+    assert(tsuzuri_small_alloc(24) == fresh);
+    char *zero = tsuzuri_small_realloc(NULL, 0);
+    assert(zero && tsuzuri_small_lookup((uintptr_t)zero) == 1);
     assert(live_foreign == 0);
 }
 
@@ -465,67 +465,67 @@ static void test_resize(void) {
 static void test_failures(void) {
     reset();
     injected_failure = REGION_BYTES;
-    void *fallback = tz_small_alloc(32);
-    assert(fallback && !tz_small_lookup((uintptr_t)fallback) && live_foreign == 32 && stats().regions == 0);
-    tz_small_free(fallback);
+    void *fallback = tsuzuri_small_alloc(32);
+    assert(fallback && !tsuzuri_small_lookup((uintptr_t)fallback) && live_foreign == 32 && stats().regions == 0);
+    tsuzuri_small_free(fallback);
     assert(live_foreign == 0);
     /* A leaf that cannot be made: the region goes back to malloc and the request falls back to it too. */
     reset();
     injected_failure = LEAF_BYTES;
-    fallback = tz_small_alloc(32);
-    assert(fallback && !tz_small_lookup((uintptr_t)fallback) && stats().regions == 0 && region_calls == 1 && free_calls == 1);
-    tz_small_free(fallback);
+    fallback = tsuzuri_small_alloc(32);
+    assert(fallback && !tsuzuri_small_lookup((uintptr_t)fallback) && stats().regions == 0 && region_calls == 1 && free_calls == 1);
+    tsuzuri_small_free(fallback);
     assert(live_foreign == 0 && free_calls == 2);
     reset();
     injected_failure = CACHE_BYTES;
-    fallback = tz_small_alloc(32);
-    assert(fallback && !tz_small_lookup((uintptr_t)fallback) && live_foreign == 32);
-    tz_small_free(fallback);
+    fallback = tsuzuri_small_alloc(32);
+    assert(fallback && !tsuzuri_small_lookup((uintptr_t)fallback) && live_foreign == 32);
+    tsuzuri_small_free(fallback);
     /* A thread that never allocated frees a block of a class: the cache is made first. */
     injected_failure = 0;
-    char *block = tz_small_alloc(32);
-    struct tz_small_cache *own = tz_small_tc;
-    tz_small_tc = NULL;
+    char *block = tsuzuri_small_alloc(32);
+    struct tsuzuri_small_cache *own = tsuzuri_small_tc;
+    tsuzuri_small_tc = NULL;
     injected_failure = CACHE_BYTES;
-    tz_small_free(block);
-    assert(tz_small_tc == NULL && stats().stocked == 128 * 32 - 32);
+    tsuzuri_small_free(block);
+    assert(tsuzuri_small_tc == NULL && stats().stocked == 128 * 32 - 32);
     injected_failure = 0;
-    tz_small_tc = own;
+    tsuzuri_small_tc = own;
     reset();
     injected_failure = (size_t)-1;
-    assert(tz_small_alloc(32) == NULL && tz_small_alloc(1000) == NULL);
+    assert(tsuzuri_small_alloc(32) == NULL && tsuzuri_small_alloc(1000) == NULL);
     injected_failure = 0;
-    char *kept = tz_small_alloc(100);
+    char *kept = tsuzuri_small_alloc(100);
     fill(kept, 100, 9);
     injected_failure = (size_t)-1;
     /* A failed realloc leaves the block valid: it is neither freed nor changed. */
-    assert(tz_small_realloc(kept, 600) == NULL);
+    assert(tsuzuri_small_realloc(kept, 600) == NULL);
     check_fill(kept, 100, 9);
     injected_failure = 0;
-    char *large = tz_small_alloc(2000);
+    char *large = tsuzuri_small_alloc(2000);
     injected_failure = 3000;
-    assert(tz_small_realloc(large, 3000) == NULL);
+    assert(tsuzuri_small_realloc(large, 3000) == NULL);
     injected_failure = 0;
-    tz_small_free(large);
-    tz_small_free(kept);
+    tsuzuri_small_free(large);
+    tsuzuri_small_free(kept);
     assert(live_foreign == 0);
 }
 
 /* A region above the address limit is never used: small requests fall back to malloc, once the limit is seen. */
 static void test_address_limit(void) {
     reset();
-    tz_small_limit = 1;
-    void *block = tz_small_alloc(32);
-    assert(block && !tz_small_lookup((uintptr_t)block) && last_malloc == 32 && region_calls == 1 && free_calls == 1);
-    assert(tz_small_shared->off == 1);
-    void *again = tz_small_alloc(48);
-    assert(again && region_calls == 1 && !tz_small_lookup((uintptr_t)again));
-    char *grown = tz_small_realloc(block, 200);
-    assert(grown && !tz_small_lookup((uintptr_t)grown));
-    tz_small_free(grown);
-    tz_small_free(again);
+    tsuzuri_small_limit = 1;
+    void *block = tsuzuri_small_alloc(32);
+    assert(block && !tsuzuri_small_lookup((uintptr_t)block) && last_malloc == 32 && region_calls == 1 && free_calls == 1);
+    assert(tsuzuri_small_shared->off == 1);
+    void *again = tsuzuri_small_alloc(48);
+    assert(again && region_calls == 1 && !tsuzuri_small_lookup((uintptr_t)again));
+    char *grown = tsuzuri_small_realloc(block, 200);
+    assert(grown && !tsuzuri_small_lookup((uintptr_t)grown));
+    tsuzuri_small_free(grown);
+    tsuzuri_small_free(again);
     assert(live_foreign == 0 && stats().regions == 0);
-    tz_small_limit = (uintptr_t)1 << TZ_SMALL_ADDRESS_BITS;
+    tsuzuri_small_limit = (uintptr_t)1 << TZ_SMALL_ADDRESS_BITS;
 }
 
 /* The blocks of each class that the test holds, and the most it ever held: with one thread, a chain is cut only when the cache
@@ -557,11 +557,11 @@ static void test_random(void) {
         if (blocks[slot]) {
             check_fill(blocks[slot], sizes[slot], (unsigned)slot);
             if (operation == 0) {
-                tz_small_free(blocks[slot]);
+                tsuzuri_small_free(blocks[slot]);
                 if (!foreign[slot]) held_class[class_of(sizes[slot])]--;
                 blocks[slot] = NULL;
             } else if (operation == 1 && size) {
-                void *moved = tz_small_realloc(blocks[slot], size);
+                void *moved = tsuzuri_small_realloc(blocks[slot], size);
                 assert(moved);
                 check_fill(moved, size < sizes[slot] ? size : sizes[slot], (unsigned)slot);
                 if (!foreign[slot]) {
@@ -573,13 +573,13 @@ static void test_random(void) {
                         held_class[class_of(sizes[slot])]--;
                     }
                 }
-                assert(!tz_small_lookup((uintptr_t)moved) == !!foreign[slot]);
+                assert(!tsuzuri_small_lookup((uintptr_t)moved) == !!foreign[slot]);
                 blocks[slot] = moved;
                 sizes[slot] = size;
                 fill(moved, size, (unsigned)slot);
             }
         } else {
-            blocks[slot] = tz_small_alloc(size);
+            blocks[slot] = tsuzuri_small_alloc(size);
             assert(blocks[slot] && (uintptr_t)blocks[slot] % 16 == 0);
             foreign[slot] = size > 512;
             if (!foreign[slot]) hold(size);
@@ -589,13 +589,13 @@ static void test_random(void) {
         if (step % 25000 == 24999) check_invariants(blocks, SLOTS, 1);
     }
     for (unsigned class_index = 0; class_index < TZ_SMALL_CLASSES; class_index++) {
-        uint64_t carved = tz_small_shared->classes[class_index].carved;
+        uint64_t carved = tsuzuri_small_shared->classes[class_index].carved;
         assert(carved >= peak_class[class_index] && carved <= peak_class[class_index] + batch_of(class_index));
     }
     for (size_t slot = 0; slot < SLOTS; slot++) {
         if (!blocks[slot]) continue;
         check_fill(blocks[slot], sizes[slot], (unsigned)slot);
-        tz_small_free(blocks[slot]);
+        tsuzuri_small_free(blocks[slot]);
     }
     struct stats now = stats();
     if (now.carved != now.stocked || live_foreign) fprintf(stderr, "carved %llu stocked %llu live_foreign %zu\n", (unsigned long long)now.carved, (unsigned long long)now.stocked, live_foreign);
@@ -618,7 +618,7 @@ struct job { unsigned id; unsigned long long state; };
 
 /* A block starts with its size and a tag, then a pattern; any thread can verify and free it. */
 static void *make(size_t size, unsigned tag) {
-    unsigned char *block = tz_small_alloc(size);
+    unsigned char *block = tsuzuri_small_alloc(size);
     assert(block);
     uint32_t header[2] = {(uint32_t)size, tag};
     memcpy(block, header, sizeof header);
@@ -630,7 +630,7 @@ static void release(void *block) {
     uint32_t header[2];
     memcpy(header, block, sizeof header);
     check_fill((unsigned char *)block + 8, header[0] - 8, header[1]);
-    tz_small_free(block);
+    tsuzuri_small_free(block);
 }
 
 static void *worker(void *argument) {

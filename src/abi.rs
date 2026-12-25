@@ -2172,6 +2172,8 @@ mod tests {
             include_str!("runtime/debug.ll"),
             include_str!("runtime/display.ll"),
             include_str!("runtime/heap-native.ll"),
+            include_str!("runtime/heap-small-native.ll"),
+            include_str!("runtime/heap-small.ll"),
             include_str!("runtime/heap-wasm-threads.ll"),
             include_str!("runtime/heap-wasm.ll"),
             include_str!("runtime/heap-wasm64.ll"),
@@ -2192,8 +2194,10 @@ mod tests {
             include_str!("runtime/wasm.ll"),
         ];
         let mut unreserved = BTreeSet::new();
+        let mut colliding_with_exports = BTreeSet::new();
         for line in runtime.iter().flat_map(|text| text.lines()) {
             // `define ... @function(`, `declare ... @function(` and `@global = ...`.
+            let is_definition = line.starts_with("define ") || line.starts_with('@');
             let rest = if line.starts_with("define ") || line.starts_with("declare ") {
                 line.split_once('@').map(|(_, rest)| rest)
             } else {
@@ -2205,6 +2209,12 @@ mod tests {
                 .unwrap_or(rest.len());
             let (name, after) = rest.split_at(end);
             let defined = after.starts_with('(') || after.starts_with(" =");
+            if is_definition
+                && defined
+                && (name.starts_with("tz_") || name.starts_with("tsuzuri_try_"))
+            {
+                colliding_with_exports.insert(name.to_owned());
+            }
             let own = RESERVED_SYMBOL_PREFIXES
                 .iter()
                 .any(|prefix| name.starts_with(prefix));
@@ -2212,6 +2222,10 @@ mod tests {
                 unreserved.insert(name.to_owned());
             }
         }
+        assert!(
+            colliding_with_exports.is_empty(),
+            "runtime definitions must not share export prefixes (tz_ / tsuzuri_try_): {colliding_with_exports:?}"
+        );
         assert!(
             unreserved.is_empty(),
             "add these runtime names to RESERVED_HOST_SYMBOLS: {unreserved:?}"

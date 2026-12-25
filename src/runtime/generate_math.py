@@ -69,13 +69,13 @@ def generate_ir(clang, linker, numeric):
     support += [f"__math_{operation}{suffix}" for operation in ["xflow", "uflow", "oflow", "divzero", "invalid"] for suffix in ["", "f"]]
     support += "exp_data exp2f_data log_data log2_data logf_data log2f_data pow_data powf_data".split()
     sources = [name + suffix for name in operations for suffix in ["", "f"]] + support
-    renames = {name + suffix: f"tz_math_{name}_f{bits}" for name in operations + ["sqrt", "fabs", "floor", "scalbn"] for suffix, bits in [("", 64), ("f", 32)]}
-    renames["atan2"] = "tz_math_original_atan2_f64"
+    renames = {name + suffix: f"tsuzuri_math_{name}_f{bits}" for name in operations + ["sqrt", "fabs", "floor", "scalbn"] for suffix, bits in [("", 64), ("f", 32)]}
+    renames["atan2"] = "tsuzuri_math_original_atan2_f64"
     for name in support:
         if name.startswith("__"):
-            renames[name] = "tz_math_" + name.lstrip("_")
+            renames[name] = "tsuzuri_math_" + name.lstrip("_")
     for name in ["__exp_data", "__exp2f_data", "__log_data", "__log2_data", "__logf_data", "__log2f_data", "__pow_log_data", "__powf_log2_data"]:
-        renames[name] = "tz_math_" + name.lstrip("_")
+        renames[name] = "tsuzuri_math_" + name.lstrip("_")
     flags = ["--target=x86_64-unknown-linux-gnu", "-std=c11", "-O1", "-ffreestanding", "-fno-builtin", "-fno-stack-protector", "-fno-fast-math", "-ffp-contract=off", "-fno-math-errno", "-fexcess-precision=standard", "-fvisibility=hidden", "-U__FP_FAST_FMA", "-U__FP_FAST_FMAF", "-I" + str(directory / "math-include"), "-I" + str(directory / "musl")]
     flags += [f"-D{source}={target}" for source, target in renames.items()]
     with tempfile.TemporaryDirectory(prefix="tsuzuri-math-") as temporary:

@@ -212,12 +212,15 @@ fn symbol(header: &str) -> Option<&str> {
 fn inline_math(name: &str) -> bool {
     matches!(
         name,
-        "tz_math_sqrt_f32" | "tz_math_sqrt_f64" | "tz_math_fabs_f32" | "tz_math_fabs_f64"
+        "tsuzuri_math_sqrt_f32"
+            | "tsuzuri_math_sqrt_f64"
+            | "tsuzuri_math_fabs_f32"
+            | "tsuzuri_math_fabs_f64"
     )
 }
 
 fn external_math(name: &str) -> bool {
-    name.starts_with("tz_math_")
+    name.starts_with("tsuzuri_math_")
         && (name.ends_with("_f32") || name.ends_with("_f64"))
         && !inline_math(name)
 }
@@ -286,19 +289,19 @@ impl NumericFamily {
 
     /// Classifies a `weak hidden` entry point name in `numeric.ll` into its unique family (D3).
     pub(crate) fn classify(name: &str) -> Option<Self> {
-        if name.starts_with("tz_soft_") {
+        if name.starts_with("tsuzuri_soft_") {
             if name.contains("format") || name.contains("parse") {
                 Some(Self::SoftFormat)
             } else {
                 Some(Self::SoftArith)
             }
-        } else if name.starts_with("tz_bid32_") {
+        } else if name.starts_with("tsuzuri_bid32_") {
             Some(Self::Bid32)
-        } else if name.starts_with("tz_bid64_") {
+        } else if name.starts_with("tsuzuri_bid64_") {
             Some(Self::Bid64)
-        } else if name.starts_with("tz_fix") {
+        } else if name.starts_with("tsuzuri_fix") {
             Some(Self::Fix)
-        } else if name.starts_with("tz_rat") {
+        } else if name.starts_with("tsuzuri_rat") {
             Some(Self::Rat)
         } else {
             None
@@ -585,7 +588,7 @@ pub(crate) fn numeric_families() -> &'static NumericFamilies {
 
 /// Returns the dependency-closed set of [`NumericFamily`] values referenced by `symbols`.
 pub(crate) fn numeric_families_for(symbols: &RuntimeSymbols) -> NumericFamilySet {
-    const PREFIXES: [&str; 4] = ["tz_soft_", "tz_bid", "tz_fix", "tz_rat"];
+    const PREFIXES: [&str; 4] = ["tsuzuri_soft_", "tsuzuri_bid", "tsuzuri_fix", "tsuzuri_rat"];
     if !PREFIXES.iter().any(|prefix| symbols.prefix(prefix)) {
         return NumericFamilySet::EMPTY;
     }
@@ -885,16 +888,16 @@ mod tests {
     #[test]
     fn runtime_symbols_ignore_literals_comments_and_prefix_collisions() {
         let mut symbols = RuntimeSymbols::collect(
-            "@data = constant [40 x i8] c\"@tz_soft_op(\\00@tz_math_sin_f64(\"\n\
+            "@data = constant [40 x i8] c\"@tsuzuri_soft_op(\\00@tsuzuri_math_sin_f64(\"\n\
              ; call void @tz.rec.fake()\n\
-             call void @tz_soft_cast(ptr %a, ptr %b, i32 0, i32 0)\n\
+             call void @tsuzuri_soft_cast(ptr %a, ptr %b, i32 0, i32 0)\n\
              call void @tz.alloc.check(i64 1)\n",
         );
-        assert!(symbols.contains("tz_soft_cast"));
-        assert!(!symbols.contains("tz_soft_op"));
+        assert!(symbols.contains("tsuzuri_soft_cast"));
+        assert!(!symbols.contains("tsuzuri_soft_op"));
         assert!(!symbols.contains("tz.alloc"));
         assert!(symbols.prefix("tz.alloc"));
-        assert!(!symbols.prefix("tz_math_"));
+        assert!(!symbols.prefix("tsuzuri_math_"));
         assert!(!symbols.prefix("tz.rec."));
         // M24: a quoted name is a name; a string constant is not.
         symbols.extend(
@@ -908,9 +911,9 @@ mod tests {
         let mut output = String::new();
         symbols.append(
             &mut output,
-            "define void @tz.display.integer() { call void @tz_soft_format() }\n",
+            "define void @tz.display.integer() { call void @tsuzuri_soft_format() }\n",
         );
-        assert!(symbols.contains("tz_soft_format"));
+        assert!(symbols.contains("tsuzuri_soft_format"));
     }
 
     #[test]
@@ -925,10 +928,12 @@ mod tests {
         );
         assert!(!numeric_declarations().contains('%'));
         assert!(!numeric_declarations().contains("@llvm.trap"));
-        assert!(math_source().contains("define hidden double @tz_math_sin_f64"));
-        assert!(math_declarations().contains("define internal noundef double @tz_math_sqrt_f64"));
-        assert!(!math_declarations().contains("define internal double @tz_math_sin_f64"));
-        assert!(math_declarations().contains("declare hidden double @tz_math_sin_f64"));
+        assert!(math_source().contains("define hidden double @tsuzuri_math_sin_f64"));
+        assert!(
+            math_declarations().contains("define internal noundef double @tsuzuri_math_sqrt_f64")
+        );
+        assert!(!math_declarations().contains("define internal double @tsuzuri_math_sin_f64"));
+        assert!(math_declarations().contains("declare hidden double @tsuzuri_math_sin_f64"));
     }
 
     #[test]
@@ -956,14 +961,14 @@ mod tests {
             .collect();
         let entries_in_table: BTreeSet<String> = table.entries.keys().cloned().collect();
         assert_eq!(entries_in_table, weak_in_source);
-        // PM25 entries land in soft-format and pull in `tz_format_limbs_decimal`.
+        // PM25 entries land in soft-format and pull in `tsuzuri_format_limbs_decimal`.
         for entry in [
-            "tz_soft_format",
-            "tz_soft_format_spec",
-            "tz_soft_parse",
-            "tz_soft_format_fixed",
-            "tz_soft_format_exponent",
-            "tz_soft_format_fixed_small",
+            "tsuzuri_soft_format",
+            "tsuzuri_soft_format_spec",
+            "tsuzuri_soft_parse",
+            "tsuzuri_soft_format_fixed",
+            "tsuzuri_soft_format_exponent",
+            "tsuzuri_soft_format_fixed_small",
         ] {
             assert_eq!(
                 table.entries.get(entry).copied(),
@@ -974,9 +979,9 @@ mod tests {
         let mut soft_format_only = NumericFamilySet::EMPTY;
         soft_format_only.insert(NumericFamily::SoftFormat);
         let sf_source = numeric_source_for(soft_format_only);
-        assert!(sf_source.contains("@tz_format_limbs_decimal("));
-        assert!(!sf_source.contains("define weak hidden i32 @tz_rat64_op("));
-        assert!(!sf_source.contains("define weak hidden i64 @tz_bid64_add("));
+        assert!(sf_source.contains("@tsuzuri_format_limbs_decimal("));
+        assert!(!sf_source.contains("define weak hidden i32 @tsuzuri_rat64_op("));
+        assert!(!sf_source.contains("define weak hidden i64 @tsuzuri_bid64_add("));
 
         // Verify metadata and attribute group lines match full `numeric.ll` verbatim.
         let full_meta_and_attrs: Vec<&str> = source

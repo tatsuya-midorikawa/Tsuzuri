@@ -1700,7 +1700,7 @@ mod tests {
 %Pair = type { i64, i64 }
 @ext_val = external global i64
 @table = internal constant [2 x ptr] [ptr @helper, ptr @ext_val], align 8
-@tz_small_tc = internal thread_local unnamed_addr global ptr null, align 8
+@tsuzuri_small_tc = internal thread_local unnamed_addr global ptr null, align 8
 declare i64 @ext_call(i64)
 declare void @llvm.trap()
 
@@ -1755,7 +1755,7 @@ entry:
   %slot = getelementptr [2 x ptr], ptr @table, i64 0, i64 1
   %ptr_val = load ptr, ptr %slot, align 8
   %ptr_i = ptrtoint ptr %ptr_val to i64
-  %tc_val = load ptr, ptr @tz_small_tc, align 8
+  %tc_val = load ptr, ptr @tsuzuri_small_tc, align 8
   %tc_i = ptrtoint ptr %tc_val to i64
   %c = call i64 @ext_call(i64 %p0)
   %wa = zext i64 %c to i128

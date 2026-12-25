@@ -980,7 +980,7 @@ $"fallback={sum}"
       runs++;
     }
 
-    // PM25 Phase 2 (D5): a tzroutine formatting `{x:.6f}` via `@tz_soft_format_fixed_small`
+    // PM25 Phase 2 (D5): a tzroutine formatting `{x:.6f}` via `@tsuzuri_soft_format_fixed_small`
     // stays within PM13 Class 0 (<= 48 KiB) and runs cleanly at -O0 and -O3 on all hosts.
     const fixedSmallDir = project(`let out: Channel<string> = Channel.make 1
 let sender = Channel.share (ref out)

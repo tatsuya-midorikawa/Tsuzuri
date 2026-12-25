@@ -1135,11 +1135,11 @@ impl FunctionEmitter<'_, '_> {
                 let count32 = if fixed {
                     let precision = self.value("trunc i64 %arg0 to i32");
                     self.value(format!(
-                        "call i32 @tz_soft_format_fixed(ptr {buffer}, ptr {operand}, i32 2, i32 16, i32 {precision})"
+                        "call i32 @tsuzuri_soft_format_fixed(ptr {buffer}, ptr {operand}, i32 2, i32 16, i32 {precision})"
                     ))
                 } else {
                     self.value(format!(
-                        "call i32 @tz_soft_format(ptr {buffer}, ptr {operand}, i32 2)"
+                        "call i32 @tsuzuri_soft_format(ptr {buffer}, ptr {operand}, i32 2)"
                     ))
                 };
                 let count = self.value(format!("zext i32 {count32} to i64"));
@@ -1206,11 +1206,11 @@ impl FunctionEmitter<'_, '_> {
         let count32 = if fixed {
             let precision = self.value("trunc i64 %arg0 to i32");
             self.value(format!(
-                "call i32 @tz_soft_format_fixed(ptr {buffer}, ptr {operand}, i32 2, i32 16, i32 {precision})"
+                "call i32 @tsuzuri_soft_format_fixed(ptr {buffer}, ptr {operand}, i32 2, i32 16, i32 {precision})"
             ))
         } else {
             self.value(format!(
-                "call i32 @tz_soft_format(ptr {buffer}, ptr {operand}, i32 2)"
+                "call i32 @tsuzuri_soft_format(ptr {buffer}, ptr {operand}, i32 2)"
             ))
         };
         let count = self.value(format!("zext i32 {count32} to i64"));
@@ -1443,7 +1443,7 @@ pub(in crate::llvm) fn emit_display(
             let _ = writeln!(
                 body,
                 "  %buffer = alloca [128 x i8], align 16\n\
-                   %count = call i32 @tz_bid{bits}_format(ptr %buffer, {value_type} {value})\n\
+                   %count = call i32 @tsuzuri_bid{bits}_format(ptr %buffer, {value_type} {value})\n\
                    %length = zext i32 %count to i64\n\
                    %r = call %tz.string @tz.string.from_ascii(ptr %buffer, i64 %length)\n\
                    ret %tz.string %r"
@@ -1474,7 +1474,7 @@ pub(in crate::llvm) fn emit_display(
                 body,
                 "  %buffer = alloca [64 x i8], align 16\n\
                  {split}\
-                   %count = call i32 @tz_fix_format(ptr %buffer, i64 {lo}, i64 {hi}, i32 {bits}, i32 {scale})\n\
+                   %count = call i32 @tsuzuri_fix_format(ptr %buffer, i64 {lo}, i64 {hi}, i32 {bits}, i32 {scale})\n\
                    %length = zext i32 %count to i64\n\
                    %r = call %tz.string @tz.string.from_ascii(ptr %buffer, i64 %length)\n\
                    ret %tz.string %r"
@@ -1512,7 +1512,7 @@ pub(in crate::llvm) fn emit_display(
                 body,
                 "  %buffer = alloca [96 x i8], align 16\n\
                  {split}\
-                   %count = call i32 @tz_rat_format(ptr %buffer, i64 %na, i64 {nahi}, i64 %da, i64 {dahi}, i32 {bits})\n\
+                   %count = call i32 @tsuzuri_rat_format(ptr %buffer, i64 %na, i64 {nahi}, i64 %da, i64 {dahi}, i32 {bits})\n\
                    %length = zext i32 %count to i64\n\
                    %r = call %tz.string @tz.string.from_ascii(ptr %buffer, i64 %length)\n\
                    ret %tz.string %r"
@@ -1531,7 +1531,7 @@ pub(in crate::llvm) fn emit_display(
             let _ = writeln!(
                 body,
                 "  %buffer = alloca [128 x i8], align 16\n\
-                   %count = call i32 @tz_soft_format(ptr %buffer, ptr {pointer}, i32 {})\n\
+                   %count = call i32 @tsuzuri_soft_format(ptr %buffer, ptr {pointer}, i32 {})\n\
                    %length = zext i32 %count to i64\n\
                    %r = call %tz.string @tz.string.from_ascii(ptr %buffer, i64 %length)\n\
                    ret %tz.string %r",
@@ -1664,7 +1664,7 @@ pub(in crate::llvm) fn emit_parse(
                %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
                br i1 %ascii, label %parse, label %none\nparse:\n\
                {count}\
-               %parsed = call i32 @tz_bid{bits}_parse(ptr %slot, ptr %buffer, i64 {count_operand})\n\
+               %parsed = call i32 @tsuzuri_bid{bits}_parse(ptr %slot, ptr %buffer, i64 {count_operand})\n\
                %ok = icmp ne i32 %parsed, 0\n\
                br i1 %ok, label %some, label %none\nsome:\n\
                %value = load {value_type}, ptr %slot"
@@ -1694,7 +1694,7 @@ pub(in crate::llvm) fn emit_parse(
                %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
                br i1 %ascii, label %parse, label %none\nparse:\n\
                {count}\
-               %parsed = call i32 @tz_fix_parse(ptr %lo_slot, ptr %hi_slot, ptr %buffer, i64 {count_operand}, i32 {bits}, i32 {scale})\n\
+               %parsed = call i32 @tsuzuri_fix_parse(ptr %lo_slot, ptr %hi_slot, ptr %buffer, i64 {count_operand}, i32 {bits}, i32 {scale})\n\
                %ok = icmp ne i32 %parsed, 0\n\
                br i1 %ok, label %some, label %none\nsome:\n\
              {load}"
@@ -1735,7 +1735,7 @@ pub(in crate::llvm) fn emit_parse(
                %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
                br i1 %ascii, label %parse, label %none\nparse:\n\
                {count}\
-               %parsed = call i32 @tz_rat_parse(ptr %nlo_slot, ptr %nhi_slot, ptr %dlo_slot, ptr %dhi_slot, ptr %buffer, i64 {count_operand}, i32 {bits})\n\
+               %parsed = call i32 @tsuzuri_rat_parse(ptr %nlo_slot, ptr %nhi_slot, ptr %dlo_slot, ptr %dhi_slot, ptr %buffer, i64 {count_operand}, i32 {bits})\n\
                %ok = icmp ne i32 %parsed, 0\n\
                br i1 %ok, label %some, label %none\nsome:\n\
              {load}"
@@ -1750,7 +1750,7 @@ pub(in crate::llvm) fn emit_parse(
                %ascii = call i1 @tz.string.to_ascii(ptr %buffer, ptr %data, i64 %length)\n\
                br i1 %ascii, label %parse, label %none\nparse:\n\
                {count}\
-               %parsed = call i32 @tz_soft_parse(ptr %slot, ptr %buffer, i64 {count_operand}, i32 {})\n\
+               %parsed = call i32 @tsuzuri_soft_parse(ptr %slot, ptr %buffer, i64 {count_operand}, i32 {})\n\
                %ok = icmp ne i32 %parsed, 0\n\
                br i1 %ok, label %some, label %none\nsome:\n\
                %value = load {value_type}, ptr %slot",

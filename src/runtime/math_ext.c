@@ -4,15 +4,15 @@
  */
 #include <stdint.h>
 
-extern double tz_math_exp_f64(double);
-extern double tz_math_exp2_f64(double);
-extern double tz_math_log_f64(double);
-extern double tz_math_log2_f64(double);
-extern double tz_math_sin_f64(double);
-extern double tz_math_floor_f64(double);
-extern double tz_math_scalbn_f64(double, int);
-extern double tz_math_sqrt_f64(double);
-extern double tz_math_fabs_f64(double);
+extern double tsuzuri_math_exp_f64(double);
+extern double tsuzuri_math_exp2_f64(double);
+extern double tsuzuri_math_log_f64(double);
+extern double tsuzuri_math_log2_f64(double);
+extern double tsuzuri_math_sin_f64(double);
+extern double tsuzuri_math_floor_f64(double);
+extern double tsuzuri_math_scalbn_f64(double, int);
+extern double tsuzuri_math_sqrt_f64(double);
+extern double tsuzuri_math_fabs_f64(double);
 
 static inline uint64_t tz_f64_to_bits(double x) {
     union { double f; uint64_t u; } v = { x };
@@ -49,7 +49,7 @@ static inline float tz_f32_copysign(float mag, float sgn) {
 }
 
 /* Exact IEEE 754 binary fmod (musl algorithm). */
-double tz_math_fmod_f64(double x, double y) {
+double tsuzuri_math_fmod_f64(double x, double y) {
     uint64_t ux = tz_f64_to_bits(x);
     uint64_t uy = tz_f64_to_bits(y);
     int ex = (int)((ux >> 52) & 0x7ff);
@@ -105,7 +105,7 @@ double tz_math_fmod_f64(double x, double y) {
     return tz_bits_to_f64(ux);
 }
 
-float tz_math_fmod_f32(float x, float y) {
+float tsuzuri_math_fmod_f32(float x, float y) {
     uint32_t ux = tz_f32_to_bits(x);
     uint32_t uy = tz_f32_to_bits(y);
     int ex = (int)((ux >> 23) & 0xff);
@@ -162,7 +162,7 @@ float tz_math_fmod_f32(float x, float y) {
 }
 
 /* Exact IEEE 754 remainder (round-to-nearest-even quotient, musl remquo algorithm). */
-double tz_math_ieee_remainder_f64(double x, double y) {
+double tsuzuri_math_ieee_remainder_f64(double x, double y) {
     uint64_t ux = tz_f64_to_bits(x);
     uint64_t uy = tz_f64_to_bits(y);
     int ex = (int)((ux >> 52) & 0x7ff);
@@ -194,8 +194,8 @@ double tz_math_ieee_remainder_f64(double x, double y) {
     if (ex < ey) {
         if (ex + 1 == ey) {
             /* x >= y/2? handled below via double comparison */
-            double ax = tz_math_fabs_f64(x);
-            double ay = tz_math_fabs_f64(y);
+            double ax = tsuzuri_math_fabs_f64(x);
+            double ay = tsuzuri_math_fabs_f64(y);
             if (ax > 0.5 * ay) {
                 ax -= ay;
                 return sx ? -ax : ax;
@@ -236,7 +236,7 @@ double tz_math_ieee_remainder_f64(double x, double y) {
     return tz_bits_to_f64(ux);
 }
 
-float tz_math_ieee_remainder_f32(float x, float y) {
+float tsuzuri_math_ieee_remainder_f32(float x, float y) {
     uint32_t ux = tz_f32_to_bits(x);
     uint32_t uy = tz_f32_to_bits(y);
     int ex = (int)((ux >> 23) & 0xff);
@@ -309,11 +309,11 @@ float tz_math_ieee_remainder_f32(float x, float y) {
 }
 
 /* Floor remainder & floor division (NumPy remainder / floor_divide semantics). */
-double tz_math_floor_mod_f64(double x, double y) {
+double tsuzuri_math_floor_mod_f64(double x, double y) {
     if (tz_f64_isnan(x) || tz_f64_isnan(y) || y == 0.0 || tz_f64_isinf(x)) {
         return (x * y) / (x * y);
     }
-    double r = tz_math_fmod_f64(x, y);
+    double r = tsuzuri_math_fmod_f64(x, y);
     if (r != 0.0) {
         if ((r < 0.0) != (y < 0.0)) r += y;
     } else {
@@ -322,13 +322,13 @@ double tz_math_floor_mod_f64(double x, double y) {
     return r;
 }
 
-float tz_math_floor_mod_f32(float x, float y) {
+float tsuzuri_math_floor_mod_f32(float x, float y) {
     uint32_t ux = tz_f32_to_bits(x) & 0x7fffffffu;
     uint32_t uy = tz_f32_to_bits(y) & 0x7fffffffu;
     if (ux >= 0x7f800000u || uy > 0x7f800000u || uy == 0) {
         return (x * y) / (x * y);
     }
-    float r = tz_math_fmod_f32(x, y);
+    float r = tsuzuri_math_fmod_f32(x, y);
     if (r != 0.0f) {
         if ((r < 0.0f) != (y < 0.0f)) r += y;
     } else {
@@ -337,24 +337,24 @@ float tz_math_floor_mod_f32(float x, float y) {
     return r;
 }
 
-double tz_math_floor_div_f64(double x, double y) {
+double tsuzuri_math_floor_div_f64(double x, double y) {
     if (tz_f64_isnan(x) || tz_f64_isnan(y)) return x + y;
     if (y == 0.0 || tz_f64_isinf(x)) return x / y;
     if (tz_f64_isinf(y)) {
         if (x == 0.0) return x / y;
         return ((x < 0.0) != (y < 0.0)) ? -1.0 : 0.0;
     }
-    double r = tz_math_fmod_f64(x, y);
+    double r = tsuzuri_math_fmod_f64(x, y);
     double q = (x - r) / y;
     if (r != 0.0) {
         if ((r < 0.0) != (y < 0.0)) q -= 1.0;
     } else {
         q = tz_f64_copysign(q, (x < 0.0) == (y < 0.0) ? 1.0 : -1.0);
     }
-    return tz_math_floor_f64(q);
+    return tsuzuri_math_floor_f64(q);
 }
 
-float tz_math_floor_div_f32(float x, float y) {
+float tsuzuri_math_floor_div_f32(float x, float y) {
     uint32_t ux = tz_f32_to_bits(x) & 0x7fffffffu;
     uint32_t uy = tz_f32_to_bits(y) & 0x7fffffffu;
     if (ux > 0x7f800000u || uy > 0x7f800000u) return x + y;
@@ -364,11 +364,11 @@ float tz_math_floor_div_f32(float x, float y) {
         return ((x < 0.0f) != (y < 0.0f)) ? -1.0f : 0.0f;
     }
     double xd = (double)x, yd = (double)y;
-    return (float)tz_math_floor_div_f64(xd, yd);
+    return (float)tsuzuri_math_floor_div_f64(xd, yd);
 }
 
 /* Sun/musl expm1 for f64 (<= 1 ulp across full domain). */
-double tz_math_expm1_f64(double x) {
+double tsuzuri_math_expm1_f64(double x) {
     static const double o_threshold = 7.09782712893383973096e+02;
     static const double ln2_hi = 6.93147180369123816490e-01;
     static const double ln2_lo = 1.90821492927058770002e-10;
@@ -430,24 +430,24 @@ double tz_math_expm1_f64(double x) {
     }
     if (k <= -2 || k > 56) {
         double y = 1.0 - (e - x);
-        return tz_math_scalbn_f64(y, k) - 1.0;
+        return tsuzuri_math_scalbn_f64(y, k) - 1.0;
     }
     if (k < 20) {
         double t2 = tz_bits_to_f64(UINT64_C(0x3ff0000000000000) - (UINT64_C(0x20000000000000) >> k));
         double y = t2 - (e - x);
-        return tz_math_scalbn_f64(y, k);
+        return tsuzuri_math_scalbn_f64(y, k);
     }
     double t2 = tz_bits_to_f64((uint64_t)(0x3ff - k) << 52);
     double y = x - (e + t2) + 1.0;
-    return tz_math_scalbn_f64(y, k);
+    return tsuzuri_math_scalbn_f64(y, k);
 }
 
-float tz_math_expm1_f32(float x) {
-    return (float)tz_math_expm1_f64((double)x);
+float tsuzuri_math_expm1_f32(float x) {
+    return (float)tsuzuri_math_expm1_f64((double)x);
 }
 
 /* Sun/musl log1p for f64 (<= 1 ulp across full domain). */
-double tz_math_log1p_f64(double x) {
+double tsuzuri_math_log1p_f64(double x) {
     static const double ln2_hi = 6.93147180369123816490e-01;
     static const double ln2_lo = 1.90821492927058770002e-10;
     static const double Lg1 = 6.666666666666735130e-01;
@@ -482,7 +482,7 @@ double tz_math_log1p_f64(double x) {
     if (k != 0) {
         double u;
         if (ax >= 0x43500000u) { /* x >= 2^54 */
-            return tz_math_log_f64(x);
+            return tsuzuri_math_log_f64(x);
         }
         u = 1.0 + x;
         uint64_t uu = tz_f64_to_bits(u);
@@ -517,94 +517,94 @@ double tz_math_log1p_f64(double x) {
     return dk * ln2_hi - ((hfsq - (s * (hfsq + R) + (dk * ln2_lo + c))) - f);
 }
 
-float tz_math_log1p_f32(float x) {
-    return (float)tz_math_log1p_f64((double)x);
+float tsuzuri_math_log1p_f32(float x) {
+    return (float)tsuzuri_math_log1p_f64((double)x);
 }
 
 /* Hyperbolic and inverse hyperbolic functions (<= 1 ulp). */
-double tz_math_sinh_f64(double x) {
+double tsuzuri_math_sinh_f64(double x) {
     if (tz_f64_isnan(x) || tz_f64_isinf(x) || x == 0.0) return x;
-    double ax = tz_math_fabs_f64(x);
+    double ax = tsuzuri_math_fabs_f64(x);
     double res;
     if (ax < 22.0) {
-        double t = tz_math_expm1_f64(ax);
+        double t = tsuzuri_math_expm1_f64(ax);
         res = 0.5 * (t + t / (t + 1.0));
     } else if (ax < 709.782712893384) {
-        res = 0.5 * tz_math_exp_f64(ax);
+        res = 0.5 * tsuzuri_math_exp_f64(ax);
     } else {
-        double h = tz_math_exp_f64(0.5 * ax);
+        double h = tsuzuri_math_exp_f64(0.5 * ax);
         res = (0.5 * h) * h;
     }
     return tz_f64_copysign(res, x);
 }
 
-float tz_math_sinh_f32(float x) {
-    return (float)tz_math_sinh_f64((double)x);
+float tsuzuri_math_sinh_f32(float x) {
+    return (float)tsuzuri_math_sinh_f64((double)x);
 }
 
-double tz_math_cosh_f64(double x) {
+double tsuzuri_math_cosh_f64(double x) {
     if (tz_f64_isnan(x)) return x;
     if (tz_f64_isinf(x)) return tz_bits_to_f64(UINT64_C(0x7ff0000000000000));
     if (x == 0.0) return 1.0;
-    double ax = tz_math_fabs_f64(x);
+    double ax = tsuzuri_math_fabs_f64(x);
     if (ax < 22.0) {
-        double t = tz_math_expm1_f64(ax);
+        double t = tsuzuri_math_expm1_f64(ax);
         double w = 1.0 + t;
         return 1.0 + (t * t) / (2.0 * w);
     }
     if (ax < 709.782712893384) {
-        return 0.5 * tz_math_exp_f64(ax);
+        return 0.5 * tsuzuri_math_exp_f64(ax);
     }
-    double h = tz_math_exp_f64(0.5 * ax);
+    double h = tsuzuri_math_exp_f64(0.5 * ax);
     return (0.5 * h) * h;
 }
 
-float tz_math_cosh_f32(float x) {
-    return (float)tz_math_cosh_f64((double)x);
+float tsuzuri_math_cosh_f32(float x) {
+    return (float)tsuzuri_math_cosh_f64((double)x);
 }
 
-double tz_math_tanh_f64(double x) {
+double tsuzuri_math_tanh_f64(double x) {
     if (tz_f64_isnan(x) || x == 0.0) return x;
-    double ax = tz_math_fabs_f64(x);
+    double ax = tsuzuri_math_fabs_f64(x);
     double res;
     if (ax >= 22.0) {
         res = 1.0;
     } else if (ax >= 0.5) {
-        double t = tz_math_expm1_f64(2.0 * ax);
+        double t = tsuzuri_math_expm1_f64(2.0 * ax);
         res = t / (t + 2.0);
     } else {
-        double t = tz_math_expm1_f64(-2.0 * ax);
+        double t = tsuzuri_math_expm1_f64(-2.0 * ax);
         res = -t / (t + 2.0);
     }
     return tz_f64_copysign(res, x);
 }
 
-float tz_math_tanh_f32(float x) {
-    return (float)tz_math_tanh_f64((double)x);
+float tsuzuri_math_tanh_f32(float x) {
+    return (float)tsuzuri_math_tanh_f64((double)x);
 }
 
-double tz_math_asinh_f64(double x) {
+double tsuzuri_math_asinh_f64(double x) {
     static const double ln2 = 6.93147180559945309417232121458176568e-1;
     if (tz_f64_isnan(x) || tz_f64_isinf(x) || x == 0.0) return x;
-    double ax = tz_math_fabs_f64(x);
+    double ax = tsuzuri_math_fabs_f64(x);
     double res;
     if (ax < 0x1p-28) {
         res = ax;
     } else if (ax < 2.0) {
-        res = tz_math_log1p_f64(ax + (ax * ax) / (1.0 + tz_math_sqrt_f64(1.0 + ax * ax)));
+        res = tsuzuri_math_log1p_f64(ax + (ax * ax) / (1.0 + tsuzuri_math_sqrt_f64(1.0 + ax * ax)));
     } else if (ax < 0x1p28) {
-        res = tz_math_log_f64(2.0 * ax + 1.0 / (ax + tz_math_sqrt_f64(ax * ax + 1.0)));
+        res = tsuzuri_math_log_f64(2.0 * ax + 1.0 / (ax + tsuzuri_math_sqrt_f64(ax * ax + 1.0)));
     } else {
-        res = tz_math_log_f64(ax) + ln2;
+        res = tsuzuri_math_log_f64(ax) + ln2;
     }
     return tz_f64_copysign(res, x);
 }
 
-float tz_math_asinh_f32(float x) {
-    return (float)tz_math_asinh_f64((double)x);
+float tsuzuri_math_asinh_f32(float x) {
+    return (float)tsuzuri_math_asinh_f64((double)x);
 }
 
-double tz_math_acosh_f64(double x) {
+double tsuzuri_math_acosh_f64(double x) {
     static const double ln2 = 6.93147180559945309417232121458176568e-1;
     if (tz_f64_isnan(x)) return x;
     if (x < 1.0) return (x - x) / (x - x);
@@ -612,38 +612,38 @@ double tz_math_acosh_f64(double x) {
     if (tz_f64_isinf(x)) return x;
     if (x < 2.0) {
         double t = x - 1.0;
-        return tz_math_log1p_f64(t + tz_math_sqrt_f64(2.0 * t + t * t));
+        return tsuzuri_math_log1p_f64(t + tsuzuri_math_sqrt_f64(2.0 * t + t * t));
     }
     if (x < 0x1p28) {
-        return tz_math_log_f64(2.0 * x - 1.0 / (x + tz_math_sqrt_f64(x * x - 1.0)));
+        return tsuzuri_math_log_f64(2.0 * x - 1.0 / (x + tsuzuri_math_sqrt_f64(x * x - 1.0)));
     }
-    return tz_math_log_f64(x) + ln2;
+    return tsuzuri_math_log_f64(x) + ln2;
 }
 
-float tz_math_acosh_f32(float x) {
-    return (float)tz_math_acosh_f64((double)x);
+float tsuzuri_math_acosh_f32(float x) {
+    return (float)tsuzuri_math_acosh_f64((double)x);
 }
 
-double tz_math_atanh_f64(double x) {
+double tsuzuri_math_atanh_f64(double x) {
     if (tz_f64_isnan(x) || x == 0.0) return x;
-    double ax = tz_math_fabs_f64(x);
+    double ax = tsuzuri_math_fabs_f64(x);
     if (ax > 1.0) return (x - x) / (x - x);
     if (ax == 1.0) return tz_f64_copysign(tz_bits_to_f64(UINT64_C(0x7ff0000000000000)), x);
     double res;
     if (ax < 0.5) {
-        res = 0.5 * tz_math_log1p_f64(2.0 * ax + (2.0 * ax * ax) / (1.0 - ax));
+        res = 0.5 * tsuzuri_math_log1p_f64(2.0 * ax + (2.0 * ax * ax) / (1.0 - ax));
     } else {
-        res = 0.5 * tz_math_log1p_f64(2.0 * ax / (1.0 - ax));
+        res = 0.5 * tsuzuri_math_log1p_f64(2.0 * ax / (1.0 - ax));
     }
     return tz_f64_copysign(res, x);
 }
 
-float tz_math_atanh_f32(float x) {
-    return (float)tz_math_atanh_f64((double)x);
+float tsuzuri_math_atanh_f32(float x) {
+    return (float)tsuzuri_math_atanh_f64((double)x);
 }
 
 /* logaddexp, logaddexp2, sinc, degrees, radians. */
-double tz_math_logaddexp_f64(double x, double y) {
+double tsuzuri_math_logaddexp_f64(double x, double y) {
     static const double ln2 = 6.93147180559945309417232121458176568e-1;
     if (tz_f64_isnan(x) || tz_f64_isnan(y)) return x + y;
     if (x == y) {
@@ -653,14 +653,14 @@ double tz_math_logaddexp_f64(double x, double y) {
     double hi = x > y ? x : y;
     double lo = x > y ? y : x;
     if (tz_f64_isinf(hi)) return hi;
-    return hi + tz_math_log1p_f64(tz_math_exp_f64(lo - hi));
+    return hi + tsuzuri_math_log1p_f64(tsuzuri_math_exp_f64(lo - hi));
 }
 
-float tz_math_logaddexp_f32(float x, float y) {
-    return (float)tz_math_logaddexp_f64((double)x, (double)y);
+float tsuzuri_math_logaddexp_f32(float x, float y) {
+    return (float)tsuzuri_math_logaddexp_f64((double)x, (double)y);
 }
 
-double tz_math_logaddexp2_f64(double x, double y) {
+double tsuzuri_math_logaddexp2_f64(double x, double y) {
     static const double log2e = 1.44269504088896340735992468100189214e+0;
     if (tz_f64_isnan(x) || tz_f64_isnan(y)) return x + y;
     if (x == y) {
@@ -670,57 +670,57 @@ double tz_math_logaddexp2_f64(double x, double y) {
     double hi = x > y ? x : y;
     double lo = x > y ? y : x;
     if (tz_f64_isinf(hi)) return hi;
-    return hi + tz_math_log1p_f64(tz_math_exp2_f64(lo - hi)) * log2e;
+    return hi + tsuzuri_math_log1p_f64(tsuzuri_math_exp2_f64(lo - hi)) * log2e;
 }
 
-float tz_math_logaddexp2_f32(float x, float y) {
-    return (float)tz_math_logaddexp2_f64((double)x, (double)y);
+float tsuzuri_math_logaddexp2_f32(float x, float y) {
+    return (float)tsuzuri_math_logaddexp2_f64((double)x, (double)y);
 }
 
 /* Normalized sinc: sin(pi * x) / (pi * x), 1.0 at x == 0, 0.0 at non-zero integers and +-Inf. */
-double tz_math_sinc_f64(double x) {
+double tsuzuri_math_sinc_f64(double x) {
     static const double pi = 3.14159265358979323846264338327950288;
     if (tz_f64_isnan(x)) return x;
     if (x == 0.0) return 1.0;
     if (tz_f64_isinf(x)) return 0.0;
-    double ax = tz_math_fabs_f64(x);
+    double ax = tsuzuri_math_fabs_f64(x);
     if (ax >= 0x1p53) return 0.0;
-    double r = tz_math_fmod_f64(ax, 2.0);
+    double r = tsuzuri_math_fmod_f64(ax, 2.0);
     double s;
     if (r == 0.0 || r == 1.0) {
         return 0.0;
     } else if (r < 0.5) {
-        s = tz_math_sin_f64(pi * r);
+        s = tsuzuri_math_sin_f64(pi * r);
     } else if (r < 1.5) {
-        s = tz_math_sin_f64(pi * (1.0 - r));
+        s = tsuzuri_math_sin_f64(pi * (1.0 - r));
     } else {
-        s = -tz_math_sin_f64(pi * (2.0 - r));
+        s = -tsuzuri_math_sin_f64(pi * (2.0 - r));
     }
     return s / (pi * ax);
 }
 
-float tz_math_sinc_f32(float x) {
-    return (float)tz_math_sinc_f64((double)x);
+float tsuzuri_math_sinc_f32(float x) {
+    return (float)tsuzuri_math_sinc_f64((double)x);
 }
 
-double tz_math_degrees_f64(double x) {
+double tsuzuri_math_degrees_f64(double x) {
     return x * 57.29577951308232087679815481410517033;
 }
 
-float tz_math_degrees_f32(float x) {
+float tsuzuri_math_degrees_f32(float x) {
     return (float)((double)x * 57.29577951308232087679815481410517033);
 }
 
-double tz_math_radians_f64(double x) {
+double tsuzuri_math_radians_f64(double x) {
     return x * 0.0174532925199432957692369076848861271;
 }
 
-float tz_math_radians_f32(float x) {
+float tsuzuri_math_radians_f32(float x) {
     return (float)((double)x * 0.0174532925199432957692369076848861271);
 }
 
 /* frexp decomposed into mantissa and exponent helpers (avoids pointer ABI in LLVM). */
-double tz_math_frexp_mant_f64(double x) {
+double tsuzuri_math_frexp_mant_f64(double x) {
     uint64_t u = tz_f64_to_bits(x);
     int ee = (int)((u >> 52) & 0x7ff);
     if (ee == 0) {
@@ -734,7 +734,7 @@ double tz_math_frexp_mant_f64(double x) {
     return tz_bits_to_f64(u);
 }
 
-int32_t tz_math_frexp_exp_f64(double x) {
+int32_t tsuzuri_math_frexp_exp_f64(double x) {
     uint64_t u = tz_f64_to_bits(x);
     int ee = (int)((u >> 52) & 0x7ff);
     if (ee == 0) {
@@ -748,7 +748,7 @@ int32_t tz_math_frexp_exp_f64(double x) {
     return (int32_t)(ee - 0x3fe);
 }
 
-float tz_math_frexp_mant_f32(float x) {
+float tsuzuri_math_frexp_mant_f32(float x) {
     uint32_t u = tz_f32_to_bits(x);
     int ee = (int)((u >> 23) & 0xff);
     if (ee == 0) {
@@ -762,7 +762,7 @@ float tz_math_frexp_mant_f32(float x) {
     return tz_bits_to_f32(u);
 }
 
-int32_t tz_math_frexp_exp_f32(float x) {
+int32_t tsuzuri_math_frexp_exp_f32(float x) {
     uint32_t u = tz_f32_to_bits(x);
     int ee = (int)((u >> 23) & 0xff);
     if (ee == 0) {
@@ -777,7 +777,7 @@ int32_t tz_math_frexp_exp_f32(float x) {
 }
 
 /* Exact IEEE 754 nextafter (musl algorithm). */
-double tz_math_nextafter_f64(double x, double y) {
+double tsuzuri_math_nextafter_f64(double x, double y) {
     if (tz_f64_isnan(x) || tz_f64_isnan(y)) return x + y;
     if (x == y) return y;
     uint64_t ux = tz_f64_to_bits(x);
@@ -795,7 +795,7 @@ double tz_math_nextafter_f64(double x, double y) {
     return tz_bits_to_f64(ux);
 }
 
-float tz_math_nextafter_f32(float x, float y) {
+float tsuzuri_math_nextafter_f32(float x, float y) {
     uint32_t ux = tz_f32_to_bits(x);
     uint32_t uy = tz_f32_to_bits(y);
     uint32_t ax = ux & 0x7fffffffu;
