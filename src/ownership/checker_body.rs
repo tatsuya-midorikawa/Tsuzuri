@@ -8070,6 +8070,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         let ty = expression.ty.clone();
         if let Some(copies) = self.copies.as_mut() {
             copies.push(CopyRead {
+                expression: crate::self_tail::address(expression),
                 span,
                 ty,
                 kind,

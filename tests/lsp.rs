@@ -5546,3 +5546,31 @@ fn dependency_file_cannot_resolve_or_complete_root_module() {
         labels(3)
     );
 }
+
+#[test]
+fn gd90_inlay_hints_omit_forwarded_self_tail_carrier() {
+    use serde_json::json;
+    let text = "record Ops { step: i64 -> i64, table: [i64] }\n\n\
+def consume :: own Ops -> i64 -> i64 = \\o n -> o.table[0] + n\n\n\
+def rec h :: own Ops -> i64 -> i64 -> i64\n\
+fn rec h ops acc n = if n == 0 then acc else h ops (acc + 1) (n - 1)\n\n\
+def rec k :: own Ops -> i64 -> i64 -> i64\n\
+fn rec k ops acc n = if n == 0 then acc else k ops (acc + consume ops n) (n - 1)\n\n\
+def ops_of :: i64 -> Ops = \\seed -> Ops { step: \\x -> x + seed, table: [seed, 2] }\n\n\
+Debug.print (h (ops_of 1) 0 5)\n\
+Debug.print (k (ops_of 1) 0 5)\n";
+    let responses = stepwise(&[("Main.tz", text)], "utf-16", |uri| {
+        vec![json!({
+            "id": 1,
+            "method": "textDocument/inlayHint",
+            "params": {
+                "textDocument": {"uri": uri("Main.tz")},
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 14, "character": 0}}
+            }
+        })]
+    });
+    let hints = responses[0]["result"].as_array().unwrap();
+    assert_eq!(hints.len(), 1, "expected only 1 hint: {hints:?}");
+    assert_eq!(hints[0]["position"], json!({"line": 8, "character": 69}));
+    assert_eq!(hints[0]["label"], json!("copy (local)"));
+}

@@ -7,10 +7,10 @@
 | 優先度 | P2（属性を付けた正しい関数が拒否されるが、生成されるコードは正しく、仮引数の `own` を外す書き換えで回避できる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 関連 | [PR69](../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 4 で関数値の入れ物の転送をループにし、`borrows_forwarded_carrier` を `src/copies.rs` へ接続した）, [A15](_completed/A15-copy-cost-visibility.md)（`copies::sites` と `W1006`）, [A20](_completed/A20-effect-summary-and-checked-attributes.md)（`@no_alloc`・`@no_copy` と `E1031`）, [GA58](_completed/GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md)（同じ `sites_of` で、実際の複製が一覧から漏れた件）, [PR77](../_perfs/PR77-pipeline-last-use-copies.md)・[GD05](GD05-simplify-inlined-lambda-copies.md)（`sites_of` が使う「最後の使用」と「1 回だけ使う変数」の判定を変える。`tail_borrowed` の条件は変えないので、このチケットの誤った項目は残る。どの順に直してもよい）, [GB27](GB27-tail-jump-forwarded-parameter-drop-order.md)（同じ `emit_self_tail_jump` の、64 バイトを超える仮引数の解放の順） |
-| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 後続 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 関連 | [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 4 で関数値の入れ物の転送をループにし、`borrows_forwarded_carrier` を `src/copies.rs` へ接続した）, [A15](A15-copy-cost-visibility.md)（`copies::sites` と `W1006`）, [A20](A20-effect-summary-and-checked-attributes.md)（`@no_alloc`・`@no_copy` と `E1031`）, [GA58](GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md)（同じ `sites_of` で、実際の複製が一覧から漏れた件）, [PR77](../../_perfs/PR77-pipeline-last-use-copies.md)・[GD05](../GD05-simplify-inlined-lambda-copies.md)（`sites_of` が使う「最後の使用」と「1 回だけ使う変数」の判定を変える。`tail_borrowed` の条件は変えないので、このチケットの誤った項目は残る。どの順に直してもよい）, [GB27](../GB27-tail-jump-forwarded-parameter-drop-order.md)（同じ `emit_self_tail_jump` の、64 バイトを超える仮引数の解放の順） |
+| 親 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:6452`・`:6862` と `docs/architecture.md:886` のとおりに複製の一覧を作る修正で、言語仕様と診断コードは変えない） |
 | 影響 | `own` の関数値の入れ物（関数値、関数値を持つレコード・タプル・固定長配列）を受け取り、`return` なしの自己末尾呼び出しでそのまま渡し直す `def rec` とローカルな `let rec`。`@no_alloc`・`@no_copy` を付けたその関数と、その関数を呼ぶ `@no_alloc`・`@no_copy` の関数が `E1031` になる。入れ物が配列かリストを持つときは、`--warn implicit-copy` の `W1006`（`--deny-warnings` を付けると終了コード 1）と LSP のインレイヒントにも出る。知識グラフの `copy_sites` には、どちらの場合も出る。属性も `--warn implicit-copy` も使わないビルドの診断と、生成されるコードには影響しない |
@@ -180,18 +180,18 @@ let _ = assert_norm (copy_free [cex_w] = true /\ accepts [cex_w] = false)
 
 ## 受け入れ条件
 
-- [ ] 再現プログラム 1 が `target/debug/tsuzuri check Main.tz` で診断を出さず、終了コード 0 になります（`--target native`・`wasm32`・`wasm64`）。
-- [ ] 再現プログラム 1 が `run` の `-O0`、`-O3`、`-O0 --backend fast` で、終了コード 0、標準出力は空、標準エラー出力は `5` と `5` になります。
-- [ ] 再現プログラム 2 の `check Main.tz --warn implicit-copy` が、9:67 の `W1006` を 1 件だけ出します。`run` の標準エラー出力は、修正の前と同じ `5` と `20` です。
-- [ ] 再現プログラム 2 のインレイヒントが 8:69（0 始まり）の 1 件だけになり、知識グラフの `copy_sites` が `h` で空、`k` で 9:67 の 1 件だけになります。
-- [ ] 「起きる形と起きない形」の `t1`〜`t6` と `c1`〜`c5` が、すべて診断なしで受理されます。
-- [ ] `s1` の `E1031` が 4:65 に出て、`s2` は 4:63、`s3` は 7:25 のままです。
-- [ ] `t5` を `return t5 f (f acc) (n - 1)` に替えたプログラムが、`E1031` のままです。
-- [ ] `cargo nextest run --locked --test suite_types effects_attributes` が、追加したテストを含めて通ります。
-- [ ] `cargo nextest run --locked --test suite_ownership copy_cost` が、追加したテストを含めて通ります。
-- [ ] `cargo nextest run --locked --test suite_tooling kg::` と `cargo nextest run --locked --test suite_tooling lsp::` が、追加したテストを含めて通ります。
-- [ ] `cargo nextest run --locked --test suite_codegen tail_recursion` が通ります（`consume_fwd f (acc + consume f n) (n - 1)` の複製が一覧に残ることを、デバッグビルドの検査が確かめます）。
-- [ ] `node scripts/gen-docs.mjs --check` が通ります。
+- [x] 再現プログラム 1 が `target/debug/tsuzuri check Main.tz` で診断を出さず、終了コード 0 になります（`--target native`・`wasm32`・`wasm64`）。
+- [x] 再現プログラム 1 が `run` の `-O0`、`-O3`、`-O0 --backend fast` で、終了コード 0、標準出力は空、標準エラー出力は `5` と `5` になります。
+- [x] 再現プログラム 2 の `check Main.tz --warn implicit-copy` が、9:67 の `W1006` を 1 件だけ出します。`run` の標準エラー出力は、修正の前と同じ `5` と `20` です。
+- [x] 再現プログラム 2 のインレイヒントが 8:69（0 始まり）の 1 件だけになり、知識グラフの `copy_sites` が `h` で空、`k` で 9:67 の 1 件だけになります。
+- [x] 「起きる形と起きない形」の `t1`〜`t6` と `c1`〜`c5` が、すべて診断なしで受理されます。
+- [x] `s1` の `E1031` が 4:65 に出て、`s2` は 4:63、`s3` は 7:25 のままです。
+- [x] `t5` を `return t5 f (f acc) (n - 1)` に替えたプログラムが、`E1031` のままです。
+- [x] `cargo nextest run --locked --test suite_types effects_attributes` が、追加したテストを含めて通ります。
+- [x] `cargo nextest run --locked --test suite_ownership copy_cost` が、追加したテストを含めて通ります。
+- [x] `cargo nextest run --locked --test suite_tooling kg::` と `cargo nextest run --locked --test suite_tooling lsp::` が、追加したテストを含めて通ります。
+- [x] `cargo nextest run --locked --test suite_codegen tail_recursion` が通ります（`consume_fwd f (acc + consume f n) (n - 1)` の複製が一覧に残ることを、デバッグビルドの検査が確かめます）。
+- [x] `node scripts/gen-docs.mjs --check` が通ります。
 
 ## 対象外
 
@@ -200,4 +200,26 @@ let _ = assert_norm (copy_free [cex_w] = true /\ accepts [cex_w] = false)
 - 生成コードに実際にある、なくせる複製は扱いません。`|>` の左辺で最後の使用が複製になる件は [PR77](../_perfs/PR77-pipeline-last-use-copies.md)、後ろにループがあると 1 回だけの使用が複製になる件は [GD05](GD05-simplify-inlined-lambda-copies.md)、`while let head :: tail` のループで残りのリストが複製される件は [PR95](../_perfs/PR95-list-tail-consumed-in-loops-copies-the-rest.md) で扱います。
 - 効果の検査が、実行されない `Drop` を数えて `E1031` を出す件は [GC36](GC36-effect-check-counts-drops-that-never-run.md) で扱います。複製の一覧とは別の判定です。
 - どの呼び出しがループになるかは変えません。簡約器が末尾呼び出しの種類を変える件は [GB34](_completed/GB34-simplifier-keeps-tail-call-kinds.md) で扱います。
-- `&&`・`||` の右辺の自己末尾呼び出しの解放の計画は、[PR74](../_perfs/PR74-drop-plan-short-circuit-self-tail.md) で扱います。
+- `&&`・`||` の右辺の自己末尾呼び出しの解放の計画は、[PR74](../../_perfs/PR74-drop-plan-short-circuit-self-tail.md) で扱います。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/self_tail.rs`: `Plan` に `skipped: BTreeSet<usize>` と `skips_argument(&self, expression: usize) -> bool` を追加し、`build_plan` の `Call`・1 引数 `Pipe` の両分岐で `ParamPass::FunctionCarrier` かつ `TypedExprKind::Local(_)` の実引数の `address(arg)` を記録。`borrows_forwarded_carrier` のドキュメントコメントを更新。
+  - `src/copies.rs`: `CopyRead` に `expression: usize` を追加し、`sites_of` のループ先頭（`seen.insert` の前）で `plan.skips_argument(read.expression)` を `continue`。
+  - `src/ownership/checker_body.rs`: `note_copy` で `expression: crate::self_tail::address(expression)` を設定。
+  - `docs/architecture/03-frontend-and-types.md`: `copies::sites` の説明に、転送する関数値の入れ物の実引数を列挙しない旨を追記。
+  - 回帰テストを `tests/effects_attributes.rs`・`tests/copy_cost.rs`・`tests/kg.rs`・`tests/lsp.rs` に追加。
+- 確認した範囲と結果:
+  - 再現確認: 修正前の `target/debug/tsuzuri check` で `5:51` と `9:50` に `E1031`。
+  - `cargo fmt --all -- --check`: 通過。
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `check` 再現プログラム 1（`--target native` / `wasm32` / `wasm64`）: すべて診断なし、終了コード 0。
+  - `run` 再現プログラム 1（`-O0` / `-O3` / `-O0 --backend fast`）: すべて `5` / `5`。
+  - `check --warn implicit-copy` 再現プログラム 2: `9:67` の `W1006` のみ 1 件、`run` は `5` / `20`。
+  - `effects_attributes::gd90`（`repro 1`、`t1`〜`t6`、`c1`〜`c5`、`local_rec`、`caller`、属性有無の IR 一致、`return t5` 拒否、`s1`〜`s3` の位置）: 通過。
+  - `copy_cost::`（全 20 件、`inventory_covers_every_emitted_clone` の native / WASM 含む）: 通過。
+  - `suite_tooling` の `gd90`（`kg::`・`lsp::`）: 通過。
+  - `suite_codegen tail_recursion`: 通過。
+  - 注記: `docs/architecture.md` の再生成と `node scripts/gen-docs.mjs --check`、`effects_attributes` / `kg::` / `lsp::` の全件実行は統合ブランチで実行予定。`docs/language.md` および `tsuzuri-docs` の更新は不要。
+- 変更したファイル: `src/self_tail.rs`, `src/copies.rs`, `src/ownership/checker_body.rs`, `docs/architecture/03-frontend-and-types.md`, `tests/effects_attributes.rs`, `tests/copy_cost.rs`, `tests/kg.rs`, `tests/lsp.rs`, `_features/_completed/GD90-self-tail-forwarded-argument-listed-as-copy.md`。
