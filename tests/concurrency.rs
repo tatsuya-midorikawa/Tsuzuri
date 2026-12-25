@@ -652,6 +652,85 @@ fn a_mutex_result_never_holds_a_borrow_of_the_locked_value() {
     ] {
         emits(source);
     }
+
+    // GD69: `closed_result` must survive merges, loop summaries, `ref mut` writes, early `return`,
+    // pipelines, and `new [T] (...)` array initializers.
+    let helpers = "\
+def first :: ref mut [i64] -> (unit -> i64) = \\v -> { let x = ref (deref v)[0]; \\() -> deref x }
+def zero :: ref mut [i64] -> (unit -> i64) = \\_v -> { \\() -> 0 }
+def early :: ref mut [i64] -> (unit -> i64) = \\v ->
+    let x = ref (deref v)[0]
+    if deref x > 0 then return (\\() -> deref x)
+    \\() -> 0
+def other :: own (ref mut [i64] -> (unit -> i64)) -> (ref mut [i64] -> (unit -> i64)) = \\_f -> first
+def same :: own (ref mut [i64] -> (unit -> i64)) -> (ref mut [i64] -> (unit -> i64)) = \\f -> f
+def put :: ref mut (ref mut [i64] -> (unit -> i64)) -> unit = \\f -> { deref f = first }
+record Wrap { read: ref mut [i64] -> (unit -> i64) }
+def pack :: own (ref mut [i64] -> (unit -> i64)) -> Wrap = \\_f -> Wrap { read: first }
+def two :: i64 -> ref mut [i64] -> (unit -> i64) = \\n v ->
+    let x = ref (deref v)[0]
+    if n > 0 then return (\\() -> deref x)
+    \\() -> 0
+";
+    for body in [
+        // A: branch/match/loop/break/try/short-circuit/loop-reiteration joins
+        "let m = Mutex.create [42i64, 42]\nlet mut f = zero\nif 42 > 0 then f = first\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet mut f = zero\nmatch 42 with\n| 42 -> f = first\n| _ -> ()\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet mut f = zero\nfor i in 0..1 do\n    if i > 0 then f = first\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet mut f = zero\nwhile true do\n    f = first\n    if 42 > 0 then break\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet mut f = zero\nlet _t = try { let t = @checked (42 + 1i64); f = first; t } with | e -> e\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet mut f = first\nlet _t = 42 < 0 && { f = zero; true }\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet mut f = zero\nlet mut out = 0\nfor _i in 0..2 do\n    let read = Mutex.with_lock (ref m) f\n    out = read ()\n    f = first\nout",
+        // B: writes through `ref mut`, callee, scoped exclusive lambda, tuple-destructured ref
+        "let m = Mutex.create [42i64, 42]\nlet mut f = zero\nlet r = ref mut f\nderef r = first\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet mut f = zero\nput (ref mut f)\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet mut f = zero\nArray.iter (\\x -> if x > 0 then f = first) [42]\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet mut f = zero\nlet (r, _k) = (ref mut f, 42)\nderef r = first\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        // C: early `return` in callback, partial application, inline lambda
+        "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) early\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) (two 42)\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) (\\v -> { let x = ref (deref v)[0]; if deref x > 0 then return (\\() -> deref x); \\() -> 0 })\nread ()",
+        // D: pipelines and `new [T] (1, \_i -> first)`
+        "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) (zero |> other)\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet f = zero |> other\nlet read = Mutex.with_lock (ref m) f\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) (zero |> other |> same)\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) ((\\_v -> { \\() -> 0i64 }) |> other)\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) (zero |> pack).read\nread ()",
+        "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) (new [ref mut [i64] -> (unit -> i64)] (1, \\_i -> first))[0]\nread ()",
+    ] {
+        let src = format!("{helpers}{body}");
+        let msg = rejects(&src, "E1013");
+        assert!(msg.contains(free), "{body}\n{msg}");
+    }
+    // Accepted GD69 controls: `zero`, `size`, early return of copy, reassigned after `put`, and `n |> keep`.
+    emits(
+        "\
+def zero :: ref mut [i64] -> (unit -> i64) = \\_v -> { \\() -> 0 }
+def size :: ref mut [i64] -> (unit -> i64) = \\v -> { let n = (deref v).length; \\() -> n }
+def early :: ref mut [i64] -> (unit -> i64) = \\v ->
+    let x = (deref v)[0]
+    if x > 0 then return (\\() -> x)
+    \\() -> 0
+def put :: ref mut (ref mut [i64] -> (unit -> i64)) -> unit = \\f -> { deref f = zero }
+def keep :: i64 -> ref [i64] -> (unit -> i64) = \\k _v -> { let c = k; \\() -> c }
+let n = 42i64
+let m = Mutex.create [n, n]
+let mut f = zero
+if n > 0 then f = size
+let joined = Mutex.with_lock (ref m) f
+let mut g = zero
+for i in 0..2 do
+    if i > 0 then g = size
+let looped = Mutex.with_lock (ref m) g
+put (ref mut g)
+g = size
+let assigned = Mutex.with_lock (ref m) g
+let returned = Mutex.with_lock (ref m) early
+let rw = RwMutex.create [n, n]
+let piped = RwMutex.with_read (ref rw) (n |> keep)
+joined () + looped () + assigned () + returned () + piped ()
+",
+    );
 }
 
 #[test]

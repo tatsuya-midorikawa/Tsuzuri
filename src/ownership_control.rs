@@ -282,15 +282,20 @@ impl LoanGrowth {
 }
 
 /// What `LoopSummary` keeps of the value of a local: its loans, those of each of its region
-/// slots (`Value::regions`), and whether it may come from a non-direct share.
-type LocalSummary = (BTreeSet<LoanKey>, Option<Vec<BTreeSet<LoanKey>>>, bool);
+/// slots (`Value::regions`), whether it may come from a non-direct share, and its `closed_result`.
+type LocalSummary = (
+    BTreeSet<LoanKey>,
+    Option<Vec<BTreeSet<LoanKey>>>,
+    bool,
+    [bool; 3],
+);
 
 /// What the fixed point of a loop compares of the state where an iteration starts
 /// (`Checker::check_loop`). The check returns the exit state of the iteration whose summary did
 /// not change, which starts from what the iterations before it left: a fact of the state that an
 /// iteration changes and the summary leaves out would be lost after the loop, and the body would
 /// not be checked again under it. So it holds the facts of `State` that a check reads, but for the
-/// three left out below, each loan by its `LoanKey` and each move by its place (the spans of the
+/// two left out below, each loan by its `LoanKey` and each move by its place (the spans of the
 /// moves would keep it from settling), and the facts of the body that only grow and that a later
 /// write or store reads where it happens (`Checker::handed`, `Checker::exports`): the next
 /// iteration's writes and stores meet those of this one. A31, Copilot's review 2:
@@ -300,8 +305,7 @@ type LocalSummary = (BTreeSet<LoanKey>, Option<Vec<BTreeSet<LoanKey>>>, bool);
 /// are not in it: only the bindings of a match, a `for` and a pattern view add them, for their own
 /// locals, and the end of their scopes takes them out (`finish_control_scope`, `eval_match`,
 /// `eval_control`), so an iteration leaves those of the locals before the loop as they were.
-/// `Value::closed_result` is not in it either: `State::merge` keeps the first state's, so the
-/// summary of a merged state never shows a change. Nor are the parents of a loan
+/// Nor are the parents of a loan
 /// (`Loan::parents`, which `active`, `retain_live_loans`, `held_keeps`, `holders` and the move of
 /// a reborrowed exclusive reference read): with them a chain of reborrows such as
 /// `cur = ref mut (deref cur).next` would make the key grow with each iteration and the summary
@@ -887,6 +891,7 @@ impl<'a> Checker<'a, '_> {
                         keys(&value.loans, Some(value)),
                         regions,
                         value.non_direct_share,
+                        value.closed_result,
                     ),
                 )
             })
