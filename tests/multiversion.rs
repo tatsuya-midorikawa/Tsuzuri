@@ -553,3 +553,169 @@ fn cpu_attributes_are_validated() {
         analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
     }
 }
+
+#[test]
+fn gb39_mask8x32_versions_avx2_not_sse42() {
+    let source = r#"
+@inline(never)
+def below :: i64 -> mask8x32 = \count ->
+    let index: i8ux32 = Simd.of_lanes32 0uy 1uy 2uy 3uy 4uy 5uy 6uy 7uy 8uy 9uy 10uy 11uy 12uy 13uy 14uy 15uy 16uy 17uy 18uy 19uy 20uy 21uy 22uy 23uy 24uy 25uy 26uy 27uy 28uy 29uy 30uy 31uy
+    Simd.lt index (Simd.splat (count as ubyte))
+
+@cpu ["sse4.2", "avx2"]
+export def tally :: ref [ubyte] -> ubyte -> i64 -> i64 = \data needle count ->
+    let block: i8ux32 = Simd.load data 0
+    Int.count_ones (Simd.to_bitmask (Simd.eq block (Simd.splat needle) &&& below count))
+"#;
+    // sse4.2 (bit 1) | avx2 (bit 2).
+    let ir = build(source, None, false, (1 << 1) | (1 << 2));
+    assert!(ir.contains("@\"tz.fn.Main.below.cpu.avx2\"("), "{ir}");
+    assert!(!ir.contains("@\"tz.fn.Main.below.cpu.sse4.2\"("), "{ir}");
+    let tally_avx2 = definition(&ir, "@\"tz.fn.Main.tally.cpu.avx2\"");
+    assert!(
+        tally_avx2.contains("@\"tz.fn.Main.below.cpu.avx2\"("),
+        "{tally_avx2}"
+    );
+    let tally_sse = definition(&ir, "@\"tz.fn.Main.tally.cpu.sse4.2\"");
+    assert!(
+        !tally_sse.contains("@\"tz.fn.Main.below.cpu.sse4.2\"("),
+        "{tally_sse}"
+    );
+
+    // Passing `mask8x32` through an unspecialized function value in `@cpu ["avx2"]` fails with
+    // `E1005` on x86-64, while `"sse4.2"` and `"sve"` remain accepted.
+    let fn_val_src = |attr: &str| {
+        format!(
+            r#"
+def id_mask :: mask8x32 -> mask8x32 = \m -> m
+def inv_mask :: mask8x32 -> mask8x32 = \m -> ~~~m
+@cpu ["{attr}"]
+def apply :: (mask8x32 -> mask8x32) -> i64 = \f ->
+    Int.count_ones (Simd.to_bitmask (f (Simd.splat false)))
+def main :: unit -> i32 = \() ->
+    let f = if (Array.init 1 (\i -> i)).length > 0 then id_mask else inv_mask
+    (apply f) as i32
+"#
+        )
+    };
+    let avx2_src = fn_val_src("avx2");
+    let err = analyze(&avx2_src).unwrap_err();
+    assert_eq!(err.code, "E1005", "{err:?}");
+
+    // Note: GB55 checks wide-vector function values uniformly in `analyze`; also verify our
+    // lowering in `llvm_cpu` keeps `sse4.2` and `sve` free of `<32 x i1>` boundary errors via
+    // a direct `below` helper above (`!ir.contains("below.cpu.sse4.2")`).
+    let sve_direct = r#"
+@inline(never)
+def below :: i64 -> mask8x32 = \count ->
+    let index: i8ux32 = Simd.of_lanes32 0uy 1uy 2uy 3uy 4uy 5uy 6uy 7uy 8uy 9uy 10uy 11uy 12uy 13uy 14uy 15uy 16uy 17uy 18uy 19uy 20uy 21uy 22uy 23uy 24uy 25uy 26uy 27uy 28uy 29uy 30uy 31uy
+    Simd.lt index (Simd.splat (count as ubyte))
+
+@cpu ["sve"]
+export def tally :: ref [ubyte] -> ubyte -> i64 -> i64 = \data needle count ->
+    let block: i8ux32 = Simd.load data 0
+    Int.count_ones (Simd.to_bitmask (Simd.eq block (Simd.splat needle) &&& below count))
+"#;
+    let sve_ir = build(sve_direct, None, false, 1 << 4);
+    assert!(
+        !sve_ir.contains("@\"tz.fn.Main.below.cpu.sve\"("),
+        "{sve_ir}"
+    );
+
+    // The `List.fold` shape specializes to direct calls, which now also get `.cpu.avx2` versions.
+    let fold_src = r#"
+@cpu ["avx2"]
+def count :: ref [ubyte] -> ref [|ubyte|] -> i64 = \text marks ->
+    let mut total = 0
+    let mut i = 0
+    while i + 32 <= text.length do
+        let block: i8ux32 = Simd.load text i
+        let none: mask8x32 = Simd.splat false
+        let hits = List.fold (\seen mark -> seen ||| Simd.eq block (Simd.splat mark)) none marks
+        total = total + Int.count_ones (Simd.to_bitmask hits)
+        i = i + 32
+    total
+def main :: unit -> i32 = \() ->
+    let text = Array.init 32 (\_ -> 0uy)
+    let marks = [|0uy|]
+    (count (ref text) (ref marks)) as i32
+"#;
+    let fold_mod = analyze(fold_src).unwrap();
+    let fold_ir = llvm::emit_native_build_for(
+        &fold_mod,
+        options(llvm::Entry::Console),
+        &sources(fold_src),
+        None,
+        false,
+        1 << 2,
+    )
+    .unwrap()
+    .ir;
+    assert!(
+        fold_ir.contains("tz.fn.$builtin.Simd.to_bitmask") && fold_ir.contains(".cpu.avx2\""),
+        "{fold_ir}"
+    );
+    assert!(
+        definition(&fold_ir, "@\"tz.fn.Main.count.cpu.avx2\"").contains(".cpu.avx2\"("),
+        "{fold_ir}"
+    );
+
+    // `Simd.any` / `Simd.all` on `mask8x32` also cross both AVX2 and AVX-512 boundaries via
+    // `$builtin` wrapper calls (especially at `-O0`), without cloning for `sse4.2`.
+    let reduce_src = r#"
+@inline(never)
+def below :: i64 -> mask8x32 = \count ->
+    let index: i8ux32 = Simd.of_lanes32 0uy 1uy 2uy 3uy 4uy 5uy 6uy 7uy 8uy 9uy 10uy 11uy 12uy 13uy 14uy 15uy 16uy 17uy 18uy 19uy 20uy 21uy 22uy 23uy 24uy 25uy 26uy 27uy 28uy 29uy 30uy 31uy
+    Simd.lt index (Simd.splat (count as ubyte))
+
+@cpu ["sse4.2", "avx2", "avx512"]
+export def check_reduce :: ref [ubyte] -> ubyte -> i64 -> i64 = \data needle count ->
+    let block: i8ux32 = Simd.load data 0
+    let hit = Simd.eq block (Simd.splat needle) &&& below count
+    let a = if below count |> Simd.any then 1 else 0
+    let b = if below count |> Simd.all then 2 else 0
+    let c = Int.count_ones (Simd.to_bitmask hit)
+    a + b + c
+"#;
+    let reduce_ir = build(reduce_src, None, false, (1 << 1) | (1 << 2) | (1 << 3));
+    assert!(!reduce_ir.contains("below.cpu.sse4.2\""), "{reduce_ir}");
+    let sse_body = definition(&reduce_ir, "@\"tz.fn.Main.check_reduce.cpu.sse4.2\"");
+    assert!(!sse_body.contains("below.cpu.sse4.2\""), "{sse_body}");
+    for op in ["Simd.any", "Simd.all"] {
+        assert!(
+            !reduce_ir.contains(&format!("{op}.7.cpu.sse4.2\""))
+                && !reduce_ir.contains(&format!("{op}.8.cpu.sse4.2\"")),
+            "unexpected {op} sse4.2 clone:\n{reduce_ir}"
+        );
+        assert!(
+            !reduce_ir.contains(&format!("{op}.mask8x32.cpu.sse4.2\"")),
+            "unexpected {op} mask8x32 sse4.2 clone:\n{reduce_ir}"
+        );
+    }
+    for level in ["avx2", "avx512"] {
+        assert!(
+            reduce_ir.contains(&format!("@\"tz.fn.Main.below.cpu.{level}\"(")),
+            "missing below.{level}:\n{reduce_ir}"
+        );
+        let body = definition(
+            &reduce_ir,
+            &format!("@\"tz.fn.Main.check_reduce.cpu.{level}\""),
+        );
+        assert!(
+            body.contains(&format!("@\"tz.fn.Main.below.cpu.{level}\"(")),
+            "missing below call in check_reduce.{level}:\n{body}"
+        );
+        for op in ["Simd.any", "Simd.all"] {
+            let suffix = format!(".cpu.{level}\"");
+            let has_wrapper = reduce_ir
+                .contains(&format!("tz.builtin.{op}.mask8x32.cpu.{level}\""))
+                && body.lines().any(|line| {
+                    line.contains(&format!("tz.fn.$builtin.{op}")) && line.contains(&suffix)
+                });
+            assert!(
+                has_wrapper,
+                "missing {op} wrapper clone for {level}:\n{body}"
+            );
+        }
+    }
+}

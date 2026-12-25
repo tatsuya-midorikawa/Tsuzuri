@@ -48,6 +48,42 @@ fn total values =
         index = index + 1
     sum
 
+/// First `count` lanes true (GB39).
+@inline(never)
+def below :: i64 -> mask8x32 = \count ->
+    let index: i8ux32 = Simd.of_lanes32 0uy 1uy 2uy 3uy 4uy 5uy 6uy 7uy 8uy 9uy 10uy 11uy 12uy 13uy 14uy 15uy 16uy 17uy 18uy 19uy 20uy 21uy 22uy 23uy 24uy 25uy 26uy 27uy 28uy 29uy 30uy 31uy
+    Simd.lt index (Simd.splat (count as ubyte))
+
+/// Count of `needle` among the first `count` bytes of `data` (GB39).
+@cpu ["avx2", "avx512"]
+def tally :: ref [ubyte] -> ubyte -> i64 -> i64 = \data needle count ->
+    let block: i8ux32 = Simd.load data 0
+    Int.count_ones (Simd.to_bitmask (Simd.eq block (Simd.splat needle) &&& below count))
+
+/// First index of `needle` in `data` (GB39).
+@cpu ["avx2", "avx512"]
+def find :: ref [ubyte] -> ubyte -> i64 = \data needle ->
+    let block: i8ux32 = Simd.load data 0
+    Int.trailing_zeros (Simd.to_bitmask (Simd.eq block (Simd.splat needle)))
+
+/// Mask reductions crossing AVX2/AVX-512 boundaries in both direct and pipe wrapper forms (GB39).
+@cpu ["avx2", "avx512"]
+def mask_bits :: ref [ubyte] -> ubyte -> i64 -> i64 = \data needle count ->
+    let block: i8ux32 = Simd.load data 0
+    let hit = Simd.eq block (Simd.splat needle)
+    let none_mask: mask8x32 = Simd.splat false
+    let all_mask: mask8x32 = Simd.splat true
+    let hi_only = Simd.eq block (Simd.splat data[31]) &&& ~~~(below 31)
+    let direct =
+        (if Simd.any none_mask then 1 else 0) +
+        (if Simd.any hi_only then 2 else 0) +
+        (if Simd.all all_mask then 4 else 0) +
+        (if Simd.all hit then 8 else 0)
+    let piped =
+        (if below count |> Simd.any then 16 else 0) +
+        (if below count |> Simd.all then 32 else 0)
+    direct + piped
+
 let left = Array.init 1003 (\index -> (index * 7 % 13 - 6) as i32)
 let right = Array.init 1003 (\index -> (index * 5 % 11 - 5) as i32)
 let mut floats: [f32] = Array.init 1003 (\index -> ((index % 17) as f32) * 0.25f32)
@@ -55,4 +91,6 @@ scale (ref mut floats) 1.5f32
 let doubles = Array.init 1003 (\index -> ((index % 29) as f64) * 0.125)
 let mut scaled = 0.0
 for value in floats do scaled = scaled + (value as f64)
-$"{dot (ref left) (ref right)} {(scaled * 8.0) as i64} {(total (ref doubles) * 8.0) as i64}"
+let bytes = Array.init 32 (\k -> (k % 5) as ubyte)
+let bits = mask_bits (ref bytes) 3uy 20 + mask_bits (ref bytes) 3uy 32 * 64 + mask_bits (ref bytes) 3uy 0 * 4096
+$"{dot (ref left) (ref right)} {(scaled * 8.0) as i64} {(total (ref doubles) * 8.0) as i64} {find (ref bytes) 3uy} {tally (ref bytes) 1uy 20} {bits} {bytes[0]}"

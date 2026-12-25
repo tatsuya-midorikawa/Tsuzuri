@@ -92,8 +92,9 @@ fn call_of(line: &str) -> Option<traps::Callable<'_>> {
 
 /// Replaces the functions marked by `FunctionEmitter::emit` with their versions for the
 /// `levels` (bit `L` for level `L`) they name. The versions that run with other instruction
-/// sets pass vectors wider than 128 bits in other registers, so every function that such a
-/// version calls with one gets a version of the same level too.
+/// sets pass vectors wider than 128 bits (and `<32 x i1>` under AVX2/AVX-512 on x86-64, GB39)
+/// in other registers, so every function that such a version calls with one gets a version of
+/// the same level too.
 pub(super) fn multiversion(
     ir: String,
     module: &CheckedModule,
@@ -119,6 +120,7 @@ pub(super) fn multiversion(
         }
     }
     let wide = simd::wide_types(&ir);
+    let wide_avx = simd::wide_types_for(&ir, &simd::WIDE_BOUNDARY_VECTORS);
     // Functions in `bodies` that transitively reach the software `Math.fma` wrappers (`f32`/`f64`),
     // so x86-64 `+fma` clones (`avx2`/`avx512`) lower them to `@llvm.fma.f32`/`@llvm.fma.f64` while
     // baseline and `sse4.2` clones stay on `@tz_soft_fma` (NC13 Phase 1).
@@ -198,6 +200,8 @@ pub(super) fn multiversion(
             continue;
         }
         let mut collect_for_mask = |mask: u8,
+                                    vectors: &[&str],
+                                    boundary_wide: &BTreeSet<&str>,
                                     follow_fma: bool,
                                     follow_swizzle: bool|
          -> Result<(), Diagnostic> {
@@ -215,7 +219,11 @@ pub(super) fn multiversion(
                     // lowered inside each version with that version's features: no ABI boundary,
                     // and no body to version.
                     let wide_edge = !call.name.starts_with("@llvm.")
-                        && simd::holds_wide_vector(&line[..=call.close], &wide);
+                        && simd::holds_wide_vector_for(
+                            &line[..=call.close],
+                            boundary_wide,
+                            vectors,
+                        );
                     if wide_edge && !bodies.contains_key(call.name) {
                         return Err(Diagnostic::of(
                             DiagnosticKind::CpuFunctionWideVectorBoundary,
@@ -239,10 +247,24 @@ pub(super) fn multiversion(
             }
             Ok(())
         };
-        collect_for_mask(chosen & !X86_SSSE3_LEVELS, false, false)?;
-        collect_for_mask(chosen & (1 << 1), false, !reaches_swizzle.is_empty())?;
+        collect_for_mask(
+            chosen & !X86_SSSE3_LEVELS,
+            &simd::WIDE_BOUNDARY_VECTORS[..6],
+            &wide,
+            false,
+            false,
+        )?;
+        collect_for_mask(
+            chosen & (1 << 1),
+            &simd::WIDE_BOUNDARY_VECTORS[..6],
+            &wide,
+            false,
+            !reaches_swizzle.is_empty(),
+        )?;
         collect_for_mask(
             chosen & X86_FMA_LEVELS,
+            &simd::WIDE_BOUNDARY_VECTORS,
+            &wide_avx,
             !reaches_fma.is_empty(),
             !reaches_swizzle.is_empty(),
         )?;
@@ -345,13 +367,18 @@ pub(super) fn multiversion(
             &|callee, _| (callee == name).then(|| baseline.clone()),
         ));
         for level in (1..8).filter(|level| chosen & (1 << level) != 0) {
+            let boundary_wide = if (X86_FMA_LEVELS & (1 << level)) != 0 {
+                &wide_avx
+            } else {
+                &wide
+            };
             output.push_str(&version_at(
                 &text,
                 name,
                 level,
                 true,
                 f16,
-                &wide,
+                boundary_wide,
                 &reaches_fma,
                 &reaches_swizzle,
                 &has_version,
@@ -369,13 +396,18 @@ pub(super) fn multiversion(
     }
     for (&name, &chosen) in &members {
         for level in (1..8).filter(|level| chosen & (1 << level) != 0) {
+            let boundary_wide = if (X86_FMA_LEVELS & (1 << level)) != 0 {
+                &wide_avx
+            } else {
+                &wide
+            };
             output.push_str(&version_at(
                 bodies[name],
                 name,
                 level,
                 false,
                 f16,
-                &wide,
+                boundary_wide,
                 &reaches_fma,
                 &reaches_swizzle,
                 &has_version,
@@ -496,6 +528,11 @@ fn version_at(
             "{define}\nentry:\n  %tl = shufflevector <32 x i8> %arg0, <32 x i8> poison, <16 x i32> <{lo}>\n  %th = shufflevector <32 x i8> %arg0, <32 x i8> poison, <16 x i32> <{hi}>\n  %il = shufflevector <32 x i8> %arg1, <32 x i8> poison, <16 x i32> <{lo}>\n  %ih = shufflevector <32 x i8> %arg1, <32 x i8> poison, <16 x i32> <{hi}>\n  %ml = call <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8> %il, <16 x i8> <{bias16}>)\n  %mh = call <16 x i8> @llvm.uadd.sat.v16i8(<16 x i8> %ih, <16 x i8> <{bias16}>)\n  %rl = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %tl, <16 x i8> %ml)\n  %rh = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %th, <16 x i8> %mh)\n  %r = shufflevector <16 x i8> %rl, <16 x i8> %rh, <32 x i32> <{cat}>\n  ret <32 x i8> %r\n}}\n"
         );
     }
+    let boundary_vectors: &[&str] = if hw_fma {
+        &simd::WIDE_BOUNDARY_VECTORS
+    } else {
+        &simd::WIDE_BOUNDARY_VECTORS[..6]
+    };
     version(
         text,
         name,
@@ -512,7 +549,7 @@ fn version_at(
                 return Some("@llvm.fma.f64".to_owned());
             }
             ((callee == name
-                || simd::holds_wide_vector(line, wide)
+                || simd::holds_wide_vector_for(line, wide, boundary_vectors)
                 || (hw_fma && reaches_fma.contains(callee))
                 || (x86_ssse3 && reaches_swizzle.contains(callee)))
                 && has_version(callee, level))

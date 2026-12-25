@@ -1,7 +1,7 @@
 use super::*;
 use crate::simd::{SimdKind, SimdType};
 
-/// The LLVM types of the 256-bit vectors (F08 Phase 2).
+/// The LLVM types of the 256-bit numeric vectors (F08 Phase 2).
 const WIDE_VECTORS: [&str; 6] = [
     "<32 x i8>",
     "<16 x i16>",
@@ -9,6 +9,19 @@ const WIDE_VECTORS: [&str; 6] = [
     "<4 x i64>",
     "<8 x float>",
     "<4 x double>",
+];
+
+/// On x86-64, LLVM passes `<32 x i1>` (`mask8x32`) in `ymm` under AVX2/AVX-512 but as 32 scalar
+/// bytes in portable and SSE4.2 versions (GB39). Kept separate from [`WIDE_VECTORS`] because
+/// `with_vector_alignment` assumes 16-byte alignment, which `<32 x i1>` slots do not guarantee.
+pub(super) const WIDE_BOUNDARY_VECTORS: [&str; 7] = [
+    "<32 x i8>",
+    "<16 x i16>",
+    "<8 x i32>",
+    "<4 x i64>",
+    "<8 x float>",
+    "<4 x double>",
+    "<32 x i1>",
 ];
 
 /// LLVM aligns a 256-bit vector to 32 bytes, but the heap, array elements, frames, and union
@@ -81,8 +94,12 @@ fn with_vector_alignment_by_lines(ir: String) -> String {
 
 /// The named types of `ir` that hold a wide vector directly or through other named types.
 pub(super) fn wide_types(ir: &str) -> BTreeSet<&str> {
+    wide_types_for(ir, &WIDE_VECTORS)
+}
+
+pub(super) fn wide_types_for<'a>(ir: &'a str, vectors: &[&str]) -> BTreeSet<&'a str> {
     let mut wide = BTreeSet::new();
-    if !ir.contains(" x ") || !WIDE_VECTORS.iter().any(|vector| ir.contains(vector)) {
+    if !ir.contains(" x ") || !vectors.iter().any(|vector| ir.contains(vector)) {
         return wide;
     }
     let definitions: Vec<(&str, &str)> = ir
@@ -93,7 +110,7 @@ pub(super) fn wide_types(ir: &str) -> BTreeSet<&str> {
     loop {
         let before = wide.len();
         for (name, body) in &definitions {
-            if !wide.contains(name) && holds_wide_vector(body, &wide) {
+            if !wide.contains(name) && holds_wide_vector_for(body, &wide, vectors) {
                 wide.insert(*name);
             }
         }
@@ -105,7 +122,11 @@ pub(super) fn wide_types(ir: &str) -> BTreeSet<&str> {
 
 /// Whether the IR text names a wide vector type or one of the `wide` named types.
 pub(super) fn holds_wide_vector(ty: &str, wide: &BTreeSet<&str>) -> bool {
-    WIDE_VECTORS.iter().any(|vector| ty.contains(vector))
+    holds_wide_vector_for(ty, wide, &WIDE_VECTORS)
+}
+
+pub(super) fn holds_wide_vector_for(ty: &str, wide: &BTreeSet<&str>, vectors: &[&str]) -> bool {
+    vectors.iter().any(|vector| ty.contains(vector))
         || wide.iter().any(|name| {
             ty.match_indices(name).any(|(at, _)| {
                 !ty[at + name.len()..]
@@ -1040,6 +1061,7 @@ mod tests {
             "  %v = load <32 x i8>, ptr %p, !nontemporal !1\n  %w = load <4 x i64>, ptr %p, align 8, !nontemporal !1\nno vectors\n",
             "  %s = shufflevector <16 x i8> %a, <16 x i8> %b, <8 x i32> <i32 0, i32 1, i32 2, i32 3, i32 4, i32 5, i32 6, i32 7>\n",
             "an array [4 x i8] and no vector\n",
+            "  %m = load <32 x i1>, ptr %p, align 4\n  store <32 x i1> %m, ptr %p\n",
         ] {
             assert_eq!(
                 with_vector_alignment(ir.to_owned()),
@@ -1047,6 +1069,9 @@ mod tests {
                 "{ir}"
             );
         }
+        // GB39: `with_vector_alignment` must never add `align 16` to `<32 x i1>` loads or stores.
+        let mask_ir = "  %m = load <32 x i1>, ptr %p\n  store <32 x i1> %m, ptr %p\n";
+        assert_eq!(with_vector_alignment(mask_ir.to_owned()), mask_ir);
         // A long constant with many hits on its one line, which is read once.
         let constant = format!(
             "@c = constant [9000 x i8] c\"{}\"\n  %v = load <8 x i32>, ptr @c\n",

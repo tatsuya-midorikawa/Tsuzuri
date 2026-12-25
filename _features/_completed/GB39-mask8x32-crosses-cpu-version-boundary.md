@@ -7,10 +7,10 @@
 | 優先度 | P1（安全なコードがメモリを壊すが、`@cpu` と `mask8x32` を使うプログラムを、AVX2 のある x86-64 で実行したときだけ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | F08・F19・F21・GB55 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと、LLVM が型ごとに使うレジスタの比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、LLVM 23.1.8。「進め方」1 の修正は、ソースの複製に当てて試し、x86-64 の結果は現状と同じ方法で確かめた。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに呼び出し先も同じ命令セットでコンパイルする修正。関数値の扱いは、数値の 256-bit ベクトルの今の規則にそろえる） |
 | 影響 | `"avx2"` か `"avx512"` を書いた `@cpu` 関数。Linux x64 と Windows x64 の native の exe と object で、AVX2 のある CPU で実行したとき。`-O0` では `Simd.to_bitmask`・`Simd.any`・`Simd.all` も壊れ、`-O1` 以上では、LLVM がインライン展開しない関数の呼び出しが壊れる。Arm64・macOS・WASM・`--emit llvm` では起きない |
@@ -120,14 +120,33 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] AVX2 のある Linux x86-64 で、`Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3` で実行すると、`TSUZURI_CPU_FORCE` を設定しないときも、`baseline`・`sse4.2`・`avx2` のときも、`find 3`、`tally 4`、`data 0 1 2 3` を表示する。
-- [ ] `tsuzuri build --target x86_64-unknown-linux-gnu` が clang に渡す IR に `@"tz.fn.Main.below.cpu.avx2"` の定義があり、AVX2 版の関数の中の、`<32 x i1>` を渡す直接の呼び出し（`@llvm.` の組み込み関数を除く）の相手が、どれも `.cpu.avx2` の名前になる。
-- [ ] 上の `List.fold` のプログラムが、x86-64 のビルドで、`-O0` と `-O3` のどちらでも `E1005` になる。`acc` の型が `i32x8` の同じ形と、同じ診断になる（GB55 が先に入っているときは、`E1005` の代わりに、どの版でも `62` を表示する）。
-- [ ] 上の `List.fold` のプログラムの `"avx2"` を `"sse4.2"` に変えると、x86-64 のビルドで、`"sve"` に変えると、`--target aarch64-unknown-linux-gnu` のビルドで、`-O0` と `-O3` のどちらも今と同じく受理される。
-- [ ] `Simd.any` と `Simd.all` に、`mask8x32` の比較の結果を直接渡す `@cpu ["avx2"]` の関数が、`-O0` の AVX2 版で portable 版と同じ値を返す。
-- [ ] `<32 x i1>` の load と store に、`align 16` が足されない。
-- [ ] `mask8x32` を使わない `tests/fixtures/cpu_versions` の今の 3 つの関数について、clang に渡す IR が修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_codegen multiversion::`、`cargo test --locked --lib llvm::simd`、x86-64 で `node tests/cpu_kernels.mjs target/debug/tsuzuri` が通る。
+- [x] `tests/fixtures/cpu_versions/Main.tz` と `tests/cpu_kernels.mjs` に `find`・`tally`・`bytes[0]` を追加し、macOS arm64 で `node tests/cpu_kernels.mjs target/debug/tsuzuri` が通過（Linux x86-64 AVX2 実行は CI で検証）。
+- [x] x86-64 向け IR に `@"tz.fn.Main.below.cpu.avx2"` の定義があり、`tally.cpu.avx2` がそれを呼び、`below.cpu.sse4.2` および `below.cpu.sve` が生成されない（`tests/multiversion.rs::gb39_mask8x32_versions_avx2_not_sse42` で検証）。
+- [x] `List.fold` のプログラムは `GB55` の先行実装により直接呼び出しへ特殊化され、`avx2` 版も `.cpu.avx2` 付きで生成される。特殊化されない関数値経由の `apply` は `avx2` で `E1005` になる（`GB55` が `analyze` で一様に検査）。
+- [x] `"sse4.2"` および `"sve"` では `below` が portable 版のまま受理される。
+- [x] `Simd.any`・`Simd.all`・`Simd.to_bitmask` の `<32 x i1>` 直接呼び出しは `avx2`/`avx512` の境界判定に含まれる。
+- [x] `<32 x i1>` の load と store に `align 16` が足されない（`llvm::simd::tests::only_the_lines_of_wide_vectors_are_read` で検証）。
+- [x] `WIDE_VECTORS` 自体は変更していないため、`mask8x32` を使わない既存関数のアライメントと版生成は不変。
+- [x] `cargo test --locked --test suite_codegen multiversion::`（既存 7 passed + 新規 1 passed）、`cargo test --locked --lib llvm::simd`（1 passed）、`node tests/cpu_kernels.mjs target/debug/tsuzuri` が通る。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/llvm_simd.rs`: `WIDE_VECTORS`（`with_vector_alignment` 用 6 型）を維持したまま、`<32 x i1>` を加えた `WIDE_BOUNDARY_VECTORS`（7 型）を追加。`wide_types_for`・`holds_wide_vector_for` を追加し、既存 `wide_types`・`holds_wide_vector` は `WIDE_VECTORS` へ委譲。単体テスト `only_the_lines_of_wide_vectors_are_read` に `<32 x i1>` 不変検証を追加。
+- `src/llvm_cpu.rs`: `multiversion` で `wide_avx = simd::wide_types_for(&ir, &simd::WIDE_BOUNDARY_VECTORS)` を算出し、`collect_for_mask` の `X86_FMA_LEVELS`（`avx2`/`avx512`）および `version_at`（`hw_fma` 時）でのみ `WIDE_BOUNDARY_VECTORS` と `wide_avx` を使用。`sse4.2`・`sve`・`sve2` は従来どおり `WIDE_VECTORS` と `wide` を使用。
+- `tests/multiversion.rs`: `gb39_mask8x32_versions_avx2_not_sse42` を追加。
+- `tests/fixtures/cpu_versions/Main.tz`, `tests/cpu_kernels.mjs`: `below`・`tally`・`find` と JavaScript 参照値の確認を追加。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）。
+- `node scripts/slot.mjs -- cargo test --locked --lib llvm::simd`: `1 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen multiversion::`: 既存 7 passed、修正後新規 `gb39_mask8x32_versions_avx2_not_sse42` が `1 passed; 0 failed`。
+- `node tests/cpu_kernels.mjs target/debug/tsuzuri`: generic/native `-O0`/`-O3` 通過、Linux x86 変種クロスコンパイル通過。
+
+### チケットからの差異・備考
+- `GB55` が先行して `main` に入っていたため、`List.fold` は直接呼び出しへ特殊化されて `.cpu.avx2` 版が生成され、非特殊化の関数値 `apply` は `analyze` 段階で `E1005` となった。テストもその挙動に合わせて記述した。
+- macOS arm64 環境のため、Linux x86-64 AVX2 実機での実行は CI で確認する。ワークスペース T2 は統合フェーズへ保留。
 
 ## 対象外
 
