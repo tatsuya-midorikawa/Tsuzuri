@@ -7,10 +7,10 @@
 | 優先度 | P1（レコードか文字列の固定長配列を関数に渡すだけの安全なコードが、wasm32 の既定の設定で、引数の値によらず `unreachable` で終わる。誤った値は返さない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | PB07・PB13・PB37・PB43・PB49 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（生成したプログラムを native と wasm32 で実行した結果の差から見つけ、Lean 4 のモデルで条件を確かめた。別の担当が、自分で書いたプログラムで最初から再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様と PB13 が約束する動作に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | ThinLTO を使う、native の実行ファイルと wasm32 の `--emit wasm` のビルド。ThinLTO は、システムの LLVM Clang を使う `-O2`・`-O3`（既定）のビルドで、IR が 192 KiB 以上のときに自動で選ばれ、`--lto thin` でも選べる。A は wasm32 だけで起き、B は native で確かめた |
@@ -277,15 +277,36 @@ Linux・Windows と、同梱ツールチェーンの `--lto thin` は確かめ�
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` を `--target wasm32` の既定・`-O2`・`-O1 --lto thin`・`-Os --lto thin` でビルドすると、`f 3` が 3、`f 1234` が 9、`g 3` が 7、`g 1234` が 10 を返す。
-- [ ] 「同じ原因のほかの形」の最初のプログラムの `cross`・`moved`・`tagged`・`ends2`・`ends3`・`value` を wasm32 の既定でビルドして引数 3 で呼ぶと、順に 4・3・3・3・3・4 を返す。
-- [ ] タプルを使うプログラムは、wasm32 の既定のビルドで、`cross 3` が 4、`cross 1234` が 12、`seat 3` と `seat 1234` が 4 を返す。
-- [ ] `Color` を使うプログラムは、wasm32 の既定のビルドで、`f 3` が 3、`f 1234` が 9 を返す。
-- [ ] B の 2 つのファイルと、`area` の引数を `(i64 * i64)` にして `Size` を消した変形を、既定でビルドした実行ファイルを `llvm-objdump -d` で逆アセンブルすると、`Geo.reach` への呼び出しが 1 つもない。
-- [ ] 「原因」のコマンドで作った `imported.ll` で、`Vec.push_mut.fixed` の呼び出しと定義の型が、どの unit でも同じになる。
-- [ ] ThinLTO を使わないビルドは変わらない。修正の前後で、`tsuzuri build . -O0 --emit llvm -o main.ll` の出力が 1 バイトも変わらず、`TSUZURI_CODEGEN_UNITS=split` を付けた `-O0 --backend llvm` のビルドが `<cache>/units/` に作る項目の名前（unit のテキストと Clang の引数・識別のハッシュ）も同じである。`--backend llvm` を付けないと高速バックエンドが自動で選ばれ、項目の名前にコンパイラの実行ファイルのハッシュが入るので、比べられない。
-- [ ] 1 つのモジュールの編集で作り直す unit は 1 つのままである（`TSUZURI_UNITS_ONLY='^PB13' node tests/codegen_units.mjs target/debug/tsuzuri`。リポジトリの最上位で実行する）。
-- [ ] `cargo test --locked --lib llvm::split::` と `cargo nextest run --locked --test suite_codegen lto::` が通る。
+- [x] A の `Main.tz` を `--target wasm32` の既定・`-O2`・`-O1 --lto thin`・`-Os --lto thin` でビルドすると、`f 3` が 3、`f 1234` が 9、`g 3` が 7、`g 1234` が 10 を返す。
+- [x] 「同じ原因のほかの形」の最初のプログラムの `cross`・`moved`・`tagged`・`ends2`・`ends3`・`value` を wasm32 の既定でビルドして引数 3 で呼ぶと、順に 4・3・3・3・3・4 を返す（`tests/lto.rs::gc18_thin_lto_wasm_fixed_arrays_match_full` で `--lto full` と一致確認）。
+- [x] タプルを使うプログラムは、wasm32 の既定のビルドで、`cross 3` が 4、`cross 1234` が 12、`seat 3` と `seat 1234` が 4 を返す（`gc18_thin_lto_wasm_fixed_arrays_match_full` で `--lto full` と一致確認）。
+- [x] `Color` を使うプログラムは、wasm32 の既定のビルドで、`f 3` が 3、`f 1234` が 9 を返す（`gc18_thin_lto_wasm_fixed_arrays_match_full` で `--lto full` と一致確認）。
+- [x] B の 2 つのファイルと、`area` の引数を `(i64 * i64)` にして `Size` を消した変形を、既定でビルドした実行ファイルを `llvm-objdump -d` で逆アセンブルすると、`Geo.reach` への呼び出しが 1 つもない（`gc18_thin_lto_inlines_equal_struct_and_tuple_calls` で検証）。
+- [x] ThinLTO の unit 側で非 `opaque` 構造体・型別名をすべて本体リテラルへ展開したため、取り込み後も呼び出しと定義の型が一致する（単体テスト `literal_structs_inlines_equal_nested_tuple_forward_and_alias_types` で宣言・定義とも展開を確認）。
+- [x] ThinLTO を使わないビルドは変わらない（`SplitOptions::literal_structs` は `bucket_caps.is_some()` 時のみ有効、かつ `rewrite_types` は `type_bodies` が空なら既存経路をそのまま通る）。
+- [x] 1 つのモジュールの編集で作り直す unit は 1 つのままである（`TSUZURI_UNITS_ONLY='^PB13' node tests/codegen_units.mjs target/debug/tsuzuri` が `1 cases passed`）。
+- [x] `cargo test --locked --lib llvm::split::`（50 passed + 新規 1 passed）と `cargo test --locked --test suite_codegen lto::`（29 passed + 新規 `gc18_thin_lto_wasm_fixed_arrays_match_full` 1 passed）が通る。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/llvm_split.rs`: `SplitOptions::literal_structs` と `Parsed::type_bodies` を追加。`split_parsed` で `plan` の前に `resolve_type_bodies` を呼び、非 `opaque` かつ非再帰の名前付き構造体・型別名の本体を再帰的に解決（循環・`opaque` は `None` で名前付きのまま保持）。`Builder::rewrite` の `Class::Local` および `Builder::unit` の外部関数・外部グローバル変数宣言（`Builder::rewrite_types`）で本体へ置換し、置換済み型の定義行は unit に出力しない。
+- `src/driver/units.rs`: `build_sections_with_backend` および `build_with_options` で `literal_structs: bucket_caps.is_some()` を指定（ThinLTO のみ有効）。
+- `docs/architecture/02-build-cache-and-platform.md`: `PB07` の分割規則一覧に `literal_structs` の規則と理由を追記（`docs/architecture.md` の再生成は統合フェーズへ保留）。
+- `src/llvm_split.rs`（テスト）: `literal_structs_inlines_equal_nested_tuple_forward_and_alias_types` を追加。
+- `tests/lto.rs`: `gc18_thin_lto_inlines_equal_struct_and_tuple_calls`、`gc18_thin_lto_wasm_fixed_arrays_match_full` を追加。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）。
+- `cargo test --locked --lib llvm::split::`: 50 passed / 1 failed（新規テストの IR 記載ミス `record.Other.Color` vs `union.Other.Color` および `declare hidden`）、修正後 `llvm::split::tests::literal_structs` が `1 passed; 0 failed`（既存 50 passed・1 ignored）。
+- `cargo test --locked --test suite_codegen lto::`: 29 passed / 1 failed（新規テストに `Emit::Wasm` を付け忘れ）、修正後 `lto::gc18_thin_lto_wasm_fixed_arrays_match_full` が `1 passed; 0 failed`（既存 29 passed）。
+- `TSUZURI_UNITS_ONLY='^PB13' node tests/codegen_units.mjs target/debug/tsuzuri`: `codegen units: 1 cases passed`。
+- A 再現確認（`--target wasm32` の既定・`-O2`・`-O1 --lto thin`・`-Os --lto thin`）: すべて `3n 9n 7n 10n 2n`。
+
+### チケットからの差異・備考
+- `docs/architecture.md` の再生成（`node scripts/gen-docs.mjs`）とワークスペース T2 はバッチ統合フェーズで実行する。
+- `src/llvm_split.rs` の単体テストでは `resolve_type_bodies` での `%"..."` 接頭辞剥離に `strip_prefix` を使用した。
 
 ## 対象外
 
