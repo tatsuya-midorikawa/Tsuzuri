@@ -162,6 +162,33 @@ def run_blocking :: unit -> bool = \() ->
     WaitGroup.wait (ref wg)
     observed
 
+def make7_or_clone :: ref ICounter -> ICounter = \fallback ->
+    match create_counter_iid 7 Com.iid with
+    | Ok c -> c
+    | Error _ -> Com.clone fallback
+
+def box7_of :: ref ICounter -> Holder = \fallback ->
+    Holder { item: make7_or_clone fallback }
+
+def run_temporary_borrows :: unit -> bool = \() ->
+    match create_counter_iid 7 Com.iid with
+    | Error _ -> false
+    | Ok first ->
+        let c1 = Com.clone (make7_or_clone (ref first))
+        let c2 = Com.clone (ref (make7_or_clone (ref first)))
+        let c3 = Com.clone (Com.clone (ref first))
+        let c4 = Com.clone (ref (box7_of (ref first)).item)
+        let c5 = Com.clone (if ICounter.count (ref first) == 7 then make7_or_clone (ref first) else Com.clone (ref first))
+        let r1: Result<Com.IUnknown, i32> = Com.cast (make7_or_clone (ref first))
+        let r2: Result<Com.IUnknown, i32> = Com.cast (ref (make7_or_clone (ref first)))
+        ICounter.count (ref c1) == 7
+            && ICounter.count (ref c2) == 7
+            && ICounter.count (ref c3) == 7
+            && ICounter.count (ref c4) == 7
+            && ICounter.count (ref c5) == 7
+            && Result.is_ok (ref r1)
+            && Result.is_ok (ref r2)
+
 def exercise_sync :: unit -> bool = \() ->
     let c1 = run_counters () == 42
     let c2 = run_twin () == 30
@@ -169,7 +196,8 @@ def exercise_sync :: unit -> bool = \() ->
     let c4 = run_null_and_failure ()
     let c5 = run_moves ()
     let c6 = run_phase3 ()
-    c1 && c2 && c3 && c4 && c5 && c6
+    let c7 = run_temporary_borrows ()
+    c1 && c2 && c3 && c4 && c5 && c6 && c7
 
 def exercise_all :: unit -> bool = \() ->
     exercise_sync () && run_blocking ()
