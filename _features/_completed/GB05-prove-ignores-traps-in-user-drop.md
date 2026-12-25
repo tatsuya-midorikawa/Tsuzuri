@@ -7,10 +7,10 @@
 | 優先度 | P1（`assert` か除算を含む `Drop` を持つ値を作るだけの関数が、実際にはトラップする引数があるのに `proved`、終了コード 0 になる。実行の結果と、`run`・`test` の契約の検査は正しい） |
 | 規模 | S |
 | 依存 | [GA66](GA66-prove-smt-contract-div-and-pattern-bind.md)（欠陥 2 の修正を先にマージする。理由は「進め方」1） |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | A21・B07・A20 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、z3 5.5.0。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`trap_free` は「本体がトラップしない」という仕様の文のとおりに答えさせる修正で、言語の意味も文書の約束も変えない。証明できない形は、仕様にある `unsupported` で答える） |
 | 影響 | `tsuzuri prove` と `--contracts prove`（`check`・`build`・`run`・`test`）。契約を持つ関数か、そこから呼ぶ関数が、利用者の `Drop` を持つ値を作るか `own` で受け取るとき。生成するコードには影響しない |
@@ -175,9 +175,9 @@ def lost :: i32 -> bool -> Meter = \n b ->
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri prove Main.tz` の標準出力が `counterexample Main.charge`、終了コードが 1 になり、標準エラーの `E1034` が `'the body' of 'Main.charge' can fail: Main.charge <101 以上の整数> traps: assertion failed` を含む。`tsuzuri check --contracts prove Main.tz` も同じ結果になる。
-- [ ] 「同じ原因のほかの形」の 9 個の関数がすべて `counterexample` になり、`E1034` が示す引数で呼ぶと実際にトラップする。
-- [ ] 次の 8 個の関数が、今と同じように `proved`、終了コード 0 になる。
+- [x] `tsuzuri prove Main.tz` の標準出力が `counterexample Main.charge`、終了コードが 1 になり、標準エラーの `E1034` が `'the body' of 'Main.charge' can fail: Main.charge <101 以上の整数> traps: assertion failed` を含む。`tsuzuri check --contracts prove Main.tz` も同じ結果になる（`tests/prove.rs` の z3 テストと fake ソルバーテストで確認）。
+- [x] 「同じ原因のほかの形」の 9 個の関数がすべて `counterexample` になり、`E1034` が示す引数で呼ぶと実際にトラップする（`tests/prove.rs` で全 10 関数とトラップ種別を確認）。
+- [x] 次の 8 個の関数が、今と同じように `proved`、終了コード 0 になる。
 
 ```text
 record Meter { used: i32 }
@@ -239,7 +239,7 @@ def either :: i32 -> bool = \n ->
     | _ -> false
 ```
 
-- [ ] 次の 2 つの関数が、`unsupported Main.logged (a call of 'str')` と `unsupported Main.closed (an extern call)`、終了コード 1 になる（今は `proved`）。
+- [x] 次の 2 つの関数が、`unsupported Main.logged (a call of 'str')` と `unsupported Main.closed (an extern call)`、終了コード 1 になる（今は `proved`）。
 
 ```text
 record Log { id: i32 }
@@ -259,11 +259,28 @@ def closed :: i32 -> i32 = \fd ->
     h.fd
 ```
 
-- [ ] `tests/fixtures/contracts/Main.tz` を `tsuzuri prove` で調べた標準出力と標準エラーが、修正の前後で変わらない。
-- [ ] z3 のある環境で `cargo nextest run --locked --test suite_types prove::` が通る。
+- [x] `tests/fixtures/contracts/Main.tz` を `tsuzuri prove` で調べた標準出力と標準エラーが、修正の前後で変わらない（`clamp`・`at_least`・`wrap_add` が `proved`、`abs_diff` が `counterexample`、残りが既存の理由で `unsupported`）。
+- [x] z3 のある環境で `cargo test --locked --test suite_types prove` が通る（16 passed; 0 failed）。
 
 ## 対象外
 
 - `prove` が対応しない破棄（代入、配列などの要素、`Owned.drop`）。今も `unsupported` で、誤った答えは出ない。
 - `match` のパターンの認識関数で、到達しない条件までトラップの条件に入る誤り。[GA66](GA66-prove-smt-contract-div-and-pattern-bind.md) で直す。
 - ジェネリック関数の契約が調べられない誤り。GB06 で直す。
+
+## 実装と検証（2026-12-24）
+
+- **変更内容**:
+  - `src/prove_smt.rs`: `DropId`（`Known(usize)` / `Choice(String)`）と `Value::Tracked(Box<Value>, DropId)` を追加し、`equal`・`K::Field`・`K::UnionTag`・`K::RecordUpdate`・`constants` が内側の値を読むよう変更。`parameters`（`ref` の先はたどらず、所有するタプル・レコードを再帰走査）・`K::Record`・ペイロードのない `K::Construct` で `has_user_drop` かつ `module.user_drops` に存在する値に作成 ID と作成時 `path` を付与し、`ite` では ID を `(ite cond id_a id_b)` で選択。
+  - `src/prove_smt.rs`: `call` の再帰・深さ 8 検査と本体展開を `inline_call` へ抽出し、`expand_drop` と共有。`K::Block` 終了時・`call` 終了時（返却値に `Choice` が含まれる場合は外側スコープへ遅延）および `drop_remaining`（`prove_function` で本体と `@ensures` の後に実行し、`Choice` があれば `choice != id` を `path` に追加）で、外へ渡さない値を逆作成順で 1 回だけ展開。
+  - `src/prove.rs`: `render` で `Value::Tracked` を剥がし、`prove_function` の本体・`@ensures` 変換後に `translator.drop_remaining` を呼び出す。
+  - `docs/language/05-control-and-expressions.md`: 「契約」の `tsuzuri prove` 段落のみに、破棄で実行される `Drop.drop` の扱いを追記。
+  - テスト追加: `tests/prove.rs`（`gb05_prove_translates_user_drop_traps_with_z3`、`gb05_fake_solver_queries_drop_obligation_for_charge`）。
+- **検証結果（T0/T1、z3 5.5.0）**:
+  - 再現確認（修正前 HEAD）: `gb05_prove_translates_user_drop_traps_with_z3`（`Main.charge` が誤って `proved`）および `gb05_fake_solver_queries_drop_obligation_for_charge`（`trap_free` が誤って `proved`）の失敗を確認。
+  - `cargo fmt --all -- --check`: OK
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --test suite_types prove`: 16 passed; 0 failed
+  - `./target/debug/tsuzuri prove tests/fixtures/contracts/Main.tz`: 期待どおり（`clamp`・`at_least`・`wrap_add` `proved`、`abs_diff` `counterexample`、その他 `unsupported`）。
+  - ワークスペース全体 T2 は統合 Phase 2 で実行予定。
+- **変更ファイル**: `src/prove_smt.rs`, `src/prove.rs`, `tests/prove.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GB05-prove-ignores-traps-in-user-drop.md`, `_features/_completed/GB05-appendix-model.md`
