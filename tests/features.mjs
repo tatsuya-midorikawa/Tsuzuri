@@ -5001,6 +5001,9 @@ const suites = {
       ["let_else_drop_and_flat", [0n], 3422040n],
       // B15: mode=1 -> Ok path drops _after(6), unbound tuple half(5), then 2, 1 (trace_before=6521), kept.tag=8 -> 6521*1000 + 800 + 340 = 6522140.
       ["let_else_drop_and_flat", [1n], 6522140n],
+      // GD25: each iteration drops before the next starts (check 1, drop 2, check 3, drop 4, check 5, drop 6 -> 123456), and 1e6 owned string iterations stay O(1) stack.
+      ["builder_while_let_drop_order", [3n], 123456n],
+      ["builder_while_let_deep_strings", [1000000n], 3500000n],
     ],
   },
   // NC17 / NC18: edition 2028 inclusive range family, `^k`, and 1D Tensor slices against BigInt reference.

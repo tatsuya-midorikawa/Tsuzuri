@@ -243,3 +243,69 @@ fn let_else_drop_and_flat mode =
         | Error code -> -code
     let proto = flat_protocol_decode 2 + flat_protocol_decode 0 + flat_protocol_decode 1
     trace_before * 1000 + tag_val * 100 + proto - CONST_LET_ELSE
+
+record PageLog {
+    events: Arc<Atomic<i64>>,
+    id: i64
+}
+
+instance Drop<PageLog> {
+    fn drop self =
+        let prev = Atomic.load (Arc.get (ref self.events))
+        Atomic.store (Arc.get (ref self.events)) (prev * 10 + self.id * 2)
+        ()
+}
+
+def next_drop_step :: ref Arc<Atomic<i64>> -> ref Arc<Atomic<i64>> -> i64 -> Maybe<PageLog>
+fn next_drop_step events cursor limit =
+    let step = Atomic.fetch_add (Arc.get cursor) 1 + 1
+    if step > limit then
+        None
+    else
+        Some (PageLog { events: Arc.share events, id: step })
+
+def record_step :: ref Arc<Atomic<i64>> -> i64 -> Result<unit, string>
+fn record_step events id =
+    let prev = Atomic.load (Arc.get events)
+    Atomic.store (Arc.get events) (prev * 10 + id)
+    Ok ()
+
+export def builder_while_let_drop_order :: i64 -> i64
+fn builder_while_let_drop_order limit =
+    let events = Arc.new (Atomic.create 0i64)
+    let events_out = Arc.share (ref events)
+    let cursor = Arc.new (Atomic.create 0i64)
+    let r: Result<i64, string> = Result {
+        while let Some page = next_drop_step (ref events) (ref cursor) limit do
+            do! record_step (ref events) (page.id * 2 - 1)
+        return limit
+    }
+    let trace = Atomic.load (Arc.get (ref events_out))
+    match r with
+    | Ok _ -> trace
+    | Error _ -> -1
+
+def next_str :: ref Arc<Atomic<i64>> -> Maybe<string>
+fn next_str left =
+    let n = Atomic.fetch_sub (Arc.get left) 1
+    if n <= 0 then
+        None
+    else
+        Some (if n % 2 == 0 then "even" else "odd")
+
+def add_str_len :: ref Arc<Atomic<i64>> -> i64 -> Result<unit, string>
+fn add_str_len total len =
+    let _ = Atomic.fetch_add (Arc.get total) len
+    Ok ()
+
+export def builder_while_let_deep_strings :: i64 -> i64
+fn builder_while_let_deep_strings count =
+    let left = Arc.new (Atomic.create count)
+    let total = Arc.new (Atomic.create 0i64)
+    let total_out = Arc.share (ref total)
+    let r: Result<i64, string> = Result {
+        while let Some s = next_str (ref left) do
+            do! add_str_len (ref total) s.length
+        return Atomic.load (Arc.get (ref total_out))
+    }
+    Result.or (-1) r

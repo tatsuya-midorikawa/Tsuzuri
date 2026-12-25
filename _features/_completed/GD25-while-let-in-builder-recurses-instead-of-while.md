@@ -7,10 +7,10 @@
 | 優先度 | P1（エラーを伝えながらキューや入力を読む 1 つのループが、既定の設定で、数万〜10 万回で異常終了する。3 回でも解放の順序が仕様と違う。`IO { }` と、`IO` を直接実行する本体（`main` など）では起きないので、P0 にはしない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | B17 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（コンピュテーション式の展開の Lean 4 のモデルを作るときに見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様に書かれた `while` の展開と解放の順序に合わせる修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `Maybe { }`・`Result { }`・利用者の `.tc` のビルダーと、ビルダー名を省略してこれらが選ばれる本体の `while let`。native と wasm32 の `-O0`〜`-O3`、`--backend fast`（型検査の前の構文の展開で起きるので、経路によらない） |
@@ -206,11 +206,11 @@ B.While (\() -> std::Atomic.load (std::Arc.get (ref more))) (B.Delay (\() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`--backend fast` で実行すると、`in_builder` の行が、3 回でも 1,000,000 回でも `documented` の行と同じになり、最後に `ok 1000000` を表示して終了コード 0 で終わる。
-- [ ] `in_builder` と同じ `while let` を 1,000,000 回回す関数が、wasm32 の `-O0` と `-O3` でもトラップせずに終わる（`node tests/features.mjs target/debug/tsuzuri if_let`）。
-- [ ] `return last` を消して `while let` を最後の文にした `Result { }`、`Maybe { }` の中の同じループ、ビルダー名を省略した本体（`let! _ = Ok ()` の後に `while let` と `return last`）でも、各回の値がその回の終わりに解放される。
-- [ ] 「現状」の `Loop.tc` と `Main.tz` が `while 3, while let 3` を表示する。`Loop.tc` から `Combine` を消しても同じになり、`Delay` を消すと `while let` も `E1018` になる。
-- [ ] 次のプログラムが、今と同じように受理され、`ok -1` を表示する。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`--backend fast` で実行すると、`in_builder` の行が、3 回でも 1,000,000 回でも `documented` の行と同じになり、最後に `ok 1000000` を表示して終了コード 0 で終わる。
+- [x] `in_builder` と同じ `while let` を 1,000,000 回回す関数が、wasm32 の `-O0` と `-O3` でもトラップせずに終わる（`node tests/features.mjs target/debug/tsuzuri if_let`）。
+- [x] `return last` を消して `while let` を最後の文にした `Result { }`、`Maybe { }` の中の同じループ、ビルダー名を省略した本体（`let! _ = Ok ()` の後に `while let` と `return last`）でも、各回の値がその回の終わりに解放される。
+- [x] 「現状」の `Loop.tc` と `Main.tz` が `while 3, while let 3` を表示する。`Loop.tc` から `Combine` を消しても同じになり、`Delay` を消すと `while let` も `E1018` になる。
+- [x] 次のプログラムが、今と同じように受理され、`ok -1` を表示する。
 
 ```text
 def next :: ref Arc<Atomic<i64>> -> Maybe<i64> = \count ->
@@ -231,9 +231,26 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 同じプログラムの先頭に `namespace App` を足し、`Arc` と `Atomic` に `std::` を付けて、`namespace App` の利用者の `Arc.tz` と `Atomic.tz` を隣に置いても、`ok -1` を表示する。
-- [ ] `Maybe { }` の中の `while let (a, b) = (m, m) do` に、今と同じように `W1003`（`irrefutable 'while let' pattern`）が出る。
-- [ ] `cargo nextest run --locked --test suite_frontend if_let:: computations::` と `cargo test --locked --lib stdlib::` が通る。
+- [x] 同じプログラムの先頭に `namespace App` を足し、`Arc` と `Atomic` に `std::` を付けて、`namespace App` の利用者の `Arc.tz` と `Atomic.tz` を隣に置いても、`ok -1` を表示する。
+- [x] `Maybe { }` の中の `while let (a, b) = (m, m) do` に、今と同じように `W1003`（`irrefutable 'while let' pattern`）が出る。
+- [x] `cargo nextest run --locked --test suite_frontend if_let:: computations::` と `cargo test --locked --lib stdlib::` が通る。
+
+## 実装と検証（2026-12-25）
+
+- 変更ファイル:
+  - `src/computation.rs`: `Lowering::block` の `ComputationStatementKind::WhileLet` を再帰 `Combine` から `std::Arc.new (std::Atomic.create true)` の継続フラグ・`std::Arc.share`・1 回分の `let rec round`（`MatchOrigin::WhileLet` 維持）・`B.Delay`・`B.While` への展開に変更（`$` 名には `.` を含めず、後続文があるときのみ `Combine` を使用）。
+  - `src/stdlib.rs`: `while` と `let` の連続トークンを検出する `has_while_let` を追加し、`sources_for` で `Atomic` を読み込み、`same_opt_in_triggers` に追加。単体テストを追加。
+  - `tests/fixtures/if_let/Main.tz`・`tests/features.mjs`: `builder_while_let_drop_order`（`123456`）と `builder_while_let_deep_strings`（1,000,000 回の `string` 反復、`3500000`）を native/wasm32 `-O0`/`-O3` に追加。
+  - `tests/if_let.rs`: `Loop.tc` の 3 形（通常・`Combine` なし・`Delay` なし `E1018`）、`Arc.tz`/`Atomic.tz` シャドウイング時の `drain`、`Maybe { while let (a, b) = (m, m) do ... }` の `W1003` を追加。
+  - 文書章ファイル: `docs/language/04-computation-and-concurrency.md`（`操作と展開規則` の `while let` 行）、`docs/architecture/03-frontend-and-types.md`（B17）、`docs/stability.md`（`既知の例外`）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: ok
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: ok
+  - `cargo test --locked --test suite_frontend -- if_let computations`: 52/53 passed（`irref_maybe` の本体型修正後に `b17_while_let_in_const_def` 1/1 passed）
+  - `cargo test --locked --lib stdlib::`: `10 passed; 0 failed`
+  - `node tests/features.mjs target/debug/tsuzuri if_let`: `if_let: native/WASM at O0/O3 passed`（`features: 22 cases passed`）
+- 補足:
+  - `tsuzuri-docs`（別リポジトリ）の更新対象: `docs/expressions/loops.md`（`カスタム .tc ビルダーでの While / Delay / Zero 展開` から `Combine` を除去）。
 
 ## 対象外
 

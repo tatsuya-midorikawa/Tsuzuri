@@ -1190,27 +1190,54 @@ impl Lowering<'_> {
                             span,
                         ));
                     }
-                    let loop_name = ident(&format!("$computation_while_let_{}", span.start), span);
-                    let yes = self.nested_block(&while_let.body)?;
-                    let step_call = make(
-                        ExprKind::Call(
-                            Box::new(make(ExprKind::Name(loop_name.clone()), span, 1)?),
-                            vec![make(ExprKind::Unit, span, 1)?],
-                        ),
-                        span,
-                        2,
+                    // GD25: lower `while let` through `B.While` and `B.Delay` so each iteration's
+                    // matched values drop before the next iteration starts and stack stays O(1).
+                    let call_std = |name: &str, args: Vec<Expr>| -> Result<Expr, Diagnostic> {
+                        let depth = args.iter().map(|arg| arg.depth).max().unwrap_or(0) + 1;
+                        let callee = make(ExprKind::QualifiedFunction(ident(name, span)), span, 1)?;
+                        make(ExprKind::Call(Box::new(callee), args), span, depth)
+                    };
+                    let borrow_name = |name: &Ident| -> Result<Expr, Diagnostic> {
+                        let target = make(ExprKind::Name(name.clone()), span, 1)?;
+                        make(
+                            ExprKind::Borrow(Box::new(target), false, Notation::Keyword),
+                            span,
+                            2,
+                        )
+                    };
+                    let more_name =
+                        ident(&format!("$computation_while_let_more_{}", span.start), span);
+                    let off_name =
+                        ident(&format!("$computation_while_let_off_{}", span.start), span);
+                    let round_name = ident(&format!("$computation_while_let_{}", span.start), span);
+                    let res_name =
+                        ident(&format!("$computation_while_let_res_{}", span.start), span);
+                    let bool_expr = |value: bool| make(ExprKind::Bool(value), span, 1);
+                    let more_init = call_std(
+                        "std::Arc.new",
+                        vec![call_std("std::Atomic.create", vec![bool_expr(true)?])?],
                     )?;
-                    let next = self.delay(step_call.clone(), span)?;
-                    let combined = self.call("Combine", vec![yes, next], span)?;
+                    let off_init = call_std("std::Arc.share", vec![borrow_name(&more_name)?])?;
+                    let yes = self.nested_block(&while_let.body)?;
+                    let yes_tuple = make(
+                        ExprKind::Tuple(vec![bool_expr(true)?, yes.clone()]),
+                        span,
+                        yes.depth + 1,
+                    )?;
                     let zero = self.call("Zero", Vec::new(), span)?;
+                    let zero_tuple = make(
+                        ExprKind::Tuple(vec![bool_expr(false)?, zero.clone()]),
+                        span,
+                        zero.depth + 1,
+                    )?;
                     let fallback_span = while_let.pattern.span;
                     let match_depth = while_let
                         .pattern
                         .depth
                         .max(while_let.value.depth)
                         .max(while_let.guard.as_ref().map_or(0, |guard| guard.depth))
-                        .max(combined.depth)
-                        .max(zero.depth)
+                        .max(yes_tuple.depth)
+                        .max(zero_tuple.depth)
                         + 1;
                     let matched = make(
                         ExprKind::Match {
@@ -1219,7 +1246,7 @@ impl Lowering<'_> {
                                 MatchArm {
                                     pattern: (*while_let.pattern).clone(),
                                     guard: while_let.guard.clone(),
-                                    body: combined,
+                                    body: yes_tuple,
                                     span: while_let.pattern.span.through(while_let.body.span),
                                 },
                                 MatchArm {
@@ -1229,7 +1256,7 @@ impl Lowering<'_> {
                                         depth: 1,
                                     },
                                     guard: None,
-                                    body: zero,
+                                    body: zero_tuple,
                                     span: fallback_span,
                                 },
                             ],
@@ -1238,19 +1265,114 @@ impl Lowering<'_> {
                         span,
                         match_depth,
                     )?;
-                    let loop_fn = self.thunk(matched, span)?;
-                    block(
+                    let round_fn = self.thunk(matched, span)?;
+                    let more_cell = call_std("std::Arc.get", vec![borrow_name(&more_name)?])?;
+                    let guard_body = call_std("std::Atomic.load", vec![more_cell])?;
+                    let guard = self.thunk(guard_body, span)?;
+                    let round_call = make(
+                        ExprKind::Call(
+                            Box::new(make(ExprKind::Name(round_name.clone()), span, 1)?),
+                            vec![make(ExprKind::Unit, span, 1)?],
+                        ),
+                        span,
+                        2,
+                    )?;
+                    let res_expr = make(ExprKind::Name(res_name.clone()), span, 1)?;
+                    let off_cell = call_std("std::Arc.get", vec![borrow_name(&off_name)?])?;
+                    let stop_call =
+                        call_std("std::Atomic.store", vec![off_cell, bool_expr(false)?])?;
+                    let stop_block = block(
                         vec![Binding {
-                            name: loop_name,
+                            name: ident("_", span),
                             pattern: None,
                             mutable: false,
                             using: false,
-                            recursion: Recursion::Rec,
-                            annotation: None,
-                            value: loop_fn,
+                            recursion: Recursion::None,
+                            annotation: Some(annotation("unit", span)),
+                            value: stop_call,
                             else_branch: None,
                         }],
-                        step_call,
+                        res_expr.clone(),
+                        span,
+                    )?;
+                    let flag_pat = |flag: bool| -> Result<Pattern, Diagnostic> {
+                        Ok(Pattern {
+                            kind: PatternKind::Tuple(vec![
+                                Pattern {
+                                    kind: PatternKind::Literal(Box::new(bool_expr(flag)?)),
+                                    span,
+                                    depth: 1,
+                                },
+                                Pattern {
+                                    kind: PatternKind::Binding(res_name.clone()),
+                                    span,
+                                    depth: 1,
+                                },
+                            ]),
+                            span,
+                            depth: 2,
+                        })
+                    };
+                    let step_depth = stop_block.depth.max(round_call.depth) + 2;
+                    let step = make(
+                        ExprKind::Match {
+                            value: Box::new(round_call),
+                            arms: vec![
+                                MatchArm {
+                                    pattern: flag_pat(true)?,
+                                    guard: None,
+                                    body: res_expr,
+                                    span,
+                                },
+                                MatchArm {
+                                    pattern: flag_pat(false)?,
+                                    guard: None,
+                                    body: stop_block,
+                                    span,
+                                },
+                            ],
+                            origin: MatchOrigin::Internal,
+                        },
+                        span,
+                        step_depth,
+                    )?;
+                    let step_thunk = self.thunk(step, span)?;
+                    let delayed = self.call("Delay", vec![step_thunk], span)?;
+                    let while_call = self.call("While", vec![guard, delayed], span)?;
+                    block(
+                        vec![
+                            Binding {
+                                name: more_name,
+                                pattern: None,
+                                mutable: false,
+                                using: false,
+                                recursion: Recursion::None,
+                                annotation: None,
+                                value: more_init,
+                                else_branch: None,
+                            },
+                            Binding {
+                                name: off_name,
+                                pattern: None,
+                                mutable: false,
+                                using: false,
+                                recursion: Recursion::None,
+                                annotation: None,
+                                value: off_init,
+                                else_branch: None,
+                            },
+                            Binding {
+                                name: round_name,
+                                pattern: None,
+                                mutable: false,
+                                using: false,
+                                recursion: Recursion::Rec,
+                                annotation: None,
+                                value: round_fn,
+                                else_branch: None,
+                            },
+                        ],
+                        while_call,
                         span,
                     )?
                 }

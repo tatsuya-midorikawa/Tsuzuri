@@ -218,6 +218,135 @@ pub(crate) fn builtin_impure(builtin: Builtin) -> bool {
     builtin_effect(builtin).is_some()
 }
 
+pub(crate) fn is_while_let_flag_local(local: &Local) -> bool {
+    local.provenance == crate::syntax::Provenance::Generated
+        && (local.name.starts_with("$computation_while_let_more_")
+            || local.name.starts_with("$computation_while_let_off_"))
+}
+
+pub(crate) fn resolved_builtin(module: &CheckedModule, callee: &TypedExpr) -> Option<Builtin> {
+    match &callee.kind {
+        TypedExprKind::Function(FunctionRef::Builtin(instance)) => Some(instance.builtin),
+        TypedExprKind::Function(FunctionRef::User(id)) => module
+            .functions
+            .get(*id)
+            .and_then(crate::check::effects::wrapper_builtin),
+        _ => None,
+    }
+}
+
+pub(crate) fn collect_while_let_flag_init_calls(
+    module: &CheckedModule,
+    local: &Local,
+    value: &TypedExpr,
+    flag_locals: &mut BTreeSet<usize>,
+    ignored_flag_calls: &mut BTreeSet<*const TypedExpr>,
+) {
+    if !is_while_let_flag_local(local) {
+        return;
+    }
+    flag_locals.insert(local.id);
+    if let TypedExprKind::Call(callee, args) = &value.kind
+        && let Some(builtin) = resolved_builtin(module, callee)
+    {
+        if builtin == Builtin::ArcNew
+            && let Some(inner) = args.first()
+            && matches!(
+                &inner.kind,
+                TypedExprKind::Call(inner_callee, _)
+                    if resolved_builtin(module, inner_callee) == Some(Builtin::AtomicCreate)
+            )
+        {
+            ignored_flag_calls.insert(value as *const TypedExpr);
+            ignored_flag_calls.insert(inner as *const TypedExpr);
+        } else if builtin == Builtin::ArcShare {
+            ignored_flag_calls.insert(value as *const TypedExpr);
+        }
+    }
+}
+
+pub(crate) fn identity_parameter_index(
+    module: &CheckedModule,
+    callee: &TypedExpr,
+    arg_count: usize,
+) -> Option<usize> {
+    let mut target = callee;
+    while let TypedExprKind::Cast(inner)
+    | TypedExprKind::Borrow(inner, false)
+    | TypedExprKind::BorrowOperand(inner)
+    | TypedExprKind::Dereference(inner)
+    | TypedExprKind::ReferenceOperand(inner) = &target.kind
+    {
+        target = inner;
+    }
+    let id = match &target.kind {
+        TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _) => {
+            *id
+        }
+        _ => return None,
+    };
+    let func = module.functions.get(id)?;
+    if func.capture_count != 0 || func.parameters.len() != arg_count {
+        return None;
+    }
+    let mut body = &func.body;
+    loop {
+        body = match &body.kind {
+            TypedExprKind::Cast(inner)
+            | TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::ReferenceOperand(inner) => inner,
+            TypedExprKind::Block { bindings, result } if bindings.is_empty() => result,
+            _ => break,
+        };
+    }
+    let TypedExprKind::Local(local_id) = &body.kind else {
+        return None;
+    };
+    func.parameters.iter().position(|p| p.id == *local_id)
+}
+
+pub(crate) fn is_while_let_flag_call(
+    module: &CheckedModule,
+    expression: &TypedExpr,
+    flag_locals: &BTreeSet<usize>,
+) -> bool {
+    fn peels_to_flag(
+        module: &CheckedModule,
+        expr: &TypedExpr,
+        flag_locals: &BTreeSet<usize>,
+    ) -> bool {
+        match &expr.kind {
+            TypedExprKind::Local(id) => flag_locals.contains(id),
+            TypedExprKind::Borrow(inner, false)
+            | TypedExprKind::BorrowOperand(inner)
+            | TypedExprKind::Dereference(inner)
+            | TypedExprKind::ReferenceOperand(inner)
+            | TypedExprKind::Cast(inner) => peels_to_flag(module, inner, flag_locals),
+            TypedExprKind::Call(callee, args)
+                if resolved_builtin(module, callee) == Some(Builtin::ArcGet) =>
+            {
+                args.first()
+                    .is_some_and(|arg| peels_to_flag(module, arg, flag_locals))
+            }
+            _ => false,
+        }
+    }
+    let TypedExprKind::Call(callee, args) = &expression.kind else {
+        return false;
+    };
+    let Some(builtin) = resolved_builtin(module, callee) else {
+        return false;
+    };
+    matches!(
+        builtin,
+        Builtin::ArcGet | Builtin::AtomicLoad | Builtin::AtomicStore
+    ) && args
+        .first()
+        .is_some_and(|arg| peels_to_flag(module, arg, flag_locals))
+}
+
 fn closed_task_operation(builtin: Builtin) -> bool {
     matches!(
         builtin,
@@ -341,6 +470,7 @@ fn under_applied(mut ty: &Type, arguments: usize) -> bool {
 
 #[allow(clippy::too_many_arguments)]
 fn closed_callable<'a>(
+    module: &CheckedModule,
     expression: &'a TypedExpr,
     aliases: &BTreeMap<usize, &'a TypedExpr>,
     trusted: &BTreeSet<usize>,
@@ -459,6 +589,21 @@ fn closed_callable<'a>(
             K::Match(matched) => {
                 for arm in &matched.arms {
                     pending.push((&arm.body, bound, direct, staged));
+                }
+            }
+            K::Call(callee, arguments)
+                if let Some(idx) = identity_parameter_index(module, callee, arguments.len()) =>
+            {
+                pending.push((&arguments[idx], bound, direct, staged));
+                for (j, argument) in arguments.iter().enumerate() {
+                    if j != idx && argument.ty.function_purity().is_some() {
+                        pending.push((
+                            argument,
+                            0,
+                            false,
+                            argument.ty.function_purity() == Some(true),
+                        ));
+                    }
                 }
             }
             K::Call(callee, arguments) if under_applied(&callee.ty, arguments.len()) => {
@@ -631,7 +776,13 @@ impl<'a> Scanner<'a> {
         } else {
             vec![&function.body]
         };
-        let scanned = self.scan_body(body, BTreeMap::new(), trusted, effect, None)?;
+        let flag_locals = function
+            .parameters
+            .iter()
+            .filter(|param| is_while_let_flag_local(param))
+            .map(|param| param.id)
+            .collect();
+        let scanned = self.scan_body(body, BTreeMap::new(), trusted, effect, None, flag_locals)?;
         self.scanned.insert(id, scanned);
         Ok(())
     }
@@ -650,6 +801,7 @@ impl<'a> Scanner<'a> {
     ) -> Result<Option<Effect>, LimitExceeded> {
         let mut bound_callbacks = Vec::new();
         let targets = closed_callable(
+            self.module,
             callee,
             aliases,
             trusted,
@@ -691,6 +843,7 @@ impl<'a> Scanner<'a> {
                     continue;
                 }
                 let targets = closed_callable(
+                    self.module,
                     argument,
                     aliases,
                     trusted,
@@ -717,9 +870,11 @@ impl<'a> Scanner<'a> {
         trusted: BTreeSet<usize>,
         mut effect: Option<(Effect, Span)>,
         mut variables: Option<&mut BTreeSet<String>>,
+        mut flag_locals: BTreeSet<usize>,
     ) -> Result<Scanned, LimitExceeded> {
         let mut edges = Vec::new();
         let mut read_places = BTreeSet::new();
+        let mut ignored_flag_calls: BTreeSet<*const TypedExpr> = BTreeSet::new();
         let mut visited = BTreeSet::new();
         let types = self.module.types();
         while let Some(expression) = pending.pop() {
@@ -758,6 +913,13 @@ impl<'a> Scanner<'a> {
                     if !local.mutable {
                         aliases.insert(local.id, value);
                     }
+                    collect_while_let_flag_init_calls(
+                        self.module,
+                        local,
+                        value,
+                        &mut flag_locals,
+                        &mut ignored_flag_calls,
+                    );
                 }
             }
             let place = match &expression.kind {
@@ -820,6 +982,7 @@ impl<'a> Scanner<'a> {
                             .filter(|argument| argument.ty.function_purity().is_some())
                         {
                             let targets = closed_callable(
+                                self.module,
                                 argument,
                                 &aliases,
                                 &trusted,
@@ -837,17 +1000,23 @@ impl<'a> Scanner<'a> {
                     }
                     K::DynDispatch { .. } => Some(Effect::Dyn),
                     K::Call(callee, arguments) => {
-                        let arg_refs: Vec<&TypedExpr> = arguments.iter().collect();
-                        self.check_call(
-                            callee,
-                            &arg_refs,
-                            arguments.len(),
-                            expression.span,
-                            &aliases,
-                            &trusted,
-                            &mut pending,
-                            &mut edges,
-                        )?
+                        if ignored_flag_calls.contains(&(expression as *const TypedExpr))
+                            || is_while_let_flag_call(self.module, expression, &flag_locals)
+                        {
+                            None
+                        } else {
+                            let arg_refs: Vec<&TypedExpr> = arguments.iter().collect();
+                            self.check_call(
+                                callee,
+                                &arg_refs,
+                                arguments.len(),
+                                expression.span,
+                                &aliases,
+                                &trusted,
+                                &mut pending,
+                                &mut edges,
+                            )?
+                        }
                     }
                     K::Binary(BinaryOp::Pipe, lhs, rhs) => {
                         if let K::Call(callee, partial) = &rhs.kind
@@ -953,6 +1122,7 @@ impl<'a> Scanner<'a> {
                     | K::CaseConstructor { .. } => Some(Effect::Unresolved),
                     K::Function(_) | K::Closure(..) if matches!(expression.ty, Type::Once(_)) => {
                         let targets = closed_callable(
+                            self.module,
                             expression,
                             &aliases,
                             &trusted,
@@ -1065,14 +1235,21 @@ impl<'a> Scanner<'a> {
             ) || (!matches!(parameter.ty, Type::Reference(..))
                 && own_violation_with(&parameter.ty, &types, true).is_some())
         }) || captures.iter().any(|capture| {
-            !types.stored_all(&capture.ty, |part| !part.has_user_drop(&types))
-                || (!matches!(capture.ty, Type::Reference(..))
-                    && capture.ty.function_purity().is_none()
-                    && own_violation_with(&capture.ty, &types, true).is_some())
+            !is_while_let_flag_local(capture)
+                && (!types.stored_all(&capture.ty, |part| !part.has_user_drop(&types))
+                    || (!matches!(capture.ty, Type::Reference(..))
+                        && capture.ty.function_purity().is_none()
+                        && own_violation_with(&capture.ty, &types, true).is_some()))
         });
+        let flag_locals = captures
+            .iter()
+            .filter(|capture| is_while_let_flag_local(capture))
+            .map(|capture| capture.id)
+            .collect();
         let mut effect = invalid.then_some((Effect::Unresolved, expression.span));
         let mut pending = Vec::new();
         let targets = closed_callable(
+            self.module,
             expression,
             aliases,
             &BTreeSet::new(),
@@ -1091,8 +1268,14 @@ impl<'a> Scanner<'a> {
         if self.nodes > self.limits.nodes {
             return Err(LimitExceeded);
         }
-        let mut scanned =
-            self.scan_body(pending, aliases.clone(), BTreeSet::new(), effect, None)?;
+        let mut scanned = self.scan_body(
+            pending,
+            aliases.clone(),
+            BTreeSet::new(),
+            effect,
+            None,
+            flag_locals,
+        )?;
         scanned.edges.extend(edges);
         // An isolated value root must not replace its enclosing function in the call-graph cache.
         self.witness_from(self.module.functions.len(), Some(scanned))
@@ -1278,6 +1461,7 @@ pub(super) fn callback_variables<'a>(
     let mut bodies = Vec::new();
     for value in values {
         closed_callable(
+            scanner.module,
             value,
             &aliases,
             &BTreeSet::new(),
@@ -1296,7 +1480,14 @@ pub(super) fn callback_variables<'a>(
         })?;
     }
     scanner
-        .scan_body(bodies, aliases, BTreeSet::new(), None, Some(&mut variables))
+        .scan_body(
+            bodies,
+            aliases,
+            BTreeSet::new(),
+            None,
+            Some(&mut variables),
+            BTreeSet::new(),
+        )
         .map_err(|_| {
             Diagnostic::of(
                 DiagnosticKind::PureCallbackProofLimit,
@@ -1375,6 +1566,7 @@ fn validate_mode(module: &CheckedModule, limits: Limits, templates: bool) -> Vec
                                 continue;
                             }
                             let targets = closed_callable(
+                                module,
                                 expression,
                                 &aliases,
                                 &BTreeSet::new(),

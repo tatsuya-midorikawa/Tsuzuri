@@ -182,6 +182,7 @@ def Using :: (('a -> 'b) -> 'c) -> ('a -> IO<'b>) -> IO<'c>
 | `C1; C2` | `B.Combine C1 (delay(C2))`（通常の束縛や通常式、bind は上記ルールに準拠） |
 | `for pattern in values do C` | `B.For values (\element -> pattern をマッチ分解して C)` |
 | `while condition do C` | `B.While (\u -> condition) (B.Delay (\u -> C))` |
+| `while let pattern = expr [when guard] do C` | 継続フラグ（`std::Arc<std::Atomic<bool>>`）と 1 回分の `let rec round = \() -> match expr with \| pattern [when guard] -> (true, C) \| _ -> (false, B.Zero())` を作り、`B.While` と `B.Delay` で回します。不一致時はフラグを `false` に落として `B.Zero()` を返します（各回の値は次の回の前に解放されます。`Combine` は後続文があるときのみ必要です。`round` はローカルの `let rec` のため、型変数を含む値や遅延ビルダーでの所有値の直接捕捉は `E1005`・`E1013`・`E1012` となり、先に `let view = ref c` と借用に束縛して使います。GD25） |
 
 コンピュテーション式全体は外側から `delay(C)` でラップされ、ビルダーに `Run` 操作が定義されている場合はさらに `B.Run (delay(C))` として実行されます。
 `Delay` と `Run` はそれぞれ個別に定義を省略することが可能です。ただし、`while` ループ構文を使用する場合は、ビルダー内に `While` と `Delay` の双方が定義されていることが必須となります。
