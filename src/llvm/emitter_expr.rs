@@ -7740,7 +7740,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let out_n = self.slot(&Type::I64);
                 let out_d = self.slot(&Type::I64);
                 self.instruction(format!(
-                    "call void @tz_rat128_to_rat64(ptr {out_n}, ptr {out_d}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                    "call void @tsuzuri_rat128_to_rat64(ptr {out_n}, ptr {out_d}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
                 ));
                 let rn = self.value(format!("load i64, ptr {out_n}"));
                 let rd = self.value(format!("load i64, ptr {out_d}"));
@@ -7754,7 +7754,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let (in_lo, in_hi) = self.split_fixed_words(*from_bits, &value);
                 return self.call_rat_out(*to_bits, |this, nlo, nhi, dlo, dhi| {
                     this.instruction(format!(
-                        "call void @tz_rat_from_fix(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {in_lo}, i64 {in_hi}, i32 {from_bits}, i32 {fs}, i32 {to_bits})"
+                        "call void @tsuzuri_rat_from_fix(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {in_lo}, i64 {in_hi}, i32 {from_bits}, i32 {fs}, i32 {to_bits})"
                     ));
                 });
             }
@@ -7773,7 +7773,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let lo_slot = self.slot(&Type::Integer(64, false));
                 let hi_slot = self.slot(&Type::Integer(64, false));
                 self.instruction(format!(
-                    "call void @tz_rat_to_fix(ptr {lo_slot}, ptr {hi_slot}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {from_bits}, i32 {to_bits}, i32 {ts})"
+                    "call void @tsuzuri_rat_to_fix(ptr {lo_slot}, ptr {hi_slot}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {from_bits}, i32 {to_bits}, i32 {ts})"
                 ));
                 return self.join_fixed_words(*to_bits, &lo_slot, &hi_slot);
             }
@@ -7822,7 +7822,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let input = self.spill(from_ty, &value);
                 return self.call_rat_out(*to_bits, |this, nlo, nhi, dlo, dhi| {
                     this.instruction(format!(
-                        "call void @tz_rat_from_numeric(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, ptr {input}, i32 {}, i32 {to_bits})",
+                        "call void @tsuzuri_rat_from_numeric(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, ptr {input}, i32 {}, i32 {to_bits})",
                         numeric_kind(from_ty)
                     ));
                 });
@@ -7874,7 +7874,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let (dlo, dhi) = self.split_fixed_words(*from_bits, &da);
                 let output = self.slot(to_ty);
                 self.instruction(format!(
-                    "call void @tz_rat_to_numeric(ptr {output}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {from_bits}, i32 {})",
+                    "call void @tsuzuri_rat_to_numeric(ptr {output}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {from_bits}, i32 {})",
                     numeric_kind(to_ty)
                 ));
                 return self.value(format!("load {}, ptr {output}", self.ty(to_ty)));
@@ -7890,7 +7890,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let lo_slot = self.slot(&Type::Integer(64, false));
                 let hi_slot = self.slot(&Type::Integer(64, false));
                 self.instruction(format!(
-                    "call i32 @tz_fix_rescale_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {from_bits}, i32 {fs}, i32 {to_bits}, i32 {ts}, i32 0, i32 1)"
+                    "call i32 @tsuzuri_fix_rescale_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {from_bits}, i32 {fs}, i32 {to_bits}, i32 {ts}, i32 0, i32 1)"
                 ));
                 return self.join_fixed_words(*to_bits, &lo_slot, &hi_slot);
             }
@@ -7902,7 +7902,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let lo_slot = self.slot(&Type::Integer(64, false));
                 let hi_slot = self.slot(&Type::Integer(64, false));
                 self.instruction(format!(
-                    "call void @tz_fix_from_numeric(ptr {lo_slot}, ptr {hi_slot}, ptr {input}, i32 {}, i32 {to_bits}, i32 {ts})",
+                    "call void @tsuzuri_fix_from_numeric(ptr {lo_slot}, ptr {hi_slot}, ptr {input}, i32 {}, i32 {to_bits}, i32 {ts})",
                     numeric_kind(from_ty)
                 ));
                 return self.join_fixed_words(*to_bits, &lo_slot, &hi_slot);
@@ -7914,16 +7914,16 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let (in_lo, in_hi) = self.split_fixed_words(*from_bits, &value);
                 let output = self.slot(to_ty);
                 self.instruction(format!(
-                    "call void @tz_fix_to_numeric(ptr {output}, i64 {in_lo}, i64 {in_hi}, i32 {from_bits}, i32 {fs}, i32 {})",
+                    "call void @tsuzuri_fix_to_numeric(ptr {output}, i64 {in_lo}, i64 {in_hi}, i32 {from_bits}, i32 {fs}, i32 {})",
                     numeric_kind(to_ty)
                 ));
                 return self.value(format!("load {}, ptr {output}", self.ty(to_ty)));
             }
             (Type::Decimal(32), Type::Decimal(64)) => {
-                return self.value(format!("call i64 @tz_bid32_to_bid64(i32 {value})"));
+                return self.value(format!("call i64 @tsuzuri_bid32_to_bid64(i32 {value})"));
             }
             (Type::Decimal(64), Type::Decimal(32)) => {
-                return self.value(format!("call i32 @tz_bid64_to_bid32(i64 {value})"));
+                return self.value(format!("call i32 @tsuzuri_bid64_to_bid32(i64 {value})"));
             }
             (Type::Integer(from_bits, signed), Type::Decimal(to_bits @ (32 | 64))) => {
                 let sgn = i32::from(*signed);
@@ -7932,7 +7932,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let shifted = self.value(format!("lshr i128 {value}, 64"));
                     let hi = self.value(format!("trunc i128 {shifted} to i64"));
                     return self.value(format!(
-                        "call i{to_bits} @tz_bid{to_bits}_from_i128(i64 {lo}, i64 {hi}, i32 {sgn})"
+                        "call i{to_bits} @tsuzuri_bid{to_bits}_from_i128(i64 {lo}, i64 {hi}, i32 {sgn})"
                     ));
                 }
                 let wide = if *from_bits == 64 {
@@ -7942,7 +7942,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.value(format!("{ext} i{from_bits} {value} to i64"))
                 };
                 return self.value(format!(
-                    "call i{to_bits} @tz_bid{to_bits}_from_i64(i64 {wide}, i32 {sgn})"
+                    "call i{to_bits} @tsuzuri_bid{to_bits}_from_i64(i64 {wide}, i32 {sgn})"
                 ));
             }
             (Type::Decimal(from_bits @ (32 | 64)), Type::Integer(to_bits, signed)) => {
@@ -7951,7 +7951,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let lo_slot = self.slot(&Type::Integer(64, false));
                     let hi_slot = self.slot(&Type::Integer(64, false));
                     self.instruction(format!(
-                        "call void @tz_bid{from_bits}_to_i128(ptr {lo_slot}, ptr {hi_slot}, i{from_bits} {value}, i32 {sgn})"
+                        "call void @tsuzuri_bid{from_bits}_to_i128(ptr {lo_slot}, ptr {hi_slot}, i{from_bits} {value}, i32 {sgn})"
                     ));
                     let lo64 = self.value(format!("load i64, ptr {lo_slot}"));
                     let hi64 = self.value(format!("load i64, ptr {hi_slot}"));
@@ -7961,7 +7961,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     return self.value(format!("or i128 {hi}, {lo}"));
                 }
                 let wide = self.value(format!(
-                    "call i64 @tz_bid{from_bits}_to_i64(i{from_bits} {value}, i32 {to_bits}, i32 {sgn})"
+                    "call i64 @tsuzuri_bid{from_bits}_to_i64(i{from_bits} {value}, i32 {to_bits}, i32 {sgn})"
                 ));
                 return if *to_bits == 64 {
                     wide
@@ -7971,7 +7971,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
             (Type::Decimal(from_bits @ (32 | 64)), Type::Binary(to_bits @ (32 | 64))) => {
                 let raw = self.value(format!(
-                    "call i{to_bits} @tz_bid{from_bits}_to_f{to_bits}(i{from_bits} {value})"
+                    "call i{to_bits} @tsuzuri_bid{from_bits}_to_f{to_bits}(i{from_bits} {value})"
                 ));
                 return self.value(format!("bitcast i{to_bits} {raw} to {}", self.ty(to)));
             }
@@ -7981,7 +7981,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     self.ty(&expression.ty)
                 ));
                 return self.value(format!(
-                    "call i{to_bits} @tz_bid{to_bits}_from_f{from_bits}(i{from_bits} {raw})"
+                    "call i{to_bits} @tsuzuri_bid{to_bits}_from_f{from_bits}(i{from_bits} {raw})"
                 ));
             }
             _ => {}
@@ -7989,7 +7989,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let input = self.spill(&expression.ty, &value);
         let output = self.slot(to);
         self.instruction(format!(
-            "call void @tz_soft_cast(ptr {output}, ptr {input}, i32 {}, i32 {})",
+            "call void @tsuzuri_soft_cast(ptr {output}, ptr {input}, i32 {}, i32 {})",
             numeric_kind(&expression.ty),
             numeric_kind(to)
         ));
@@ -8041,9 +8041,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             if bits == 64 {
                 let st_slot = this.slot(&Type::Integer(32, true));
                 let helper = if is_mul {
-                    "tz_fix64_mul_mode"
+                    "tsuzuri_fix64_mul_mode"
                 } else {
-                    "tz_fix64_div_mode"
+                    "tsuzuri_fix64_div_mode"
                 };
                 let val = this.value(format!(
                     "call i64 @{helper}(i64 %arg0, i64 %arg1, i32 {scale}, i32 {mode}, ptr {st_slot})"
@@ -8056,9 +8056,9 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let lo_slot = this.slot(&Type::Integer(64, false));
                 let hi_slot = this.slot(&Type::Integer(64, false));
                 let helper = if is_mul {
-                    "tz_fix128_mul_mode"
+                    "tsuzuri_fix128_mul_mode"
                 } else {
-                    "tz_fix128_div_mode"
+                    "tsuzuri_fix128_div_mode"
                 };
                 let status = this.value(format!(
                     "call i32 @{helper}(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 {scale}, i32 {mode})"
@@ -8159,7 +8159,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let lo_slot = self.slot(&Type::Integer(64, false));
                 let hi_slot = self.slot(&Type::Integer(64, false));
                 self.instruction(format!(
-                    "call void @tz_fix_round_unit(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {bits}, i32 {scale}, i32 {mode})"
+                    "call void @tsuzuri_fix_round_unit(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {bits}, i32 {scale}, i32 {mode})"
                 ));
                 self.join_fixed_words(bits, &lo_slot, &hi_slot)
             }
@@ -8179,7 +8179,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let lo_slot = self.slot(&Type::Integer(64, false));
                 let hi_slot = self.slot(&Type::Integer(64, false));
                 let status = self.value(format!(
-                    "call i32 @tz_fix_rescale_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {bits}, i32 {scale}, i32 {to_bits}, i32 {to_scale}, i32 {mode}, i32 0)"
+                    "call i32 @tsuzuri_fix_rescale_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {in_lo}, i64 {in_hi}, i32 {bits}, i32 {scale}, i32 {to_bits}, i32 {to_scale}, i32 {mode}, i32 0)"
                 ));
                 let val = self.join_fixed_words(to_bits, &lo_slot, &hi_slot);
                 let bad = self.value(format!("icmp ne i32 {status}, 0"));
@@ -8193,7 +8193,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if bits == 64 {
                     let st_slot = self.slot(&Type::Integer(32, true));
                     self.value(format!(
-                        "call i64 @tz_fix64_div_mode(i64 %arg0, i64 %arg1, i32 0, i32 0, ptr {st_slot})"
+                        "call i64 @tsuzuri_fix64_div_mode(i64 %arg0, i64 %arg1, i32 0, i32 0, ptr {st_slot})"
                     ))
                 } else {
                     let (alo, ahi) = self.split_fixed_words(128, "%arg0");
@@ -8201,7 +8201,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let lo_slot = self.slot(&Type::Integer(64, false));
                     let hi_slot = self.slot(&Type::Integer(64, false));
                     self.instruction(format!(
-                        "call i32 @tz_fix128_div_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 0, i32 0)"
+                        "call i32 @tsuzuri_fix128_div_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 0, i32 0)"
                     ));
                     self.join_fixed_words(128, &lo_slot, &hi_slot)
                 }
@@ -8259,7 +8259,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let sn_slot = self.slot(&Type::I64);
             let sd_slot = self.slot(&Type::I64);
             let st = self.value(format!(
-                "call i32 @tz_rat64_op(ptr {sn_slot}, ptr {sd_slot}, i64 {na}, i64 {da}, i64 {nb}, i64 {db}, i32 {op})"
+                "call i32 @tsuzuri_rat64_op(ptr {sn_slot}, ptr {sd_slot}, i64 {na}, i64 {da}, i64 {nb}, i64 {db}, i32 {op})"
             ));
             let rn = self.value(format!("load i64, ptr {sn_slot}"));
             let rd = self.value(format!("load i64, ptr {sd_slot}"));
@@ -8275,7 +8275,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let mut st_val = String::new();
             let val = self.call_rat_out(128, |this, nlo, nhi, dlo, dhi| {
                 st_val = this.value(format!(
-                    "call i32 @tz_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op})"
+                    "call i32 @tsuzuri_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op})"
                 ));
             });
             let ovf = self.value(format!("icmp ne i32 {st_val}, 0"));
@@ -8323,7 +8323,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let fast_end = self.block.clone();
         self.jump(&merge_lbl);
 
-        // `i64::MIN` / `i128::MIN` goes through `@tz_rat*_op` which handles full unsigned magnitude `2^(bits-1)`.
+        // `i64::MIN` / `i128::MIN` goes through `@tsuzuri_rat*_op` which handles full unsigned magnitude `2^(bits-1)`.
         self.begin(&slow_lbl);
         let r_na = self.value(format!("extractvalue {pair_ty} {rat_val}, 0"));
         let r_da = self.value(format!("extractvalue {pair_ty} {rat_val}, 1"));
@@ -8337,7 +8337,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let sn_slot = self.slot(&Type::I64);
             let sd_slot = self.slot(&Type::I64);
             let st = self.value(format!(
-                "call i32 @tz_rat64_op(ptr {sn_slot}, ptr {sd_slot}, i64 {sna}, i64 {sda}, i64 {snb}, i64 {sdb}, i32 {op_code})"
+                "call i32 @tsuzuri_rat64_op(ptr {sn_slot}, ptr {sd_slot}, i64 {sna}, i64 {sda}, i64 {snb}, i64 {sdb}, i32 {op_code})"
             ));
             let rn = self.value(format!("load i64, ptr {sn_slot}"));
             let rd = self.value(format!("load i64, ptr {sd_slot}"));
@@ -8353,7 +8353,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             let mut st_val = String::new();
             let val = self.call_rat_out(128, |this, nlo, nhi, dlo, dhi| {
                 st_val = this.value(format!(
-                    "call i32 @tz_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op_code})"
+                    "call i32 @tsuzuri_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op_code})"
                 ));
             });
             let ovf = self.value(format!("icmp ne i32 {st_val}, 0"));
@@ -8389,7 +8389,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let cn_s = this.slot(&Type::I64);
                 let cd_s = this.slot(&Type::I64);
                 this.instruction(format!(
-                    "call void @tz_rat64_canonical(ptr {cn_s}, ptr {cd_s}, i64 {na}, i64 {da})"
+                    "call void @tsuzuri_rat64_canonical(ptr {cn_s}, ptr {cd_s}, i64 {na}, i64 {da})"
                 ));
                 (
                     this.value(format!("load i64, ptr {cn_s}")),
@@ -8403,7 +8403,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let cd_lo = this.slot(&Type::Integer(64, false));
                 let cd_hi = this.slot(&Type::Integer(64, false));
                 this.instruction(format!(
-                    "call void @tz_rat128_canonical(ptr {cn_lo}, ptr {cn_hi}, ptr {cd_lo}, ptr {cd_hi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                    "call void @tsuzuri_rat128_canonical(ptr {cn_lo}, ptr {cn_hi}, ptr {cd_lo}, ptr {cd_hi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
                 ));
                 (
                     this.join_fixed_words(128, &cn_lo, &cn_hi),
@@ -8418,7 +8418,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let out_n = self.slot(&Type::I64);
                     let out_d = self.slot(&Type::I64);
                     status = self.value(format!(
-                        "call i32 @tz_rat64_make(ptr {out_n}, ptr {out_d}, i64 %arg0, i64 %arg1)"
+                        "call i32 @tsuzuri_rat64_make(ptr {out_n}, ptr {out_d}, i64 %arg0, i64 %arg1)"
                     ));
                     let rn = self.value(format!("load i64, ptr {out_n}"));
                     let rd = self.value(format!("load i64, ptr {out_d}"));
@@ -8429,7 +8429,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let (dlo, dhi) = self.split_fixed_words(128, "%arg1");
                     self.call_rat_out(128, |this, onlo, onhi, odlo, odhi| {
                         status = this.value(format!(
-                            "call i32 @tz_rat128_make(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                            "call i32 @tsuzuri_rat128_make(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
                         ));
                     })
                 };
@@ -8493,7 +8493,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let mut status = String::new();
                 let val = self.call_rat_out(bits, |this, onlo, onhi, odlo, odhi| {
                     status = this.value(format!(
-                        "call i32 @tz_rat_powi(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {bits}, i32 %arg0)"
+                        "call i32 @tsuzuri_rat_powi(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {bits}, i32 %arg0)"
                     ));
                 });
                 let non_zero = self.value(format!("icmp ne i32 {status}, 3"));
@@ -8518,7 +8518,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let lo_s = self.slot(&Type::Integer(64, false));
                 let hi_s = self.slot(&Type::Integer(64, false));
                 self.instruction(format!(
-                    "call void @tz_rat_round_unit(ptr {lo_s}, ptr {hi_s}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {bits}, i32 {mode})"
+                    "call void @tsuzuri_rat_round_unit(ptr {lo_s}, ptr {hi_s}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {bits}, i32 {mode})"
                 ));
                 let q = self.join_fixed_words(bits, &lo_s, &hi_s);
                 let p0 = self.value(format!("insertvalue {pair_ty} undef, i{bits} {q}, 0"));
@@ -8557,7 +8557,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let mut status = String::new();
                 let val = self.call_rat_out(bits, |this, onlo, onhi, odlo, odhi| {
                     status = this.value(format!(
-                        "call i32 @tz_rat_approximate(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i64 {mlo}, i64 {mhi}, i32 {bits})"
+                        "call i32 @tsuzuri_rat_approximate(ptr {onlo}, ptr {onhi}, ptr {odlo}, ptr {odhi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i64 {mlo}, i64 {mhi}, i32 {bits})"
                     ));
                 });
                 let ok = self.value(format!("icmp eq i32 {status}, 0"));
@@ -8633,7 +8633,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let sn_s = self.slot(&Type::I64);
                     let sd_s = self.slot(&Type::I64);
                     let st = self.value(format!(
-                        "call i32 @tz_rat64_op(ptr {sn_s}, ptr {sd_s}, i64 {sna}, i64 {sda}, i64 {snb}, i64 {sdb}, i32 {op_c})"
+                        "call i32 @tsuzuri_rat64_op(ptr {sn_s}, ptr {sd_s}, i64 {sna}, i64 {sda}, i64 {snb}, i64 {sdb}, i32 {op_c})"
                     ));
                     let rn = self.value(format!("load i64, ptr {sn_s}"));
                     let rd = self.value(format!("load i64, ptr {sd_s}"));
@@ -8648,7 +8648,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let mut st_v = String::new();
                     let v = self.call_rat_out(128, |this, nlo, nhi, dlo, dhi| {
                         st_v = this.value(format!(
-                            "call i32 @tz_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op_c})"
+                            "call i32 @tsuzuri_rat128_op(ptr {nlo}, ptr {nhi}, ptr {dlo}, ptr {dhi}, i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi}, i32 {op_c})"
                         ));
                     });
                     (v, st_v)
@@ -8732,7 +8732,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let lo_slot = self.slot(&Type::Integer(64, false));
         let hi_slot = self.slot(&Type::Integer(64, false));
         let status = self.value(format!(
-            "call i32 @tz_fix128_mul_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 {scale}, i32 0)"
+            "call i32 @tsuzuri_fix128_mul_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 {scale}, i32 0)"
         ));
         let res = self.join_fixed_words(128, &lo_slot, &hi_slot);
         let ovf = self.value(format!("icmp ne i32 {status}, 0"));
@@ -8751,7 +8751,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if bits == 64 {
             let st_slot = self.slot(&Type::Integer(32, true));
             let res = self.value(format!(
-                "call i64 @tz_fix64_div_mode(i64 {lhs}, i64 {rhs}, i32 {scale}, i32 0, ptr {st_slot})"
+                "call i64 @tsuzuri_fix64_div_mode(i64 {lhs}, i64 {rhs}, i32 {scale}, i32 0, ptr {st_slot})"
             ));
             let status = self.value(format!("load i32, ptr {st_slot}"));
             let ovf = self.value(format!("icmp ne i32 {status}, 0"));
@@ -8762,7 +8762,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         let lo_slot = self.slot(&Type::Integer(64, false));
         let hi_slot = self.slot(&Type::Integer(64, false));
         let status = self.value(format!(
-            "call i32 @tz_fix128_div_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 {scale}, i32 0)"
+            "call i32 @tsuzuri_fix128_div_mode(ptr {lo_slot}, ptr {hi_slot}, i64 {alo}, i64 {ahi}, i64 {blo}, i64 {bhi}, i32 {scale}, i32 0)"
         ));
         let res = self.join_fixed_words(128, &lo_slot, &hi_slot);
         let ovf = self.value(format!("icmp ne i32 {status}, 0"));
@@ -8923,7 +8923,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     let (blo, bhi) = self.split_fixed_words(128, &nb);
                     let (dblo, dbhi) = self.split_fixed_words(128, &db);
                     let cmp = self.value(format!(
-                        "call i32 @tz_rat128_cmp(i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi})"
+                        "call i32 @tsuzuri_rat128_cmp(i64 {alo}, i64 {ahi}, i64 {dalo}, i64 {dahi}, i64 {blo}, i64 {bhi}, i64 {dblo}, i64 {dbhi})"
                     ));
                     return self.value(format!("icmp {pred} i32 {cmp}, 0"));
                 }
@@ -9011,13 +9011,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     _ => "div",
                 };
                 return self.value(format!(
-                    "call i{bits} @tz_bid{bits}_{name}(i{bits} {lhs}, i{bits} {rhs})"
+                    "call i{bits} @tsuzuri_bid{bits}_{name}(i{bits} {lhs}, i{bits} {rhs})"
                 ));
             }
             let order = if bits == 64 {
                 self.value(format!("call i32 @tz.bid64.cmp(i64 {lhs}, i64 {rhs})"))
             } else {
-                self.value(format!("call i32 @tz_bid32_cmp(i32 {lhs}, i32 {rhs})"))
+                self.value(format!("call i32 @tsuzuri_bid32_cmp(i32 {lhs}, i32 {rhs})"))
             };
             let (predicate, value) = match operator {
                 Equal => ("eq", 0),
@@ -9043,12 +9043,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 };
                 let output = self.slot(&left.ty);
                 self.instruction(format!(
-                    "call void @tz_soft_op(ptr {output}, ptr {a}, ptr {b}, i32 {kind}, i32 {op})"
+                    "call void @tsuzuri_soft_op(ptr {output}, ptr {a}, ptr {b}, i32 {kind}, i32 {op})"
                 ));
                 return self.value(format!("load {ty}, ptr {output}"));
             }
             let order = self.value(format!(
-                "call i32 @tz_soft_cmp(ptr {a}, ptr {b}, i32 {kind})"
+                "call i32 @tsuzuri_soft_cmp(ptr {a}, ptr {b}, i32 {kind})"
             ));
             let (predicate, value) = match operator {
                 Equal => ("eq", 0),

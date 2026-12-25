@@ -97,7 +97,7 @@ fn integer_intrinsics_beside_number_formatting_declare_each_symbol_once() {
             // A float is shown by the numeric runtime, which declares the same intrinsics as the
             // integer expressions; integers alone are shown by the integer formatter (D2).
             let library = format!("{library}def shown :: f64 -> string\nfn shown x = str x\n");
-            // The top-level result is shown through `@tz_soft_format` in the console entry.
+            // The top-level result is shown through `@tsuzuri_soft_format` in the console entry.
             let total = SELECTION_EXPRESSIONS
                 .iter()
                 .map(|expression| format!("(({expression}) as i64)"))
@@ -113,7 +113,7 @@ fn integer_intrinsics_beside_number_formatting_declare_each_symbol_once() {
                     let ir = llvm::emit_target(module, *entry, wasm).unwrap();
                     assert_eq!(ir, llvm::emit_target(module, *entry, wasm).unwrap());
                     assert!(
-                        ir.contains("define weak hidden i32 @tz_soft_format("),
+                        ir.contains("define weak hidden i32 @tsuzuri_soft_format("),
                         "{ty}: {entry:?}: numeric.ll is linked"
                     );
                     assert_eq!(
@@ -195,7 +195,7 @@ fn format_mix signed_val unsigned_val float_val =
             ir,
             llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
         );
-        assert!(ir.contains("define weak hidden i32 @tz_soft_format("));
+        assert!(ir.contains("define weak hidden i32 @tsuzuri_soft_format("));
         assert!(ir.contains("@tz.integer.digits_u64("));
         assert!(ir.contains("@tz.integer.pairs"));
         assert_eq!(

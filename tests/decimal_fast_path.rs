@@ -1,4 +1,4 @@
-//! `d32` / `d64` BID fast path (D17): register-passed `@tz_bid32_*` / `@tz_bid64_*` emission,
+//! `d32` / `d64` BID fast path (D17): register-passed `@tsuzuri_bid32_*` / `@tsuzuri_bid64_*` emission,
 //! absence of `alloca` operand spills and `tzrt_big` multi-precision definitions when `d128`/`f128`
 //! are unused, `const` E1026 specification preservation, and IR invariance when unused.
 
@@ -45,21 +45,21 @@ export def run :: i64 -> i64 = \n ->
             &[
                 "call i64 @tz.bid64.add(i64",
                 "call i64 @tz.bid64.sub(i64",
-                "call i64 @tz_bid64_mul(i64",
-                "call i64 @tz_bid64_div(i64",
+                "call i64 @tsuzuri_bid64_mul(i64",
+                "call i64 @tsuzuri_bid64_div(i64",
             ][..],
         ),
         ("tz.fn.Main.cmp64", &["call i32 @tz.bid64.cmp(i64"][..]),
         (
             "tz.fn.Main.arith32",
             &[
-                "call i32 @tz_bid32_add(i32",
-                "call i32 @tz_bid32_sub(i32",
-                "call i32 @tz_bid32_mul(i32",
-                "call i32 @tz_bid32_div(i32",
+                "call i32 @tsuzuri_bid32_add(i32",
+                "call i32 @tsuzuri_bid32_sub(i32",
+                "call i32 @tsuzuri_bid32_mul(i32",
+                "call i32 @tsuzuri_bid32_div(i32",
             ][..],
         ),
-        ("tz.fn.Main.cmp32", &["call i32 @tz_bid32_cmp(i32"][..]),
+        ("tz.fn.Main.cmp32", &["call i32 @tsuzuri_bid32_cmp(i32"][..]),
     ] {
         let body = function_body(&ir, fn_name);
         // The two parameters are values too (PB16), so the body has no slot at all.
@@ -68,7 +68,7 @@ export def run :: i64 -> i64 = \n ->
             0,
             "expected no operand/result spill and no parameter slot in {fn_name}:\n{body}"
         );
-        assert!(!body.contains("@tz_soft_"), "{body}");
+        assert!(!body.contains("@tsuzuri_soft_"), "{body}");
         for call in expected_calls {
             assert!(
                 body.contains(call),
@@ -77,7 +77,7 @@ export def run :: i64 -> i64 = \n ->
         }
     }
     let user_ir = ir.split("; Generated from numeric.c").next().unwrap();
-    assert!(!user_ir.contains("@tz_soft_"));
+    assert!(!user_ir.contains("@tsuzuri_soft_"));
 }
 
 #[test]
@@ -107,19 +107,19 @@ export def run_all :: i64 -> f64 -> i64 = \n f ->
 "#,
     );
     for expected in [
-        "@tz_bid64_fma(",
-        "@tz_bid64_unary(",
-        "@tz_bid64_minmax(",
-        "@tz_bid64_hash_canonical(",
-        "@tz_bid64_format(",
-        "@tz_bid64_format_spec(",
-        "@tz_bid64_parse(",
-        "@tz_bid64_from_i64(",
-        "@tz_bid64_from_f64(",
-        "@tz_bid64_to_i64(",
-        "@tz_bid64_to_f64(",
-        "@tz_bid64_to_bid32(",
-        "@tz_bid32_to_bid64(",
+        "@tsuzuri_bid64_fma(",
+        "@tsuzuri_bid64_unary(",
+        "@tsuzuri_bid64_minmax(",
+        "@tsuzuri_bid64_hash_canonical(",
+        "@tsuzuri_bid64_format(",
+        "@tsuzuri_bid64_format_spec(",
+        "@tsuzuri_bid64_parse(",
+        "@tsuzuri_bid64_from_i64(",
+        "@tsuzuri_bid64_from_f64(",
+        "@tsuzuri_bid64_to_i64(",
+        "@tsuzuri_bid64_to_f64(",
+        "@tsuzuri_bid64_to_bid32(",
+        "@tsuzuri_bid32_to_bid64(",
     ] {
         assert!(ir.contains(expected), "expected `{expected}` in IR");
     }
@@ -130,7 +130,7 @@ export def run_all :: i64 -> f64 -> i64 = \n f ->
     ] {
         let body = function_body(&ir, fn_name);
         assert!(
-            !body.contains("@tz_soft_"),
+            !body.contains("@tsuzuri_soft_"),
             "{fn_name} still calls tz_soft:\n{body}"
         );
     }
@@ -142,12 +142,15 @@ fn d128_keeps_tz_soft_and_non_decimal_programs_link_neither() {
         "def wide :: d128 -> d128 -> d128 = \\a b -> a + b\nexport def run_wide :: i64 -> i64 = \\n -> (wide (n as d128) 1.5d128) as i64\n",
     );
     let wide_body = function_body(&d128_ir, "tz.fn.Main.wide");
-    assert!(wide_body.contains("call void @tz_soft_op("), "{wide_body}");
-    assert!(!wide_body.contains("@tz_bid"), "{wide_body}");
+    assert!(
+        wide_body.contains("call void @tsuzuri_soft_op("),
+        "{wide_body}"
+    );
+    assert!(!wide_body.contains("@tsuzuri_bid"), "{wide_body}");
 
     let int_ir = emit_library("export def add_int :: i64 -> i64 -> i64 = \\a b -> a + b\n");
-    assert!(!int_ir.contains("tz_soft_"));
-    assert!(!int_ir.contains("tz_bid"));
+    assert!(!int_ir.contains("tsuzuri_soft_"));
+    assert!(!int_ir.contains("tsuzuri_bid"));
 
     // Const specification check: literal & unary negate pass; binary arithmetic stays E1026.
     let const_ok = emit_library(

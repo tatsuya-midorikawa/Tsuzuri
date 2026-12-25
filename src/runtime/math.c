@@ -5,20 +5,20 @@ float sqrtf(float value) { return __builtin_sqrtf(value); }
 double fabs(double value) { return __builtin_fabs(value); }
 float fabsf(float value) { return __builtin_fabsf(value); }
 
-typedef struct { double high, low; } tz_math_dd;
+typedef struct { double high, low; } tsuzuri_math_dd;
 
-static tz_math_dd dd_add(tz_math_dd left, tz_math_dd right) {
+static tsuzuri_math_dd dd_add(tsuzuri_math_dd left, tsuzuri_math_dd right) {
 	double high = left.high + right.high;
 	double virtual_right = high - left.high;
 	double low = (left.high - (high - virtual_right)) + (right.high - virtual_right);
 	low += left.low + right.low;
 	double result = high + low;
-	return (tz_math_dd){ result, low - (result - high) };
+	return (tsuzuri_math_dd){ result, low - (result - high) };
 }
 
-static tz_math_dd dd_negate(tz_math_dd value) { return (tz_math_dd){ -value.high, -value.low }; }
+static tsuzuri_math_dd dd_negate(tsuzuri_math_dd value) { return (tsuzuri_math_dd){ -value.high, -value.low }; }
 
-static tz_math_dd dd_multiply(tz_math_dd left, tz_math_dd right) {
+static tsuzuri_math_dd dd_multiply(tsuzuri_math_dd left, tsuzuri_math_dd right) {
 	double high = left.high * right.high;
 	double left_split = 0x1.0000002p27 * left.high;
 	double right_split = 0x1.0000002p27 * right.high;
@@ -29,23 +29,23 @@ static tz_math_dd dd_multiply(tz_math_dd left, tz_math_dd right) {
 	double low = ((left_high * right_high - high) + left_high * right_low + left_low * right_high) + left_low * right_low;
 	low += left.high * right.low + left.low * right.high;
 	double result = high + low;
-	return (tz_math_dd){ result, low - (result - high) };
+	return (tsuzuri_math_dd){ result, low - (result - high) };
 }
 
-static tz_math_dd dd_divide(tz_math_dd numerator, tz_math_dd denominator) {
+static tsuzuri_math_dd dd_divide(tsuzuri_math_dd numerator, tsuzuri_math_dd denominator) {
 	double quotient = numerator.high / denominator.high;
-	tz_math_dd remainder = dd_add(numerator, dd_negate(dd_multiply((tz_math_dd){ quotient, 0 }, denominator)));
-	return dd_add((tz_math_dd){ quotient, 0 }, (tz_math_dd){ (remainder.high + remainder.low) / denominator.high, 0 });
+	tsuzuri_math_dd remainder = dd_add(numerator, dd_negate(dd_multiply((tsuzuri_math_dd){ quotient, 0 }, denominator)));
+	return dd_add((tsuzuri_math_dd){ quotient, 0 }, (tsuzuri_math_dd){ (remainder.high + remainder.low) / denominator.high, 0 });
 }
 
-static const tz_math_dd atan_centers[] = {
+static const tsuzuri_math_dd atan_centers[] = {
 	{0x0.0p+0, 0x0.0p+0},
 	{0x1.f5b75f92c80ddp-3, 0x1.8ab6e3cf7afbdp-57},
 	{0x1.dac670561bb4fp-2, 0x1.a2b7f222f65e2p-56},
 	{0x1.4978fa3269ee1p-1, 0x1.2419a87f2a458p-56},
 	{0x1.921fb54442d18p-1, 0x1.1a62633145c07p-55},
 };
-static const tz_math_dd atan_series[] = {
+static const tsuzuri_math_dd atan_series[] = {
 	{0x1.0000000000000p+0, 0x0.0p+0},
 	{0x1.5555555555555p-2, 0x1.5555555555555p-56},
 	{0x1.999999999999ap-3, -0x1.999999999999ap-57},
@@ -64,7 +64,7 @@ static const tz_math_dd atan_series[] = {
 	{0x1.0842108421084p-5, 0x1.0842108421084p-60},
 };
 
-double tz_math_atan2_f64(double vertical, double horizontal) {
+double tsuzuri_math_atan2_f64(double vertical, double horizontal) {
 	double first = fabs(vertical), second = fabs(horizontal);
 	if (!isfinite(first) || !isfinite(second) || first == 0 || second == 0) return atan2(vertical, horizontal);
 	int swapped = first > second;
@@ -76,16 +76,16 @@ double tz_math_atan2_f64(double vertical, double horizontal) {
 	int exponent = (int)(encoded.bits >> 52) - 1023;
 	numerator = scalbn(numerator, -exponent);
 	denominator = scalbn(denominator, -exponent);
-	tz_math_dd ratio = dd_divide((tz_math_dd){ numerator, 0 }, (tz_math_dd){ denominator, 0 });
+	tsuzuri_math_dd ratio = dd_divide((tsuzuri_math_dd){ numerator, 0 }, (tsuzuri_math_dd){ denominator, 0 });
 	int index = (int)(approximate * 4 + 0.5);
-	tz_math_dd center = { index * 0.25, 0 };
-	tz_math_dd reduced = dd_divide(dd_add(ratio, dd_negate(center)), dd_add((tz_math_dd){ 1, 0 }, dd_multiply(ratio, center)));
-	tz_math_dd square = dd_negate(dd_multiply(reduced, reduced));
-	tz_math_dd polynomial = atan_series[15];
+	tsuzuri_math_dd center = { index * 0.25, 0 };
+	tsuzuri_math_dd reduced = dd_divide(dd_add(ratio, dd_negate(center)), dd_add((tsuzuri_math_dd){ 1, 0 }, dd_multiply(ratio, center)));
+	tsuzuri_math_dd square = dd_negate(dd_multiply(reduced, reduced));
+	tsuzuri_math_dd polynomial = atan_series[15];
 	for (int term = 14; term >= 0; --term) polynomial = dd_add(atan_series[term], dd_multiply(square, polynomial));
-	tz_math_dd angle = dd_add(atan_centers[index], dd_multiply(reduced, polynomial));
-	if (swapped) angle = dd_add((tz_math_dd){ 0x1.921fb54442d18p+0, 0x1.1a62633145c07p-54 }, dd_negate(angle));
-	if (signbit(horizontal)) angle = dd_add((tz_math_dd){ 0x1.921fb54442d18p+1, 0x1.1a62633145c07p-53 }, dd_negate(angle));
+	tsuzuri_math_dd angle = dd_add(atan_centers[index], dd_multiply(reduced, polynomial));
+	if (swapped) angle = dd_add((tsuzuri_math_dd){ 0x1.921fb54442d18p+0, 0x1.1a62633145c07p-54 }, dd_negate(angle));
+	if (signbit(horizontal)) angle = dd_add((tsuzuri_math_dd){ 0x1.921fb54442d18p+1, 0x1.1a62633145c07p-53 }, dd_negate(angle));
 	double result = angle.high + angle.low;
 	return signbit(vertical) ? -result : result;
 }

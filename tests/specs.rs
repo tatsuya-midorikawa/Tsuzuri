@@ -179,7 +179,7 @@ fn power_lowers_without_generic_dispatch() {
     let body = ir.split("@tz.fn.Main.p(").nth(1).unwrap();
     assert!(body.contains("mul i64"), "{body}");
     let ir = accepts("export def p :: f64 -> f64 -> f64 = \\a b -> a ** b");
-    assert!(ir.contains("call double @tz_math_pow_f64"), "{ir}");
+    assert!(ir.contains("call double @tsuzuri_math_pow_f64"), "{ir}");
     let ir = accepts("export def p :: i64 -> i64 -> i64 = \\a b -> @checked a ** b");
     assert!(ir.contains("@llvm.smul.with.overflow.i64"), "{ir}");
     // An integer literal is not a float unless a float type is expected.

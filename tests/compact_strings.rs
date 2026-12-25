@@ -262,9 +262,9 @@ fn raw_word_uses(ir: &str) -> Vec<String> {
         "tz.realloc",
         "tz.console.",
         "tz.debug.",
-        "tz_soft_",
-        "tz_math_",
-        "tz_small_",
+        "tsuzuri_soft_",
+        "tsuzuri_math_",
+        "tsuzuri_small_",
     ];
     let mut found = Vec::new();
     for function in ir.split("\ndefine ").skip(1) {

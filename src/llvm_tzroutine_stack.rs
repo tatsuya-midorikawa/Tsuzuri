@@ -335,7 +335,7 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
     if symbol.starts_with("@tsuzuri_cpu_") {
         return Some(2048);
     }
-    if symbol.starts_with("@tz_math_") {
+    if symbol.starts_with("@tsuzuri_math_") {
         return Some(2048);
     }
     match symbol {
@@ -354,9 +354,9 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
         | "@tsuzuri_tracked_disown"
         | "@tsuzuri_tracked_adopt"
         | "@tsuzuri_tracked_release"
-        | "@tz_small_alloc_slow"
-        | "@tz_small_free_slow"
-        | "@tz_small_realloc" => Some(2048),
+        | "@tsuzuri_small_alloc_slow"
+        | "@tsuzuri_small_free_slow"
+        | "@tsuzuri_small_realloc" => Some(2048),
 
         // 128-bit integer helpers (`wasm.ll` / `i128-windows-x64.ll`).
         "@__multi3" | "@__divti3" | "@__udivti3" | "@__modti3" | "@__umodti3" | "@__ashlti3"
@@ -364,10 +364,10 @@ fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Opt
 
         // PM25 Phase 2 (D5): exact fixed-point formatter for f16/f32/f64 with precision <= 22.
         // Audited across all 5 native hosts x `-O0..-O3` via `-fstack-usage`: deepest call chain
-        // `tz_soft_format_fixed_small -> tz_format_limbs_decimal` (zero other callees) peaks at
+        // `tsuzuri_soft_format_fixed_small -> tsuzuri_format_limbs_decimal` (zero other callees) peaks at
         // 1,232 B (arm64-apple-macos -O0, Apple clang) / 1,184 B (x86_64-pc-windows-msvc -O0,
         // clang 22.1.8); 2x rounded up to 1 KiB = 3,072 B.
-        "@tz_soft_format_fixed_small" => Some(3072),
+        "@tsuzuri_soft_format_fixed_small" => Some(3072),
 
         // Scalar libm functions (`math.c` / `math_ext.c` / libm).
         "@sin" | "@cos" | "@tan" | "@asin" | "@acos" | "@atan" | "@atan2" | "@sinh" | "@cosh"

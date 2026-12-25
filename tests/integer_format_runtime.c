@@ -7,7 +7,7 @@
 // unsigned one. LOW and HIGH are the halves of the two's complement bit pattern. FLAGS are those of a
 // format hole. UNITS are the UTF-16 code units of the text to parse as groups of four hexadecimal digits.
 // Built with -DCROSS_CHECK and linked with src/runtime/numeric.ll, the program also runs the numeric
-// runtime's own tz_soft_format, tz_soft_format_spec, and tz_soft_parse (behind the ASCII conversion that
+// runtime's own tsuzuri_soft_format, tsuzuri_soft_format_spec, and tsuzuri_soft_parse (behind the ASCII conversion that
 // Parse.parse applies) on every input and stops when a result differs.
 typedef unsigned long long u64;
 
@@ -108,9 +108,9 @@ int parse_value(int kind, int length) {
 #include <string.h>
 
 #ifdef CROSS_CHECK
-extern int tz_soft_format(char *, const unsigned char *, int);
-extern int tz_soft_format_spec(char *, const unsigned char *, int, int, int);
-extern int tz_soft_parse(unsigned char *, const char *, u64, int);
+extern int tsuzuri_soft_format(char *, const unsigned char *, int);
+extern int tsuzuri_soft_format_spec(char *, const unsigned char *, int, int, int);
+extern int tsuzuri_soft_parse(unsigned char *, const char *, u64, int);
 
 static void raw_bytes(unsigned char *raw, u64 low, u64 high) {
     for (int i = 0; i < 8; ++i) {
@@ -123,7 +123,7 @@ static void same_text(const char *what, int kind, u64 low, u64 high, int flags, 
     unsigned char raw[16];
     char old[512];
     raw_bytes(raw, low, high);
-    int old_length = flags < 0 ? tz_soft_format(old, raw, kind) : tz_soft_format_spec(old, raw, kind, flags, 0);
+    int old_length = flags < 0 ? tsuzuri_soft_format(old, raw, kind) : tsuzuri_soft_format_spec(old, raw, kind, flags, 0);
     if (old_length != length || memcmp(old, text_pointer(), (size_t)length) != 0) {
         printf("%s differs from numeric.ll: kind %d flags %d low %llx high %llx: %.*s, numeric.ll %.*s\n", what, kind,
                flags, low, high, length, text_pointer(), old_length, old);
@@ -131,7 +131,7 @@ static void same_text(const char *what, int kind, u64 low, u64 high, int flags, 
     }
 }
 
-// What Parse.parse does with a string: text beyond ASCII or 4096 units is None, else tz_soft_parse decides.
+// What Parse.parse does with a string: text beyond ASCII or 4096 units is None, else tsuzuri_soft_parse decides.
 static void same_parse(int kind, int length, int ok) {
     static char ascii[4097];
     unsigned char raw[16] = {0};
@@ -140,7 +140,7 @@ static void same_parse(int kind, int length, int ok) {
         old_ok = input[i] <= 127;
         ascii[i] = (char)input[i];
     }
-    if (old_ok) old_ok = tz_soft_parse(raw, ascii, (u64)length, kind) != 0;
+    if (old_ok) old_ok = tsuzuri_soft_parse(raw, ascii, (u64)length, kind) != 0;
     u64 low = 0, high = 0;
     for (int i = 7; i >= 0; --i) low = (low << 8) | raw[i];
     for (int i = 15; i >= 8; --i) high = (high << 8) | raw[i];

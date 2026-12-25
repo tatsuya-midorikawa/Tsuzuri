@@ -111,33 +111,42 @@ fn small_allocator_swaps_only_the_heap_runtime() {
     // LLVM drops an allocation that is freed unread only while it sees a call to a function with the allocation attributes,
     // so the two entry points stay calls (noinline) and carry them; realloc is opaque.
     assert_eq!(
-        count(&small, "define internal noalias ptr @tz_small_alloc("),
+        count(&small, "define internal noalias ptr @tsuzuri_small_alloc("),
         1
     );
     assert_eq!(
         count(
             &small,
-            "define internal void @tz_small_free(ptr noundef allocptr "
+            "define internal void @tsuzuri_small_free(ptr noundef allocptr "
         ),
         1
     );
     assert_eq!(
         count(
             &small,
-            "noinline allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tz_small\" {"
+            "noinline allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tsuzuri_small\" {"
         ),
         1
     );
     assert_eq!(
         count(
             &small,
-            "noinline allockind(\"free\") \"alloc-family\"=\"tz_small\" {"
+            "noinline allockind(\"free\") \"alloc-family\"=\"tsuzuri_small\" {"
         ),
         1
     );
-    assert_eq!(count(&small, "define internal ptr @tz_small_realloc("), 1);
-    assert_eq!(count(&small, "define weak hidden void @tz_small_stats("), 1);
-    assert_eq!(count(&small, "@tz_small_shared = weak hidden global"), 1);
+    assert_eq!(
+        count(&small, "define internal ptr @tsuzuri_small_realloc("),
+        1
+    );
+    assert_eq!(
+        count(&small, "define weak hidden void @tsuzuri_small_stats("),
+        1
+    );
+    assert_eq!(
+        count(&small, "@tsuzuri_small_shared = weak hidden global"),
+        1
+    );
     assert_eq!(count(&small, " thread_local "), 1);
     assert_eq!(
         small
@@ -164,11 +173,11 @@ fn small_allocator_swaps_only_the_heap_runtime() {
         assert!(!small.contains(call), "{call}");
     }
     // The default output never mentions the size classes.
-    assert!(!system.contains("tz_small"));
+    assert!(!system.contains("tsuzuri_small"));
     assert_eq!(emit(&module, false, Allocator::System), system);
 }
 
-/// TZ14: the callback of `Parallel.*` grows a `Vec` (`tz_small_realloc`, which finds its thread's
+/// TZ14: the callback of `Parallel.*` grows a `Vec` (`tsuzuri_small_realloc`, which finds its thread's
 /// cache through `@llvm.threadlocal.address`) on either side of a nested `Parallel.init` of two
 /// chunks, where the helper tzroutine that runs it waits and may go on on another thread.
 const NESTED_GROWTH: &str = "export def grow :: i64 -> i64
@@ -211,7 +220,7 @@ fn run n =
 /// `Parallel.*` is a thread's pseudo-G), and so does a program without tzroutines.
 #[test]
 fn parallel_programs_keep_thread_storage_out_of_callbacks() {
-    const REALLOC: &str = "define internal ptr @tz_small_realloc(";
+    const REALLOC: &str = "define internal ptr @tsuzuri_small_realloc(";
     // The header of src/runtime/heap-small.ll, and the same with ` noinline` before its ` {`.
     let generated = SMALL_HEAP
         .lines()
@@ -464,9 +473,9 @@ fn mach_o_realloc_moves_large_blocks() {
         (
             Allocator::Small,
             "define internal ptr @tz.realloc(",
-            "@tz_small_alloc",
-            "@tz_small_free",
-            "@tz_small_realloc",
+            "@tsuzuri_small_alloc",
+            "@tsuzuri_small_free",
+            "@tsuzuri_small_realloc",
         ),
         (
             // --trap-mode return: the tracked heap of the trap runtime keeps its IR wrapper;
@@ -803,14 +812,14 @@ fn pm29_small_allocator_alloc_family_and_stack_buffer_promotion() {
     use std::process::Command;
     use tsuzuri::driver::OptLevel;
 
-    // 1. Phase 3: `@tz.alloc` and `@tz.free` in `heap-small-native.ll` use `"alloc-family"="tz_small"`
-    //    matching `@tz_small_alloc`/`@tz_small_free` and keep `@llvm.trap()` OOM traps without `willreturn`.
+    // 1. Phase 3: `@tz.alloc` and `@tz.free` in `heap-small-native.ll` use `"alloc-family"="tsuzuri_small"`
+    //    matching `@tsuzuri_small_alloc`/`@tsuzuri_small_free` and keep `@llvm.trap()` OOM traps without `willreturn`.
     let small = emit(&fixture(), false, Allocator::Small);
     assert!(small.contains(
-        "define internal noalias ptr @tz.alloc(i64 %size) nounwind allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tz_small\" {"
+        "define internal noalias ptr @tz.alloc(i64 %size) nounwind allockind(\"alloc,uninitialized\") allocsize(0) \"alloc-family\"=\"tsuzuri_small\" {"
     ));
     assert!(small.contains(
-        "define internal void @tz.free(ptr allocptr %pointer) nounwind allockind(\"free\") \"alloc-family\"=\"tz_small\" {"
+        "define internal void @tz.free(ptr allocptr %pointer) nounwind allockind(\"free\") \"alloc-family\"=\"tsuzuri_small\" {"
     ));
     assert!(!small.contains("\"alloc-family\"=\"tz.small\""));
     let alloc_start = small

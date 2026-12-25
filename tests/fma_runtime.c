@@ -12,7 +12,7 @@ static void check_double(uint64_t left_bits, uint64_t right_bits, uint64_t adden
     double left, right, addend, result;
     memcpy(&left, &left_bits, 8); memcpy(&right, &right_bits, 8); memcpy(&addend, &addend_bits, 8);
     double expected = fma(left, right, addend);
-    tz_soft_fma((unsigned char *)&result, (unsigned char *)&left, (unsigned char *)&right, (unsigned char *)&addend, 2);
+    tsuzuri_soft_fma((unsigned char *)&result, (unsigned char *)&left, (unsigned char *)&right, (unsigned char *)&addend, 2);
     assert((isnan(result) && isnan(expected)) || memcmp(&result, &expected, 8) == 0);
 }
 
@@ -20,7 +20,7 @@ static void check_single(uint32_t left_bits, uint32_t right_bits, uint32_t adden
     float left, right, addend, result;
     memcpy(&left, &left_bits, 4); memcpy(&right, &right_bits, 4); memcpy(&addend, &addend_bits, 4);
     float expected = fmaf(left, right, addend);
-    tz_soft_fma((unsigned char *)&result, (unsigned char *)&left, (unsigned char *)&right, (unsigned char *)&addend, 1);
+    tsuzuri_soft_fma((unsigned char *)&result, (unsigned char *)&left, (unsigned char *)&right, (unsigned char *)&addend, 1);
     assert((isnan(result) && isnan(expected)) || memcmp(&result, &expected, 4) == 0);
 }
 

@@ -182,7 +182,7 @@ f (Complex.of 3.0 4.0) (Complex.of 1.0 2.0)
         },
     )
     .unwrap();
-    assert!(wasm_ir.contains("@tz_math_hypot_f64"));
+    assert!(wasm_ir.contains("@tsuzuri_math_hypot_f64"));
 
     // Program not mentioning Complex does not load Complex.
     let plain = analyze("1 + 2").unwrap();

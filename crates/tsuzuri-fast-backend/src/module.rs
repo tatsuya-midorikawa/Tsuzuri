@@ -579,15 +579,23 @@ fn parse_global<'a>(
         }
         other => bail!("the global '@{name}' of kind '{other}'"),
     };
-    add_symbol(syms, by_name, sym);
+    add_symbol(syms, by_name, sym)?;
     Ok(())
 }
 
-fn add_symbol<'a>(syms: &mut Vec<Sym<'a>>, by_name: &mut FxMap<&'a str, u32>, sym: Sym<'a>) {
+fn add_symbol<'a>(
+    syms: &mut Vec<Sym<'a>>,
+    by_name: &mut FxMap<&'a str, u32>,
+    sym: Sym<'a>,
+) -> Res<()> {
     match by_name.get(sym.name) {
-        // A definition replaces an earlier declaration; a declaration after a definition adds nothing.
+        // A definition replaces an earlier declaration; a declaration after a definition adds
+        // nothing. Two definitions of one name (strong or weak) fail to match LLVM (GD57).
         Some(&id) => {
-            if sym.is_defined() && !syms[id as usize].is_defined() {
+            if sym.is_defined() {
+                if syms[id as usize].is_defined() {
+                    bail!("duplicate definition of '@{}'", sym.name);
+                }
                 syms[id as usize] = sym;
             }
         }
@@ -596,6 +604,7 @@ fn add_symbol<'a>(syms: &mut Vec<Sym<'a>>, by_name: &mut FxMap<&'a str, u32>, sy
             syms.push(sym);
         }
     }
+    Ok(())
 }
 
 /// Reverses `llvm::with_coff_comdats` (`$tz.weak.<name> = comdat any` + internal body + weak alias)
@@ -739,7 +748,7 @@ pub(crate) fn scan_for(text: &str, pointer: u8, win64_i128: bool) -> Res<Module<
                                 body_end: header.is_define.then_some(end),
                             },
                         },
-                    );
+                    )?;
                 }
             }
             b'@' => parse_global(&mut lex, &mut types, &mut syms, &mut by_name)?,
@@ -777,7 +786,7 @@ pub(crate) fn scan_for(text: &str, pointer: u8, win64_i128: bool) -> Res<Module<
                         body_end: None,
                     },
                 };
-                add_symbol(&mut syms, &mut by_name, sym);
+                add_symbol(&mut syms, &mut by_name, sym).expect("symbol was absent");
                 id
             }
         };
@@ -1018,5 +1027,49 @@ impl<'a> Module<'a> {
             });
         }
         needed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_duplicate_strong_and_weak_definitions() {
+        let strong = "\
+define i64 @tz_bid64_mul(i64 %a, i64 %b) {
+entry:
+  ret i64 %a
+}
+define i64 @tz_bid64_mul(i64 %a, i64 %b) {
+entry:
+  ret i64 %b
+}
+";
+        let err = scan(strong)
+            .err()
+            .expect("must reject duplicate strong definition");
+        assert!(
+            format!("{err:?}").contains("duplicate definition of '@tz_bid64_mul'"),
+            "{err:?}"
+        );
+
+        let weak = "\
+define weak hidden i64 @tsuzuri_bid64_mul(i64 %a, i64 %b) {
+entry:
+  ret i64 %a
+}
+define weak hidden i64 @tsuzuri_bid64_mul(i64 %a, i64 %b) {
+entry:
+  ret i64 %b
+}
+";
+        let err = scan(weak)
+            .err()
+            .expect("must reject duplicate weak definition");
+        assert!(
+            format!("{err:?}").contains("duplicate definition of '@tsuzuri_bid64_mul'"),
+            "{err:?}"
+        );
     }
 }

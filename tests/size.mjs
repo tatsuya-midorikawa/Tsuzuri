@@ -270,8 +270,8 @@ section("an executable with the runtime embedded is collected at link time like 
     if (process.platform === "win32") continue; // no symbol table to read
     const symbols = symbolNames(embedded);
     if (symbols === null) continue;
-    assert.ok(symbols.has("tz_soft_format"), "the formatter point needs is linked");
-    assert.ok(!symbols.has("tz_soft_parse"), `the parser nothing calls is dropped from the ${extra.join(" ")} build`);
+    assert.ok(symbols.has("tsuzuri_soft_format"), "the formatter point needs is linked");
+    assert.ok(!symbols.has("tsuzuri_soft_parse"), `the parser nothing calls is dropped from the ${extra.join(" ")} build`);
   }
 });
 
@@ -287,7 +287,7 @@ section("non-concurrent native executables elide blocking-call hooks and writabl
       if (symbols === null) continue;
       assert.ok(!symbols.has("tsuzuri_blocking_enter_hook"), `${label} elides tsuzuri_blocking_enter_hook`);
       assert.ok(!symbols.has("tsuzuri_blocking_exit_hook"), `${label} elides tsuzuri_blocking_exit_hook`);
-      assert.ok(!symbols.has("tz_small_shared"), `${label} elides weak tz_small_shared pointer`);
+      assert.ok(!symbols.has("tsuzuri_small_shared"), `${label} elides weak tsuzuri_small_shared pointer`);
     }
     const helloObj = build(hello, ["-O3", "--emit", "object"], ".o");
     const objSymbols = symbolNames(helloObj);
@@ -319,7 +319,7 @@ section("non-concurrent native executables elide blocking-call hooks and writabl
     assert.equal(execute(attrExe).stdout.trim(), "42");
     const attrSymbols = symbolNames(attrExe);
     if (attrSymbols !== null) {
-      assert.ok(attrSymbols.has("tz_small_shared"), "@link executable preserves tz_small_shared");
+      assert.ok(attrSymbols.has("tsuzuri_small_shared"), "@link executable preserves tsuzuri_small_shared");
       assert.ok(attrSymbols.has("tsuzuri_blocking_enter_hook"), "@link executable preserves tsuzuri_blocking_enter_hook");
     }
   }
@@ -411,10 +411,10 @@ section("single-threaded executables eliminate remaining __DATA,__data across OS
     const concSyms = symbolNames(concExe);
     if (concSyms !== null) {
       assert.ok(concSyms.has("tsuzuri_trap_hooks"), "concurrent executable preserves tsuzuri_trap_hooks");
-      assert.ok(concSyms.has("tz_small_shared"), "concurrent executable preserves tz_small_shared");
+      assert.ok(concSyms.has("tsuzuri_small_shared"), "concurrent executable preserves tsuzuri_small_shared");
       assert.ok(concSyms.has("tsuzuri_blocking_enter_hook"), "concurrent executable preserves blocking hooks");
     }
-    // `@link` executable that calls File.read_all preserves tsuzuri_trap_hooks, tz_small_shared, and blocking hooks.
+    // `@link` executable that calls File.read_all preserves tsuzuri_trap_hooks, tsuzuri_small_shared, and blocking hooks.
     const attrOs = join(directory, "pm22-attr-link-os");
     mkdirSync(attrOs, { recursive: true });
     writeFileSync(
@@ -435,7 +435,7 @@ section("single-threaded executables eliminate remaining __DATA,__data across OS
     const attrOsSyms = symbolNames(attrOsExe);
     if (attrOsSyms !== null) {
       assert.ok(attrOsSyms.has("tsuzuri_trap_hooks"), "@link executable with File.read_all preserves tsuzuri_trap_hooks");
-      assert.ok(attrOsSyms.has("tz_small_shared"), "@link executable preserves tz_small_shared");
+      assert.ok(attrOsSyms.has("tsuzuri_small_shared"), "@link executable preserves tsuzuri_small_shared");
       assert.ok(attrOsSyms.has("tsuzuri_blocking_enter_hook"), "@link executable preserves blocking hooks");
     }
   }
@@ -535,7 +535,7 @@ section("the top-level result of an integer expression is written by the integer
       writeFileSync(join(project, "Main.tz"), `${literal(value, type)}\n`);
       const ir = join(directory, `result${counter++}.ll`);
       tsuzuri(["build", project, "--emit", "llvm", "-o", ir]);
-      assert.ok(!readFileSync(ir, "utf8").includes("tz_soft_"), `${type.name}: no numeric runtime`);
+      assert.ok(!readFileSync(ir, "utf8").includes("tsuzuri_soft_"), `${type.name}: no numeric runtime`);
       for (const level of ["-O0", "-Oz"]) {
         assert.equal(execute(build(project, [level])).stdout.trim(), value.toString(), `${type.name} ${value} ${level}`);
       }
@@ -632,7 +632,7 @@ section("integer Parse and format specs print the same at every level and match 
   const ir = join(directory, `parse${counter++}.ll`);
   tsuzuri(["build", project, "--emit", "llvm", "-o", ir]);
   const emitted = readFileSync(ir, "utf8");
-  assert.ok(!emitted.includes("tz_soft_"), "no numeric runtime");
+  assert.ok(!emitted.includes("tsuzuri_soft_"), "no numeric runtime");
   assert.ok(!emitted.includes("call i1 @tz.string.to_ascii("), "no ASCII copy of the text");
 });
 
@@ -661,8 +661,8 @@ section("a float still uses the numeric runtime to parse, with the ASCII copy", 
     }
     return out.join("\n");
   })();
-  assert.ok(userIr.includes("call i32 @tz_soft_parse(") && userIr.includes("call i32 @tz_soft_format_fixed_small("));
-  assert.ok(!userIr.includes("call i32 @tz_soft_format_spec("), "fixed-point hole uses dedicated entry point");
+  assert.ok(userIr.includes("call i32 @tsuzuri_soft_parse(") && userIr.includes("call i32 @tsuzuri_soft_format_fixed_small("));
+  assert.ok(!userIr.includes("call i32 @tsuzuri_soft_format_spec("), "fixed-point hole uses dedicated entry point");
   assert.ok(userIr.includes("call i1 @tz.string.to_ascii("));
   assert.equal(execute(build(project, ["-Oz"])).stdout.replaceAll("\r\n", "\n"), "2.5\n2.500\n");
 });
@@ -689,13 +689,13 @@ section("a fixed-point-only float program does not link Schubfach tables or shor
     }
     return out.join("\n");
   })();
-  assert.ok(userIr.includes("call i32 @tz_soft_format_fixed_small("));
-  assert.ok(!userIr.includes("call i32 @tz_soft_format_spec("));
+  assert.ok(userIr.includes("call i32 @tsuzuri_soft_format_fixed_small("));
+  assert.ok(!userIr.includes("call i32 @tsuzuri_soft_format_spec("));
   const binary = build(project, ["-O3"]);
   assert.equal(execute(binary).stdout.replaceAll("\r\n", "\n"), "1.234568\n");
   if (process.platform !== "win32") {
     const syms = execute("nm", ["-n", binary]).stdout;
-    for (const dead of ["tzrt_schubfach_g", "tz_soft_format_spec", "format_exponent", "format_float", "format_binary_fast"]) {
+    for (const dead of ["tzrt_schubfach_g", "tsuzuri_soft_format_spec", "format_exponent", "format_float", "format_binary_fast"]) {
       assert.ok(!syms.includes(dead), `unexpected dead symbol ${dead} linked into fixed-only binary`);
     }
   }
@@ -922,7 +922,7 @@ section("direct literal, integer, and bool IO.puts/IO.print elide UTF-8 conversi
             !name.includes("Utf8String.of_str")
               && !name.includes("tz.utf8string.from_string.bulk")
               && !name.includes("tz.string.concat_into")
-              && !name.startsWith("tz_small_"),
+              && !name.startsWith("tsuzuri_small_"),
             `hello ${label} should not link ${name}`,
           );
         }

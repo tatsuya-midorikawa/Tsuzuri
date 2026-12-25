@@ -1,10 +1,10 @@
 typedef unsigned long long u64;
-extern int tz_soft_format(char *, const unsigned char *, int);
-extern int tz_soft_format_spec(char *, const unsigned char *, int, int, int);
-extern int tz_soft_format_fixed(char *, const unsigned char *, int, int, int);
-extern int tz_soft_format_exponent(char *, const unsigned char *, int, int, int);
-extern int tz_soft_format_fixed_small(char *, const unsigned char *, int, int, int);
-extern int tz_soft_parse(unsigned char *, const char *, u64, int);
+extern int tsuzuri_soft_format(char *, const unsigned char *, int);
+extern int tsuzuri_soft_format_spec(char *, const unsigned char *, int, int, int);
+extern int tsuzuri_soft_format_fixed(char *, const unsigned char *, int, int, int);
+extern int tsuzuri_soft_format_exponent(char *, const unsigned char *, int, int, int);
+extern int tsuzuri_soft_format_fixed_small(char *, const unsigned char *, int, int, int);
+extern int tsuzuri_soft_parse(unsigned char *, const char *, u64, int);
 
 static char input[4097], output[128];
 static char spec_ref[12288], spec_got[12288];
@@ -32,13 +32,13 @@ int format_value(int kind, u64 low, u64 high) {
         value[i] = (unsigned char)(low >> (8 * i));
         value[i + 8] = (unsigned char)(high >> (8 * i));
     }
-    int length = tz_soft_format(output, value, kind);
+    int length = tsuzuri_soft_format(output, value, kind);
     check_value_guards();
     return length;
 }
 int parse_value(int kind, int length) {
     for (int i = 0; i < 16; ++i) value[i] = 0;
-    int ok = tz_soft_parse(value, input, (u64)length, kind);
+    int ok = tsuzuri_soft_parse(value, input, (u64)length, kind);
     check_value_guards();
     return ok;
 }
@@ -48,17 +48,17 @@ int check_spec_entry(int kind, u64 low, u64 high, int style, int plus, int preci
         value[i + 8] = (unsigned char)(high >> (8 * i));
     }
     int flags = (plus & 1) | ((style & 15) << 4);
-    int len_ref = tz_soft_format_spec(spec_ref, value, kind, flags, precision);
+    int len_ref = tsuzuri_soft_format_spec(spec_ref, value, kind, flags, precision);
     int len_got = style == 1
-        ? tz_soft_format_fixed(spec_got, value, kind, flags, precision)
-        : tz_soft_format_exponent(spec_got, value, kind, flags, precision);
+        ? tsuzuri_soft_format_fixed(spec_got, value, kind, flags, precision)
+        : tsuzuri_soft_format_exponent(spec_got, value, kind, flags, precision);
     check_value_guards();
     if (len_ref <= 0 || len_ref > (int)sizeof(spec_ref) || len_got != len_ref) return 1;
     for (int i = 0; i < len_ref; ++i) {
         if (spec_ref[i] != spec_got[i]) return 1;
     }
     if (check_small) {
-        int len_small = tz_soft_format_fixed_small(spec_got, value, kind, flags, precision);
+        int len_small = tsuzuri_soft_format_fixed_small(spec_got, value, kind, flags, precision);
         check_value_guards();
         if (len_small != len_ref) return 2;
         for (int i = 0; i < len_ref; ++i) {

@@ -396,7 +396,7 @@ fn madd a b c x y z = (step64 a b c) + ((Math.fma x y z) as f64)
     assert!(avx512.contains("step64.cpu.avx512"), "{avx512}");
     assert!(generic_ir.contains("call double @llvm.fma.f64("));
     assert!(generic_ir.contains("call float @llvm.fma.f32("));
-    assert!(generic_ir.contains("call void @tz_soft_fma("));
+    assert!(generic_ir.contains("call void @tsuzuri_soft_fma("));
 
     let x86_asm = assembly(&generic_ir, "x86_64-unknown-linux-gnu");
     let slice_fn = |name: &str| -> &str {
@@ -415,12 +415,15 @@ fn madd a b c x y z = (step64 a b c) + ((Math.fma x y z) as f64)
             fn_asm.contains("vfmadd213sd") && fn_asm.contains("vfmadd213ss"),
             "{level}:\n{fn_asm}"
         );
-        assert!(!fn_asm.contains("tz_soft_fma"), "{level}:\n{fn_asm}");
+        assert!(!fn_asm.contains("tsuzuri_soft_fma"), "{level}:\n{fn_asm}");
         assert!(!fn_asm.contains("callq\tfma"), "{level}:\n{fn_asm}");
     }
     let sse42_asm = slice_fn("tz.fn.Main.madd.cpu.sse4.2");
     assert!(!sse42_asm.contains("vfmadd"), "sse4.2:\n{sse42_asm}");
-    assert!(sse42_asm.contains("tz_soft_fma"), "sse4.2:\n{sse42_asm}");
+    assert!(
+        sse42_asm.contains("tsuzuri_soft_fma"),
+        "sse4.2:\n{sse42_asm}"
+    );
     let stub_asm = slice_fn("tz_madd");
     assert!(!stub_asm.contains("vfmadd"), "tz_madd:\n{stub_asm}");
 
@@ -447,7 +450,7 @@ fn madd a b c x y z = (step64 a b c) + ((Math.fma x y z) as f64)
         build(plain_source, None, false, 0)
     };
     assert!(native_fma_ir.contains("call double @llvm.fma.f64("));
-    assert!(!native_fma_ir.contains("@tz_soft_fma"));
+    assert!(!native_fma_ir.contains("@tsuzuri_soft_fma"));
     assert!(llvm::duplicate_declarations(&generic_ir).is_empty());
     assert!(llvm::duplicate_declarations(&native_fma_ir).is_empty());
 

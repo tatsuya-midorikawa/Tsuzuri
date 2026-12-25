@@ -1956,10 +1956,10 @@ const suites = {
         }
         return out.join("\n");
       })();
-      assert.match(userIr, /call i32 @tz_soft_format_fixed_small\(/);
-      assert.match(userIr, /call i32 @tz_soft_format_fixed\(/);
-      assert.match(userIr, /call i32 @tz_soft_format_exponent\(/);
-      assert.doesNotMatch(userIr, /call i32 @tz_soft_format_spec\(/);
+      assert.match(userIr, /call i32 @tsuzuri_soft_format_fixed_small\(/);
+      assert.match(userIr, /call i32 @tsuzuri_soft_format_fixed\(/);
+      assert.match(userIr, /call i32 @tsuzuri_soft_format_exponent\(/);
+      assert.doesNotMatch(userIr, /call i32 @tsuzuri_soft_format_spec\(/);
       assert.match(userIr, /@tz\.format\./);
       assert.doesNotMatch(ir, /@printf|@snprintf|@strtod|@strtof/);
     },
@@ -2018,7 +2018,7 @@ const suites = {
       ["borrowed_values", [], 8n], ["float_values", [], 1],
       ["repeat_values", [100000n], 600000n], ["captured_values", [], 42n],
       ["wide_values", [], 1], ["float_reference", [1.0009765625, 0.00048828125], 1],
-      // The runtime rule for a NaN result of f16 and f128 arithmetic (tz_soft_op in numeric.c): `+` takes the
+      // The runtime rule for a NaN result of f16 and f128 arithmetic (tsuzuri_soft_op in numeric.c): `+` takes the
       // sign of the left operand, `*` and `/` the xor of both signs. A constant must agree with the program.
       ["nan_signs", [], (() => {
         const sum = 1, product = 1 ^ 0, quotient = 1 ^ 0, flipped = sum ^ 1;
@@ -4944,8 +4944,8 @@ const suites = {
       ["custom", [40000n], 400000n],
     ],
     inspect(ir) {
-      assert.match(ir, /@tz_soft_format/);
-      assert.match(ir, /@tz_soft_parse/);
+      assert.match(ir, /@tsuzuri_soft_format/);
+      assert.match(ir, /@tsuzuri_soft_parse/);
       assert.match(ir, /@tz\.integer\.parse/);
       assert.doesNotMatch(ir, /@printf|@strtod|@strtof|@snprintf|@memcmp/);
     },
@@ -5041,10 +5041,10 @@ const suites = {
       assert.doesNotMatch(ir, /%tz\.matrix/);
       // Only the explicit fused kernels may call Math.fma; the separately rounded product never does.
       for (const chunk of ir.split("\ndefine ")) {
-        if (/^[^\n]*@tz\.fn\.Matrix\.multiply_rows\./.test(chunk)) assert.doesNotMatch(chunk.split("\n}\n")[0], /llvm\.fma|tz_soft_fma|Math\.fma/);
+        if (/^[^\n]*@tz\.fn\.Matrix\.multiply_rows\./.test(chunk)) assert.doesNotMatch(chunk.split("\n}\n")[0], /llvm\.fma|tsuzuri_soft_fma|Math\.fma/);
       }
       // Math.fma is llvm.fma only in native code of a compiler built for AArch64 (src/llvm_math.rs); elsewhere it is the soft routine.
-      assert.match(ir, /@llvm\.fma\.f64|@tz_soft_fma/);
+      assert.match(ir, /@llvm\.fma\.f64|@tsuzuri_soft_fma/);
     },
   },
   // C11 Phase 2: windows are modelled in tests/matrix-view-cases.mjs as index mappings, not as strides.
@@ -5661,7 +5661,7 @@ const suites = {
     traps: [["trap_div_zero", []], ["trap_clamp_order", []]],
     inspect(ir) {
       const userIr = ir.split("; Generated from numeric.c")[0];
-      assert.doesNotMatch(userIr, /@tz_soft_/);
+      assert.doesNotMatch(userIr, /@tsuzuri_soft_/);
       assert.match(ir, /@tz\.fix64\.mul\.s2\(/);
     },
   },
@@ -5679,7 +5679,7 @@ const suites = {
     traps: [["trap_rat_div_zero", []], ["trap_rat_overflow", []]],
     inspect(ir) {
       assert.match(ir, /@tz\.rat\.op0\.b64\(/);
-      assert.match(ir, /@tz_rat64_canonical\(/);
+      assert.match(ir, /@tsuzuri_rat64_canonical\(/);
     },
   },
   // TZ17: single-result concurrent job handle (`Job<'a>`), at one and at four Ps (native only).
@@ -6291,11 +6291,11 @@ static void install_trap_exit_handlers(void) {
 #endif
 #include "tz-${name}.h"
 static _Atomic uint64_t live;
-${smallAllocator && sourceIr.includes("@tz_small_stats(") ? `void tz_small_stats(uint64_t *out);
+${smallAllocator && sourceIr.includes("@tsuzuri_small_stats(") ? `void tsuzuri_small_stats(uint64_t *out);
 /* The size classes' own malloc blocks (regions, leaves, caches) stay live; out[4] is their size. */
 static int balanced(void) {
     uint64_t stats[5];
-    tz_small_stats(stats);
+    tsuzuri_small_stats(stats);
     return stats[0] == stats[1] && live == stats[4];
 }
 #define NO_LEAK balanced()` : "#define NO_LEAK (live == 0)"}

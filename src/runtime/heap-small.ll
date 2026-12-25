@@ -1,13 +1,13 @@
 ; Generated from heap-small.c by generate_heap.py. Do not edit.
-%struct.tz_small_state = type { [16384 x ptr], ptr, i64, i32, [44 x i8], [32 x %struct.tz_small_class] }
-%struct.tz_small_class = type { i32, i32, i64, i64, ptr, i64, i64, [16 x i8] }
-%struct.tz_small_slot = type { ptr, i32, i32 }
+%struct.tsuzuri_small_state = type { [16384 x ptr], ptr, i64, i32, [44 x i8], [32 x %struct.tsuzuri_small_class] }
+%struct.tsuzuri_small_class = type { i32, i32, i64, i64, ptr, i64, i64, [16 x i8] }
+%struct.tsuzuri_small_slot = type { ptr, i32, i32 }
 
-@tz_small_own = internal global %struct.tz_small_state zeroinitializer, align 64
-@tz_small_shared = weak hidden global ptr @tz_small_own, align 8
-@tz_small_tc = internal thread_local unnamed_addr global ptr null, align 8
+@tsuzuri_small_own = internal global %struct.tsuzuri_small_state zeroinitializer, align 64
+@tsuzuri_small_shared = weak hidden global ptr @tsuzuri_small_own, align 8
+@tsuzuri_small_tc = internal thread_local unnamed_addr global ptr null, align 8
 
-define internal noalias ptr @tz_small_alloc(i64 noundef %0) local_unnamed_addr nounwind noinline allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tz_small" {
+define internal noalias ptr @tsuzuri_small_alloc(i64 noundef %0) local_unnamed_addr nounwind noinline allockind("alloc,uninitialized") allocsize(0) "alloc-family"="tsuzuri_small" {
   %2 = icmp ugt i64 %0, 512
   br i1 %2, label %3, label %5
 
@@ -16,7 +16,7 @@ define internal noalias ptr @tz_small_alloc(i64 noundef %0) local_unnamed_addr n
   br label %25
 
 5:                                                ; preds = %1
-  %6 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)
+  %6 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
   %7 = load ptr, ptr %6, align 8
   %8 = icmp eq ptr %7, null
   br i1 %8, label %23, label %9
@@ -27,7 +27,7 @@ define internal noalias ptr @tz_small_alloc(i64 noundef %0) local_unnamed_addr n
   %12 = add i64 %0, %11
   %13 = lshr i64 %12, 4
   %14 = and i64 %13, 4294967295
-  %15 = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %7, i64 0, i64 %14
+  %15 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %7, i64 0, i64 %14
   %16 = load ptr, ptr %15, align 8
   %17 = icmp eq ptr %16, null
   br i1 %17, label %23, label %18
@@ -42,7 +42,7 @@ define internal noalias ptr @tz_small_alloc(i64 noundef %0) local_unnamed_addr n
   br label %25
 
 23:                                               ; preds = %9, %5
-  %24 = tail call fastcc ptr @tz_small_alloc_slow(i64 noundef %0) cold
+  %24 = tail call fastcc ptr @tsuzuri_small_alloc_slow(i64 noundef %0) cold
   br label %25
 
 25:                                               ; preds = %18, %23, %3
@@ -54,18 +54,18 @@ declare ptr @malloc(i64 noundef) local_unnamed_addr nounwind
 
 declare nonnull ptr @llvm.threadlocal.address.p0(ptr nonnull)
 
-define internal fastcc ptr @tz_small_alloc_slow(i64 noundef %0) unnamed_addr cold noinline nounwind {
+define internal fastcc ptr @tsuzuri_small_alloc_slow(i64 noundef %0) unnamed_addr cold noinline nounwind {
   %2 = icmp ne i64 %0, 0
   %3 = sext i1 %2 to i64
   %4 = add i64 %0, %3
   %5 = lshr i64 %4, 4
-  %6 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)
+  %6 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
   %7 = load ptr, ptr %6, align 8
   %8 = icmp eq ptr %7, null
   br i1 %8, label %9, label %11
 
 9:                                                ; preds = %1
-  %10 = tail call fastcc ptr @tz_small_cache_new()
+  %10 = tail call fastcc ptr @tsuzuri_small_cache_new()
   br label %11
 
 11:                                               ; preds = %1, %9
@@ -74,10 +74,10 @@ define internal fastcc ptr @tz_small_alloc_slow(i64 noundef %0) unnamed_addr col
   br i1 %13, label %117, label %14
 
 14:                                               ; preds = %11
-  %15 = load ptr, ptr @tz_small_shared, align 8
+  %15 = load ptr, ptr @tsuzuri_small_shared, align 8
   %16 = getelementptr inbounds i8, ptr %15, i64 131136
   %17 = and i64 %5, 4294967295
-  %18 = getelementptr inbounds [32 x %struct.tz_small_class], ptr %16, i64 0, i64 %17
+  %18 = getelementptr inbounds [32 x %struct.tsuzuri_small_class], ptr %16, i64 0, i64 %17
   %19 = getelementptr inbounds i8, ptr %15, i64 131088
   %20 = load atomic i32, ptr %19 monotonic, align 16
   %21 = icmp eq i32 %20, 0
@@ -127,14 +127,14 @@ define internal fastcc ptr @tz_small_alloc_slow(i64 noundef %0) unnamed_addr col
   br i1 %49, label %50, label %53
 
 50:                                               ; preds = %44
-  %51 = load ptr, ptr @tz_small_shared, align 8
+  %51 = load ptr, ptr @tsuzuri_small_shared, align 8
   %52 = getelementptr inbounds i8, ptr %51, i64 131088
   store atomic i32 1, ptr %52 monotonic, align 16
   br label %93
 
 53:                                               ; preds = %44
   %54 = lshr i64 %46, 20
-  %55 = load ptr, ptr @tz_small_shared, align 8
+  %55 = load ptr, ptr @tsuzuri_small_shared, align 8
   %56 = lshr i64 %46, 34
   %57 = getelementptr inbounds [16384 x ptr], ptr %55, i64 0, i64 %56
   %58 = load atomic i64, ptr %57 acquire, align 8
@@ -244,7 +244,7 @@ define internal fastcc ptr @tz_small_alloc_slow(i64 noundef %0) unnamed_addr col
 
 122:                                              ; preds = %117
   %123 = and i64 %5, 4294967295
-  %124 = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %12, i64 0, i64 %123
+  %124 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %12, i64 0, i64 %123
   %125 = load ptr, ptr %118, align 8
   store ptr %125, ptr %124, align 8
   %126 = getelementptr inbounds i8, ptr %124, i64 12
@@ -260,13 +260,13 @@ define internal fastcc ptr @tz_small_alloc_slow(i64 noundef %0) unnamed_addr col
   ret ptr %132
 }
 
-define internal void @tz_small_free(ptr noundef allocptr %0) local_unnamed_addr nounwind noinline allockind("free") "alloc-family"="tz_small" {
+define internal void @tsuzuri_small_free(ptr noundef allocptr %0) local_unnamed_addr nounwind noinline allockind("free") "alloc-family"="tsuzuri_small" {
   %2 = ptrtoint ptr %0 to i64
   %3 = icmp ult ptr %0, inttoptr (i64 281474976710656 to ptr)
   br i1 %3, label %4, label %17
 
 4:                                                ; preds = %1
-  %5 = load ptr, ptr @tz_small_shared, align 8
+  %5 = load ptr, ptr @tsuzuri_small_shared, align 8
   %6 = lshr i64 %2, 34
   %7 = getelementptr inbounds [16384 x ptr], ptr %5, i64 0, i64 %6
   %8 = load atomic i64, ptr %7 acquire, align 8
@@ -292,19 +292,19 @@ define internal void @tz_small_free(ptr noundef allocptr %0) local_unnamed_addr 
   br label %38
 
 21:                                               ; preds = %17
-  %22 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)
+  %22 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
   %23 = load ptr, ptr %22, align 8
   %24 = icmp eq ptr %23, null
   %25 = add i32 %18, -1
   br i1 %24, label %26, label %27
 
 26:                                               ; preds = %21
-  tail call fastcc void @tz_small_free_slow(ptr noundef %0, i32 noundef %25) cold
+  tail call fastcc void @tsuzuri_small_free_slow(ptr noundef %0, i32 noundef %25) cold
   br label %38
 
 27:                                               ; preds = %21
   %28 = zext i32 %25 to i64
-  %29 = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %23, i64 0, i64 %28
+  %29 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %23, i64 0, i64 %28
   %30 = load ptr, ptr %29, align 8
   store ptr %30, ptr %0, align 8
   store ptr %0, ptr %29, align 8
@@ -318,7 +318,7 @@ define internal void @tz_small_free(ptr noundef allocptr %0) local_unnamed_addr 
   br i1 %36, label %37, label %38
 
 37:                                               ; preds = %27
-  tail call fastcc void @tz_small_flush(ptr noundef %29, i32 noundef %25) cold
+  tail call fastcc void @tsuzuri_small_flush(ptr noundef %29, i32 noundef %25) cold
   br label %38
 
 38:                                               ; preds = %26, %37, %27, %20
@@ -327,14 +327,14 @@ define internal void @tz_small_free(ptr noundef allocptr %0) local_unnamed_addr 
 
 declare void @free(ptr noundef) local_unnamed_addr nounwind
 
-define internal fastcc void @tz_small_free_slow(ptr noundef %0, i32 noundef %1) unnamed_addr cold noinline nounwind {
-  %3 = tail call fastcc ptr @tz_small_cache_new()
+define internal fastcc void @tsuzuri_small_free_slow(ptr noundef %0, i32 noundef %1) unnamed_addr cold noinline nounwind {
+  %3 = tail call fastcc ptr @tsuzuri_small_cache_new()
   %4 = icmp eq ptr %3, null
   br i1 %4, label %9, label %5
 
 5:                                                ; preds = %2
   %6 = zext i32 %1 to i64
-  %7 = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %3, i64 0, i64 %6
+  %7 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %3, i64 0, i64 %6
   store ptr null, ptr %0, align 8
   store ptr %0, ptr %7, align 8
   %8 = getelementptr inbounds i8, ptr %7, i64 8
@@ -345,11 +345,11 @@ define internal fastcc void @tz_small_free_slow(ptr noundef %0, i32 noundef %1) 
   ret void
 }
 
-define internal fastcc void @tz_small_flush(ptr noundef nonnull %0, i32 noundef %1) unnamed_addr cold noinline nounwind {
-  %3 = load ptr, ptr @tz_small_shared, align 8
+define internal fastcc void @tsuzuri_small_flush(ptr noundef nonnull %0, i32 noundef %1) unnamed_addr cold noinline nounwind {
+  %3 = load ptr, ptr @tsuzuri_small_shared, align 8
   %4 = getelementptr inbounds i8, ptr %3, i64 131136
   %5 = zext i32 %1 to i64
-  %6 = getelementptr inbounds [32 x %struct.tz_small_class], ptr %4, i64 0, i64 %5
+  %6 = getelementptr inbounds [32 x %struct.tsuzuri_small_class], ptr %4, i64 0, i64 %5
   %7 = atomicrmw xchg ptr %6, i32 1 acquire, align 64
   %8 = icmp eq i32 %7, 0
   br i1 %8, label %9, label %33
@@ -395,7 +395,7 @@ define internal fastcc void @tz_small_flush(ptr noundef nonnull %0, i32 noundef 
   ret void
 }
 
-define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unnamed_addr nounwind {
+define internal ptr @tsuzuri_small_realloc(ptr noundef %0, i64 noundef %1) local_unnamed_addr nounwind {
   %3 = icmp eq ptr %0, null
   br i1 %3, label %4, label %28
 
@@ -408,7 +408,7 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   br label %159
 
 8:                                                ; preds = %4
-  %9 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)
+  %9 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
   %10 = load ptr, ptr %9, align 8
   %11 = icmp eq ptr %10, null
   br i1 %11, label %26, label %12
@@ -419,7 +419,7 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   %15 = add i64 %1, %14
   %16 = lshr i64 %15, 4
   %17 = and i64 %16, 4294967295
-  %18 = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %10, i64 0, i64 %17
+  %18 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %10, i64 0, i64 %17
   %19 = load ptr, ptr %18, align 8
   %20 = icmp eq ptr %19, null
   br i1 %20, label %26, label %21
@@ -434,7 +434,7 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   br label %159
 
 26:                                               ; preds = %12, %8
-  %27 = tail call fastcc ptr @tz_small_alloc_slow(i64 noundef %1) cold
+  %27 = tail call fastcc ptr @tsuzuri_small_alloc_slow(i64 noundef %1) cold
   br label %159
 
 28:                                               ; preds = %2
@@ -447,7 +447,7 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   br i1 %31, label %33, label %46
 
 33:                                               ; preds = %32
-  %34 = load ptr, ptr @tz_small_shared, align 8
+  %34 = load ptr, ptr @tsuzuri_small_shared, align 8
   %35 = lshr i64 %30, 34
   %36 = getelementptr inbounds [16384 x ptr], ptr %34, i64 0, i64 %35
   %37 = load atomic i64, ptr %36 acquire, align 8
@@ -473,19 +473,19 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   br label %159
 
 50:                                               ; preds = %46
-  %51 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)
+  %51 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
   %52 = load ptr, ptr %51, align 8
   %53 = icmp eq ptr %52, null
   %54 = add i32 %47, -1
   br i1 %53, label %55, label %56
 
 55:                                               ; preds = %50
-  tail call fastcc void @tz_small_free_slow(ptr noundef nonnull %0, i32 noundef %54) cold
+  tail call fastcc void @tsuzuri_small_free_slow(ptr noundef nonnull %0, i32 noundef %54) cold
   br label %159
 
 56:                                               ; preds = %50
   %57 = zext i32 %54 to i64
-  %58 = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %52, i64 0, i64 %57
+  %58 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %52, i64 0, i64 %57
   %59 = load ptr, ptr %58, align 8
   store ptr %59, ptr %0, align 8
   store ptr %0, ptr %58, align 8
@@ -499,14 +499,14 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   br i1 %65, label %66, label %159
 
 66:                                               ; preds = %56
-  tail call fastcc void @tz_small_flush(ptr noundef %58, i32 noundef %54) cold
+  tail call fastcc void @tsuzuri_small_flush(ptr noundef %58, i32 noundef %54) cold
   br label %159
 
 67:                                               ; preds = %28
   br i1 %31, label %68, label %81
 
 68:                                               ; preds = %67
-  %69 = load ptr, ptr @tz_small_shared, align 8
+  %69 = load ptr, ptr @tsuzuri_small_shared, align 8
   %70 = lshr i64 %30, 34
   %71 = getelementptr inbounds [16384 x ptr], ptr %69, i64 0, i64 %70
   %72 = load atomic i64, ptr %71 acquire, align 8
@@ -552,7 +552,7 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   br label %116
 
 98:                                               ; preds = %94
-  %99 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)
+  %99 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
   %100 = load ptr, ptr %99, align 8
   %101 = icmp eq ptr %100, null
   br i1 %101, label %114, label %102
@@ -561,7 +561,7 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   %103 = add i64 %1, 68719476735
   %104 = lshr i64 %103, 4
   %105 = and i64 %104, 4294967295
-  %106 = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %100, i64 0, i64 %105
+  %106 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %100, i64 0, i64 %105
   %107 = load ptr, ptr %106, align 8
   %108 = icmp eq ptr %107, null
   br i1 %108, label %114, label %109
@@ -576,7 +576,7 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   br label %116
 
 114:                                              ; preds = %102, %98
-  %115 = tail call fastcc ptr @tz_small_alloc_slow(i64 noundef %1) cold
+  %115 = tail call fastcc ptr @tsuzuri_small_alloc_slow(i64 noundef %1) cold
   br label %116
 
 116:                                              ; preds = %96, %109, %114
@@ -594,7 +594,7 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   br i1 %31, label %125, label %138
 
 125:                                              ; preds = %119
-  %126 = load ptr, ptr @tz_small_shared, align 8
+  %126 = load ptr, ptr @tsuzuri_small_shared, align 8
   %127 = lshr i64 %30, 34
   %128 = getelementptr inbounds [16384 x ptr], ptr %126, i64 0, i64 %127
   %129 = load atomic i64, ptr %128 acquire, align 8
@@ -620,19 +620,19 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   br label %159
 
 142:                                              ; preds = %138
-  %143 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)
+  %143 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
   %144 = load ptr, ptr %143, align 8
   %145 = icmp eq ptr %144, null
   %146 = add i32 %139, -1
   br i1 %145, label %147, label %148
 
 147:                                              ; preds = %142
-  tail call fastcc void @tz_small_free_slow(ptr noundef nonnull %0, i32 noundef %146) cold
+  tail call fastcc void @tsuzuri_small_free_slow(ptr noundef nonnull %0, i32 noundef %146) cold
   br label %159
 
 148:                                              ; preds = %142
   %149 = zext i32 %146 to i64
-  %150 = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %144, i64 0, i64 %149
+  %150 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %144, i64 0, i64 %149
   %151 = load ptr, ptr %150, align 8
   store ptr %151, ptr %0, align 8
   store ptr %0, ptr %150, align 8
@@ -646,7 +646,7 @@ define internal ptr @tz_small_realloc(ptr noundef %0, i64 noundef %1) local_unna
   br i1 %157, label %158, label %159
 
 158:                                              ; preds = %148
-  tail call fastcc void @tz_small_flush(ptr noundef %150, i32 noundef %146) cold
+  tail call fastcc void @tsuzuri_small_flush(ptr noundef %150, i32 noundef %146) cold
   br label %159
 
 159:                                              ; preds = %158, %148, %147, %141, %66, %56, %55, %49, %26, %21, %6, %84, %88, %116
@@ -658,8 +658,8 @@ declare ptr @realloc(ptr noundef, i64 noundef) local_unnamed_addr nounwind
 
 declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)
 
-define weak hidden void @tz_small_stats(ptr noundef writeonly %0) local_unnamed_addr nounwind {
-  %2 = load ptr, ptr @tz_small_shared, align 8
+define weak hidden void @tsuzuri_small_stats(ptr noundef writeonly %0) local_unnamed_addr nounwind {
+  %2 = load ptr, ptr @tsuzuri_small_shared, align 8
   %3 = getelementptr inbounds i8, ptr %2, i64 131136
   br label %10
 
@@ -678,7 +678,7 @@ define weak hidden void @tz_small_stats(ptr noundef writeonly %0) local_unnamed_
   %12 = phi i64 [ 0, %1 ], [ %25, %19 ]
   %13 = phi i64 [ 0, %1 ], [ %31, %19 ]
   %14 = phi i64 [ 0, %1 ], [ %35, %19 ]
-  %15 = getelementptr inbounds [32 x %struct.tz_small_class], ptr %3, i64 0, i64 %11
+  %15 = getelementptr inbounds [32 x %struct.tsuzuri_small_class], ptr %3, i64 0, i64 %11
   br label %16
 
 16:                                               ; preds = %16, %10
@@ -745,7 +745,7 @@ define weak hidden void @tz_small_stats(ptr noundef writeonly %0) local_unnamed_
 61:                                               ; preds = %52, %61
   %62 = phi i64 [ 0, %52 ], [ %71, %61 ]
   %63 = phi i64 [ %53, %52 ], [ %70, %61 ]
-  %64 = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %54, i64 0, i64 %62, i32 1
+  %64 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %54, i64 0, i64 %62, i32 1
   %65 = load i32, ptr %64, align 8
   %66 = zext i32 %65 to i64
   %67 = shl i64 %62, 4
@@ -757,7 +757,7 @@ define weak hidden void @tz_small_stats(ptr noundef writeonly %0) local_unnamed_
   br i1 %72, label %56, label %61
 }
 
-define internal fastcc ptr @tz_small_cache_new() unnamed_addr nounwind {
+define internal fastcc ptr @tsuzuri_small_cache_new() unnamed_addr nounwind {
   %1 = tail call ptr @malloc(i64 noundef 520) nounwind
   %2 = icmp eq ptr %1, null
   br i1 %2, label %29, label %3
@@ -767,7 +767,7 @@ define internal fastcc ptr @tz_small_cache_new() unnamed_addr nounwind {
   br label %12
 
 4:                                                ; preds = %12
-  %5 = load ptr, ptr @tz_small_shared, align 8
+  %5 = load ptr, ptr @tsuzuri_small_shared, align 8
   %6 = getelementptr inbounds i8, ptr %5, i64 131072
   %7 = getelementptr inbounds i8, ptr %1, i64 512
   %8 = ptrtoint ptr %1 to i64
@@ -783,7 +783,7 @@ define internal fastcc ptr @tz_small_cache_new() unnamed_addr nounwind {
   %16 = add i32 %15, 16
   %17 = udiv i32 4096, %16
   %18 = shl i32 %17, 1
-  %19 = getelementptr inbounds [32 x %struct.tz_small_slot], ptr %1, i64 0, i64 %13, i32 2
+  %19 = getelementptr inbounds [32 x %struct.tsuzuri_small_slot], ptr %1, i64 0, i64 %13, i32 2
   store i32 %18, ptr %19, align 4
   %20 = add i64 %13, 1
   %21 = icmp eq i64 %20, 32
@@ -798,7 +798,7 @@ define internal fastcc ptr @tz_small_cache_new() unnamed_addr nounwind {
   br i1 %26, label %27, label %22
 
 27:                                               ; preds = %22, %4
-  %28 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)
+  %28 = tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)
   store ptr %1, ptr %28, align 8
   br label %29
 

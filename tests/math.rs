@@ -37,9 +37,9 @@ fn basic_math_preserves_each_float_type_and_old_signatures() {
             if wasm {
                 assert!(!ir.contains("@llvm.fma."));
                 let expected_fma = match ty {
-                    "d32" => "call i32 @tz_bid32_fma(",
-                    "d64" => "call i64 @tz_bid64_fma(",
-                    _ => "call void @tz_soft_fma(",
+                    "d32" => "call i32 @tsuzuri_bid32_fma(",
+                    "d64" => "call i64 @tsuzuri_bid64_fma(",
+                    _ => "call void @tsuzuri_soft_fma(",
                 };
                 assert!(ir.contains(expected_fma), "{ty}: missing {expected_fma}");
             }
@@ -96,7 +96,7 @@ fn elementary_math_is_portable_and_accepts_only_f32_f64() {
         }
         let module = analyze(&source).unwrap();
         let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
-        assert!(ir.contains(&format!("@tz_math_sin_{ty}")));
+        assert!(ir.contains(&format!("@tsuzuri_math_sin_{ty}")));
         for forbidden in [
             "@sin(",
             "@cos(",
@@ -125,6 +125,6 @@ fn elementary_math_is_portable_and_accepts_only_f32_f64() {
     assert!(
         !llvm::emit(&module, llvm::Entry::Library)
             .unwrap()
-            .contains("@tz_math_")
+            .contains("@tsuzuri_math_")
     );
 }

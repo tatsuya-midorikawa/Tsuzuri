@@ -26,7 +26,7 @@ struct Pad {
     width: usize,
 }
 
-/// The most bytes `tz_soft_format_spec` writes for a float or decimal of this type, with room to spare;
+/// The most bytes `tsuzuri_soft_format_spec` writes for a float or decimal of this type, with room to spare;
 /// an integer's text, at most 129 bytes of a binary form, takes 160 from `tz.integer.spec`.
 fn format_capacity(ty: &Type, spec: &FormatSpec) -> usize {
     let digits = match ty {
@@ -536,7 +536,7 @@ impl FunctionEmitter<'_, '_> {
         } else if let Type::Decimal(bits @ (32 | 64)) = ty {
             let loaded = self.value(format!("load i{bits}, ptr {operand}"));
             let count = self.value(format!(
-                "call i32 @tz_bid{bits}_format_spec(ptr {buffer}, i{bits} {loaded}, i32 {flags}, i32 {})",
+                "call i32 @tsuzuri_bid{bits}_format_spec(ptr {buffer}, i{bits} {loaded}, i32 {flags}, i32 {})",
                 spec.precision.unwrap_or(0)
             ));
             (buffer, self.value(format!("zext i32 {count} to i64")))
@@ -547,7 +547,7 @@ impl FunctionEmitter<'_, '_> {
             let loaded = self.value(format!("load i{bits}, ptr {operand}"));
             let (lo, hi) = self.split_fixed_words(*bits, &loaded);
             let count = self.value(format!(
-                "call i32 @tz_fix_format_spec(ptr {buffer}, i64 {lo}, i64 {hi}, i32 {bits}, i32 {scale}, i32 {flags}, i32 {})",
+                "call i32 @tsuzuri_fix_format_spec(ptr {buffer}, i64 {lo}, i64 {hi}, i32 {bits}, i32 {scale}, i32 {flags}, i32 {})",
                 spec.precision.unwrap_or(0)
             ));
             (buffer, self.value(format!("zext i32 {count} to i64")))
@@ -558,7 +558,7 @@ impl FunctionEmitter<'_, '_> {
             let (nlo, nhi) = self.split_fixed_words(*bits, &na);
             let (dlo, dhi) = self.split_fixed_words(*bits, &da);
             let count = self.value(format!(
-                "call i32 @tz_rat_format_spec(ptr {buffer}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {bits}, i32 {flags}, i32 {})",
+                "call i32 @tsuzuri_rat_format_spec(ptr {buffer}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi}, i32 {bits}, i32 {flags}, i32 {})",
                 spec.precision.unwrap_or(0)
             ));
             (buffer, self.value(format!("zext i32 {count} to i64")))
@@ -566,11 +566,11 @@ impl FunctionEmitter<'_, '_> {
             let precision = spec.precision.unwrap_or(0);
             let symbol = match style {
                 1 if matches!(ty, Type::Binary(16 | 32 | 64)) && precision <= 22 => {
-                    "@tz_soft_format_fixed_small"
+                    "@tsuzuri_soft_format_fixed_small"
                 }
-                1 => "@tz_soft_format_fixed",
-                2 => "@tz_soft_format_exponent",
-                _ => "@tz_soft_format_spec",
+                1 => "@tsuzuri_soft_format_fixed",
+                2 => "@tsuzuri_soft_format_exponent",
+                _ => "@tsuzuri_soft_format_spec",
             };
             let count = self.value(format!(
                 "call i32 {symbol}(ptr {buffer}, ptr {operand}, i32 {}, i32 {flags}, i32 {precision})",

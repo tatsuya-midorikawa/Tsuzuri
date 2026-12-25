@@ -1,4 +1,4 @@
-// Compares Tsuzuri d64 BID fast path (D17), the legacy tz_soft_op multi-precision reference path,
+// Compares Tsuzuri d64 BID fast path (D17), the legacy tsuzuri_soft_op multi-precision reference path,
 // and f64 on matched financial/numeric workloads, recording schema-1 JSONL via benchmarks/metrics.mjs.
 //
 //   node benchmarks/run-decimal.mjs [COMPILER] [--quick] [--samples N] [--out DIR]
@@ -114,36 +114,36 @@ __attribute__((noinline))
 static u64 legacy_soft_add(u64 a, u64 b) {
     unsigned char out[8], la[8], rb[8];
     store(la, a, 64); store(rb, b, 64);
-    tz_soft_op(out, la, rb, 5, 0);
+    tsuzuri_soft_op(out, la, rb, 5, 0);
     return (u64)load(out, 64);
 }
 __attribute__((noinline))
 static u64 legacy_soft_mul(u64 a, u64 b) {
     unsigned char out[8], la[8], rb[8];
     store(la, a, 64); store(rb, b, 64);
-    tz_soft_op(out, la, rb, 5, 2);
+    tsuzuri_soft_op(out, la, rb, 5, 2);
     return (u64)load(out, 64);
 }
 
 static int64_t c_legacy_same_quantum_sum(int64_t n) {
     u64 *items = (u64 *)malloc(sizeof(u64) * (size_t)n);
-    for (int64_t i = 0; i < n; ++i) items[i] = tz_bid64_encode(0, -2, (u64)((i % 99999) + 1));
-    u64 acc = tz_bid64_encode(0, -2, 0);
+    for (int64_t i = 0; i < n; ++i) items[i] = tsuzuri_bid64_encode(0, -2, (u64)((i % 99999) + 1));
+    u64 acc = tsuzuri_bid64_encode(0, -2, 0);
     for (int64_t i = 0; i < n; ++i) acc = legacy_soft_add(acc, items[i]);
     free(items);
-    return (int64_t)tz_bid64_to_i64(tz_bid64_mul(acc, tz_bid64_encode(0, 0, 100)), 64, 1);
+    return (int64_t)tsuzuri_bid64_to_i64(tsuzuri_bid64_mul(acc, tsuzuri_bid64_encode(0, 0, 100)), 64, 1);
 }
 
 static int64_t c_legacy_ema(int64_t n) {
     u64 *items = (u64 *)malloc(sizeof(u64) * (size_t)n);
-    for (int64_t i = 0; i < n; ++i) items[i] = tz_bid64_encode(0, -2, (u64)((i % 1000) + 1));
-    u64 a = tz_bid64_encode(0, -3, 125), b = tz_bid64_encode(0, -3, 875);
-    u64 ema = tz_bid64_encode(0, -2, 0);
+    for (int64_t i = 0; i < n; ++i) items[i] = tsuzuri_bid64_encode(0, -2, (u64)((i % 1000) + 1));
+    u64 a = tsuzuri_bid64_encode(0, -3, 125), b = tsuzuri_bid64_encode(0, -3, 875);
+    u64 ema = tsuzuri_bid64_encode(0, -2, 0);
     for (int64_t i = 0; i < n; ++i) {
         ema = legacy_soft_add(legacy_soft_mul(a, items[i]), legacy_soft_mul(b, ema));
     }
     free(items);
-    return (int64_t)tz_bid64_to_i64(tz_bid64_mul(ema, tz_bid64_encode(0, 0, 1000000)), 64, 1);
+    return (int64_t)tsuzuri_bid64_to_i64(tsuzuri_bid64_mul(ema, tsuzuri_bid64_encode(0, 0, 1000000)), 64, 1);
 }
 
 static int64_t c_legacy_format_parse(int64_t n) {
@@ -151,12 +151,12 @@ static int64_t c_legacy_format_parse(int64_t n) {
     char buf[128];
     unsigned char raw_in[8], raw_out[8];
     for (int64_t i = 0; i < n; ++i) {
-        u64 v = tz_bid64_encode(0, -2, (u64)((i % 50000) + 1));
+        u64 v = tsuzuri_bid64_encode(0, -2, (u64)((i % 50000) + 1));
         store(raw_in, v, 64);
-        int len = tz_soft_format(buf, raw_in, 5);
-        tz_soft_parse(raw_out, buf, (u64)len, 5);
+        int len = tsuzuri_soft_format(buf, raw_in, 5);
+        tsuzuri_soft_parse(raw_out, buf, (u64)len, 5);
         u64 back = (u64)load(raw_out, 64);
-        sum += (int64_t)tz_bid64_to_i64(tz_bid64_mul(back, tz_bid64_encode(0, 0, 100)), 64, 1);
+        sum += (int64_t)tsuzuri_bid64_to_i64(tsuzuri_bid64_mul(back, tsuzuri_bid64_encode(0, 0, 100)), 64, 1);
     }
     return sum;
 }

@@ -896,7 +896,7 @@ mod tests {
             "Main.tz",
         );
         let module = project.analyze().unwrap();
-        let ir = "define i64 @tz_add(i64 %arg0) {\ndefine weak ptr @tsuzuri_alloc(i64 %size) nounwind {\ndefine weak void @tsuzuri_free(ptr %value) nounwind {\ndefine weak hidden void @tz_soft_op(ptr %0) {\ndefine internal ptr @tz.alloc(i64 %size) {\n";
+        let ir = "define i64 @tz_add(i64 %arg0) {\ndefine weak ptr @tsuzuri_alloc(i64 %size) nounwind {\ndefine weak void @tsuzuri_free(ptr %value) nounwind {\ndefine weak hidden void @tsuzuri_soft_op(ptr %0) {\ndefine internal ptr @tz.alloc(i64 %size) {\n";
         assert_eq!(
             shared_exports(ir, &module, false),
             ["tsuzuri_alloc", "tsuzuri_free", "tz_add", "tz_copy"]
@@ -912,7 +912,7 @@ mod tests {
                 "tz_copy"
             ]
         );
-        let win_ir = "define dllexport i64 @tz_add(i64 %arg0) uwtable {\ndefine dllexport ptr @tsuzuri_alloc(i64 %size) nounwind uwtable comdat {\ndefine dllexport void @tsuzuri_free(ptr %value) nounwind uwtable comdat {\ndefine weak hidden void @tz_soft_op(ptr %0) uwtable comdat {\n";
+        let win_ir = "define dllexport i64 @tz_add(i64 %arg0) uwtable {\ndefine dllexport ptr @tsuzuri_alloc(i64 %size) nounwind uwtable comdat {\ndefine dllexport void @tsuzuri_free(ptr %value) nounwind uwtable comdat {\ndefine weak hidden void @tsuzuri_soft_op(ptr %0) uwtable comdat {\n";
         assert_eq!(
             shared_exports(win_ir, &module, false),
             ["tsuzuri_alloc", "tsuzuri_free", "tz_add", "tz_copy"]

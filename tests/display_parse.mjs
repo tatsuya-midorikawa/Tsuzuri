@@ -90,8 +90,8 @@ try {
     view.setFloat32(0, x, true);
     return BigInt(view.getUint32(0, true));
   };
-  // PM25: differential boundary + ties matrix comparing tz_soft_format_fixed,
-  // tz_soft_format_exponent, and tz_soft_format_fixed_small against tz_soft_format_spec.
+  // PM25: differential boundary + ties matrix comparing tsuzuri_soft_format_fixed,
+  // tsuzuri_soft_format_exponent, and tsuzuri_soft_format_fixed_small against tsuzuri_soft_format_spec.
   const specCases = [];
   const addSpec = (kind, raw, style, plus, precision) => {
     const checkSmall = style === 1 && kind <= 2 && precision <= 22 ? 1 : 0;
@@ -119,7 +119,7 @@ try {
     f64Bits(2 ** 53 - 1), f64Bits(2 ** 53), f64Bits(2 ** 53 + 2),
     f64Bits(2 ** 74), f64Bits(2 ** 75), f64Bits(2 ** 76),
     f64Bits((2 ** 53 - 1) * 2 ** 75), f64Bits(2 ** 127), f64Bits(2 ** 128), f64Bits(2 ** 1023),
-    // Exact k=127 vs k=128 boundary for precision 22 in tz_soft_format_fixed_small:
+    // Exact k=127 vs k=128 boundary for precision 22 in tsuzuri_soft_format_fixed_small:
     f64Bits((2 ** 53 - 1) * 2 ** -127), f64Bits((2 ** 53 - 1) * 2 ** -128),
     f64Bits(-(2 ** 53 - 1) * 2 ** -127), f64Bits(-(2 ** 53 - 1) * 2 ** -128),
   ];
@@ -261,12 +261,12 @@ try {
     };
     for (const [name, source, expected, symbol, forbidden] of [
       // A float's text is parsed by the numeric runtime, an integer's by the integer runtime in the module.
-      ["parse-only", 'export def value :: i64\nfn value = { let text = "42"; let n: Maybe<f64> = Parse.parse (ref text); int (Maybe.get n) }', 42, "tz_soft_parse", []],
+      ["parse-only", 'export def value :: i64\nfn value = { let text = "42"; let n: Maybe<f64> = Parse.parse (ref text); int (Maybe.get n) }', 42, "tsuzuri_soft_parse", []],
       ["integer-parse", 'export def value :: i64\nfn value = { let text = "42"; let n: Maybe<i64> = Parse.parse (ref text); Maybe.get n }', 42, "tz.integer.parse", []],
-      ["display-only", "export def value :: i64\nfn value = (str 4.5).length", 3, "tz_soft_format", []],
-      ["fixed-small-only", 'export def value :: i64\nfn value = ($"{1.25:.6f}").length', 8, "tz_soft_format_fixed_small", ["tz_soft_format_spec", "tz_soft_format_fixed", "tz_soft_format_exponent"]],
-      ["fixed-wide-only", 'export def value :: i64\nfn value = ($"{1.25:.23f}").length', 25, "tz_soft_format_fixed", ["tz_soft_format_spec", "tz_soft_format_fixed_small", "tz_soft_format_exponent"]],
-      ["exponent-only", 'export def value :: i64\nfn value = ($"{1.25:.3e}").length', 7, "tz_soft_format_exponent", ["tz_soft_format_spec", "tz_soft_format_fixed", "tz_soft_format_fixed_small"]],
+      ["display-only", "export def value :: i64\nfn value = (str 4.5).length", 3, "tsuzuri_soft_format", []],
+      ["fixed-small-only", 'export def value :: i64\nfn value = ($"{1.25:.6f}").length', 8, "tsuzuri_soft_format_fixed_small", ["tsuzuri_soft_format_spec", "tsuzuri_soft_format_fixed", "tsuzuri_soft_format_exponent"]],
+      ["fixed-wide-only", 'export def value :: i64\nfn value = ($"{1.25:.23f}").length', 25, "tsuzuri_soft_format_fixed", ["tsuzuri_soft_format_spec", "tsuzuri_soft_format_fixed_small", "tsuzuri_soft_format_exponent"]],
+      ["exponent-only", 'export def value :: i64\nfn value = ($"{1.25:.3e}").length', 7, "tsuzuri_soft_format_exponent", ["tsuzuri_soft_format_spec", "tsuzuri_soft_format_fixed", "tsuzuri_soft_format_fixed_small"]],
       // An integer's text comes from the integer formatter in the module, with no numeric runtime.
       ["integer-display", "export def value :: i64\nfn value = (str 42).length + (str (-7i8)).length", 4, "tz.integer.format", []],
     ]) {
@@ -281,7 +281,7 @@ try {
       for (const avoid of forbidden) {
         assert.doesNotMatch(userText, new RegExp(`call \\S+ @${avoid.replaceAll(".", "\\.")}\\(`), `${name}: must not call ${avoid}`);
       }
-      if (symbol.startsWith("tz.integer.")) assert.ok(!text.includes("tz_soft_"), "the numeric runtime is not linked");
+      if (symbol.startsWith("tz.integer.")) assert.ok(!text.includes("tsuzuri_soft_"), "the numeric runtime is not linked");
       const host = join(directory, "host.c");
       writeFileSync(host, `#undef NDEBUG\n#include <assert.h>\nextern long long tz_value(void);\nint main(void) { assert(tz_value() == ${expected}); }\n`);
       for (const optimization of [0, 3]) {

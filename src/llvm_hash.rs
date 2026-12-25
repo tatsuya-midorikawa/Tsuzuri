@@ -109,7 +109,7 @@ impl FunctionEmitter<'_, '_> {
                 let cn_slot = self.slot(&Type::I64);
                 let cd_slot = self.slot(&Type::I64);
                 self.instruction(format!(
-                    "call void @tz_rat64_canonical(ptr {cn_slot}, ptr {cd_slot}, i64 {na}, i64 {da})"
+                    "call void @tsuzuri_rat64_canonical(ptr {cn_slot}, ptr {cd_slot}, i64 {na}, i64 {da})"
                 ));
                 (
                     self.value(format!("load i64, ptr {cn_slot}")),
@@ -123,7 +123,7 @@ impl FunctionEmitter<'_, '_> {
                 let cd_lo = self.slot(&Type::Integer(64, false));
                 let cd_hi = self.slot(&Type::Integer(64, false));
                 self.instruction(format!(
-                    "call void @tz_rat128_canonical(ptr {cn_lo}, ptr {cn_hi}, ptr {cd_lo}, ptr {cd_hi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
+                    "call void @tsuzuri_rat128_canonical(ptr {cn_lo}, ptr {cn_hi}, ptr {cd_lo}, ptr {cd_hi}, i64 {nlo}, i64 {nhi}, i64 {dlo}, i64 {dhi})"
                 ));
                 (
                     self.join_fixed_words(128, &cn_lo, &cn_hi),
@@ -230,12 +230,12 @@ impl FunctionEmitter<'_, '_> {
         }
         if let Type::Decimal(bits @ (32 | 64)) = ty {
             value = self.value(format!(
-                "call i{bits} @tz_bid{bits}_hash_canonical(i{bits} {value})"
+                "call i{bits} @tsuzuri_bid{bits}_hash_canonical(i{bits} {value})"
             ));
         } else if matches!(ty, Type::Decimal(_)) {
             let output = self.slot(ty);
             self.instruction(format!(
-                "call void @tz_soft_hash_canonical(ptr {output}, ptr %arg0, i32 {})",
+                "call void @tsuzuri_soft_hash_canonical(ptr {output}, ptr %arg0, i32 {})",
                 numeric_kind(ty)
             ));
             value = self.value(format!("load i{bits}, ptr {output}"));

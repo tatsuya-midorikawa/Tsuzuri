@@ -241,7 +241,7 @@ fn sum_raw n =
   assert.equal(allocRes.status, 0, `${allocRes.stdout}\n${allocRes.stderr}`);
   console.log("fixed_point: Alloc.measure verified allocs == frees (live == 0)");
 
-  // 5. Cached native build & run of a fixed-point-only program (links `tz_fix*` without `tz_soft_*` / `tz_bid*`)
+  // 5. Cached native build & run of a fixed-point-only program (links `tsuzuri_fix*` without `tsuzuri_soft_*` / `tsuzuri_bid*`)
   const cachedDir = mkdtempSync(join(tmpdir(), "tsuzuri-fixed-cached-"));
   try {
     const cachedSrc = join(cachedDir, "Main.tz");

@@ -100,7 +100,7 @@ pub struct EmitOptions {
 
 /// How the native code computes f16 values (D10). Every path gives the same bits, NaNs included;
 /// they differ in which operations are LLVM `half` instructions and which are the bundled integer
-/// runtime (`tz_soft_*` in `numeric.c`). The driver chooses with `driver::f16_path`; the library
+/// runtime (`tsuzuri_soft_*` in `numeric.c`). The driver chooses with `driver::f16_path`; the library
 /// entry points without options (`emit`, `emit_target`) always use `Soft`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum F16Path {
@@ -335,52 +335,52 @@ pub(crate) fn darwin_report_in_place(
 }
 
 /// PM17: in a standalone single-threaded native executable without external link inputs, `heap-small`
-/// needs neither the weak `@tz_small_shared` pointer (`__DATA,__data`) nor a `thread_local` cache
+/// needs neither the weak `@tsuzuri_small_shared` pointer (`__DATA,__data`) nor a `thread_local` cache
 /// pointer (`__DATA,__thread_vars` / `.tls$`), leaving only zerofill `.bss` (`filesize = 0`) and
-/// avoiding TLS bootstrap calls on `@tz.alloc.fast` and `@tz_small_free`.
+/// avoiding TLS bootstrap calls on `@tz.alloc.fast` and `@tsuzuri_small_free`.
 pub(crate) fn single_thread_small_heap_in_place(
     ir: &mut String,
     symbols: Option<&mut crate::runtime_cache::RuntimeSymbols>,
 ) {
-    const MARKER: &str = "%struct.tz_small_state = type ";
+    const MARKER: &str = "%struct.tsuzuri_small_state = type ";
     let Some(start) = ir.rfind(MARKER) else {
         return;
     };
     let tail = &ir[start..];
     if !has_line(
         tail,
-        "@tz_small_shared = weak hidden global ptr @tz_small_own, align 8",
+        "@tsuzuri_small_shared = weak hidden global ptr @tsuzuri_small_own, align 8",
     ) {
         return;
     }
     let rewritten = tail
         .replace(
-            "@tz_small_shared = weak hidden global ptr @tz_small_own, align 8",
+            "@tsuzuri_small_shared = weak hidden global ptr @tsuzuri_small_own, align 8",
             "",
         )
         .replace(
-            "load ptr, ptr @tz_small_shared, align 8",
-            "getelementptr i8, ptr @tz_small_own, i64 0",
+            "load ptr, ptr @tsuzuri_small_shared, align 8",
+            "getelementptr i8, ptr @tsuzuri_small_own, i64 0",
         )
         .replace(
-            "@tz_small_tc = internal thread_local unnamed_addr global ptr null, align 8",
-            "@tz_small_tc = internal unnamed_addr global ptr null, align 8",
+            "@tsuzuri_small_tc = internal thread_local unnamed_addr global ptr null, align 8",
+            "@tsuzuri_small_tc = internal unnamed_addr global ptr null, align 8",
         )
         .replace(
             "declare nonnull ptr @llvm.threadlocal.address.p0(ptr nonnull)",
             "",
         )
         .replace(
-            "tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)",
-            "getelementptr i8, ptr @tz_small_tc, i64 0",
+            "tail call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)",
+            "getelementptr i8, ptr @tsuzuri_small_tc, i64 0",
         )
         .replace(
-            "call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tz_small_tc)",
-            "getelementptr i8, ptr @tz_small_tc, i64 0",
+            "call align 8 ptr @llvm.threadlocal.address.p0(ptr align 8 @tsuzuri_small_tc)",
+            "getelementptr i8, ptr @tsuzuri_small_tc, i64 0",
         );
     ir.replace_range(start.., &rewritten);
     if let Some(symbols) = symbols {
-        symbols.remove("tz_small_shared");
+        symbols.remove("tsuzuri_small_shared");
         symbols.remove("llvm.threadlocal.address.p0");
     }
 }
@@ -4877,7 +4877,7 @@ go:\n\
                %fast = or i64 %head, %csum\n\
                ret i64 %fast\n\
              slow:\n\
-               %res = call i64 @tz_bid64_add(i64 %a, i64 %b)\n\
+               %res = call i64 @tsuzuri_bid64_add(i64 %a, i64 %b)\n\
                ret i64 %res\n\
              }\n\n",
         );
@@ -4929,7 +4929,7 @@ go:\n\
                %rval = or i64 %rhead, %diff\n\
                ret i64 %rval\n\
              slow:\n\
-               %res = call i64 @tz_bid64_sub(i64 %a, i64 %b)\n\
+               %res = call i64 @tsuzuri_bid64_sub(i64 %a, i64 %b)\n\
                ret i64 %res\n\
              }\n\n",
         );
@@ -4960,7 +4960,7 @@ go:\n\
                %res_fast = select i1 %neg, i32 %nord, i32 %ord\n\
                ret i32 %res_fast\n\
              slow:\n\
-               %res = call i32 @tz_bid64_cmp(i64 %a, i64 %b)\n\
+               %res = call i32 @tsuzuri_bid64_cmp(i64 %a, i64 %b)\n\
                ret i32 %res\n\
              }\n\n",
         );
@@ -5005,7 +5005,7 @@ go:\n\
                    %p1 = insertvalue {{ i64, i1 }} %p0, i1 false, 1\n\
                    ret {{ i64, i1 }} %p1\n\
                  slow:\n\
-                   %sres = call i64 @tz_fix64_mul_mode(i64 %a, i64 %b, i32 {scale}, i32 0, ptr %st)\n\
+                   %sres = call i64 @tsuzuri_fix64_mul_mode(i64 %a, i64 %b, i32 {scale}, i32 0, ptr %st)\n\
                    %stval = load i32, ptr %st\n\
                    %sovf = icmp ne i32 %stval, 0\n\
                    %sp0 = insertvalue {{ i64, i1 }} undef, i64 %sres, 0\n\
@@ -5052,7 +5052,7 @@ go:\n\
             output = without_repeated_declarations(output);
         }
     }
-    if runtime_symbols.prefix("tz_math_") {
+    if runtime_symbols.prefix("tsuzuri_math_") {
         runtime_symbols.append(
             &mut output,
             if instrumentation.runtime_objects {
@@ -5220,8 +5220,8 @@ go:\n\
                 if mach_o {
                     output.push_str(&moving_large_blocks(
                         include_str!("runtime/heap-small-native.ll"),
-                        "@tz_small_alloc",
-                        "@tz_small_free",
+                        "@tsuzuri_small_alloc",
+                        "@tsuzuri_small_free",
                     ));
                 } else {
                     output.push_str(include_str!("runtime/heap-small-native.ll"));
@@ -5323,11 +5323,11 @@ done:
         let needs_whole_text = stats.exhausted
             || (mutex && parallel)
             || (!instrumentation.runtime_objects
-                && (runtime_symbols.prefix("tz_soft_")
-                    || runtime_symbols.prefix("tz_bid")
-                    || runtime_symbols.prefix("tz_fix")
-                    || runtime_symbols.prefix("tz_rat")))
-            || runtime_symbols.prefix("tz_math_");
+                && (runtime_symbols.prefix("tsuzuri_soft_")
+                    || runtime_symbols.prefix("tsuzuri_bid")
+                    || runtime_symbols.prefix("tsuzuri_fix")
+                    || runtime_symbols.prefix("tsuzuri_rat")))
+            || runtime_symbols.prefix("tsuzuri_math_");
         if needs_whole_text {
             sec.clear();
             return Ok((
@@ -5450,7 +5450,7 @@ fn repeats_a_declaration(ir: &str) -> bool {
 /// D16 / PR50: emits `@tz.rat.op{op}.b{bits}` (`op`: `0=add, 1=sub, 2=mul, 3=div`), combining a
 /// zero-GCD inline register fast path (same-denominator `+-` and component bit-length-sum check
 /// proving the unreduced result fits in `[-M_W, M_W] x [1, M_W]` via `llvm.ctlz`) with the Binary
-/// GCD + Knuth pre-reduction slow path `@tz_rat64_op` / `@tz_rat128_op`.
+/// GCD + Knuth pre-reduction slow path `@tsuzuri_rat64_op` / `@tsuzuri_rat128_op`.
 fn emit_rational_fast_helper(sym: &str, bits: u16, op: u8) -> String {
     let min_val = format!("-{}", 1u128 << (bits - 1));
     let sum_thr = bits + 2; // bl(x) + bl(y) <= W - 2  <=>  ctlz(x) + ctlz(y) >= W + 2
@@ -5590,7 +5590,7 @@ fn emit_rational_fast_helper(sym: &str, bits: u16, op: u8) -> String {
     if bits == 64 {
         let _ = write!(
             body,
-            "  %st = call i32 @tz_rat64_op(ptr %sn_slot, ptr %sd_slot, i64 %na, i64 %da, i64 %nb, i64 %db, i32 {op})\n\
+            "  %st = call i32 @tsuzuri_rat64_op(ptr %sn_slot, ptr %sd_slot, i64 %na, i64 %da, i64 %nb, i64 %db, i32 {op})\n\
                %sn = load i64, ptr %sn_slot\n\
                %sd = load i64, ptr %sd_slot\n"
         );
@@ -5609,7 +5609,7 @@ fn emit_rational_fast_helper(sym: &str, bits: u16, op: u8) -> String {
                %dblo = trunc i128 %db to i64\n\
                %dbsh = lshr i128 %db, 64\n\
                %dbhi = trunc i128 %dbsh to i64\n\
-               %st = call i32 @tz_rat128_op(ptr %sn_lo, ptr %sn_hi, ptr %sd_lo, ptr %sd_hi, i64 %alo, i64 %ahi, i64 %dalo, i64 %dahi, i64 %blo, i64 %bhi, i64 %dblo, i64 %dbhi, i32 {op})\n\
+               %st = call i32 @tsuzuri_rat128_op(ptr %sn_lo, ptr %sn_hi, ptr %sd_lo, ptr %sd_hi, i64 %alo, i64 %ahi, i64 %dalo, i64 %dahi, i64 %blo, i64 %bhi, i64 %dblo, i64 %dbhi, i32 {op})\n\
                %rn_lo64 = load i64, ptr %sn_lo\n\
                %rn_hi64 = load i64, ptr %sn_hi\n\
                %rn_lo = zext i64 %rn_lo64 to i128\n\
@@ -11390,7 +11390,7 @@ fn console_main(
         Type::Decimal(bits @ (32 | 64)) => {
             let _ = writeln!(
                 output,
-                "  %count = call i32 @tz_bid{bits}_format(ptr %buffer, i{bits} %result)\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
+                "  %count = call i32 @tsuzuri_bid{bits}_format(ptr %buffer, i{bits} %result)\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
             );
         }
         Type::FixedPoint(bits, scale_ty) => {
@@ -11408,7 +11408,7 @@ fn console_main(
             };
             let _ = writeln!(
                 output,
-                "{split}  %count = call i32 @tz_fix_format(ptr %buffer, i64 {lo}, i64 {hi}, i32 {bits}, i32 {scale})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
+                "{split}  %count = call i32 @tsuzuri_fix_format(ptr %buffer, i64 {lo}, i64 {hi}, i32 {bits}, i32 {scale})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
             );
         }
         Type::Rational(bits) => {
@@ -11432,13 +11432,13 @@ fn console_main(
             };
             let _ = writeln!(
                 output,
-                "{split}  %count = call i32 @tz_rat_format(ptr %buffer, i64 %na, i64 {nahi}, i64 %da, i64 {dahi}, i32 {bits})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
+                "{split}  %count = call i32 @tsuzuri_rat_format(ptr %buffer, i64 %na, i64 {nahi}, i64 %da, i64 {dahi}, i32 {bits})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)"
             );
         }
         _ if ty.is_numeric() => {
             let _ = writeln!(
                 output,
-                "  store {} %result, ptr %slot\n  %count = call i32 @tz_soft_format(ptr %buffer, ptr %slot, i32 {})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)",
+                "  store {} %result, ptr %slot\n  %count = call i32 @tsuzuri_soft_format(ptr %buffer, ptr %slot, i32 {})\n  %length = zext i32 %count to i64\n  %printed = call i32 @tz.console.write(ptr %buffer, i64 %length)",
                 llvm_type(ty, module),
                 numeric_kind(ty)
             );

@@ -476,7 +476,7 @@ def inspect_disjoint_pair :: own (string * [i64]) -> i64 = \pair ->
             );
             if fn_name != "@tz.fn.Main.inspect_disjoint_pair" {
                 assert!(
-                    !body.contains("@tz_small_free") && !body.contains("@tz.free"),
+                    !body.contains("@tsuzuri_small_free") && !body.contains("@tz.free"),
                     "wasm={wasm} {fn_name} should emit 0 frees:\n{body}"
                 );
             }
@@ -490,7 +490,7 @@ def inspect_disjoint_pair :: own (string * [i64]) -> i64 = \pair ->
             "wasm={wasm} inspect_let_rec should view Pair in place:\n{body_rec}"
         );
         assert!(
-            !body_rec.contains("@tz_small_free")
+            !body_rec.contains("@tsuzuri_small_free")
                 && !body_rec.contains("@tz.free")
                 && !body_rec.contains("@llvm.memcpy"),
             "wasm={wasm} inspect_let_rec should emit 0 payload clones/frees:\n{body_rec}"

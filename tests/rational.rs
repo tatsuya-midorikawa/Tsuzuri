@@ -101,7 +101,7 @@ fn inline_fast_path_canonical_hash_and_unused_baseline_invariance() {
         ir.contains("define internal { { i64, i64 }, i1 } @tz.rat.op0.b64("),
         "{ir}"
     );
-    assert!(ir.contains("@tz_rat64_canonical("), "{ir}");
+    assert!(ir.contains("@tsuzuri_rat64_canonical("), "{ir}");
 
     // PR50: bit-length-sum fast path uses `@llvm.ctlz.i64` / `.i128`, never `@llvm.smul.with.overflow.i128`,
     // and deduplicates `@llvm.ctlz.i64` declarations when user code also declares it.
@@ -133,7 +133,7 @@ fn inline_fast_path_canonical_hash_and_unused_baseline_invariance() {
     );
 
     let unused_ir = accepts("def plain :: i64 -> i64\nfn plain x = x + 1");
-    assert!(!unused_ir.contains("tz_rat"), "{unused_ir}");
+    assert!(!unused_ir.contains("tsuzuri_rat"), "{unused_ir}");
     assert!(!unused_ir.contains("tz.rat."), "{unused_ir}");
 }
 

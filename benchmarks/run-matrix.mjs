@@ -13,9 +13,9 @@ import { join, resolve } from "node:path";
 // compared with the C references.
 //
 // Math.fma is the hardware instruction only when the compiler itself is built for AArch64 (src/llvm_math.rs);
-// elsewhere, and for wasm32 always, it is the software routine tz_soft_fma, about a microsecond per multiply-add,
+// elsewhere, and for wasm32 always, it is the software routine tsuzuri_soft_fma, about a microsecond per multiply-add,
 // so one 512 x 512 product of mul_fma takes minutes. The results are bit-identical either way. When the emitted
-// IR calls tz_soft_fma, the Tsuzuri fused kernels are timed only up to n = 64 with one product per sample;
+// IR calls tsuzuri_soft_fma, the Tsuzuri fused kernels are timed only up to n = 64 with one product per sample;
 // `--fused-all` times every size (hours in total for the native sizes).
 const root = resolve(import.meta.dirname, "..");
 const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
@@ -82,10 +82,10 @@ const functions = families.flatMap(({ name, members }) => members.map(([label, s
 try {
   const object = join(temporary, "matrix.o");
   execute(compiler, ["build", join(root, "benchmarks/matrix"), "--emit", "object", "-O3", "-o", object]);
-  // The generated code decides: native IR calls tz_soft_fma wherever this compiler does not lower Math.fma to llvm.fma.
+  // The generated code decides: native IR calls tsuzuri_soft_fma wherever this compiler does not lower Math.fma to llvm.fma.
   const ir = join(temporary, "matrix.ll");
   execute(compiler, ["build", join(root, "benchmarks/matrix"), "--emit", "llvm", "-O3", "-o", ir]);
-  const softFma = readFileSync(ir, "utf8").includes("call void @tz_soft_fma(");
+  const softFma = readFileSync(ir, "utf8").includes("call void @tsuzuri_soft_fma(");
   // Per function: 1 when it is timed with one product per sample, and the largest size at which it is timed.
   const slow = functions.map(({ fused }) => (fused && softFma ? 1 : 0));
   const limits = functions.map(({ fused }) => (fused && softFma && !fusedAll ? softFusedLimit : "INT64_MAX"));
@@ -188,7 +188,7 @@ int main(void) {
   const load = () => loadavg().map((value) => value.toFixed(2)).join(" ");
   console.log(`environment: ${platform()} ${arch()} ${cpus()[0]?.model ?? "unknown cpu"} x${cpus().length}, node ${process.version}, ${execute(clang, ["--version"]).split("\n")[0]}`);
   console.log(softFma
-    ? `note: this compiler lowers Math.fma to the software routine tz_soft_fma (the hardware instruction is used only when the compiler is built for AArch64, and never for wasm32): the results are bit-identical, but each multiply-add takes about a microsecond or more. Tsuzuri mul_fma and mul_fma_parallel are timed with one product per sample${fusedAll ? " at every size (--fused-all): expect minutes per product at n=512" : `, and only up to n=${softFusedLimit} (--fused-all times every size)`}.`
+    ? `note: this compiler lowers Math.fma to the software routine tsuzuri_soft_fma (the hardware instruction is used only when the compiler is built for AArch64, and never for wasm32): the results are bit-identical, but each multiply-add takes about a microsecond or more. Tsuzuri mul_fma and mul_fma_parallel are timed with one product per sample${fusedAll ? " at every size (--fused-all): expect minutes per product at n=512" : `, and only up to n=${softFusedLimit} (--fused-all times every size)`}.`
     : "note: this compiler lowers Math.fma to llvm.fma for native code (hardware fma on this host); wasm32 below always uses the software routine.");
   console.log(`load average before: ${load()}`);
   const lines = execute(executable, [], fusedAll && softFma ? 6 * 3600_000 : 900_000).trim().split("\n");

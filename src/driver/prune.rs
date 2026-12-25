@@ -220,7 +220,10 @@ pub(crate) fn scan_define(
     let prunable = !sym_name.starts_with("llvm.")
         && (is_local_linkage
             || (prune_small_stats
-                && matches!(sym_name, "tz_small_stats" | "tz.weak.tz_small_stats")));
+                && matches!(
+                    sym_name,
+                    "tsuzuri_small_stats" | "tz.weak.tsuzuri_small_stats"
+                )));
     Some((end, sym_name.to_owned(), prunable))
 }
 
@@ -300,7 +303,8 @@ fn classify_global<'a>(stmt: &'a str, prune_small_stats: bool) -> ItemKind<'a> {
         return ItemKind::RootChunk;
     }
     if is_local
-        || (prune_small_stats && matches!(name, "tz_small_stats" | "tz.weak.tz_small_stats"))
+        || (prune_small_stats
+            && matches!(name, "tsuzuri_small_stats" | "tz.weak.tsuzuri_small_stats"))
     {
         ItemKind::PrunableDef {
             name: name.to_owned(),
@@ -355,7 +359,7 @@ fn parse_comdat_name(stmt: &str) -> Option<&str> {
     }
 }
 
-/// Removes unreachable `internal`/`private` functions and globals (plus `@tz_small_stats` when
+/// Removes unreachable `internal`/`private` functions and globals (plus `@tsuzuri_small_stats` when
 /// `prune_small_stats` is true on a standalone executable without host link inputs) and any
 /// `declare` lines left unreferenced after pruning. Returns `Some(pruned_ir)` when at least one
 /// item was removed, or `None` when everything was already reachable.
@@ -509,8 +513,8 @@ pub(crate) fn prune_unreachable_internal_defs(ir: &str, prune_small_stats: bool)
             }
             ItemKind::Comdat { name }
                 if prune_small_stats
-                    && *name == "tz.weak.tz_small_stats"
-                    && !seen_syms.contains("tz.weak.tz_small_stats") =>
+                    && *name == "tz.weak.tsuzuri_small_stats"
+                    && !seen_syms.contains("tz.weak.tsuzuri_small_stats") =>
             {
                 kept[idx] = false;
                 removed_any = true;
@@ -636,7 +640,7 @@ entry:
   ret void
 }
 
-define weak hidden void @tz_small_stats(ptr %out) {
+define weak hidden void @tsuzuri_small_stats(ptr %out) {
 entry:
   ret void
 }
@@ -672,7 +676,7 @@ entry:
             "@dead_a(",
             "@dead_b(",
             "@tz.string.dead(",
-            "@tz_small_stats(",
+            "@tsuzuri_small_stats(",
         ] {
             assert!(
                 !pruned.contains(dropped),

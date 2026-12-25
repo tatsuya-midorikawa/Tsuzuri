@@ -9964,7 +9964,7 @@ fn build_runtime_job_specs(
                 cached: true,
             });
         }
-        if plan.runtime_symbols.prefix("tz_math_") {
+        if plan.runtime_symbols.prefix("tsuzuri_math_") {
             specs.push(RuntimeJobSpec {
                 kind: RuntimeJobKind::Math,
                 stage: RuntimeJobStage::PreUnit,

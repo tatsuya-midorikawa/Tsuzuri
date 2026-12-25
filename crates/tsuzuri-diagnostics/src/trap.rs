@@ -347,7 +347,7 @@ pub fn display_name(linkage: &str) -> Option<String> {
 
 /// The frames that the JSON output of `llvm-symbolizer --output-style=JSON --inlining --functions=linkage` names for
 /// the addresses of `raw`; `None` when it is not that output. `export` says whether a `tz_<name>` symbol is the entry
-/// of an export of the program (the C runtime's own functions are `tz_` too).
+/// of an export of the program (static helpers in separate C runtime objects can still start with `tz_`).
 pub fn frames_from_symbolizer(
     output: &str,
     raw: &RawTrapReport,

@@ -916,3 +916,145 @@ int main(void) {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn gd57_exports_matching_runtime_names_do_not_collide() {
+    use std::{
+        fs,
+        path::Path,
+        process::Command,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    use tsuzuri::driver::{self, Backend, BuildOptions, Emit, OptLevel, Target};
+    use tsuzuri::llvm::Allocator;
+
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/export_runtime_names/Main.tz");
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-gd57-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+
+    let fixture_project = driver::Project::load(&fixture).unwrap();
+    let fixture_module = fixture_project.analyze().unwrap();
+    let expected = "10\n1.1752011936438014\n2.718281828459045\nheap-12-7-3-4-2\n500\n";
+    let native_configs = [
+        ("fast-o0", OptLevel::O0, Backend::Fast, Allocator::System),
+        ("llvm-o0", OptLevel::O0, Backend::Llvm, Allocator::System),
+        ("llvm-o3", OptLevel::O3, Backend::Llvm, Allocator::System),
+        ("small-o0", OptLevel::O0, Backend::Fast, Allocator::Small),
+        ("small-o3", OptLevel::O3, Backend::Llvm, Allocator::Small),
+    ];
+    for (label, optimization, backend, allocator) in native_configs {
+        let exe = root.join(if cfg!(windows) {
+            format!("{label}.exe")
+        } else {
+            label.to_owned()
+        });
+        let options = BuildOptions {
+            optimization,
+            backend,
+            allocator,
+            emit: Emit::Executable,
+            cache: false,
+            ..BuildOptions::default()
+        };
+        driver::build(&fixture_module, &fixture_project, &exe, options)
+            .unwrap_or_else(|err| panic!("{label} build failed: {err:?}"));
+        let run = Command::new(&exe).output().unwrap();
+        assert!(
+            run.status.success(),
+            "{label} run failed: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n"),
+            expected,
+            "{label}"
+        );
+    }
+
+    // Representative one-line exports across all 7 renamed runtime families build as `-O3` objects.
+    for name in [
+        "math_tan",
+        "bid64_mul",
+        "rat64_op",
+        "fix64_mul_mode",
+        "soft_op",
+        "small_alloc",
+        "format_limbs_decimal",
+    ] {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("Main.tz");
+        let obj = dir.join("out.o");
+        fs::write(
+            &src,
+            format!("export def {name} :: i64 -> i64 = \\n -> n + 1\n"),
+        )
+        .unwrap();
+        let project = driver::Project::load(&src).unwrap();
+        let module = project.analyze().unwrap();
+        driver::build(
+            &module,
+            &project,
+            &obj,
+            BuildOptions {
+                optimization: OptLevel::O3,
+                emit: Emit::Object,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap_or_else(|err| panic!("{name} object build failed: {err:?}"));
+    }
+
+    // Confirm wasm32 builds `cents` cleanly at `-O0` and `-O3` without runtime collisions.
+    let lib_dir = root.join("lib");
+    fs::create_dir_all(&lib_dir).unwrap();
+    let lib_src = lib_dir.join("Main.tz");
+    fs::write(
+        &lib_src,
+        "export def bid64_add :: i64 -> i64 -> i64 = \\a b -> a + b\n\
+         export def cents :: i64 -> i64 = \\n ->\n    let price = 1.25d64\n    let mut total = 0.0d64\n    for _i in 1 ..= n do\n        total = total + price\n    (total * 100.0d64) as i64\n",
+    )
+    .unwrap();
+    let lib_project = driver::Project::load(&lib_src).unwrap();
+    let lib_module = lib_project.analyze().unwrap();
+    for (label, opt) in [("wasm-o0", OptLevel::O0), ("wasm-o3", OptLevel::O3)] {
+        let wasm = root.join(format!("{label}.wasm"));
+        driver::build(
+            &lib_module,
+            &lib_project,
+            &wasm,
+            BuildOptions {
+                target: Target::Wasm32,
+                optimization: opt,
+                emit: Emit::Wasm,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap_or_else(|err| panic!("{label} build failed: {err:?}"));
+        let run = Command::new("node")
+            .args([
+                "-e",
+                "const fs=require('node:fs'); const inst=new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(process.argv[1]))); if (inst.exports.tz_cents(4n) !== 500n) process.exit(1);",
+            ])
+            .arg(&wasm)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{label} cents(4) mismatch: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}

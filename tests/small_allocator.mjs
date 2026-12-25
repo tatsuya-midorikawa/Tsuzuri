@@ -122,13 +122,13 @@ fn grow count =
   const smallIr = readFileSync(first, "utf8");
   assert.equal(smallIr, readFileSync(second, "utf8"), "the IR is deterministic");
   assert.equal(readFileSync(system, "utf8"), readFileSync(plain, "utf8"), "--allocator system is the default");
-  assert.ok(!readFileSync(plain, "utf8").includes("tz_small"), "the default IR has no size classes");
+  assert.ok(!readFileSync(plain, "utf8").includes("tsuzuri_small"), "the default IR has no size classes");
   const declared = (smallIr.match(/^declare .*$/gm) ?? []).map((line) => line.match(/@([^\s(]+)\(/)[1]);
   assert.equal(new Set(declared).size, declared.length, "declarations are deduplicated");
   assert.ok(declared.includes("malloc") && declared.includes("realloc") && declared.includes("free"));
   assert.equal((smallIr.match(/^@.* thread_local .*global /gm) ?? []).length, 1, "one thread-local variable");
   assert.ok(!/@(aligned_alloc|posix_memalign|mmap|munmap|calloc|pthread_\w+)\b/.test(smallIr), "no system call or thread library");
-  assert.ok(/^define internal noalias ptr @tz\.alloc\(i64 %size\)/m.test(smallIr) && /^@tz_small_shared = weak hidden (?:global|alias)/m.test(smallIr));
+  assert.ok(/^define internal noalias ptr @tz\.alloc\(i64 %size\)/m.test(smallIr) && /^@tsuzuri_small_shared = weak hidden (?:global|alias)/m.test(smallIr));
 
   // B2. LLVM treats the entry points like malloc and free: an allocation that is freed unread disappears, one that escapes
   // stays a call. The allocation and its free are in different helpers, as in a program: the inliner has already seen
@@ -161,7 +161,7 @@ define void @probe_escape(i64 %x) {
     const optimized = execute(clang, [optimization, "-Wno-override-module", "-S", "-emit-llvm", "-x", "ir", probe, "-o", "-"]).stdout;
     const body = (name) => optimized.match(new RegExp(`^define [^\\n]*@${name}\\(.*?^}`, "ms"))?.[0] ?? assert.fail(`${name} is missing`);
     assert.ok(!/\bcall\b/.test(body("probe_pair")), `${optimization}: an allocation freed unread is removed\n${body("probe_pair")}`);
-    assert.ok(/call [^\n]*@tz_small_alloc\(/.test(body("probe_escape")), `${optimization}: an escaping allocation stays\n${body("probe_escape")}`);
+    assert.ok(/call [^\n]*@tsuzuri_small_alloc\(/.test(body("probe_escape")), `${optimization}: an escaping allocation stays\n${body("probe_escape")}`);
   }
 
   // C. Executables, with the cache: PM15 defaults standalone native executables (without Domain) to `small`,
@@ -187,11 +187,11 @@ define void @probe_escape(i64 %x) {
     const output = join(work, `hello-${allocator}${suffix}`);
     cli(["build", program, "--allocator", allocator, "-o", output], { TSUZURI_CACHE_DIR: cache });
     executables[allocator] = output;
-    if (!windows) assert.equal(/tz_small/.test(execute("nm", [output]).stdout), allocator === "small", `${allocator} symbols`);
+    if (!windows) assert.equal(/tsuzuri_small/.test(execute("nm", [output]).stdout), allocator === "small", `${allocator} symbols`);
   }
   const defaultExe = join(work, `hello-default${suffix}`);
   cli(["build", program, "-o", defaultExe], { TSUZURI_CACHE_DIR: cache });
-  if (!windows) assert.ok(/tz_small/.test(execute("nm", [defaultExe]).stdout), "default native exe uses small allocator");
+  if (!windows) assert.ok(/tsuzuri_small/.test(execute("nm", [defaultExe]).stdout), "default native exe uses small allocator");
   assert.deepEqual(readFileSync(defaultExe), readFileSync(executables.small), "default native exe matches --allocator small");
   assert.equal(execute(executables.small, []).stdout, execute(executables.system, []).stdout);
   const again = join(work, `hello-small-again${suffix}`);
@@ -205,12 +205,12 @@ define void @probe_escape(i64 %x) {
   writeFileSync(join(domainDir, "Main.tz"), `let r = Domain.run (\\() -> 42i64)\nmatch r with | Result.Ok v -> v | Result.Error _ -> 0\n`);
   const domainExe = join(work, `domain-default-bin${suffix}`);
   cli(["build", domainDir, "--no-cache", "-o", domainExe]);
-  if (!windows) assert.ok(!/tz_small/.test(execute("nm", [domainExe]).stdout), "Domain executable defaults to system allocator");
+  if (!windows) assert.ok(!/tsuzuri_small/.test(execute("nm", [domainExe]).stdout), "Domain executable defaults to system allocator");
   assert.equal(execute(domainExe, []).stdout.trim(), "42");
 
   // D. The fixtures of the other suites, and a program whose blocks cross threads, through objects built with --allocator small:
   // the answers are the ones of tests/primitives.mjs and the ones worked out below, and afterwards every block that was cut from a
-  // region is back in a cache or in the central stack (tz_small_stats is for tests; it is hidden, so it is only reachable from the
+  // region is back in a cache or in the central stack (tsuzuri_small_stats is for tests; it is hidden, so it is only reachable from the
   // program it is linked into).
   const header = (source, name, extra) => {
     const path = join(work, `tz-${name}.h`);
@@ -224,11 +224,11 @@ define void @probe_escape(i64 %x) {
 #include <stdint.h>
 #include <stdio.h>
 #include "tz-${name}.h"
-void tz_small_stats(uint64_t *out);
+void tsuzuri_small_stats(uint64_t *out);
 static uint64_t carved, regions;
 static void settled(void) {
     uint64_t stats[5];
-    tz_small_stats(stats);
+    tsuzuri_small_stats(stats);
     assert(stats[0] == stats[1]);
     assert(stats[0] >= carved);
     carved = stats[0];
@@ -327,7 +327,7 @@ fn cross_thread_churn count =
 `);
   // TZ14: a program that calls Parallel.* and spawns nothing (the program above spawns). The outer callback runs on the helper
   // tzroutines of 10 chunks and waits for its inner Parallel.init of 2 chunks; with 8 Ps the helpers often go on on another
-  // thread, where -O3 used the cache of the thread that they left (a crash; a data race under TSan) while tz_small_realloc was
+  // thread, where -O3 used the cache of the thread that they left (a crash; a data race under TSan) while tsuzuri_small_realloc was
   // inlined into the callback.
   const nested = join(work, "nested");
   mkdirSync(nested);
@@ -350,14 +350,14 @@ fn grown i =
         total = total + values[k]
     total
 `);
-  // Its helpers may wait (the nested Parallel.init), so tz_small_realloc stays out of line (the header of heap-small.ll with
+  // Its helpers may wait (the nested Parallel.init), so tsuzuri_small_realloc stays out of line (the header of heap-small.ll with
   // noinline before its brace); a program whose helpers cannot wait keeps the header as it is (tests/allocator.rs).
   const nestedIr = join(work, "nested.ll");
   build(nested, ["--emit", "llvm", "--allocator", "small"], nestedIr);
-  const realloc = readFileSync(join(root, "src/runtime/heap-small.ll"), "utf8").split(/\r?\n/).find((line) => line.startsWith("define internal ptr @tz_small_realloc("));
-  const nestedRealloc = readFileSync(nestedIr, "utf8").split(/\r?\n/).filter((line) => line.startsWith("define internal ptr @tz_small_realloc("));
-  assert.deepEqual(nestedRealloc.map((line) => line.replace(' "probe-stack"="inline-asm"', "").replace(" uwtable", "")), [realloc.replace(/ \{$/, " noinline {")], "nested: tz_small_realloc is noinline");
-  // PM11 + TZ14: @tz.alloc.fast reads @tz_small_tc, so waiting Parallel.* helpers keep it noinline too.
+  const realloc = readFileSync(join(root, "src/runtime/heap-small.ll"), "utf8").split(/\r?\n/).find((line) => line.startsWith("define internal ptr @tsuzuri_small_realloc("));
+  const nestedRealloc = readFileSync(nestedIr, "utf8").split(/\r?\n/).filter((line) => line.startsWith("define internal ptr @tsuzuri_small_realloc("));
+  assert.deepEqual(nestedRealloc.map((line) => line.replace(' "probe-stack"="inline-asm"', "").replace(" uwtable", "")), [realloc.replace(/ \{$/, " noinline {")], "nested: tsuzuri_small_realloc is noinline");
+  // PM11 + TZ14: @tz.alloc.fast reads @tsuzuri_small_tc, so waiting Parallel.* helpers keep it noinline too.
   const nestedFast = readFileSync(nestedIr, "utf8").split(/\r?\n/).filter((line) => line.startsWith("define internal noalias ptr @tz.alloc.fast("));
   assert.equal(nestedFast.length, 1, "nested defines @tz.alloc.fast once");
   assert.ok(nestedFast[0].includes(" noinline "), `nested: @tz.alloc.fast must be noinline: ${nestedFast[0]}`);
@@ -470,13 +470,13 @@ fn make_b count =
 #include <stdio.h>
 int64_t tz_make_a(int64_t);
 int64_t tz_make_b(int64_t);
-void tz_small_stats(uint64_t *out);
+void tsuzuri_small_stats(uint64_t *out);
 int main(int argc, char **argv) {
     char which = argc > 1 ? argv[1][0] : 'c';
     if (which != 'b') assert(tz_make_a(20) == 210);
     if (which != 'a') assert(tz_make_b(5) == 10);
     uint64_t stats[5];
-    tz_small_stats(stats);
+    tsuzuri_small_stats(stats);
     assert(stats[0] == stats[1]);
     printf("%llu\\n", (unsigned long long)stats[2]);
     return 0;
@@ -556,7 +556,7 @@ define void @cse_three(i64 %x) {
   const cseOpt = execute(clang, ["-O3", "-Wno-override-module", "-S", "-emit-llvm", "-x", "ir", cseProbe, "-o", "-"]).stdout;
   const cseBody = cseOpt.match(/^define [^\n]*@cse_three\(.*?^}/ms)?.[0] ?? assert.fail("cse_three is missing");
   assert.equal((cseBody.match(/@llvm\.threadlocal\.address/g) ?? []).length, 1, `TLS lookup should be CSE'd to 1:\n${cseBody}`);
-  assert.ok(!cseBody.includes("@tz_small_alloc("), `fast path should not call @tz_small_alloc directly:\n${cseBody}`);
+  assert.ok(!cseBody.includes("@tsuzuri_small_alloc("), `fast path should not call @tsuzuri_small_alloc directly:\n${cseBody}`);
   assert.ok(cseBody.includes("@tz.alloc.slow("), `cold fallback should call @tz.alloc.slow:\n${cseBody}`);
 
   // I. PR61: the drops of a moved value free null. That null never reaches the C library, whichever native heap is under

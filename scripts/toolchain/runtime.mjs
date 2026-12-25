@@ -9,7 +9,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const environmentNames = ['SDKROOT', 'DEVELOPER_DIR', 'MACOSX_DEPLOYMENT_TARGET', 'INCLUDE', 'LIB', 'LIBPATH',
   'CPATH', 'C_INCLUDE_PATH', 'CPLUS_INCLUDE_PATH', 'LIBRARY_PATH', 'SOURCE_DATE_EPOCH',
   'TSUZURI_SYSROOT', 'TSUZURI_ZIG', 'TSUZURI_LLVM_CLANG'];
-const inlineMath = name => /^tz_math_(sqrt|fabs)_f(32|64)$/.test(name);
+const inlineMath = name => /^tsuzuri_math_(sqrt|fabs)_f(32|64)$/.test(name);
 async function resourceFingerprint(directory, compiler) {
   const resources = [];
   async function collect(current, prefix = '') {
@@ -28,7 +28,7 @@ async function resourceFingerprint(directory, compiler) {
   return hash(JSON.stringify(resources));
 }
 export const mathObjectSource = source => source.replace(/^define internal (.*?@(\w+)\()/gm,
-  (line, signature, name) => /^tz_math_.*_f(32|64)$/.test(name) && !inlineMath(name)
+  (line, signature, name) => /^tsuzuri_math_.*_f(32|64)$/.test(name) && !inlineMath(name)
     ? `define hidden ${signature}` : line);
 
 /** The objects of a full bundle: numeric/math (native and two WebAssembly variants), the three C combinations of

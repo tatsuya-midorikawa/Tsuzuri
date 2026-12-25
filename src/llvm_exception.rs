@@ -312,7 +312,7 @@ impl FunctionEmitter<'_, '_> {
                 unreachable!("power is checked to integers, f32 and f64")
             };
             return self.value(format!(
-                "call {llvm} @tz_math_pow_f{bits}({llvm} {base}, {llvm} {exponent})"
+                "call {llvm} @tsuzuri_math_pow_f{bits}({llvm} {base}, {llvm} {exponent})"
             ));
         };
         // Every product of the loop reports to the one site of the `**` (A23).

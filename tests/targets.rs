@@ -100,7 +100,7 @@ fn native_ir_follows_the_target_it_is_emitted_for() {
         let hardware = triple.arch() == Arch::Aarch64;
         assert_eq!(ir.contains("@llvm.fma.f64"), hardware, "{}", triple.name());
         assert_eq!(
-            ir.contains("call void @tz_soft_fma("),
+            ir.contains("call void @tsuzuri_soft_fma("),
             !hardware,
             "{}",
             triple.name()

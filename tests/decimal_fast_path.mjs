@@ -1,5 +1,5 @@
 // D17: IEEE 754-2008 BID fast-path differential E2E suite for d32 and d64.
-// Verifies 100% bit-for-bit identity against the C `tz_soft_*` reference oracle AND
+// Verifies 100% bit-for-bit identity against the C `tsuzuri_soft_*` reference oracle AND
 // end-to-end execution across native (-O0 / -O3) and WebAssembly (-O0 / -O3, 0 imports),
 // covering preferred quantum, ties-to-even midpoints, subnormals, overflows, non-canonical
 // BID bit patterns, extreme exponent deltas, Math.*, Hash, casts, Display, Format, and Parse.
@@ -35,7 +35,7 @@ function run(program, args) {
 }
 
 try {
-  // 1. Direct C differential oracle comparing tz_bid32_* / tz_bid64_* against tz_soft_* bit-for-bit.
+  // 1. Direct C differential oracle comparing tsuzuri_bid32_* / tsuzuri_bid64_* against tsuzuri_soft_* bit-for-bit.
   const oracleSrc = join(temp, "oracle.c");
   const oracleExe = join(temp, process.platform === "win32" ? "oracle.exe" : "oracle");
   writeFileSync(
@@ -52,13 +52,13 @@ static u64 next_u64(void) { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17;
 static u64 soft64(u64 a, u64 b, int op) {
     unsigned char out[8], la[8], rb[8];
     store(la, a, 64); store(rb, b, 64);
-    tz_soft_op(out, la, rb, 5, op);
+    tsuzuri_soft_op(out, la, rb, 5, op);
     return (u64)load(out, 64);
 }
 static u32 soft32(u32 a, u32 b, int op) {
     unsigned char out[4], la[4], rb[4];
     store(la, a, 32); store(rb, b, 32);
-    tz_soft_op(out, la, rb, 4, op);
+    tsuzuri_soft_op(out, la, rb, 4, op);
     return (u32)load(out, 32);
 }
 
@@ -68,68 +68,68 @@ int main(void) {
     u64 pool[256];
     int n = 0;
     for (int s = 0; s <= 1; ++s) {
-        pool[n++] = tz_bid64_special(1, s);
-        pool[n++] = tz_bid64_special(2, s);
-        pool[n++] = tz_bid64_special(2, s) | 99ULL;
+        pool[n++] = tsuzuri_bid64_special(1, s);
+        pool[n++] = tsuzuri_bid64_special(2, s);
+        pool[n++] = tsuzuri_bid64_special(2, s) | 99ULL;
         pool[n++] = ((u64)s << 63) | (3ULL << 61) | (398ULL << 51) | (10000000000000000ULL & ((1ULL << 51) - 1));
     }
     for (int i = 0; i < 14; ++i)
         for (int j = 0; j < 15 && n < 254; ++j)
             if ((i + j) % 2 == 0) {
-                pool[n++] = tz_bid64_encode(0, exps64[i], coeffs64[j]);
-                pool[n++] = tz_bid64_encode(1, exps64[i], coeffs64[j]);
+                pool[n++] = tsuzuri_bid64_encode(0, exps64[i], coeffs64[j]);
+                pool[n++] = tsuzuri_bid64_encode(1, exps64[i], coeffs64[j]);
             }
 
     for (int i = 0; i < n; ++i) {
         unsigned char ia[8], out[8];
         store(ia, pool[i], 64);
         for (int u = 0; u <= 5; ++u) {
-            tz_soft_math_unary(out, ia, 5, u);
-            if (tz_bid64_unary(pool[i], u) != (u64)load(out, 64)) return 10 + u;
+            tsuzuri_soft_math_unary(out, ia, 5, u);
+            if (tsuzuri_bid64_unary(pool[i], u) != (u64)load(out, 64)) return 10 + u;
         }
-        tz_soft_hash_canonical(out, ia, 5);
-        if (tz_bid64_hash_canonical(pool[i]) != (u64)load(out, 64)) return 20;
+        tsuzuri_soft_hash_canonical(out, ia, 5);
+        if (tsuzuri_bid64_hash_canonical(pool[i]) != (u64)load(out, 64)) return 20;
         char f1[128], f2[128];
-        int l1 = tz_soft_format(f1, ia, 5), l2 = tz_bid64_format(f2, pool[i]);
+        int l1 = tsuzuri_soft_format(f1, ia, 5), l2 = tsuzuri_bid64_format(f2, pool[i]);
         if (l1 != l2 || memcmp(f1, f2, (size_t)l1) != 0) return 21;
         for (int j = 0; j < n; ++j) {
             u64 a = pool[i], b = pool[j];
-            if (tz_bid64_add(a, b) != soft64(a, b, 0)) return 1;
-            if (tz_bid64_sub(a, b) != soft64(a, b, 1)) return 2;
-            if (tz_bid64_mul(a, b) != soft64(a, b, 2)) return 3;
-            if (tz_bid64_div(a, b) != soft64(a, b, 3)) return 4;
+            if (tsuzuri_bid64_add(a, b) != soft64(a, b, 0)) return 1;
+            if (tsuzuri_bid64_sub(a, b) != soft64(a, b, 1)) return 2;
+            if (tsuzuri_bid64_mul(a, b) != soft64(a, b, 2)) return 3;
+            if (tsuzuri_bid64_div(a, b) != soft64(a, b, 3)) return 4;
             unsigned char ib[8]; store(ib, b, 64);
-            if (tz_bid64_cmp(a, b) != tz_soft_cmp(ia, ib, 5)) return 5;
+            if (tsuzuri_bid64_cmp(a, b) != tsuzuri_soft_cmp(ia, ib, 5)) return 5;
         }
     }
     for (int i = 0; i < 50000; ++i) {
         u64 a = next_u64(), b = next_u64(), c = next_u64();
-        if (tz_bid64_add(a, b) != soft64(a, b, 0)) return 31;
-        if (tz_bid64_sub(a, b) != soft64(a, b, 1)) return 32;
-        if (tz_bid64_mul(a, b) != soft64(a, b, 2)) return 33;
-        if (tz_bid64_div(a, b) != soft64(a, b, 3)) return 34;
+        if (tsuzuri_bid64_add(a, b) != soft64(a, b, 0)) return 31;
+        if (tsuzuri_bid64_sub(a, b) != soft64(a, b, 1)) return 32;
+        if (tsuzuri_bid64_mul(a, b) != soft64(a, b, 2)) return 33;
+        if (tsuzuri_bid64_div(a, b) != soft64(a, b, 3)) return 34;
         unsigned char ia[8], ib[8], ic[8], out[8];
         store(ia, a, 64); store(ib, b, 64); store(ic, c, 64);
-        tz_soft_fma(out, ia, ib, ic, 5);
-        if (tz_bid64_fma(a, b, c) != (u64)load(out, 64)) return 35;
+        tsuzuri_soft_fma(out, ia, ib, ic, 5);
+        if (tsuzuri_bid64_fma(a, b, c) != (u64)load(out, 64)) return 35;
 
         u32 a3 = (u32)a, b3 = (u32)b;
-        if (tz_bid32_add(a3, b3) != soft32(a3, b3, 0)) return 41;
-        if (tz_bid32_sub(a3, b3) != soft32(a3, b3, 1)) return 42;
-        if (tz_bid32_mul(a3, b3) != soft32(a3, b3, 2)) return 43;
-        if (tz_bid32_div(a3, b3) != soft32(a3, b3, 3)) return 44;
+        if (tsuzuri_bid32_add(a3, b3) != soft32(a3, b3, 0)) return 41;
+        if (tsuzuri_bid32_sub(a3, b3) != soft32(a3, b3, 1)) return 42;
+        if (tsuzuri_bid32_mul(a3, b3) != soft32(a3, b3, 2)) return 43;
+        if (tsuzuri_bid32_div(a3, b3) != soft32(a3, b3, 3)) return 44;
     }
     // Explicit IEEE 754-2008 preferred-quantum raw-bit assertions:
     // 1.20 + 1.30 -> coeff 250, quantum -2
-    if (tz_bid64_add(tz_bid64_encode(0, -2, 120), tz_bid64_encode(0, -2, 130)) != tz_bid64_encode(0, -2, 250)) return 51;
+    if (tsuzuri_bid64_add(tsuzuri_bid64_encode(0, -2, 120), tsuzuri_bid64_encode(0, -2, 130)) != tsuzuri_bid64_encode(0, -2, 250)) return 51;
     // 1.20 * 1.50 -> coeff 18000, quantum -4
-    if (tz_bid64_mul(tz_bid64_encode(0, -2, 120), tz_bid64_encode(0, -2, 150)) != tz_bid64_encode(0, -4, 18000)) return 52;
+    if (tsuzuri_bid64_mul(tsuzuri_bid64_encode(0, -2, 120), tsuzuri_bid64_encode(0, -2, 150)) != tsuzuri_bid64_encode(0, -4, 18000)) return 52;
     // 10.00 / 2.0 -> coeff 50, quantum -1
-    if (tz_bid64_div(tz_bid64_encode(0, -2, 1000), tz_bid64_encode(0, -1, 20)) != tz_bid64_encode(0, -1, 50)) return 53;
+    if (tsuzuri_bid64_div(tsuzuri_bid64_encode(0, -2, 1000), tsuzuri_bid64_encode(0, -1, 20)) != tsuzuri_bid64_encode(0, -1, 50)) return 53;
     // 1.50 - 1.50 -> +0, quantum -2
-    if (tz_bid64_sub(tz_bid64_encode(0, -2, 150), tz_bid64_encode(0, -2, 150)) != tz_bid64_encode(0, -2, 0)) return 54;
+    if (tsuzuri_bid64_sub(tsuzuri_bid64_encode(0, -2, 150), tsuzuri_bid64_encode(0, -2, 150)) != tsuzuri_bid64_encode(0, -2, 0)) return 54;
     // Math.floor(2.00) -> coeff 200, quantum -2
-    if (tz_bid64_unary(tz_bid64_encode(0, -2, 200), 1) != tz_bid64_encode(0, -2, 200)) return 55;
+    if (tsuzuri_bid64_unary(tsuzuri_bid64_encode(0, -2, 200), 1) != tsuzuri_bid64_encode(0, -2, 200)) return 55;
     return 0;
 }
 `,
@@ -218,11 +218,11 @@ fn math_casts_and_d32 =
     assert.equal(e.tz_math_casts_and_d32(), 1n, `wasm ${opt} math_casts_and_d32`);
   }
 
-  // 3. Binary size check: `examples/hello` links neither `tz_soft_` nor `tz_bid`, and `d64` add-only links no `tzrt_big`.
+  // 3. Binary size check: `examples/hello` links neither `tsuzuri_soft_` nor `tsuzuri_bid`, and `d64` add-only links no `tzrt_big`.
   const helloIr = join(temp, "hello.ll");
   run(compiler, ["build", "examples/hello", "--emit", "llvm", "-o", helloIr]);
   const helloText = readFileSync(helloIr, "utf8");
-  assert.ok(!helloText.includes("tz_soft_") && !helloText.includes("tz_bid"), "hello must not include numeric runtime");
+  assert.ok(!helloText.includes("tsuzuri_soft_") && !helloText.includes("tsuzuri_bid"), "hello must not include numeric runtime");
 
   console.log("decimal_fast_path: C oracle + native/WASM -O0/-O3 + binary isolation passed");
 } finally {

@@ -1064,7 +1064,7 @@ do! IO.puts (Helpers.functions())
       execute(compiler, ["build", slimDirectFile, "-O3", "-o", slimExe]);
       const nmOut = spawnSync(process.env.TSUZURI_NM ?? "nm", ["-a", slimExe], { encoding: "utf8" });
       if (!nmOut.error && nmOut.status === 0) {
-        for (const forbidden of ["Utf8String.of_str", "tz.utf8string.from_string.bulk", "tz.string.concat_into", "tz_small_"]) {
+        for (const forbidden of ["Utf8String.of_str", "tz.utf8string.from_string.bulk", "tz.string.concat_into", "tsuzuri_small_"]) {
           assert.ok(!nmOut.stdout.includes(forbidden), `direct-only -O3 executable should not link ${forbidden}`);
         }
       }
