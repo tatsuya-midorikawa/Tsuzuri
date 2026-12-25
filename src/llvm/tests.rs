@@ -1186,6 +1186,136 @@ define internal ptr @tz.alloc(i64 %n) nounwind {\nentry:\n  ret ptr null\n}\n";
     }
 
     #[test]
+    fn ga77_heap_fits_emits_allocation_size_trap_and_with_cap_span() {
+        let source = "\
+@inline(never)
+def neg_new :: i64 -> i64
+fn neg_new n =
+    let t = new [i64](n, \\i -> i * 2)
+    let mut s = 0
+    for x in t do s = s + x
+    s
+
+@inline(never)
+def neg_cap :: i64 -> i64
+fn neg_cap n =
+    let t = {
+        let mut b = Vec.with_cap n;
+        for i in 0 ..< 3 do Vec.push_mut i (ref mut b);
+        Vec.to_array b
+    }
+    let mut s = 0
+    for x in t do s = s + x
+    s
+
+@inline(never)
+def neg_cap_flat :: i64 -> i64
+fn neg_cap_flat n =
+    let mut b = Vec.with_cap n
+    for i in 0 ..< 3 do Vec.push_mut i (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for x in t do s = s + x
+    s
+
+export def run_all :: i64 -> i64 = \\n -> neg_new n + neg_cap n + neg_cap_flat n
+";
+        let module = checked(source);
+        let sources = [TrapSource {
+            path: "Main.tz",
+            text: source,
+        }];
+        let new_start = source.find("new [i64](n, \\i -> i * 2)").unwrap();
+        let new_end = new_start + "new [i64](n, \\i -> i * 2)".len();
+        let cap1_start = source.find("Vec.with_cap n;").unwrap();
+        let cap1_end = cap1_start + "Vec.with_cap n".len();
+        let cap2_start = source.rfind("Vec.with_cap n").unwrap();
+        let cap2_end = cap2_start + "Vec.with_cap n".len();
+
+        for wasm in [false, true] {
+            let options = EmitOptions {
+                entry: Entry::Library,
+                wasm,
+                debug_output: false,
+                runtime_objects: false,
+                wasm_simd128: false,
+                allocator: Allocator::System,
+                f16: F16Path::Soft,
+            };
+            let output = emit_with_trap_info_finished(
+                &module,
+                options,
+                &sources,
+                &|_| TrapNumbering::Dense,
+                Finish {
+                    simplify: true,
+                    ..Finish::default()
+                },
+            )
+            .unwrap();
+            let body = output
+                .ir
+                .split("define internal i8 @tz.builtin.$wasm.__heap_fits.")
+                .nth(1)
+                .and_then(|s| s.split("\n}").next())
+                .expect("missing @tz.builtin.$wasm.__heap_fits definition");
+            let reports = body
+                .lines()
+                .filter(|line| line.contains("@tz.trap.report("))
+                .count();
+            let kinds: Vec<u32> = body
+                .lines()
+                .filter_map(|line| {
+                    line.trim()
+                        .strip_prefix("%tz.trap.")?
+                        .split_once(" = add i32 %tz.context, ")?
+                        .1
+                        .parse()
+                        .ok()
+                })
+                .collect();
+            assert_eq!(reports, 1, "wasm={wasm}:\n{body}");
+            assert_eq!(
+                kinds,
+                [TrapKind::AllocationSize as u32],
+                "wasm={wasm}:\n{body}"
+            );
+            if wasm {
+                assert!(
+                    body.contains("@tz.wasm.heap_fits("),
+                    "wasm __heap_fits must check @tz.wasm.heap_fits:\n{body}"
+                );
+            }
+            for (label, start, end) in [
+                ("new", new_start, new_end),
+                ("cap", cap1_start, cap1_end),
+                ("cap_flat", cap2_start, cap2_end),
+            ] {
+                assert!(
+                    output
+                        .trap_sites
+                        .iter()
+                        .any(|site| site.kind == TrapKind::AllocationSize
+                            && site.span.start == start
+                            && site.span.end == end),
+                    "wasm={wasm} {label}: missing AllocationSize site {start}..{end} in {:?}",
+                    output.trap_sites
+                );
+                assert!(
+                    !output
+                        .trap_sites
+                        .iter()
+                        .any(|site| site.kind == TrapKind::NumericRuntime
+                            && site.span.start >= start
+                            && site.span.end <= end),
+                    "wasm={wasm} {label}: unexpected NumericRuntime site in {start}..{end}: {:?}",
+                    output.trap_sites
+                );
+            }
+        }
+    }
+
+    #[test]
     fn stack_checks_follow_static_allocas_in_every_definition() {
         let ir = "@text = constant [8 x i8] c\"define {\"\ndeclare void @external()\ndefine internal i64 @a(i64 %x) nounwind {\nentry:\n  ret i64 %x\n}\ndefine void @b() {\n  ret void\n}\ndefine i32 @c() {\n0: ; entry\n  ret i32 0\n}\ndefine i32 @tsuzuri_overflow_count() nounwind {\nentry:\n  ret i32 1\n}\n";
         let call = "  call void @tz.stack.check()\n";

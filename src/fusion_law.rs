@@ -1285,7 +1285,7 @@ impl<'a> FusionCtx<'a> {
                 continue;
             };
             let cap = match (builtin, args) {
-                (Builtin::VecWithCapacity, [n]) => Some(n.clone()),
+                (Builtin::VecWithCapacity, [n]) => Some((n.clone(), init.span)),
                 (Builtin::VecEmpty, []) => None,
                 _ => continue,
             };
@@ -1316,7 +1316,9 @@ impl<'a> FusionCtx<'a> {
         if prefix_bindings
             .iter()
             .any(|(_, e)| expr_mentions_local(e, b_id))
-            || cap.as_ref().is_some_and(|c| expr_mentions_local(c, b_id))
+            || cap
+                .as_ref()
+                .is_some_and(|(c, _)| expr_mentions_local(c, b_id))
         {
             return None;
         }
@@ -1350,9 +1352,9 @@ impl<'a> FusionCtx<'a> {
             return None;
         }
         let effective_cap = if bounded && !saw_growing_push {
-            cap
+            cap.map(|(c, _)| c)
         } else {
-            if let Some(cap_expr) = cap {
+            if let Some((cap_expr, init_span)) = cap {
                 let cap_span = cap_expr.span;
                 let cap_local = self.fresh_local("$fuse_cap", Type::I64, false, cap_span);
                 let cap_ref = TypedExpr {
@@ -1360,8 +1362,8 @@ impl<'a> FusionCtx<'a> {
                     ty: Type::I64,
                     span: cap_span,
                 };
-                let check = make_wasm_heap_fits_call(elem_ty.clone(), cap_ref, cap_span);
-                let check_local = self.fresh_local("$fuse_cap_chk", Type::Unit, false, cap_span);
+                let check = make_wasm_heap_fits_call(elem_ty.clone(), cap_ref, init_span);
+                let check_local = self.fresh_local("$fuse_cap_chk", Type::Unit, false, init_span);
                 prefix_bindings.push((cap_local, cap_expr));
                 prefix_bindings.push((check_local, check));
             }
@@ -1408,7 +1410,7 @@ impl<'a> FusionCtx<'a> {
                 continue;
             };
             let cap = match (builtin, args) {
-                (Builtin::VecWithCapacity, [n]) => Some(n.clone()),
+                (Builtin::VecWithCapacity, [n]) => Some((n.clone(), init.span)),
                 (Builtin::VecEmpty, []) => None,
                 _ => continue,
             };
@@ -1419,7 +1421,10 @@ impl<'a> FusionCtx<'a> {
         }
         let (b_idx, b_id, cap, finish_is_list) = found?;
         let bounded = cap.is_some();
-        if cap.as_ref().is_some_and(|c| expr_mentions_local(c, b_id)) {
+        if cap
+            .as_ref()
+            .is_some_and(|(c, _)| expr_mentions_local(c, b_id))
+        {
             return None;
         }
         let mut body_bindings = preceding[b_idx + 1..].to_vec();
@@ -1462,9 +1467,9 @@ impl<'a> FusionCtx<'a> {
         }
         let mut prefix_bindings = Vec::new();
         let effective_cap = if bounded && !saw_growing_push {
-            cap
+            cap.map(|(c, _)| c)
         } else {
-            if let Some(cap_expr) = cap {
+            if let Some((cap_expr, init_span)) = cap {
                 let cap_span = cap_expr.span;
                 let cap_local = self.fresh_local("$fuse_cap", Type::I64, false, cap_span);
                 let cap_ref = TypedExpr {
@@ -1472,8 +1477,8 @@ impl<'a> FusionCtx<'a> {
                     ty: Type::I64,
                     span: cap_span,
                 };
-                let check = make_wasm_heap_fits_call(elem_ty.clone(), cap_ref, cap_span);
-                let check_local = self.fresh_local("$fuse_cap_chk", Type::Unit, false, cap_span);
+                let check = make_wasm_heap_fits_call(elem_ty.clone(), cap_ref, init_span);
+                let check_local = self.fresh_local("$fuse_cap_chk", Type::Unit, false, init_span);
                 prefix_bindings.push((cap_local, cap_expr));
                 prefix_bindings.push((check_local, check));
             }
