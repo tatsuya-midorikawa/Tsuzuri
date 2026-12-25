@@ -11810,11 +11810,19 @@ impl TypeAliasExpansion<'_> {
             TypeExprKind::ArrayView(inner) => {
                 TypeExprKind::ArrayView(Box::new(self.expand(inner, module, depth + 1)?))
             }
-            // A length names a constant or a length parameter, never an alias.
             TypeExprKind::FixedArray(element, length) => TypeExprKind::FixedArray(
                 Box::new(self.expand(element, module, depth + 1)?),
-                length.clone(),
+                Box::new(self.length(length, module)),
             ),
+            TypeExprKind::Dyn(dyn_type) if !self.active.is_empty() => {
+                let mut resolved = dyn_type.clone();
+                for class in &mut resolved.classes {
+                    if let Some(key) = self.names.class(module, &class.text, class.span)? {
+                        class.text = key_path(key);
+                    }
+                }
+                TypeExprKind::Dyn(resolved)
+            }
             TypeExprKind::List(inner) => {
                 TypeExprKind::List(Box::new(self.expand(inner, module, depth + 1)?))
             }
@@ -11893,8 +11901,51 @@ impl TypeAliasExpansion<'_> {
         Ok(result)
     }
 
-    /// Expands type arguments; a length argument (A16) names a constant or a length parameter,
-    /// never an alias, so it stays as written.
+    /// GD82: replaces constant names in a length, scale, or length argument written in an alias
+    /// body with their scalar values evaluated in `module`, before `substitute` runs.
+    fn length(&self, expression: &TypeExpr, module: &str) -> TypeExpr {
+        if self.active.is_empty() {
+            return expression.clone();
+        }
+        let kind = match &expression.kind {
+            TypeExprKind::Named(name) => {
+                if let Some((_, Some(value))) =
+                    self.names.const_scalar(module, name, expression.span)
+                {
+                    match value {
+                        const_type_expr::ConstScalarValue::I64(n) if n >= 0 => {
+                            TypeExprKind::Length(n as u64)
+                        }
+                        _ => TypeExprKind::ConstExpr(Box::new(const_type_expr::scalar_to_expr(
+                            value,
+                            expression.span,
+                        ))),
+                    }
+                } else {
+                    expression.kind.clone()
+                }
+            }
+            TypeExprKind::ConstExpr(expr) => {
+                let mut cloned = expr.clone();
+                const_type_expr::substitute_constants(&mut cloned, module, self.names);
+                TypeExprKind::ConstExpr(cloned)
+            }
+            TypeExprKind::Tuple(factors) => TypeExprKind::Tuple(
+                factors
+                    .iter()
+                    .map(|factor| self.length(factor, module))
+                    .collect(),
+            ),
+            _ => expression.kind.clone(),
+        };
+        TypeExpr {
+            kind,
+            span: expression.span,
+        }
+    }
+
+    /// Expands type arguments; a length argument (A16) resolves constants in its declaring module
+    /// when expanding an alias body (GD82).
     fn arguments(
         &mut self,
         args: &[TypeExpr],
@@ -11906,7 +11957,7 @@ impl TypeAliasExpansion<'_> {
             .enumerate()
             .map(|(index, arg)| {
                 if lengths.get(index).copied().unwrap_or(false) {
-                    Ok(arg.clone())
+                    Ok(self.length(arg, module))
                 } else {
                     self.expand(arg, module, depth + 1)
                 }

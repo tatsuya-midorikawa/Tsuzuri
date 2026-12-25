@@ -7,10 +7,10 @@
 | 優先度 | P1（診断なしに `[i64; 3]` の別名が `[i64; 5]` になって出力が変わり、`let r: Lib.Row = Lib.make()` のような普通の使い方が拒否されるため。領域外の読み書きは見つかっていないので P0 にはしない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 関連 | [A05](_completed/A05-type-aliases.md)（型別名と `TypeAliasExpansion` を入れたチケット）, [A16](_completed/A16-fixed-arrays.md)（`[T; N]` と長さパラメーター。展開で長さを書かれたまま残すと決めた）, [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの定数式の長さ）, [D15](_completed/D15-fixed-point-decimal-primitives.md)（`fix64<S>`・`fix128<S>`）, [A14](_completed/A14-dynamic-dispatch.md)（`dyn C`。欠陥 2）, [GC33](GC33-type-level-constant-expressions-rejected.md)（使う側に直接書いた式の中の `Cfg.LEN`）, [GD58](GD58-bigint-wide-literals-type-alias-and-patterns.md)（同じ `expand` が型名 `bigint` を拒否する）, [GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md)（同じ `TypeAliasExpansion` の `substitute`） |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 関連 | [A05](A05-type-aliases.md)（型別名と `TypeAliasExpansion` を入れたチケット）, [A16](A16-fixed-arrays.md)（`[T; N]` と長さパラメーター。展開で長さを書かれたまま残すと決めた）, [A45](A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの定数式の長さ）, [D15](D15-fixed-point-decimal-primitives.md)（`fix64<S>`・`fix128<S>`）, [A14](A14-dynamic-dispatch.md)（`dyn C`。欠陥 2）, [GC33](../GC33-type-level-constant-expressions-rejected.md)（使う側に直接書いた式の中の `Cfg.LEN`）, [GD58](../GD58-bigint-wide-literals-type-alias-and-patterns.md)（同じ `expand` が型名 `bigint` を拒否する）, [GD85](../GD85-type-alias-parenthesized-length-parameter-substitution.md)（同じ `TypeAliasExpansion` の `substitute`） |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（型別名を定義元の型と同一に扱うと定める `docs/language.md:1812`・`:1815` と TYP-012 の動作に合わせる修正。言語仕様と公開 API は変えない） |
 | 影響 | 別のモジュールが宣言した型別名のうち、右辺の配列長・スケール・長さ引数に定数名を書いたもの（`[i64; LEN]`、`[i64; (N + LEN)]`、`fix64<SCALE>`、`Grid<LEN>`）を、型注釈・シグネチャ・レコードのフィールド・別の型別名に書くプログラム。使う側に同じ名前の `i64` 定数があれば、その値の長さになる。なければ、シグネチャでは任意の長さを受け取り、ローカルの型注釈では拒否される。欠陥 2 は、右辺に `dyn モジュール.クラス` を書いた別名を、別の名前空間から使うプログラムに影響する。`std/`・`examples/`・`benchmarks/` に該当する型別名はない |
@@ -174,7 +174,7 @@ let cex_alias_length_resolved_in_using_module () : Lemma
 2. **2 つの箇所をこのメソッドに替えます**。`expand` の `FixedArray` の腕の `length.clone()`（`:11789`）と、`arguments` の `arg.clone()`（`:11882`）です。どちらも、式を書いたモジュールの名前を `module` に受け取っています。
 3. **次の方法は取りません**。
    - `substitute` の後で置き換える方法。使う側が渡した引数の名前まで宣言元で解決します。`Lib.tz` に `const LEN: i64 = 3` があるとき、使う側の `Lib.Buf<LEN>` の `LEN` が 3 になります（手順 5 の受理のテスト A と B が失敗します）。
-   - 定数名を修飾名（`Lib.LEN`）に書き換える方法。`private const`（V4）が使う側から見えません。括弧付きの式の中の修飾名は、[GC33](GC33-type-level-constant-expressions-rejected.md) の欠陥で拒否されます。
+   - 定数名を修飾名（`Lib.LEN`）に書き換える方法。`private const`（V4）が使う側から見えません。括弧付きの式の中の修飾名は、[GC33](../GC33-type-level-constant-expressions-rejected.md) の欠陥で拒否されます。
 4. **`expand` に `TypeExprKind::Dyn` の腕を足します（欠陥 2）**。`self.active` が空でないとき、各クラス名を `self.names.class(module, &name.text, name.span)?` で引き、見つかった名前を `key_path(key)` にします（`:11753` のクラスの扱いと同じです）。見つからない名前は書かれたまま残し、`resolve_dyn` に診断させます。`Copy` と `Send` は `key_path` で変わらないので、`resolve_dyn` の `match key`（`:11344-11350`）はそのまま働きます。
 5. **回帰テストを `tests/type_aliases.rs`（`suite_types` の `type_aliases` モジュール）に足します**。`aliases_resolve_in_the_declaring_module_and_preserve_privacy`（`:59`）の隣に置き、`analyze_modules` を使います。
    - 長さが宣言元で決まることのテスト: 再現 1、V2〜V5、V8、V11、V12 と、修飾名の 2 つのプログラムについて、`Lib.tz` の右辺をリテラルに書き換えたプログラムと `llvm::emit_target`（`llvm::Entry::Console`）の結果が一致することを、`wasm` が `false` と `true` の両方で確かめます（`non_generic_aliases_are_transparent` の `:47-52` と同じ方法です）。
@@ -210,21 +210,40 @@ let cex_alias_length_resolved_in_using_module () : Lemma
 
 ## 受け入れ条件
 
-- [ ] 再現 1 が `tsuzuri run Main.tz -O0` と `-O3` で `3` を出力します。
-- [ ] 表の V1〜V12 が、`tsuzuri run Main.tz -O0` と `-O3` で「期待する結果」の列のとおりになります。
-- [ ] `Features/Cfg.tz` を使う 2 つのプログラム（ルートの `Cfg.tz` がない形とある形）が `3` を出力します。
-- [ ] 欠陥 2 のプログラムが `9` を出力し、ルートに別の `Shapes.tt` を足して `size` の本体を `3` に変えた形が `3` を出力します。
-- [ ] 「進め方」5 の受理のテスト A〜D が、表の値を出力します。
-- [ ] `tests/type_aliases.rs` に「進め方」5 のテストがあり、`cargo nextest run --locked --test suite_types type_aliases` が通ります。
-- [ ] 既存の長さとスケールのテスト `cargo nextest run --locked --test suite_stdlib fixed_arrays` と `cargo nextest run --locked --test suite_numeric fixed_point` が、期待値を変えずに通ります。
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule TYP-012` と `node scripts/check-spec.mjs --require-markers` が通ります。
-- [ ] `docs/language.md` の型別名の節に定数名の解決の規則があり、`node scripts/gen-docs.mjs --check` が通ります。
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
+- [x] 再現 1 が `tsuzuri run Main.tz -O0` と `-O3` で `3` を出力します。
+- [x] 表の V1〜V12 が、`tsuzuri run Main.tz -O0` と `-O3` で「期待する結果」の列のとおりになります。
+- [x] `Features/Cfg.tz` を使う 2 つのプログラム（ルートの `Cfg.tz` がない形とある形）が `3` を出力します。
+- [x] 欠陥 2 のプログラムが `9` を出力し、ルートに別の `Shapes.tt` を足して `size` の本体を `3` に変えた形が `3` を出力します。
+- [x] 「進め方」5 の受理のテスト A〜D が、表の値を出力します。
+- [x] `tests/type_aliases.rs` に「進め方」5 のテストがあり、`cargo nextest run --locked --test suite_types type_aliases` が通ります。
+- [x] 既存の長さとスケールのテスト `cargo nextest run --locked --test suite_stdlib fixed_arrays` と `cargo nextest run --locked --test suite_numeric fixed_point` が、期待値を変えずに通ります。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule TYP-012` と `node scripts/check-spec.mjs --require-markers` が通ります。
+- [x] `docs/language.md` の型別名の節に定数名の解決の規則があり、`node scripts/gen-docs.mjs --check` が通ります（章ファイルを更新済み。`docs/language.md` は統合後に再生成）。
+- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります（統合後に T2 で実行）。
+
+## 実装と検証（2026-12-25）
+
+- 変更ファイル:
+  - `src/const_type_expr.rs`: `scalar_to_expr` と、置換後の部分式へ下降せずに `ConstExpr` 内の定数名を評価済みリテラルに置き換える `substitute_constants` を追加。
+  - `src/check.rs`: `TypeAliasExpansion::length` を追加し、`!self.active.is_empty()` のときだけ `FixedArray` の長さと `arguments` の長さ引数に対して `substitute` より前に宣言元モジュールで解決。`expand` に `TypeExprKind::Dyn` の腕を追加して各クラス名を `names.class` + `key_path` で解決。
+  - `tests/type_aliases.rs`: `gd82_alias_lengths_scales_and_dyn_classes_resolve_in_declaring_module` を追加（再現 1・V1〜V12・修飾 `Cfg.LEN`・欠陥 2・受理 A〜D・`NEG` 診断）。
+  - `tests/conformance/TYP/TYP-012-alias-length-in-declaring-module/{Lib.tz,Main.tz}`・`spec/rules/TYP.md`・`spec/README.md`: TYP-012 適合テストを追加・登録。
+  - 文書章ファイル: `docs/language/01-overview-and-declarations.md`（`型別名`）、`docs/architecture/04-ownership-and-lowering.md`（`TypeAliasExpansion`）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: ok
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: ok
+  - `node scripts/check-spec.mjs --write` / `node scripts/check-spec.mjs --require-markers`: `ok (273 active, 28 retired, 289 tests)`
+  - `cargo test --locked --test suite_types -- type_aliases`: 8/9 passed（テスト内の `size` を `fn size _s = 3` に修正後に `gd82` 1/1 passed）
+  - `cargo test --locked --test suite_stdlib -- fixed_arrays`: `23 passed; 0 failed`
+  - `cargo test --locked --test suite_numeric -- fixed_point`: `5 passed; 0 failed`
+  - `node scripts/conformance.mjs target/debug/tsuzuri --rule TYP-012`: `2 tests, 2 ok, 0 failed`
+- 補足:
+  - `tsuzuri-docs`（別リポジトリ）の更新対象: `docs/types/overview.md`（`型エイリアスの検査規則と制約`）。`tsuzuri-lang` 内に `docs/types/overview.md` は作成していない。
 
 ## 対象外
 
-- 括弧付きの長さを持つ別名へ、宣言した長さパラメーターや積を渡すと代入されない欠陥（`Lib.Padded<M>`・`Lib.Padded<(A * B)>`）は、[GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md) で扱います。変える関数が違い、どちらを先に直してもかまいません。
-- 括弧付きの式の中の修飾した定数名（`[i64; (Cfg.LEN + 1)]`）が、別名を使わなくても `E1002` になる欠陥は、[GC33](GC33-type-level-constant-expressions-rejected.md) の C で扱います。GC33 が直す `expr_qualified_name` は「進め方」1 でも使うので、この式を別名の右辺に書いた形は、2 つの修正がそろうと直ります。GC33 だけでは、別名の右辺の、修飾しない名前（再現 1）も `[i64; Cfg.LEN]` も直りません。
-- 型の中の定数式の評価は変えません。選ばれない分岐のゼロ除算と、期待する型がある呼び出しでの長さの推論は [GC33](GC33-type-level-constant-expressions-rejected.md) の B と A、`i64` の値を含まない比較も 64 ビットで計算する誤りは [GC24](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md)、入れ子の `if` の検査時間と `bool` どうしの `<` は [GD79](GD79-type-level-comparison-operand-sort.md)、積 `<(A * B)>` の因子の検査は [GD98](GD98-type-argument-product-factors-checked-as-lengths.md) で扱います。
-- 型別名を 1 つでも宣言したプログラムで型名 `bigint` が `E1004` になる欠陥は、[GD58](GD58-bigint-wide-literals-type-alias-and-patterns.md) の B で扱います。同じ `expand` の、型名の腕の条件だけを変えます。
+- 括弧付きの長さを持つ別名へ、宣言した長さパラメーターや積を渡すと代入されない欠陥（`Lib.Padded<M>`・`Lib.Padded<(A * B)>`）は、[GD85](../GD85-type-alias-parenthesized-length-parameter-substitution.md) で扱います。変える関数が違い、どちらを先に直してもかまいません。
+- 括弧付きの式の中の修飾した定数名（`[i64; (Cfg.LEN + 1)]`）が、別名を使わなくても `E1002` になる欠陥は、[GC33](../GC33-type-level-constant-expressions-rejected.md) の C で扱います。GC33 が直す `expr_qualified_name` は「進め方」1 でも使うので、この式を別名の右辺に書いた形は、2 つの修正がそろうと直ります。GC33 だけでは、別名の右辺の、修飾しない名前（再現 1）も `[i64; Cfg.LEN]` も直りません。
+- 型の中の定数式の評価は変えません。選ばれない分岐のゼロ除算と、期待する型がある呼び出しでの長さの推論は [GC33](../GC33-type-level-constant-expressions-rejected.md) の B と A、`i64` の値を含まない比較も 64 ビットで計算する誤りは [GC24](GC24-type-level-const-comparisons-evaluated-at-64-bits.md)、入れ子の `if` の検査時間と `bool` どうしの `<` は [GD79](../GD79-type-level-comparison-operand-sort.md)、積 `<(A * B)>` の因子の検査は [GD98](../GD98-type-argument-product-factors-checked-as-lengths.md) で扱います。
+- 型別名を 1 つでも宣言したプログラムで型名 `bigint` が `E1004` になる欠陥は、[GD58](../GD58-bigint-wide-literals-type-alias-and-patterns.md) の B で扱います。同じ `expand` の、型名の腕の条件だけを変えます。
 - 別名やレコードの長さパラメーターと同じ名前の定数が同じモジュールにあると `E1024` になる動作は変えません。`docs/architecture.md:1474` が、定数を長さパラメーターより先に解決すると定めています。

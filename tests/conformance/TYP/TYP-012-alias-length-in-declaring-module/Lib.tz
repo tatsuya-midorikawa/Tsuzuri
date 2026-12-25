@@ -1,0 +1,8 @@
+const LEN: i64 = 3
+type Row = [i64; LEN]
+
+def make :: Row
+fn make = [1, 2, 3]
+
+def total :: Row -> i64
+fn total r = r[0] + r[1] + r[2]

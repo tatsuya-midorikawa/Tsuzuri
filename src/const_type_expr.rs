@@ -553,6 +553,47 @@ fn expr_qualified_name(expr: &Expr) -> Option<(String, Span)> {
     }
 }
 
+pub(crate) fn scalar_to_expr(value: ConstScalarValue, span: Span) -> Expr {
+    match value {
+        ConstScalarValue::I64(n) if n >= 0 => Expr {
+            kind: ExprKind::Integer(n as u128, None),
+            span,
+            depth: 1,
+        },
+        ConstScalarValue::I64(n) => Expr {
+            kind: ExprKind::Unary(
+                UnaryOp::Negate,
+                Box::new(Expr {
+                    kind: ExprKind::Integer(u128::from(n.unsigned_abs()), None),
+                    span,
+                    depth: 1,
+                }),
+            ),
+            span,
+            depth: 2,
+        },
+        ConstScalarValue::Bool(b) => Expr {
+            kind: ExprKind::Bool(b),
+            span,
+            depth: 1,
+        },
+    }
+}
+
+/// GD82: replaces qualified and unqualified constant names inside a type-level `ConstExpr`
+/// with their evaluated literals in `module`, without descending into replacements.
+pub(super) fn substitute_constants(expr: &mut Expr, module: &str, names: &Names) {
+    expr.visit_mut(&mut |node| {
+        if let Some((name, span)) = expr_qualified_name(node)
+            && let Some((_, Some(value))) = names.const_scalar(module, &name, span)
+        {
+            *node = scalar_to_expr(value, span);
+            return false;
+        }
+        true
+    });
+}
+
 /// Resolves a type-level constant expression `expr` (expected to produce `sort`: `I64` or `Bool`)
 /// into either a concrete `Type` (`Length`, `#=neg_i64`, `#=bool`) or an open `Type::Application`
 /// over `#N` / `#?B` parameters.

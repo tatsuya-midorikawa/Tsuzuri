@@ -83,6 +83,234 @@ fn aliases_resolve_in_the_declaring_module_and_preserve_privacy() {
 }
 
 #[test]
+fn gd82_alias_lengths_scales_and_dyn_classes_resolve_in_declaring_module() {
+    let lib_repro = "const LEN: i64 = 3\ntype Row = [i64; LEN]\ndef make :: Row\nfn make = [1, 2, 3]\ndef total :: Row -> i64\nfn total r = r[0] + r[1] + r[2]\n";
+    let lib_lit = "const LEN: i64 = 3\ntype Row = [i64; 3]\ndef make :: Row\nfn make = [1, 2, 3]\ndef total :: Row -> i64\nfn total r = r[0] + r[1] + r[2]\n";
+    let assert_same_ir = |alias_mods: &[(&str, &str)], lit_mods: &[(&str, &str)]| {
+        let a = analyze_modules(alias_mods)
+            .unwrap_or_else(|e| panic!("alias {}: {}", e.code, e.message));
+        let b =
+            analyze_modules(lit_mods).unwrap_or_else(|e| panic!("lit {}: {}", e.code, e.message));
+        for wasm in [false, true] {
+            assert_eq!(
+                llvm::emit_target(&a, llvm::Entry::Console, wasm).unwrap(),
+                llvm::emit_target(&b, llvm::Entry::Console, wasm).unwrap(),
+            );
+        }
+    };
+    // Repro 1, V2, V3, V8, V11, V12.
+    assert_same_ir(
+        &[
+            ("Lib.tz", lib_repro),
+            (
+                "Main.tz",
+                "const LEN: i64 = 5\nlet r: Lib.Row = FixedArray.init (\\i -> i + 1)\nr.length\n",
+            ),
+        ],
+        &[
+            ("Lib.tz", lib_lit),
+            (
+                "Main.tz",
+                "const LEN: i64 = 5\nlet r: Lib.Row = FixedArray.init (\\i -> i + 1)\nr.length\n",
+            ),
+        ],
+    );
+    for main_src in [
+        "let r: Lib.Row = Lib.make()\nLib.total r\n",
+        "const LEN: i64 = 5\nlet r: Lib.Row = Lib.make()\nLib.total r\n",
+        "record Holder { row: Lib.Row }\nlet h = Holder { row: Lib.make() }\nh.row.length\n",
+        "record LEN { x: i64 }\nlet r: Lib.Row = Lib.make()\nLib.total r\n",
+        "const LEN: f64 = 1.0\nlet r: Lib.Row = Lib.make()\nLib.total r\n",
+    ] {
+        assert_same_ir(
+            &[("Lib.tz", lib_repro), ("Main.tz", main_src)],
+            &[("Lib.tz", lib_lit), ("Main.tz", main_src)],
+        );
+    }
+    // V4: private const LEN.
+    assert_same_ir(
+        &[
+            (
+                "Lib.tz",
+                "private const LEN: i64 = 3\ntype Row = [i64; LEN]\ndef make :: Row\nfn make = [1, 2, 3]\n",
+            ),
+            ("Main.tz", "let r: Lib.Row = Lib.make()\nr.length\n"),
+        ],
+        &[
+            (
+                "Lib.tz",
+                "private const LEN: i64 = 3\ntype Row = [i64; 3]\ndef make :: Row\nfn make = [1, 2, 3]\n",
+            ),
+            ("Main.tz", "let r: Lib.Row = Lib.make()\nr.length\n"),
+        ],
+    );
+    // V5: parenthesized ConstExpr containing LEN.
+    assert_same_ir(
+        &[
+            (
+                "Lib.tz",
+                "const LEN: i64 = 3\ntype Padded<const N: i64> = [i64; (N + LEN)]\n",
+            ),
+            (
+                "Main.tz",
+                "const LEN: i64 = 5\nlet r: Lib.Padded<1> = FixedArray.init (\\i -> i)\nr.length\n",
+            ),
+        ],
+        &[
+            (
+                "Lib.tz",
+                "const LEN: i64 = 3\ntype Padded<const N: i64> = [i64; (N + 3)]\n",
+            ),
+            (
+                "Main.tz",
+                "const LEN: i64 = 5\nlet r: Lib.Padded<1> = FixedArray.init (\\i -> i)\nr.length\n",
+            ),
+        ],
+    );
+    // Qualified `Cfg.LEN` with and without a shadowing root `Cfg.tz`.
+    for shadow in [false, true] {
+        let mut a = vec![
+            (
+                "Features/Cfg.tz",
+                "namespace Features\nconst LEN: i64 = 3\n",
+            ),
+            (
+                "Features/Lib.tz",
+                "namespace Features\ntype Row = [i64; Cfg.LEN]\n",
+            ),
+            (
+                "Main.tz",
+                "let r: Features::Lib.Row = FixedArray.init (\\i -> i)\nr.length\n",
+            ),
+        ];
+        let mut b = vec![
+            (
+                "Features/Cfg.tz",
+                "namespace Features\nconst LEN: i64 = 3\n",
+            ),
+            (
+                "Features/Lib.tz",
+                "namespace Features\ntype Row = [i64; 3]\n",
+            ),
+            (
+                "Main.tz",
+                "let r: Features::Lib.Row = FixedArray.init (\\i -> i)\nr.length\n",
+            ),
+        ];
+        if shadow {
+            a.insert(0, ("Cfg.tz", "const LEN: i64 = 5\n"));
+            b.insert(0, ("Cfg.tz", "const LEN: i64 = 5\n"));
+        }
+        assert_same_ir(&a, &b);
+    }
+
+    // Rejections: V1, V6, V7, V9, V10.
+    for (lib, main, expected) in [
+        (
+            lib_repro,
+            "def count :: Lib.Row -> i64\nfn count r = r.length\nlet a: [i64; 7] = [1, 2, 3, 4, 5, 6, 7]\ncount a\n",
+            "expected [i64; 3], found [i64; 7]",
+        ),
+        (
+            "const SCALE: i64 = 2\ntype Price = fix64<SCALE>\n",
+            "const SCALE: i64 = 4\nlet p: Lib.Price = 1.2345\np\n",
+            "fix64<2>",
+        ),
+        (
+            "const LEN: i64 = 2\nrecord Grid<const N: i64> { cells: [i64; N] }\ntype Board = Grid<LEN>\n",
+            "const LEN: i64 = 4\nlet b: Lib.Board = Lib.Grid { cells: [1, 2, 3, 4] }\nb.cells.length\n",
+            "expected 2 elements for '[i64; 2]', found 4",
+        ),
+        (
+            lib_repro,
+            "def count<const LEN: i64> :: Lib.Row -> i64\nfn count r = r.length * 100 + LEN\ncount::<7> [1, 2, 3, 4, 5, 6, 7]\n",
+            "expected 3 elements for '[i64; 3]', found 7",
+        ),
+        (
+            lib_repro,
+            "type Pair<const LEN: i64> = Lib.Row * [i64; LEN]\nlet p: Pair<2> = ([1, 2], [4, 5])\nlet (a, b) = p\na.length * 10 + b.length\n",
+            "expected 3 elements for '[i64; 3]', found 2",
+        ),
+    ] {
+        let err = analyze_modules(&[("Lib.tz", lib), ("Main.tz", main)]).expect_err(main);
+        assert_eq!(err.code, "E1003", "{main}: {}", err.message);
+        assert!(err.message.contains(expected), "{main}: {}", err.message);
+    }
+
+    // Defect 2: `dyn Shapes.Shape` in `Features::Lib` resolves to `Features::Shapes.Shape`, even with a root `Shapes.tt`.
+    let dyn_shapes = "namespace Features\nclass Shape<'a> { def area :: ref 'a -> i64 }\n";
+    let dyn_lib = "namespace Features\ntype Any = dyn Shapes.Shape\nrecord Square { side: i64 }\ninstance Shapes.Shape<Square> { fn area s = s.side * s.side }\ndef make :: i64 -> Any\nfn make n = Dyn.of (Square { side: n })\ndef size :: ref Any -> i64\nfn size s = Shape.area s\n";
+    let dyn_main = "let s: Features::Lib.Any = Features::Lib.make 3\nFeatures::Lib.size (ref s)\n";
+    analyze_modules(&[
+        ("Features/Shapes.tt", dyn_shapes),
+        (
+            "Features/Lib.tz",
+            &dyn_lib.replace("fn size s = Shape.area s", "fn size _s = 3"),
+        ),
+        ("Main.tz", dyn_main),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    analyze_modules(&[
+        (
+            "Shapes.tt",
+            "class Shape<'a> { def corners :: ref 'a -> i64 }\n",
+        ),
+        ("Features/Shapes.tt", dyn_shapes),
+        (
+            "Features/Lib.tz",
+            &dyn_lib.replace("fn size s = Shape.area s", "fn size _s = 3"),
+        ),
+        ("Main.tz", dyn_main),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // Acceptance A-D: caller arguments still resolve in caller module, and NEG keeps its diagnostic.
+    let lib_buf = "const LEN: i64 = 3\ntype Buf<const M: i64> = [i64; M]\ntype Padded<const M: i64> = [i64; (M + 1)]\n";
+    let a_mod = analyze_modules(&[
+        ("Lib.tz", lib_buf),
+        (
+            "Main.tz",
+            "const LEN: i64 = 5\ntest \"a\" =\n    let x: Lib.Buf<LEN> = FixedArray.init (\\i -> i)\n    let y: Lib.Padded<LEN> = FixedArray.init (\\i -> i)\n    let z: Lib.Buf<(LEN + 2)> = FixedArray.init (\\i -> i)\n    assert (x.length == 5 && y.length == 6 && z.length == 7)\n",
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let b_mod = analyze_modules(&[
+        ("Lib.tz", lib_buf),
+        (
+            "Main.tz",
+            "def implicit :: Lib.Buf<LEN> -> i64\nfn implicit r = r.length\ndef declared<const LEN: i64> :: Lib.Buf<LEN> -> i64\nfn declared r = r.length + LEN\ntest \"b\" =\n    assert (implicit [1, 2, 3, 4, 5, 6, 7] == 7 && declared::<7> [1, 2, 3, 4, 5, 6, 7] == 14)\n",
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let c_mod = analyze_modules(&[(
+        "Main.tz",
+        "const LEN: i64 = 3\ntype Row = [i64; LEN]\ndef scale<const LEN: i64> :: Row -> i64\nfn scale r = r.length * LEN\ntest \"c\" = assert (scale::<7> [1, 2, 3] == 21)\n",
+    )])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let d_mod = analyze_modules(&[
+        ("Features/Shapes.tt", dyn_shapes),
+        ("Features/Lib.tz", &dyn_lib.replace("dyn Shapes.Shape", "dyn Shape")),
+        ("Main.tz", "test \"d\" =\n    let s: Features::Lib.Any = Features::Lib.make 3\n    assert (Features::Lib.size (ref s) == 9)\n"),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for m in [a_mod, b_mod, c_mod, d_mod] {
+        let report =
+            tsuzuri::driver::run_tests(&m, &tsuzuri::driver::TestOptions::default()).unwrap();
+        assert!(report.results[0].failure.is_none());
+    }
+    let neg =
+        analyze("const NEG: i64 = 0 - 2\ntype Buf<const N: i64> = [i64; N]\ntype Bad = Buf<NEG>\n")
+            .expect_err("NEG must fail");
+    assert_eq!(neg.code, "E1005", "{}", neg.message);
+    assert!(
+        neg.message
+            .contains("constant 'NEG' evaluates to -2, which is negative"),
+        "{}",
+        neg.message
+    );
+}
+
+#[test]
 fn generic_aliases_substitute_types_without_capturing_names() {
     let alias = analyze(
         "record Pair<'a, 'b> { left: 'a, right: 'b }\n\

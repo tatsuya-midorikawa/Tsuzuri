@@ -1,0 +1,7 @@
+const LEN: i64 = 5
+
+let r: Lib.Row = Lib.make()
+r.length + LEN
+
+// rule: TYP-012
+// expect: stdout "8\n"

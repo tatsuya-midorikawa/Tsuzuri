@@ -15,7 +15,7 @@ The rules of this area, one sentence each, with the document that states them an
 | TYP-009 | A generic function MUST be rejected at a type that lacks the required instance (E1005). | [language.md § 多相関数と型クラス](../../docs/language.md#多相関数と型クラス) | TYP-009-generic-function-must-be | active |
 | TYP-010 | A declared type parameter MUST be used by a field or a payload (E1024). | [language.md § ジェネリックなレコード](../../docs/language.md#ジェネリックなレコード) | TYP-010-declared-type-parameter-must | active |
 | TYP-011 | A generic record literal MUST infer its type arguments from the field values. | [language.md § 型とメモリ](../../docs/language.md#型とメモリ) | TYP-011-generic-record-literal-must | active |
-| TYP-012 | A type alias MUST be interchangeable with its target type. | [language.md § 型別名](../../docs/language.md#型別名) | TYP-012-type-alias-must-be | active |
+| TYP-012 | A type alias MUST be interchangeable with its target type. | [language.md § 型別名](../../docs/language.md#型別名) | TYP-012-alias-length-in-declaring-module, TYP-012-type-alias-must-be | active |
 | TYP-013 | An assignment expression (`=` or `+=`, `-=`, `*=`, `/=`, `%=`) MUST have type `unit`. | [language.md § ソースと宣言](../../docs/language.md#ソースと宣言) | TYP-013-assignment-expression-must-have | active |
 | TYP-014 | A record without a derived or declared `Eq` instance MUST NOT support `==` (E1005). | [language.md § 多相関数と型クラス](../../docs/language.md#多相関数と型クラス) | TYP-014-record-without-derived-or | active |
 | TYP-015 | `deriving (Eq)` MUST give a record structural equality. | [language.md § 多相関数と型クラス](../../docs/language.md#多相関数と型クラス) | TYP-015-deriving-eq-must-give | active |
