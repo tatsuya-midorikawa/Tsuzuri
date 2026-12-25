@@ -20,7 +20,8 @@ pub fn compiler() -> String {
     format!("tsuzuri {}", env!("CARGO_PKG_VERSION"))
 }
 
-/// One module of the graph: its ID, key, origin, source path and the SHA-256 of that source.
+/// One module of the graph: its ID, key, origin, source path, source SHA-256, and declaration
+/// digest (omitted in the std KG).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModuleEntry {
     pub name: String,
@@ -28,6 +29,9 @@ pub struct ModuleEntry {
     pub origin: String,
     pub path: String,
     pub source: String,
+    /// SHA-256 of declarations not reachable via `calls` edges (`""` when a module has none,
+    /// `None` when omitted by the std KG or older manifests; GC82).
+    pub declarations: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +43,9 @@ pub struct Manifest {
     pub version: Option<String>,
     pub complete: bool,
     pub source_hash: String,
+    /// SHA-256 of every manifest in `project.manifests` (`None` in the std KG or older manifests;
+    /// GC82).
+    pub manifests: Option<String>,
     /// Target profile `cache_key` when the project's sources depend on the target (GA43 D2);
     /// omitted for target-independent projects so their manifest bytes remain unchanged.
     pub target: Option<String>,
@@ -74,6 +81,9 @@ impl Manifest {
             "  \"source_hash\": {},",
             json_string(&self.source_hash)
         ));
+        if let Some(manifests) = &self.manifests {
+            lines.push(format!("  \"manifests\": {},", json_string(manifests)));
+        }
         if let Some(target) = &self.target {
             lines.push(format!("  \"target\": {},", json_string(target)));
         }
@@ -94,8 +104,12 @@ impl Manifest {
             } else {
                 ""
             };
+            let declarations = match &module.declarations {
+                Some(digest) => format!(",\"declarations\":{}", json_string(digest)),
+                None => String::new(),
+            };
             lines.push(format!(
-                "    {{\"name\":{},\"key\":{},\"origin\":{},\"path\":{},\"source\":{}}}{comma}",
+                "    {{\"name\":{},\"key\":{},\"origin\":{},\"path\":{},\"source\":{}{declarations}}}{comma}",
                 json_string(&module.name),
                 json_string(&module.key),
                 json_string(&module.origin),
@@ -164,6 +178,15 @@ impl Manifest {
                     origin: field("origin")?,
                     path: field("path")?,
                     source: field("source")?,
+                    declarations: match module.get("declarations") {
+                        None => None,
+                        Some(value) => Some(
+                            value
+                                .as_str()
+                                .map(str::to_owned)
+                                .ok_or("module 'declarations' is not a string")?,
+                        ),
+                    },
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -196,6 +219,15 @@ impl Manifest {
                 .and_then(serde_json::Value::as_bool)
                 .ok_or("missing 'complete'")?,
             source_hash: string("source_hash")?,
+            manifests: match object.get("manifests") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .ok_or("'manifests' is not a string")?,
+                ),
+            },
             target: match object.get("target") {
                 None => None,
                 Some(value) => Some(
@@ -389,6 +421,7 @@ mod tests {
             version: Some("0.1.0".into()),
             complete: true,
             source_hash: "ab".repeat(32),
+            manifests: Some("12".repeat(32)),
             target: None,
             counts: vec![("modules".into(), 3), ("nodes".into(), 14)],
             modules: vec![ModuleEntry {
@@ -397,6 +430,7 @@ mod tests {
                 origin: "project".into(),
                 path: "Cart.tz".into(),
                 source: "cd".repeat(32),
+                declarations: Some(String::new()),
             }],
             files: BTreeMap::from([("nodes.jsonl".into(), "ef".repeat(32))]),
         }

@@ -107,13 +107,46 @@ fn impact_between_two_projects_matches_the_reference() {
         serde_json::json!({"type":"change","severity":"breaking","action":"added","kind":"field","name":"Acme::Shop::Cart.Line.tax","old":null,"new":"tax: i64","note":"constructions of the record without it stop compiling"})
     );
     let tests = &rows[rows.len() - 2];
-    assert_eq!(tests["mode"], "some");
+    assert_eq!(tests["mode"], "all");
     assert_eq!(tests["total"], 3);
-    assert_eq!(tests["paths"].as_array().unwrap().len(), 3);
+    assert_eq!(tests["reason"], "a constant or a type changed");
     assert_eq!(
         rows.last().unwrap(),
         &serde_json::json!({"type":"summary","breaking":4,"non_breaking":1,"info":1,"omitted":0})
     );
+    // Witness `paths` still populate for a body-only edit (no constant or type change).
+    let body_only = root.join("body-only");
+    copy("kg_shop", &body_only);
+    let cart = std::fs::read_to_string(body_only.join("Cart.tz")).unwrap();
+    std::fs::write(
+        body_only.join("Cart.tz"),
+        cart.replace(
+            "line.quantity * line.unit_price",
+            "line.unit_price * line.quantity",
+        ),
+    )
+    .unwrap();
+    let output = tsuzuri(
+        &root,
+        &[
+            "kg",
+            "impact",
+            "--from",
+            "base",
+            "--path",
+            "body-only",
+            "--json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let rows: Vec<serde_json::Value> = stdout(&output)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let body_tests = &rows[rows.len() - 2];
+    assert_eq!(body_tests["mode"], "some");
+    assert_eq!(body_tests["total"], 3);
+    assert_eq!(body_tests["paths"].as_array().unwrap().len(), 3);
 }
 
 #[test]
@@ -392,7 +425,7 @@ fn impact_against_the_graph_that_the_head_replaces() {
     assert!(stdout(&output).contains(effect), "{}", stdout(&output));
     let output = with_shared(&["test", ".", "--affected", "HEAD"]);
     assert!(
-        stdout(&output).contains("affected: 3 of 3 tests (HEAD)"),
+        stdout(&output).contains("affected: all 3 tests (a constant or a type changed)"),
         "{}{}",
         stdout(&output),
         stderr(&output)
@@ -419,7 +452,7 @@ fn test_affected_against_the_projects_own_graph() {
     copy("kg_shop_head", &project);
     let output = tsuzuri(&project, &["test", ".", "--affected", "target/tz/kg"]);
     assert!(
-        stdout(&output).contains("affected: 3 of 3 tests (target/tz/kg)\n"),
+        stdout(&output).contains("affected: all 3 tests (a constant or a type changed)\n"),
         "{}{}",
         stdout(&output),
         stderr(&output)
@@ -800,6 +833,327 @@ fn affected_all_when_the_manifest_changes() {
         stdout(&output),
         "affected: all 3 tests (the manifest or a dependency changed)\n0 Cart.line total\n1 Cart.empty cart\n2 Main.main runs\n"
     );
+    // Changing the manifest together with an unrelated source comment must still run all tests.
+    let report = std::fs::read_to_string(root.join("bumped/Report.tz")).unwrap();
+    std::fs::write(root.join("bumped/Report.tz"), format!("{report}// note\n")).unwrap();
+    let output = tsuzuri(&root, &["test", "bumped", "--affected", "shop", "--list"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "affected: all 3 tests (the manifest or a dependency changed)\n0 Cart.line total\n1 Cart.empty cart\n2 Main.main runs\n"
+    );
+}
+
+#[test]
+fn gc82_affected_tests_cover_consts_types_deletions_and_other_forms() {
+    let root = fresh("gc82");
+    let write_files = |dir: &Path, files: &[(&str, &str)]| {
+        std::fs::create_dir_all(dir).unwrap();
+        for (rel, text) in files {
+            let path = dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+    };
+    let base_files: &[(&str, &str)] = &[
+        (
+            "Tsuzuri.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        ),
+        ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+        ("Limits.tz", "const MAX: i64 = 10\n"),
+        (
+            "Ver.tz",
+            "record Ver { major: i64, minor: i64 } deriving (Eq, Ord)\n",
+        ),
+        ("Id.tz", "type Id = i32\n"),
+        (
+            "Shape.tt",
+            "class Shape<'a> {\n    def area :: ref 'a -> i64\n    def twice :: ref 'a -> i64 = \\s -> 2 * Shape.area s\n}\n",
+        ),
+        (
+            "Sq.tz",
+            "record Sq { side: i64 }\ninstance Shape<Sq> {\n    fn area s = s.side * s.side\n    fn twice _ = 100\n}\n",
+        ),
+        ("Rate.tz", "def tax :: unit -> i64 = \\() -> 1\n"),
+        ("Eu/Rate.tz", "def tax :: unit -> i64 = \\() -> 2\n"),
+        (
+            "Eu/Bill.tz",
+            "def total :: i64 -> i64 = \\n -> n + Rate.tax ()\n",
+        ),
+        (
+            "Eu/T.tz",
+            "test \"hidden\" = assert (Bill.total 10 == 12)\n",
+        ),
+        (
+            "T.tz",
+            "test \"const\" = assert (Limits.MAX == 10)\n\
+             test \"order\" = assert (Ver { major: 1, minor: 9 } < Ver { major: 2, minor: 0 })\n\
+             test \"alias\" =\n    let x: Id = 2147483647\n    assert (Int.wrapping_add x 1 < 0)\n\
+             test \"override\" = assert (Shape.twice (ref Sq { side: 3 }) == 100)\n",
+        ),
+    ];
+    write_files(&root.join("base"), base_files);
+    assert!(tsuzuri(&root, &["test", "base"]).status.success());
+
+    // A & B: const value, record field reorder, type alias target -> all tests with reason.
+    for (name, file, old, new) in [
+        ("a-const", "Limits.tz", "10", "5"),
+        (
+            "b-order",
+            "Ver.tz",
+            "major: i64, minor: i64",
+            "minor: i64, major: i64",
+        ),
+        ("b-alias", "Id.tz", "i32", "i64"),
+    ] {
+        let dir = root.join(name);
+        copy_tree(&root.join("base"), &dir);
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        std::fs::write(dir.join(file), text.replace(old, new)).unwrap();
+        let output = tsuzuri(&root, &["test", name, "--affected", "base"]);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "{name}: {}{}",
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            stdout(&output).contains("affected: all 5 tests (a constant or a type changed)\n"),
+            "{name}: {}",
+            stdout(&output)
+        );
+    }
+
+    // C: removing an instance override and removing a shadowing module -> 1 of 5 tests, exit 1.
+    let c_override = root.join("c-override");
+    copy_tree(&root.join("base"), &c_override);
+    let sq = std::fs::read_to_string(c_override.join("Sq.tz")).unwrap();
+    std::fs::write(
+        c_override.join("Sq.tz"),
+        sq.replace("    fn twice _ = 100\n", ""),
+    )
+    .unwrap();
+    let output = tsuzuri(&root, &["test", "c-override", "--affected", "base"]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).contains("affected: 1 of 5 tests (base)\n"),
+        "{}",
+        stdout(&output)
+    );
+
+    let c_hidden = root.join("c-hidden");
+    copy_tree(&root.join("base"), &c_hidden);
+    std::fs::remove_file(c_hidden.join("Eu/Rate.tz")).unwrap();
+    let output = tsuzuri(&root, &["test", "c-hidden", "--affected", "base"]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert!(
+        stdout(&output).contains("affected: 1 of 5 tests (base)\n"),
+        "{}",
+        stdout(&output)
+    );
+
+    // Non-declaration edits leave `declarations` unchanged -> 0 of 5 tests.
+    let c_base = root.join("const-def-base");
+    write_files(
+        &c_base,
+        &[
+            (
+                "Tsuzuri.toml",
+                "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+            ),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+            (
+                "Limits.tz",
+                "const MAX: i64 = 10\n\
+                 const def pick :: i64 -> i64 = \\n ->\n\
+                     match n with\n\
+                     | 0 -> 1\n\
+                     | _ -> 2\n",
+            ),
+            ("T.tz", "test \"const\" = assert (Limits.MAX == 10)\n"),
+        ],
+    );
+    for (name, edit) in [
+        (
+            "add-fn",
+            "const MAX: i64 = 10\ndef other :: unit -> i64 = \\() -> 1\n",
+        ),
+        ("comment-above-const", "\n// comment\nconst MAX: i64 = 10\n"),
+    ] {
+        let dir = root.join(name);
+        copy_tree(&c_base, &dir);
+        let text = std::fs::read_to_string(dir.join("Limits.tz")).unwrap();
+        std::fs::write(
+            dir.join("Limits.tz"),
+            text.replace("const MAX: i64 = 10\n", edit),
+        )
+        .unwrap();
+        let output = tsuzuri(&root, &["test", name, "--affected", "const-def-base"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{name}: {}{}",
+            stdout(&output),
+            stderr(&output)
+        );
+        assert!(
+            stdout(&output).contains("affected: 0 of 1 tests (const-def-base)\n"),
+            "{name}: {}",
+            stdout(&output)
+        );
+    }
+
+    // All 13 other-form cases: every failing test appears in `--affected --list`.
+    let other_base = root.join("other-base");
+    write_files(
+        &other_base,
+        &[
+            (
+                "Tsuzuri.toml",
+                "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+            ),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+            (
+                "Lib.tz",
+                "const N: i64 = 3\n\
+                 const XS: [i64] = [10, 20, 30]\n\
+                 const def twice :: i64 -> i64 = \\x -> x * 2\n\
+                 const def swap :: (i64 * i64) -> i64 = \\(a, b) -> a - b\n",
+            ),
+            (
+                "Kind.tz",
+                "union Level = Low | High deriving (Eq, Ord)\n\
+                 type Id = i32\n\
+                 record Pair { a: i64, b: i64 } deriving (Display)\n\
+                 record Cell { v: i32 }\n\
+                 record J { @json \"alpha\" v: i32 } deriving (Encode)\n\
+                 @packed(i32u)\n\
+                 record B { x: i8 @bits(3), y: i8u @bits(5) }\n",
+            ),
+            (
+                "Use.tz",
+                "const DOUBLED: i64 = Lib.N + 0\n\n\
+                 const MADE: i64 = Lib.twice 4\n\n\
+                 const S: i64 = Lib.swap (5, 3)\n\n\
+                 def below :: i64 -> bool = \\n -> n < Lib.N\n\n\
+                 def limited :: i64 -> i64 = \\n ->\n\
+                     @requires n < Lib.N\n\
+                     n\n\n\
+                 record Buf { data: [i64; Lib.N] }\n\n\
+                 def size :: unit -> i64 = \\() ->\n\
+                     let b = Buf { data: [1, 2, 3] }\n\
+                     b.data.length\n\n\
+                 def urgent :: Kind.Level -> bool = \\l -> l > Kind.Low\n\n\
+                 def next :: Kind.Id -> Kind.Id = \\x -> Int.wrapping_add x 1\n",
+            ),
+            (
+                "T.tz",
+                "test \"below\" = assert (Use.below 2)\n\
+                 test \"doubled\" = assert (Use.DOUBLED == 3)\n\
+                 test \"limited\" = assert (Use.limited 2 == 2)\n\
+                 test \"size\" = assert (Use.size () == 3)\n\
+                 test \"xs\" = assert (Lib.XS[1] == 20)\n\
+                 test \"made\" = assert (Use.MADE == 8)\n\
+                 test \"urgent\" = assert (Use.urgent Kind.High && Kind.Low < Kind.High)\n\
+                 test \"next\" = assert (Use.next 2147483647 < 0)\n\
+                 test \"display\" = assert (str (Kind.Pair { a: 1, b: 2 }) == \"Pair { a: 1, b: 2 }\")\n\
+                 test \"cell\" = assert (Int.wrapping_add (Kind.Cell { v: 2147483647 }).v 1 < 0)\n\
+                 test \"swap\" = assert (Use.S == 2)\n\
+                 test \"json\" = assert (Utf8String.contains u8\"alpha\" (ref (Result.get (Json.serialize (ref Kind.J { v: 1 })))))\n\
+                 test \"bits\" = assert ((Kind.B { x: 1i8, y: 7i8u }).y == 7i8u)\n",
+            ),
+        ],
+    );
+    let base_test_run = tsuzuri(&root, &["test", "other-base"]);
+    assert!(
+        base_test_run.status.success(),
+        "{}{}",
+        stdout(&base_test_run),
+        stderr(&base_test_run)
+    );
+    let numbers = |text: &str, only_failed: bool| -> std::collections::BTreeSet<usize> {
+        text.lines()
+            .filter_map(|line| {
+                let rest = if only_failed {
+                    line.strip_prefix("not ok ")?
+                } else {
+                    line
+                };
+                rest.split_whitespace().next()?.parse::<usize>().ok()
+            })
+            .collect()
+    };
+    for (idx, (file, old, new)) in [
+        ("Lib.tz", "const N: i64 = 3", "const N: i64 = 2"),
+        ("Lib.tz", "[10, 20, 30]", "[10, 99, 30]"),
+        ("Lib.tz", "\\x -> x * 2", "\\x -> x * 3"),
+        ("Lib.tz", "\\(a, b) -> a - b", "\\(b, a) -> a - b"),
+        ("Kind.tz", "Low | High", "High | Low"),
+        ("Kind.tz", "type Id = i32", "type Id = i64"),
+        ("Kind.tz", "a: i64, b: i64", "b: i64, a: i64"),
+        (
+            "Kind.tz",
+            "record Cell { v: i32 }",
+            "record Cell { v: i64 }",
+        ),
+        ("Kind.tz", "@json \"alpha\"", "@json \"beta\""),
+        ("Kind.tz", "y: i8u @bits(5)", "y: i8u @bits(2)"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("other-{idx}");
+        let dir = root.join(&name);
+        copy_tree(&other_base, &dir);
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        std::fs::write(dir.join(file), text.replace(old, new)).unwrap();
+        if idx == 0 {
+            let use_text = std::fs::read_to_string(dir.join("Use.tz")).unwrap();
+            std::fs::write(
+                dir.join("Use.tz"),
+                use_text.replace("data: [1, 2, 3]", "data: [1, 2]"),
+            )
+            .unwrap();
+        }
+        let listed = tsuzuri(
+            &root,
+            &["test", &name, "--affected", "other-base", "--list"],
+        );
+        assert_eq!(listed.status.code(), Some(0), "{name}: {}", stderr(&listed));
+        assert!(
+            stdout(&listed).contains("a constant or a type changed"),
+            "{name}: {}",
+            stdout(&listed)
+        );
+        let selected: std::collections::BTreeSet<usize> = stdout(&listed)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next()?.parse::<usize>().ok())
+            .collect();
+        let run = stdout(&tsuzuri(&root, &["test", &name]));
+        let failed: std::collections::BTreeSet<usize> = numbers(&run, true)
+            .into_iter()
+            .map(|n| n.saturating_sub(1))
+            .collect();
+        assert!(!failed.is_empty(), "{name}: {run}");
+        assert!(
+            failed.is_subset(&selected),
+            "{name}: failed={failed:?} selected={selected:?}\n{run}"
+        );
+    }
 }
 
 #[test]
