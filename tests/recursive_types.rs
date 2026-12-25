@@ -1271,3 +1271,89 @@ def after_guard :: own Expr -> i64 -> Expr = \\e n -> match e with
         }
     }
 }
+
+#[test]
+fn gc64_or_pattern_different_depths_drops_remaining_payload_and_keeps_same_leaf_reuse() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"record Drops { count: Atomic<i64> }
+record Job { drops: Arc<Drops>, id: i64 }
+instance Drop<Job> {
+    fn drop = \job ->
+        ignore (Atomic.fetch_add (ref (Arc.get (ref job.drops)).count) 1)
+}
+union Jobs =
+    | Done
+    | Next of Job * Jobs
+
+def pick :: bool -> own Jobs -> i64 = \second jobs -> match (second, jobs) with
+    | (false, Next (job, _rest)) | (true, Next (_, Next (job, _rest))) -> job.id
+    | _ -> 0
+
+def run_pick :: bool -> i64 = \second ->
+    let drops = Arc.new (Drops { count: Atomic.create 0 })
+    let j1 = Job { drops: Arc.share (ref drops), id: 1 }
+    let j2 = Job { drops: Arc.share (ref drops), id: 2 }
+    let id = pick second (Next (j1, Next (j2, Done)))
+    id * 10 + Atomic.load (ref (Arc.get (ref drops)).count)
+
+test "gc64 pick drops both jobs" =
+    assert (run_pick false == 12)
+    assert (run_pick true == 22)
+    let before = Alloc.snapshot ()
+    assert (run_pick true == 22)
+    let diff = Alloc.since before
+    assert (diff.allocs == diff.frees)
+"#;
+    let module = analyze(source).unwrap();
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| {
+            panic!(
+                "gc64 {target:?} -O{optimization}: {}: {}",
+                e.code, e.message
+            )
+        });
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "gc64 {target:?} -O{optimization}: {:?}",
+            report.results[0].failure
+        );
+    }
+
+    // Same leaf bound in every alternative must preserve cell reuse (`0` `@tz.alloc` calls).
+    let retag_src = r#"union Chars =
+    | End
+    | Char of i64 * Chars
+
+def retag :: own Chars -> Chars = \text -> match text with
+    | Char (10, rest) | Char (13, rest) -> Char (32, rest)
+    | other -> other
+
+export def run_retag :: i64 -> i64 = \n -> match retag (Char (n, End)) with
+    | Char (c, _) -> c
+    | End -> 0
+"#;
+    let module = analyze(retag_src).unwrap();
+    let ir = tsuzuri::llvm::emit_target(&module, tsuzuri::llvm::Entry::Library, false).unwrap();
+    let start = ir.find("@tz.fn.Main.retag(").unwrap();
+    let body = ir[start..].split("\n}\n").next().unwrap();
+    assert_eq!(
+        body.matches("@tz.alloc(").count(),
+        0,
+        "retag should reuse cell without @tz.alloc:\n{body}"
+    );
+}
