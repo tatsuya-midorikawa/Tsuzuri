@@ -942,6 +942,9 @@ const suites = {
         ["gd80_route1", [1n], 0n], ["gd80_route2", [5n], 4n], ["gd80_route3", [1n], 0n],
         ["gd80_route4_items", [0n], 3n], ["gd80_route4_boxed", [0n], 3n],
         ["gd80_route4_slot", [0n], 0n], ["gd80_route4_visit", [1n], 5n],
+        // GC63: early `return` inside call arguments of an `@ensures` body.
+        ["return_before_borrow", [1n], 61n], ["return_before_borrow", [0n], 90n],
+        ["return_while_waiting", [1n], 61n], ["return_while_waiting", [0n], 91n],
       ];
     })(),
     traps: [

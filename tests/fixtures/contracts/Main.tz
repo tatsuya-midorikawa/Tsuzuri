@@ -93,4 +93,38 @@ export def gd80_route4_visit :: i64 -> i64 = \i ->
     gd80_visit_raw (new [i64](4, \k -> k)) i
     5
 
+// GC63: early `return` in a call argument inside an `@ensures` body must neither free an
+// uninitialized borrowed temporary nor leak an already-constructed `own` argument > 64 bytes.
+record Gc63Drops { count: Atomic<i64> }
+record Gc63Packet { drops: Arc<Gc63Drops>, id: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64 }
+
+instance Drop<Gc63Packet> {
+    fn drop packet = ignore (Atomic.fetch_add (ref (Arc.get (ref packet.drops)).count) 1)
+}
+
+def gc63_packet :: ref Arc<Gc63Drops> -> Gc63Packet = \drops ->
+    Gc63Packet { drops: Arc.share drops, id: 5, a: 0, b: 0, c: 0, d: 0, e: 0, f: 0, g: 0 }
+
+def gc63_read :: i64 -> ref Gc63Packet -> i64 = \n packet -> packet.id + n
+
+def gc63_send :: own Gc63Packet -> i64 -> i64 = \packet n -> packet.id + n
+
+def gc63_lend :: ref Arc<Gc63Drops> -> i64 -> (i64 -> ref Gc63Packet -> i64) -> i64 = \drops n f ->
+    @ensures \r -> r > 0
+    f (if n > 0 then n else return 9) (ref (gc63_packet drops))
+
+def gc63_give :: ref Arc<Gc63Drops> -> i64 -> i64 = \drops n ->
+    @ensures \r -> r > 0
+    gc63_send (gc63_packet drops) (if n > 0 then n else return 9)
+
+export def return_before_borrow :: i64 -> i64 = \n ->
+    let drops = Arc.new (Gc63Drops { count: Atomic.create 0 })
+    let result = gc63_lend (ref drops) n gc63_read
+    result * 10 + Atomic.load (ref (Arc.get (ref drops)).count)
+
+export def return_while_waiting :: i64 -> i64 = \n ->
+    let drops = Arc.new (Gc63Drops { count: Atomic.create 0 })
+    let result = gc63_give (ref drops) n
+    result * 10 + Atomic.load (ref (Arc.get (ref drops)).count)
+
 def main :: unit -> i32 = \() -> 0

@@ -936,6 +936,79 @@ fn b11_early_return_checks_ensures_and_runs_on_fast_backend() {
 }
 
 #[test]
+fn gc63_ensures_body_opens_its_own_scope_for_early_return() {
+    let look_up = project(
+        "gc63-look-up",
+        "def at :: i64 -> ref Vec<i64> -> i64 = \\index list -> list[index]\n\
+         def look_up :: Maybe<i64> -> (i64 -> ref Vec<i64> -> i64) -> i64 = \\index f ->\n    \
+             @ensures \\result -> result >= -1\n    \
+             f (match index with | Some i -> i | None -> return -1) (ref (Vec.of_array [10, 20, 30]))\n\
+         def main :: unit -> i32 = \\() ->\n    \
+             do! IO.puts $\"Some 1: {look_up (Some 1) at}\"\n    \
+             do! IO.puts $\"None: {look_up None at}\"\n    \
+             0\n",
+    );
+    let run_job = project(
+        "gc63-run-job",
+        "record Job { id: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64 }\n\
+         instance Drop<Job> {\n    fn drop job = do! IO.puts $\"  free {job.id}\"\n}\n\
+         def job :: i64 -> Job = \\id -> Job { id: id, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8 }\n\
+         def start :: own Job -> i64 -> i64 = \\job n -> job.id + n\n\
+         def run_job :: Maybe<i64> -> i64 = \\given ->\n    \
+             @ensures \\result -> result > 0\n    \
+             start (job 5) (match given with | Some n -> n | None -> return 9)\n\
+         def main :: unit -> i32 = \\() ->\n    \
+             do! IO.puts $\"Some 1: {run_job (Some 1)}\"\n    \
+             do! IO.puts $\"None: {run_job None}\"\n    \
+             0\n",
+    );
+    for opt in ["-O0", "-O1", "-O2", "-O3"] {
+        let out = tsuzuri(&["run", opt], &look_up);
+        assert!(
+            out.status.success(),
+            "look_up {opt}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "Some 1: 20\nNone: -1\n",
+            "look_up {opt}"
+        );
+        let job_out = tsuzuri(&["run", opt], &run_job);
+        assert!(
+            job_out.status.success(),
+            "run_job {opt}:\n{}",
+            String::from_utf8_lossy(&job_out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&job_out.stdout),
+            "  free 5\nSome 1: 6\n  free 5\nNone: 9\n",
+            "run_job {opt}"
+        );
+    }
+    let broken = project(
+        "gc63-ensures-fail",
+        "def at :: i64 -> ref Vec<i64> -> i64 = \\index list -> list[index]\n\
+         def look_up :: Maybe<i64> -> (i64 -> ref Vec<i64> -> i64) -> i64 = \\index f ->\n    \
+             @ensures \\result -> result >= 0\n    \
+             f (match index with | Some i -> i | None -> return -1) (ref (Vec.of_array [10, 20, 30]))\n\
+         def main :: unit -> i32 = \\() ->\n    \
+             do! IO.puts $\"{look_up None at}\"\n    \
+             0\n",
+    );
+    let fail = tsuzuri(&["run", "-O3"], &broken);
+    assert!(!fail.status.success());
+    assert!(
+        String::from_utf8_lossy(&fail.stderr).contains("trap: contract ensures failed"),
+        "{}",
+        String::from_utf8_lossy(&fail.stderr)
+    );
+    let _ = std::fs::remove_dir_all(look_up);
+    let _ = std::fs::remove_dir_all(run_job);
+    let _ = std::fs::remove_dir_all(broken);
+}
+
+#[test]
 fn gd80_ensures_after_early_return_keeps_bounds_checks() {
     let modes: &[&[&str]] = &[
         &["run", "--contracts", "check", "-O0"],

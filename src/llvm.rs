@@ -9812,6 +9812,7 @@ struct TryTarget {
 }
 
 /// Merge target for early `return` inside the body of an `@ensures`-checked function (B11).
+/// `scope_base` is the scope depth before the body's own scope is opened (GC63).
 #[derive(Clone)]
 struct EnsuresTarget {
     slot: String,
