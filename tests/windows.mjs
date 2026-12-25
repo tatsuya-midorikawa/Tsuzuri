@@ -2372,6 +2372,7 @@ if (isMain) {
     '@link("kernel32")',
     'extern "GetStdHandle" def get_std_handle :: i32 -> i64',
     '@link("kernel32")',
+    '@count(2, none)',
     'extern "WriteFile" def write_file :: i64 -> ref [ubyte] -> i32u -> ref mut i32u -> i64 -> i32',
     "def main :: Array<string> -> i32 = \\args ->",
     "    let handle = get_std_handle (-11i32)",
