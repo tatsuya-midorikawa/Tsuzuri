@@ -632,3 +632,75 @@ def main :: unit -> i32 = \\() -> dropped 1
         assert_clean(&err, label);
     }
 }
+
+#[test]
+fn gd90_self_tail_forwarded_function_carriers_are_not_copies() {
+    let repro = "\
+record Ops { step: i64 -> i64, table: [i64] }
+@no_alloc
+def rec h1 :: own (i64 -> i64) -> i64 -> i64 -> i64
+fn rec h1 step acc n = if n == 0 then acc else h1 step (acc + 1) (n - 1)
+@no_copy
+def rec h2 :: own Ops -> i64 -> i64 -> i64
+fn rec h2 ops acc n = if n == 0 then acc else h2 ops (acc + 1) (n - 1)
+@no_alloc
+def caller :: own (i64 -> i64) -> i64 -> i64 = \\f n -> h1 f 0 n
+let base = [3, 4]
+Debug.print (h1 (\\x -> x + base[0]) 0 5)
+Debug.print (h2 (Ops { step: \\x -> x + base[1], table: [1, 2] }) 0 5)
+";
+    let with_attr = accepts(repro);
+    let plain = repro
+        .replace("@no_alloc", "//       ")
+        .replace("@no_copy", "//      ");
+    let without_attr = accepts(&plain);
+    assert_eq!(
+        llvm::emit(&with_attr, llvm::Entry::Library).unwrap(),
+        llvm::emit(&without_attr, llvm::Entry::Library).unwrap()
+    );
+
+    // Table t1..t6, c1..c5, and unannotated local `let rec`.
+    for src in [
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec t1 :: own ((i64 -> i64) * i64) -> i64 -> i64 -> i64\nfn rec t1 p acc n = if n == 0 then acc else t1 p (acc + 1) (n - 1)\nDebug.print (t1 (adder 1, 7) 0 5)\n",
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec t2 :: own [i64 -> i64; 2] -> i64 -> i64 -> i64\nfn rec t2 fs acc n = if n == 0 then acc else t2 fs (acc + 1) (n - 1)\nDebug.print (t2 [adder 1, adder 2] 0 5)\n",
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec t3 :: own (i64 -> i64) -> i64 -> bool\nfn rec t3 f n = n > 0 && t3 f (n - 1)\nDebug.print (t3 (adder 1) 5)\n",
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec t4 :: i64 -> i64 -> own (i64 -> i64) -> i64\nfn rec t4 acc n f = if n == 0 then acc else t4 (acc + 1) (n - 1) f\nDebug.print (t4 0 5 (adder 1))\n",
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec t5 :: own (i64 -> i64) -> i64 -> i64 -> i64\nfn rec t5 f acc n = if n == 0 then acc else t5 f (f acc) (n - 1)\nDebug.print (t5 (adder 1) 0 5)\n",
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec t6 :: own (i64 -> i64) -> i64 -> i64 -> i64\nfn rec t6 f acc n = if n == 0 then acc else t6 f (acc + 1) (n - 1)\nDebug.print (t6 (\\x -> x + 1) 0 5)\n",
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec c1 :: ref (i64 -> i64) -> i64 -> i64 -> i64\nfn rec c1 f acc n = if n == 0 then acc else c1 f (acc + 1) (n - 1)\nDebug.print (c1 (adder 1) 0 5)\n",
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec c2 :: (i64 -> i64) -> i64 -> i64 -> i64\nfn rec c2 f acc n = if n == 0 then acc else c2 f (f acc) (n - 1)\nDebug.print (c2 (adder 1) 0 5)\n",
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec c3 :: own (i64 -> i64) -> own (i64 -> i64) -> i64 -> i64 -> i64\nfn rec c3 f g acc n = if n == 0 then acc else c3 g f (acc + 1) (n - 1)\nDebug.print (c3 (adder 1) (adder 2) 0 5)\n",
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec c4 :: own (i64 -> i64) -> i64 -> i64\nfn rec c4 f n = if n == 0 then 0 else 1 + c4 f (n - 1)\nDebug.print (c4 (adder 1) 5)\n",
+        "@no_copy\ndef rec c5 :: own [i64] -> i64 -> i64 -> i64\nfn rec c5 xs acc n = if n == 0 then acc else c5 xs (acc + 1) (n - 1)\nDebug.print (c5 [1, 2] 0 5)\n",
+        "@no_alloc\ndef local_rec :: own (i64 -> i64) -> i64 -> i64 = \\f n ->\n    let rec go = \\s acc m -> if m == 0 then acc else go s (acc + 1) (m - 1)\n    go f 0 n\nDebug.print (local_rec (\\x -> x + 1) 5)\n",
+    ] {
+        accepts(src);
+    }
+
+    // Explicit `return` makes t5 a normal call that really copies `f`.
+    rejects(
+        "def adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\n@no_alloc\ndef rec t5 :: own (i64 -> i64) -> i64 -> i64 -> i64\nfn rec t5 f acc n = if n == 0 then acc else return t5 f (f acc) (n - 1)\nDebug.print (t5 (adder 1) 0 5)\n",
+        "E1031",
+        "effect_alloc_in_no_alloc",
+    );
+
+    // s1..s3 still reject at the `consume f n` argument.
+    for (src, needle) in [
+        (
+            "def consume :: own (i64 -> i64) -> i64 -> i64 = \\f n -> f n\n@no_alloc\ndef rec s1 :: own (i64 -> i64) -> i64 -> i64 -> i64\nfn rec s1 f acc n = if n == 0 then acc else s1 f (acc + consume f n) (n - 1)\ndef adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\nDebug.print (s1 (adder 1) 0 5)\n",
+            "consume f n",
+        ),
+        (
+            "def consume :: own (i64 -> i64) -> i64 -> i64 = \\f n -> f n\n@no_alloc\ndef rec s2 :: i64 -> own (i64 -> i64) -> i64 -> i64\nfn rec s2 acc f n = if n == 0 then acc else s2 (acc + consume f n) f (n - 1)\ndef adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\nDebug.print (s2 0 (adder 1) 5)\n",
+            "consume f n",
+        ),
+        (
+            "def consume :: own (i64 -> i64) -> i64 -> i64 = \\f n -> f n\n@no_alloc\ndef rec s3 :: own (i64 -> i64) -> i64 -> i64 -> i64\nfn rec s3 f acc n =\n    if n == 0 then acc\n    else\n        let v = consume f n\n        s3 f (acc + v) (n - 1)\ndef adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\nDebug.print (s3 (adder 1) 0 5)\n",
+            "consume f n",
+        ),
+    ] {
+        let error = rejects(src, "E1031", "effect_alloc_in_no_alloc");
+        let at = src.find(needle).unwrap() + "consume ".len();
+        assert_eq!(error.span.start, at, "{src}\n{error:?}");
+    }
+}

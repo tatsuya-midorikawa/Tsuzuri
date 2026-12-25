@@ -43,6 +43,7 @@ pub enum CopyCost {
 
 /// A consuming read of a Copy value that needs a drop, as the ownership checker sees it.
 pub(crate) struct CopyRead {
+    pub expression: usize,
     pub span: Span,
     pub ty: Type,
     pub kind: CopyKind,
@@ -86,6 +87,12 @@ fn sites_of(
         let self_tail = crate::self_tail::plan(index, function, &types);
         let mut seen = BTreeSet::new();
         for read in reads {
+            if self_tail
+                .as_ref()
+                .is_some_and(|plan| plan.skips_argument(read.expression))
+            {
+                continue;
+            }
             let tail_borrowed = self_tail
                 .as_ref()
                 .zip(read.local)

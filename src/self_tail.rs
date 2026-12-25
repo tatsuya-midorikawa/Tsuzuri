@@ -5,7 +5,7 @@
 //! direct self-calls jump back to `%loop`, how each parameter is passed at each call, and whether
 //! any other reference to the function exists inside its own body.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::check::{
     CheckedFunction, FunctionRef, Local, Type, TypeContext, TypedExpr, TypedExprKind,
@@ -89,6 +89,7 @@ impl CallPlan {
 pub(crate) struct Plan {
     calls: BTreeMap<usize, CallPlan>,
     params: Vec<ParamRole>,
+    skipped: BTreeSet<usize>,
     jump_count: usize,
     has_non_jump_self: bool,
 }
@@ -136,8 +137,15 @@ impl Plan {
             .is_some_and(|call| call.worker_allows(function, types, borrowed))
     }
 
+    /// Whether `expression` (an `address`) is the forwarded `FunctionCarrier` argument of a jumping
+    /// self-tail call. The emitter passes the parameter on without evaluating it (GD90).
+    pub(crate) fn skips_argument(&self, expression: usize) -> bool {
+        self.skipped.contains(&expression)
+    }
+
     /// Whether `span` lies within a jumping self-tail call that keeps `local_id` borrowed as a
     /// forwarded `FunctionCarrier` parameter during sibling argument evaluation (PR69 D1).
+    /// Forwarded arguments themselves are excluded earlier by [`Self::skips_argument`] (GD90).
     pub(crate) fn borrows_forwarded_carrier(
         &self,
         function: &CheckedFunction,
@@ -247,6 +255,7 @@ fn build_plan(
 ) -> Plan {
     let mut calls = BTreeMap::new();
     let mut params = vec![ParamRole::Invariant; function.parameters.len()];
+    let mut skipped = BTreeSet::new();
     let mut jump_count = 0usize;
     let mut has_non_jump_self = false;
     let mut visited = 0usize;
@@ -269,6 +278,13 @@ fn build_plan(
                         for (role, &fwd) in params.iter_mut().zip(&forwarded) {
                             if !fwd {
                                 *role = ParamRole::Carried;
+                            }
+                        }
+                        for (arg, &pass) in arguments.iter().zip(&passes) {
+                            if pass == ParamPass::FunctionCarrier
+                                && matches!(arg.kind, TypedExprKind::Local(_))
+                            {
+                                skipped.insert(address(arg));
                             }
                         }
                         jump_count += 1;
@@ -302,6 +318,13 @@ fn build_plan(
                         for (role, &fwd) in params.iter_mut().zip(&forwarded) {
                             if !fwd {
                                 *role = ParamRole::Carried;
+                            }
+                        }
+                        for (arg, &pass) in arguments.iter().zip(&passes) {
+                            if pass == ParamPass::FunctionCarrier
+                                && matches!(arg.kind, TypedExprKind::Local(_))
+                            {
+                                skipped.insert(address(arg));
                             }
                         }
                         jump_count += 1;
@@ -377,6 +400,7 @@ fn build_plan(
     Plan {
         calls,
         params,
+        skipped,
         jump_count,
         has_non_jump_self,
     }

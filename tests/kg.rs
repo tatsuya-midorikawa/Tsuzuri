@@ -615,6 +615,39 @@ fn copy_sites_match_copies_sites() {
 }
 
 #[test]
+fn gd90_copy_sites_omit_forwarded_self_tail_carrier() {
+    let dir = std::env::temp_dir().join(format!("tz-gd90-kg-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("Main.tz"),
+        "record Ops { step: i64 -> i64, table: [i64] }\n\n\
+def consume :: own Ops -> i64 -> i64 = \\o n -> o.table[0] + n\n\n\
+def rec h :: own Ops -> i64 -> i64 -> i64\n\
+fn rec h ops acc n = if n == 0 then acc else h ops (acc + 1) (n - 1)\n\n\
+def rec k :: own Ops -> i64 -> i64 -> i64\n\
+fn rec k ops acc n = if n == 0 then acc else k ops (acc + consume ops n) (n - 1)\n\n\
+def ops_of :: i64 -> Ops = \\seed -> Ops { step: \\x -> x + seed, table: [seed, 2] }\n\n\
+Debug.print (h (ops_of 1) 0 5)\n\
+Debug.print (k (ops_of 1) 0 5)\n",
+    )
+    .unwrap();
+    let project = tsuzuri::driver::Project::load(&dir.join("Main.tz")).unwrap();
+    let model = kg::collect(&project).unwrap();
+    let h_row = facts_of(&model, "Main", "Main.h");
+    let h_sites = h_row["copy_sites"].as_array().unwrap();
+    assert!(h_sites.is_empty(), "h must have no copy_sites: {h_sites:?}");
+    let k_row = facts_of(&model, "Main", "Main.k");
+    let k_sites = k_row["copy_sites"].as_array().unwrap();
+    assert_eq!(k_sites.len(), 1, "k must have 1 copy_site: {k_sites:?}");
+    assert_eq!(
+        (&k_sites[0]["span"]["line"], &k_sites[0]["span"]["column"]),
+        (&9.into(), &67.into())
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn recursion_classes() {
     let model = kg_basic();
     let recursion = |name: &str| {

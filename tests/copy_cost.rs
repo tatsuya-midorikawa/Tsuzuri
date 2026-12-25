@@ -252,6 +252,10 @@ fn inventory_covers_every_emitted_clone() {
         ELEMENT,
         DERIVED,
         OWNED,
+        "record Ops { step: i64 -> i64, table: [i64] }\ndef consume :: own Ops -> i64 -> i64 = \\o n -> o.table[0] + n\ndef rec h :: own Ops -> i64 -> i64 -> i64\nfn rec h ops acc n = if n == 0 then acc else h ops (acc + 1) (n - 1)\ndef rec k :: own Ops -> i64 -> i64 -> i64\nfn rec k ops acc n = if n == 0 then acc else k ops (acc + consume ops n) (n - 1)\ndef ops_of :: i64 -> Ops = \\seed -> Ops { step: \\x -> x + seed, table: [seed, 2] }\nDebug.print (h (ops_of 1) 0 5)\nDebug.print (k (ops_of 1) 0 5)\n",
+        "def consume :: own (i64 -> i64) -> i64 -> i64 = \\f n -> f n\ndef rec s1 :: own (i64 -> i64) -> i64 -> i64 -> i64\nfn rec s1 f acc n = if n == 0 then acc else s1 f (acc + consume f n) (n - 1)\ndef adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\nDebug.print (s1 (adder 1) 0 5)\n",
+        "def consume :: own (i64 -> i64) -> i64 -> i64 = \\f n -> f n\ndef rec s2 :: i64 -> own (i64 -> i64) -> i64 -> i64\nfn rec s2 acc f n = if n == 0 then acc else s2 (acc + consume f n) f (n - 1)\ndef adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\nDebug.print (s2 0 (adder 1) 5)\n",
+        "def consume :: own (i64 -> i64) -> i64 -> i64 = \\f n -> f n\ndef rec s3 :: own (i64 -> i64) -> i64 -> i64 -> i64\nfn rec s3 f acc n =\n    if n == 0 then acc\n    else\n        let v = consume f n\n        s3 f (acc + v) (n - 1)\ndef adder :: i64 -> (i64 -> i64) = \\k -> \\x -> x + k\nDebug.print (s3 (adder 1) 0 5)\n",
     ] {
         let module = module(source);
         // Debug builds check every emitted clone against `copies::sites` while emitting.
@@ -477,4 +481,26 @@ t 3
     for wasm in [false, true] {
         llvm::emit_target(&checked, llvm::Entry::Library, wasm).unwrap();
     }
+}
+
+#[test]
+fn gd90_self_tail_forwarded_ops_reports_only_real_copy() {
+    let source = "record Ops { step: i64 -> i64, table: [i64] }\n\n\
+def consume :: own Ops -> i64 -> i64 = \\o n -> o.table[0] + n\n\n\
+def rec h :: own Ops -> i64 -> i64 -> i64\n\
+fn rec h ops acc n = if n == 0 then acc else h ops (acc + 1) (n - 1)\n\n\
+def rec k :: own Ops -> i64 -> i64 -> i64\n\
+fn rec k ops acc n = if n == 0 then acc else k ops (acc + consume ops n) (n - 1)\n\n\
+def ops_of :: i64 -> Ops = \\seed -> Ops { step: \\x -> x + seed, table: [seed, 2] }\n\n\
+Debug.print (h (ops_of 1) 0 5)\n\
+Debug.print (k (ops_of 1) 0 5)\n";
+    let warnings = assert_warnings(
+        source,
+        &[(
+            "ops",
+            "implicit copy of a value that contains arrays or lists copies all of them; borrow it with 'ref', or use the value only once so that it moves",
+        )],
+    );
+    let at = source.find("consume ops n").unwrap() + "consume ".len();
+    assert_eq!(warnings[0].span.start, at);
 }
