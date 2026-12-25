@@ -7,9 +7,9 @@
 | 優先度 | P1（安全なコードだけで、既定の設定で解放済みのメモリを読む。借用を捕捉した関数を、パイプトピック `$` でチャネルなどに渡すときだけ起きる。関数を要素に持つチャネルでは、`$` のない `\|>` は `E1013` なので、パイプラインで書くと必ずこの形になる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A30・A57・A58・A59・F10・W23・TZ06 |
-| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 親 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（借用検査を省く条件をソースで読み、利用者の書いた値がその条件に当たる形を探して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が `E1013` と決めている形を拒否する修正で、言語の意味も文書の約束も変えない） |

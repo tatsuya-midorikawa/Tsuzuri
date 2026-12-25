@@ -246,7 +246,7 @@ let cex_check_removed_out_of_bounds ()
 - `if` の両側から呼んだ `let rec … and …` の関数に、片側だけで成り立つ入口の事実が付く欠陥は [GA91](GA91-let-rec-group-entry-facts.md) で扱います。経路 3 は、呼び出しの側の区間が誤っているので、`src/ranges_entry.rs` を変えずに直ります。
 - [GC97](GC97-contract-tests-early-return.md) は、`tsuzuri test --contracts test` が早期 `return` のある関数の契約を誤って判定することと、関数値を返す関数の早期 `return` が `-O1` 以上で `@ensures` の検査を飛ばすことを扱い、範囲の証明は変えません。GC97 の「進め方」1 は、契約のテストの本体も `$contract.result` に束縛します。先に GC97 だけを直すと、コードを読むかぎり、契約のテストの `@ensures` でも経路 1 の検査が消えるので、このチケットを先に直します（GC97 の「依存」に書いています）。このチケットの「進め方」1 は束縛の名前と由来だけで見分けるので、GC97 の後の契約のテストの本体にも同じ規則が使われます。
 - `@ensures` のある関数で、呼び出しの引数の中から `return` したときの一時値の解放は、[GC63](../GC63-ensures-body-needs-its-own-scope-for-early-return.md) で扱います。変える場所は emitter の `bind_with_next` で、このチケットとは重なりません。
-- `do!` のある本体で、オペランドのない `return` が次の行の式をオペランドとして読む問題は、[GD39](../GD39-bare-return-operand-and-interpolation-b-hole.md) で扱います。
+- `do!` のある本体で、オペランドのない `return` が次の行の式をオペランドとして読む問題は、[GD39](GD39-bare-return-operand-and-interpolation-b-hole.md) で扱います。
 - 経路 4 の形で、すべての `return` の値の長さや守りを求めて検査を消す最適化（V7・V8）は、このチケットでは実装しません。
 
 ## 実装と検証（2026-12-24）

@@ -37,7 +37,7 @@
 
 - `main` の最新の `ci.yml` が成功していること。
 - 着手する子チケットの再現プログラムが、その時点のコンパイラでも再現すること。先行する修正ですでに解消していた場合は、解消したコミットと回帰テストを子チケットに記録して閉じること。
-- 別 Wave にある前提チケット（GD51 は [PW15](PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) の [GD49](../_features/GD49-brace-first-indented-body-ends-early.md)、GD06 は [PW13](_completed/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) の [GC56](../_features/_completed/GC56-dyn-slot-adapter-parameter-count.md)）を先に `main` へ着地させてから、該当する子チケットに着手すること。
+- 別 Wave にある前提チケット（GD51 は [PW15](_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) の [GD49](../_features/_completed/GD49-brace-first-indented-body-ends-early.md)、GD06 は [PW13](_completed/PW13-wave13-p0-ownership-borrow-checker-and-dyn-seq-memory-safety.md) の [GC56](../_features/_completed/GC56-dyn-slot-adapter-parameter-count.md)）を先に `main` へ着地させてから、該当する子チケットに着手すること。
 - 先行する優先度の Wave（`PW12`〜`PW18`）と同じファイルを変更するチケットは、先行 Wave 側の該当チケットが `main` にマージされた後に着手すること。
 
 ### 停止条件

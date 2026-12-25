@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 関連 | [B11](_completed/B11-function-early-return.md)（`return !e` と `return! e` を隣接で区別すると決めた。末尾の `return` に適用されていない）, [B05](_completed/B05-computation-expression-extensions.md)（`match!` を足した）, [G05](_completed/G05-formatter.md)（`tsuzuri fmt` の空白の規則）, [GD39](GD39-bare-return-operand-and-interpolation-b-hole.md)（同じ `computation_statement` の `return` で、オペランドのない `return` を読めるようにする。組み合わせは「進め方」3 に書く）, [GC40](GC40-counted-loop-rejected-in-computation-body.md)（同じ関数の `for` の分岐）, [GD38](GD38-implicit-computation-body-builder-selection.md)（ビルダー名を省略した本体のビルダーの選択）, [GC51](GC51-fmt-prefix-operator-in-parentheses.md)（`tsuzuri fmt` が `(!ok)` を `(! ok)` と書く件） |
+| 関連 | [B11](_completed/B11-function-early-return.md)（`return !e` と `return! e` を隣接で区別すると決めた。末尾の `return` に適用されていない）, [B05](_completed/B05-computation-expression-extensions.md)（`match!` を足した）, [G05](_completed/G05-formatter.md)（`tsuzuri fmt` の空白の規則）, [GD39](_completed/GD39-bare-return-operand-and-interpolation-b-hole.md)（同じ `computation_statement` の `return` で、オペランドのない `return` を読めるようにする。組み合わせは「進め方」3 に書く）, [GC40](GC40-counted-loop-rejected-in-computation-body.md)（同じ関数の `for` の分岐）, [GD38](_completed/GD38-implicit-computation-body-builder-selection.md)（ビルダー名を省略した本体のビルダーの選択）, [GC51](GC51-fmt-prefix-operator-in-parentheses.md)（`tsuzuri fmt` が `(!ok)` を `(! ok)` と書く件） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -244,7 +244,7 @@ let cex_computation_statement_ignores_adjacency (k:kw)
 3. **`computation_statement` で使う（`:5921-5943`）**
    - `match` は、`keyword_bang(self.position)` が真のときだけ `computation_match` へ送る。偽のときは最後の `else` の `expression_inner` が通常の `match` 式として読む。
    - `do` と `return`・`yield` は、キーワードを読む前に `keyword_bang(self.position)` を求め、真のときだけ `!` を読む。偽のときは `!` を残し、`expression_inner` に前置の演算子として読ませる。
-   - [GD39](GD39-bare-return-operand-and-interpolation-b-hole.md) は、`return` の後ろに `!` がないときに、オペランドがないかどうかを調べる。両方を直すときは、この条件を「`keyword_bang` が偽のとき」にする。`return` の次の行にある `!even` は、GD39 の規則のとおり、`return` のある行の先頭より深い列にあればオペランドになり、同じ列ならオペランドにならない。
+   - [GD39](_completed/GD39-bare-return-operand-and-interpolation-b-hole.md) は、`return` の後ろに `!` がないときに、オペランドがないかどうかを調べる。両方を直すときは、この条件を「`keyword_bang` が偽のとき」にする。`return` の次の行にある `!even` は、GD39 の規則のとおり、`return` のある行の先頭より深い列にあればオペランドになり、同じ列ならオペランドにならない。
    - この関数は再帰するので、スタックフレームを大きくしない（`:5870-5872` のコメントを参照）。判定は手順 1 の関数の呼び出しだけにする。
 4. **`tsuzuri fmt` が `match!` を詰めるようにする（`src/formatter.rs:1009-1015`）**
    - `matches!(previous.kind, Let | Do | Return | Yield)` に `Match` を足す。
@@ -327,6 +327,6 @@ Debug.print (early false)
 ## 対象外
 
 - `tsuzuri fmt` のほかの誤り。`(!ok)` を `(! ok)` と書く件は [GC51](GC51-fmt-prefix-operator-in-parentheses.md)、縦に揃えた `match!` のアームを拒否する件は [GC38](GC38-fmt-refuses-accepted-layouts.md) で扱う。`and!` を `and !` と書き、関数の本体の行頭の `and!` を列 0 に動かす件も、このチケットでは直さない。
-- ビルダー名を省略した本体で、`match!` の後ろの文が `Bind` の継続の中に入る問題（[GD38](GD38-implicit-computation-body-builder-selection.md)）。
+- ビルダー名を省略した本体で、`match!` の後ろの文が `Bind` の継続の中に入る問題（[GD38](_completed/GD38-implicit-computation-body-builder-selection.md)）。
 - 式の位置の `let r = match! ok with ...` が、`match (!ok) with ...` として受理される動作。`match!` は文の先頭でだけ束縛の形になり、この動作は今と変わらない。
 - `Builder { ... }` の中の通常の `match` の腕に書いた `return` が `E1023` になる動作。`match !e with` を通常の `match` と読むと、`match (!e) with` と同じくこの規則が適用される。

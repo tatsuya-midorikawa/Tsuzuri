@@ -7,9 +7,9 @@
 | 優先度 | P1（安全なコードだけで、既定の設定で解放済みのメモリを読み、間違った値を返す。`Eq`・`Ord`・`Index` と算術クラスの `instance` が、片方のオペランドを借用する関数値を、もう片方のオペランドが所有する `Mutex` のセルに入れるときだけ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A31・NC04 |
-| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 親 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（借用検査のソースを読んで見つけ、呼び出しの形を列挙したプログラムで範囲を調べた。別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が `E1013` と決めている形を拒否する修正で、言語の意味も文書の約束も変えない） |

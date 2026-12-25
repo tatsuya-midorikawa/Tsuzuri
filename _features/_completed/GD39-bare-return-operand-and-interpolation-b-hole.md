@@ -7,9 +7,9 @@
 | 優先度 | P1（`if n < 10 then return` の次の行に `unit` の式がある普通の関数が、警告なしに別の動作をし、ループでは終わらなくなる。次の行が `do!` などのときは構文エラーになるので、P0 にはしない。補間の `{B}` は P3 相当） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | B11・B12 |
-| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 親 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（契約と定数の検査のための小さいプログラムを実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様に書かれた `return` と補間の動作に合わせる修正で、言語の意味も文書の約束も変えない） |

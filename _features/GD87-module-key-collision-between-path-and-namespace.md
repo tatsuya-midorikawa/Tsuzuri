@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | – |
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 関連 | [GD83](GD83-dotted-type-lookup-reaches-private-nested-module.md)（同じファイルの `type_choice`・`class_choice`・`active_pattern` で、参照元自身の宣言を探す行を直す。どちらを先に直してもよい）, [GB46](GB46-private-case-hides-own-active-pattern.md)（`case_path` のエラーを受け取る `pattern_case` で、修飾のない名前だけを直す）, [E03](_completed/E03-hierarchical-modules.md)（階層モジュールとキー）, [E20](_completed/E20-std-qualified-builtin-beside-user-union.md)・[E21](_completed/E21-own-union-beside-subdirectory-module.md)（`case_path` の無修飾の `Union.Case`）, [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)・[E33](_completed/E33-isolate-packages-whose-source-namespaces-collide.md)（パッケージの間で重なるキー） |
+| 関連 | [GD83](_completed/GD83-dotted-type-lookup-reaches-private-nested-module.md)（同じファイルの `type_choice`・`class_choice`・`active_pattern` で、参照元自身の宣言を探す行を直す。どちらを先に直してもよい）, [GB46](GB46-private-case-hides-own-active-pattern.md)（`case_path` のエラーを受け取る `pattern_case` で、修飾のない名前だけを直す）, [E03](_completed/E03-hierarchical-modules.md)（階層モジュールとキー）, [E20](_completed/E20-std-qualified-builtin-beside-user-union.md)・[E21](_completed/E21-own-union-beside-subdirectory-module.md)（`case_path` の無修飾の `Union.Case`）, [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)・[E33](_completed/E33-isolate-packages-whose-source-namespaces-collide.md)（パッケージの間で重なるキー） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -284,8 +284,8 @@ let cex_key_not_injective ()
 
 ## 対象外
 
-- 参照元自身の宣言を探す検索が `Vault.Secret` に参照元のキーを付け、入れ子のモジュールの `private` な宣言に届く不具合は、[GD83](GD83-dotted-type-lookup-reaches-private-nested-module.md) で直します。`canonical` を通る前に起きるので、このチケットの修正では直りません。
-- 型の位置に書いた `Config.SIZE` などの定数の式が拒否される不具合は [GC33](GC33-type-level-constant-expressions-rejected.md)、型別名の中の定数が使う側のモジュールで解決される不具合は [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md) で直します。
+- 参照元自身の宣言を探す検索が `Vault.Secret` に参照元のキーを付け、入れ子のモジュールの `private` な宣言に届く不具合は、[GD83](_completed/GD83-dotted-type-lookup-reaches-private-nested-module.md) で直します。`canonical` を通る前に起きるので、このチケットの修正では直りません。
+- 型の位置に書いた `Config.SIZE` などの定数の式が拒否される不具合は [GC33](GC33-type-level-constant-expressions-rejected.md)、型別名の中の定数が使う側のモジュールで解決される不具合は [GD82](_completed/GD82-type-alias-length-constant-resolved-in-using-module.md) で直します。
 - モジュールと同じ名前の union の、言語サーバーでの名前の変更は [GD12](GD12-rename-union-named-like-module.md) で直します。
 - `docs/modules/namespaces-and-modules.md`（`tsuzuri-docs`）の、予約された先頭の名前についての `E1011` の誤記は [GC07](GC07-language-reference-contradictions.md) で直します。
 - 2 つのパッケージの間でキーが重なる場合は、[E33](_completed/E33-isolate-packages-whose-source-namespaces-collide.md) がキーの先頭にセグメントを付けて分けています。

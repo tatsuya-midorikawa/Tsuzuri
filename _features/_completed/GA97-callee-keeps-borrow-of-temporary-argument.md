@@ -7,9 +7,9 @@
 | 優先度 | P1（`Rc`・`Arc` のセルに保存する関数、キーを借用する `Index`、`Anchor.create` に `$"…"` などの一時値を渡すと、警告なしに受理される。既定の設定で、解放済みのメモリを読むか、間違った値を返す。起きるのは、この 3 つのどれかを使うコードに限られる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A31・A37・NC04・W23・GA69 |
-| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 親 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（B・C は Lean 4 のモデルの網羅的な探索で、A は拒否されるプログラムの書き換えで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様は、一時値の寿命を、呼び出しから戻るまでと決めている。その後まで残る参照を拒否する修正で、言語の意味を変えない） |

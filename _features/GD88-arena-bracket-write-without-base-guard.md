@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 関連 | [C24](_completed/C24-arena-inplace-cyclic-and-place-indexing.md)（`g[h]` を `Arena.at`・`Arena.at_mut` の呼び出しに変換するチケット）, [A38](_completed/A38-index-evaluation-order.md)（添字の評価順とキーの評価中のガード）, [G86](_completed/G86-compound-assign-index-reads-rebindable-base-after-key.md)（キーが参照を付け替えるときの `Arena` の書き込みを直したチケット。`Arena.at_mut` にガードがないことを記録している）, [G89](_completed/G89-compound-assign-key-evaluates-without-shared-guard-on-base.md)（組み込みの型の複合代入で同じガードの不足を直したチケット）, [A56](_completed/A56-postfix-at-lookup-operators.md)（キーを先に評価する後置ルックアップ `key@[g]`）, [GD72](GD72-index-assignment-moves-or-misreads-exclusive-reference.md)（`ref mut` の変数を通した `IndexMut` の型への添字代入。「対象外」を参照） |
+| 関連 | [C24](_completed/C24-arena-inplace-cyclic-and-place-indexing.md)（`g[h]` を `Arena.at`・`Arena.at_mut` の呼び出しに変換するチケット）, [A38](_completed/A38-index-evaluation-order.md)（添字の評価順とキーの評価中のガード）, [G86](_completed/G86-compound-assign-index-reads-rebindable-base-after-key.md)（キーが参照を付け替えるときの `Arena` の書き込みを直したチケット。`Arena.at_mut` にガードがないことを記録している）, [G89](_completed/G89-compound-assign-key-evaluates-without-shared-guard-on-base.md)（組み込みの型の複合代入で同じガードの不足を直したチケット）, [A56](_completed/A56-postfix-at-lookup-operators.md)（キーを先に評価する後置ルックアップ `key@[g]`）, [GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md)（`ref mut` の変数を通した `IndexMut` の型への添字代入。「対象外」を参照） |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -244,7 +244,7 @@ let divergence_converse (b: base) (k: keyeff)
 ## 対象外
 
 - `key@[g]` と `Arena.at_mut key (ref mut g)` の直接の呼び出し。キーを先に評価する書き方なので、キーが `g` を変更しても受理します。
-- `ref mut` の変数 `g` への `g[0] = 9` が、`g` を move するか二重の参照を渡す不具合（[GD72](GD72-index-assignment-moves-or-misreads-exclusive-reference.md)）。GD72 は `IndexMut`・`IndexBorrowMut` などのインスタンスを持つ型の代入先（`check_assign_target` など）を変え、評価順と `Arena` の分岐は変えません。どちらを先に直してもかまいません。
+- `ref mut` の変数 `g` への `g[0] = 9` が、`g` を move するか二重の参照を渡す不具合（[GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md)）。GD72 は `IndexMut`・`IndexBorrowMut` などのインスタンスを持つ型の代入先（`check_assign_target` など）を変え、評価順と `Arena` の分岐は変えません。どちらを先に直してもかまいません。
 - 同じ要素を 2 回書くタプル代入の検出（[GA84](GA84-tuple-assignment-duplicate-element-targets.md)）。
 - レコードのフィールドへの複合代入で、右辺の評価中のガードがレコード全体に置かれる不具合（[GA81](GA81-compound-assignment-to-let-mut-record-field.md)）。
 - 添字のベースの境界検査とキーの副作用の順序。`xs[9][{ Debug.print "key"; h }].value = 5` は `key` を出力してからトラップします（読み取りは出力の前にトラップします）。`IndexMut` の型の要素への `=`・`+=` と、入れ子の配列への `+=` も同じ順で、`Arena` だけの動作ではありません。ガードを置いても、この順序は変わりません。

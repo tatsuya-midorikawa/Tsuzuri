@@ -203,6 +203,6 @@ let cex_contract_clause_const_not_collected ()
 ## 対象外
 
 - 初期化式に修飾した名前を使う定数（`const SIDE: i64 = Lib.A + 1`）を長さに使うプログラムは、どの位置に書いても [GC33](GC33-type-level-constant-expressions-rejected.md) を直すまで拒否されます。どちらを先に直してもかまいません。
-- 型別名の右辺の定数名が使う側のモジュールで解決される欠陥は [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md)、型の中の式の選ばれない分岐の評価は [GC33](GC33-type-level-constant-expressions-rejected.md)、`Simd.alignr` の位置の引数の選ばれない分岐の評価は [GD97](GD97-simd-alignr-offset-folder-evaluates-both-operands.md)、値の位置と型の位置で定数の値が違う欠陥は [GC24](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md) で扱います。GC24 は値を計算する `fast_eval_expr` を、このチケットは評価する定数を集める走査を変えるので、どちらを先に直してもかまいません。
+- 型別名の右辺の定数名が使う側のモジュールで解決される欠陥は [GD82](_completed/GD82-type-alias-length-constant-resolved-in-using-module.md)、型の中の式の選ばれない分岐の評価は [GC33](GC33-type-level-constant-expressions-rejected.md)、`Simd.alignr` の位置の引数の選ばれない分岐の評価は [GD97](GD97-simd-alignr-offset-folder-evaluates-both-operands.md)、値の位置と型の位置で定数の値が違う欠陥は [GC24](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md) で扱います。GC24 は値を計算する `fast_eval_expr` を、このチケットは評価する定数を集める走査を変えるので、どちらを先に直してもかまいません。
 - 定数と同じ名前のローカル変数がある本体で、型の位置の名前が定数を指す動作は [GD99](GD99-local-shadows-constant-in-type-position.md) で扱います。
 - COM と Objective-C のメンバーに `[i32; 4]` を直接書いた型は、長さがリテラルでも `E1008` で、修正後も拒否されます。

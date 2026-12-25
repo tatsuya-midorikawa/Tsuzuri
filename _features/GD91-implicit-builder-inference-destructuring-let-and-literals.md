@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | – |
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 関連 | [GD38](GD38-implicit-computation-body-builder-selection.md)（同じ `check_implicit`・`implicit_root`・`implicit_candidates` を変更する。どちらを先に直してもよい）, [GD35](GD35-semicolon-discard-rejected-in-do-body.md)（`implicit_prefix` が捨てる式の型）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解 `let`）, [W31](_completed/W31-top-level-loop-before-do.md)（最初の束縛の前の制御文） |
+| 関連 | [GD38](_completed/GD38-implicit-computation-body-builder-selection.md)（同じ `check_implicit`・`implicit_root`・`implicit_candidates` を変更する。どちらを先に直してもよい）, [GD35](GD35-semicolon-discard-rejected-in-do-body.md)（`implicit_prefix` が捨てる式の型）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解 `let`）, [W31](_completed/W31-top-level-loop-before-do.md)（最初の束縛の前の制御文） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -176,7 +176,7 @@ let cex_select_literal () : Lemma (select fits TLiteral 9 (count :: std_builders
    do! act
    ```
 
-3. **検査の時間**: 1 の方法は、先頭の `let` の値を 2 回検査します。分解 `let` の値の中に同じ形の本体を入れ子にすると、検査の回数が段数の指数になります。`Some 1i64` から始めて、`{ let (m, b) = (内側の本体, 2i64); let! x = m; return x + b }` を 20 段重ねたプログラムで `tsuzuri check` の時間を測り、指数で増えるときは、[GD38](GD38-implicit-computation-body-builder-selection.md) の「進め方」5 と同じく、決めたビルダーを本体の位置ごとに記録します。
+3. **検査の時間**: 1 の方法は、先頭の `let` の値を 2 回検査します。分解 `let` の値の中に同じ形の本体を入れ子にすると、検査の回数が段数の指数になります。`Some 1i64` から始めて、`{ let (m, b) = (内側の本体, 2i64); let! x = m; return x + b }` を 20 段重ねたプログラムで `tsuzuri check` の時間を測り、指数で増えるときは、[GD38](_completed/GD38-implicit-computation-body-builder-selection.md) の「進め方」5 と同じく、決めたビルダーを本体の位置ごとに記録します。
 4. **欠陥 2 の修正（`implicit_candidates`）**: `result` が `false` で、`self.inference.is_numeric_literal(ty)`（`src/polymorph.rs:1000`）が真のときは、試しの `unify` が成功した後に、リテラルの制約も調べます。右辺は期待する型なしで検査済みなので、整数リテラルの推論変数には `Integer`（負のリテラルは `SignedInteger`）の制約が、小数点のあるリテラルには `Float` の制約が付いています（整数は `src/check/checker_expr.rs:15074-15087`）。
    - `Bind` の最初の引数の型が型変数のままなら、今と同じく `fallback` に残します。
    - 型が決まるときは、`self.constraints` のうちリテラルと同じ推論変数に付いた制約を、その型に置き換えて `classes.validate`（`src/polymorph/classes.rs:6033`）で調べます。成功すれば候補に残し、失敗すれば外します。`IO`・`Maybe`・`Result` は、ここで外れます。整数リテラルでは、`f64` と `BigInt` を受け取るビルダーも外れます（右辺を期待する型なしで検査するので、`20` は `BigInt` になりません）。
@@ -213,10 +213,10 @@ let cex_select_literal () : Lemma (select fits TLiteral 9 (count :: std_builders
 
 ## 対象外
 
-- `match!` の後ろの文の順序、束縛のない本体の `do`、制御文の中だけにある束縛、`Bind` のないビルダーの選択。[GD38](GD38-implicit-computation-body-builder-selection.md) が直します。
+- `match!` の後ろの文の順序、束縛のない本体の `do`、制御文の中だけにある束縛、`Bind` のないビルダーの選択。[GD38](_completed/GD38-implicit-computation-body-builder-selection.md) が直します。
 - 計算の本体の中の `;` で捨てる式の型。[GD35](GD35-semicolon-discard-rejected-in-do-body.md) が直します。
 - 計算の本体の中の回数付きの `for`。[GC40](GC40-counted-loop-rejected-in-computation-body.md) が直します。
-- 波かっこの分岐の中の `do!` が実行されない問題と、空白を挟んだ `do !` の読み方。[GD81](GD81-brace-block-branch-with-do-bang-not-executed.md) と [GD94](GD94-space-before-bang-read-as-computation-keyword.md) が直します。
+- 波かっこの分岐の中の `do!` が実行されない問題と、空白を挟んだ `do !` の読み方。[GD81](_completed/GD81-brace-block-branch-with-do-bang-not-executed.md) と [GD94](GD94-space-before-bang-read-as-computation-keyword.md) が直します。
 - `[1, 2.5]` のように、リテラルだけの式の型が並び順で決まる問題。[GA82](GA82-unsuffixed-literal-group-typing-order.md) が直します。
 - 結果の型から `f64` のビルダーに決まった本体の `let! first = 20` が `E1003`（`expected an integer, found f64`）になる問題。ビルダーは正しく選ばれていて、原因は右辺を期待する型なしで検査することなので、このチケットでは変えません。`20.0` と書くか、ビルダー名を書けば受理されます。
 - トップレベルの、束縛がなく `return` で終わる本体。`docs/language.md:3817` はトップレベルの `return` を `E1023` と定めているので、受理する形を増やしません。
