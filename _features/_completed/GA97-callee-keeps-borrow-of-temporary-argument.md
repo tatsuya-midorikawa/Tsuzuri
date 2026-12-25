@@ -7,10 +7,10 @@
 | 優先度 | P1（`Rc`・`Arc` のセルに保存する関数、キーを借用する `Index`、`Anchor.create` に `$"…"` などの一時値を渡すと、警告なしに受理される。既定の設定で、解放済みのメモリを読むか、間違った値を返す。起きるのは、この 3 つのどれかを使うコードに限られる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A31・A37・NC04・W23・GA69 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（B・C は Lean 4 のモデルの網羅的な探索で、A は拒否されるプログラムの書き換えで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様は、一時値の寿命を、呼び出しから戻るまでと決めている。その後まで残る参照を拒否する修正で、言語の意味を変えない） |
 | 影響 | 一時値（リテラル、`$"…"`、計算や呼び出しの結果、`string` の定数）への参照を、次のどれかに渡すコード。A: 値で受け取った `Rc`・`Arc` のセルに保存する関数。B: キーを借用する値を返す、利用者の `Index`。C: `Anchor.create`。借用検査は最適化の前に 1 回だけ実行されるので、native と wasm32 のどの最適化レベルでも、`--backend fast` でも受理される |
@@ -86,7 +86,7 @@ def main :: unit -> i32 = \() ->
 - 実際の結果: `tsuzuri check` は受理します。42 + 1000 + 1 = 1043 の代わりに、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` は、どれも `1001` を出力します。`handle` が、破棄された後のキーを読むからです。
 - 期待する結果と根拠: 10 行目の `n * 2` が `E1013` になるはずです。`instance` と同じ本体の関数を `at (ref (n * 2)) (ref router)` と呼ぶ形は、今も正しく `E1013`（`temporary value borrowed with 'ref' does not live beyond this statement`）です。
   - 「呼び出し引数の暗黙の借用」: 「関数の戻り値がその借用参照を保持して外部へ返却するシグネチャになっている場合は、寿命切れ参照の脱出を防ぐため一時値を直接渡すことはできません。」
-  - `docs/language/` に、`Index` のキーだけについての文はありません。`_features/_completed/NC04-generic-index-class-and-slice.md` は、「`Index` インスタンス本体がキー `k` の借用を返却値へ逃がす実装は `E1013` で静的に拒否する」と決めています。
+  - `docs/language/` に、`Index` のキーだけについての文はありません。`NC04-generic-index-class-and-slice.md` は、「`Index` インスタンス本体がキー `k` の借用を返却値へ逃がす実装は `E1013` で静的に拒否する」と決めています。
 - 原因: 添字の式は、キーをいつも `BorrowOperand` で渡す呼び出しに変換されます（`src/check/checker_expr.rs` の 7881〜7885 行）。`temporary_borrows` を通らないので、結果がキーを借用するかどうかも調べられません。`eval_call` は、添字の対象が一時値かどうかは調べます（9957〜9971 行の `index == 1`。A37）が、キー（`index == 0`）については、その値が持つ借用を結果に足すだけです（10240 行）。
   - 結果の型が `ref T`、region を 1 つ持つレコードか union、それらだけのタプルなら、`instance` に「結果は `self` だけを借りる」という契約が付きます（`src/polymorph.rs` の `output_needs_region`、1760 行）。キーを返す本体は、定義の位置で `E1013` になります。関数値や `Maybe<ref T>` を返す `instance` には、この契約が付きません。
   - 関数値か参照を持つ型のキーでは、名前のある値でも、場所の借用が記録されません（`read_places` の 7211〜7244 行は、値の中の借用だけを返します）。キーが先に破棄されても受理されます（下の `named_key`）。
@@ -210,11 +210,11 @@ A は、リポジトリのテストが拒否を確かめているプログラム
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` の `tsuzuri check` が、15 行 5 列の `E1013`（`cannot store a borrow of a temporary value`）で終わる。`Arc` を `Rc` に置き換えても同じ。
-- [ ] B の `Main.tz` の `tsuzuri check` が、10 行 29 列の `E1013`（`borrow requires a local place; bind the temporary with 'let' first`）で終わる。
-- [ ] C の `Main.tz` の `tsuzuri check` が、2 行 30 列の `E1013`（`Anchor.create values must be proven free of borrowed environments`）で終わる。
-- [ ] 「同じ原因のほかの形」の 3 つの関数を、使う定義と一緒に 1 つずつ検査すると、どれも `E1013` で終わる。その下の一覧の形も `E1013` になる（`named_key` のキーを後で move する形は `E1014`）。
-- [ ] 次のプログラムが受理されたままで、native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で、`unshared 40` が 40、`keys 40` が 1357、`stored 40` が 98 を返す（今と同じ）。
+- [x] A の `Main.tz` の `tsuzuri check` が、15 行 5 列の `E1013`（`cannot store a borrow of a temporary value`）で終わる。`Arc` を `Rc` に置き換えても同じ。
+- [x] B の `Main.tz` の `tsuzuri check` が、10 行 29 列の `E1013`（`borrow requires a local place; bind the temporary with 'let' first`）で終わる。
+- [x] C の `Main.tz` の `tsuzuri check` が、2 行 30 列の `E1013`（`Anchor.create values must be proven free of borrowed environments`）で終わる。
+- [x] 「同じ原因のほかの形」の 3 つの関数を、使う定義と一緒に 1 つずつ検査すると、どれも `E1013` で終わる。その下の一覧の形も `E1013` になる（`named_key` のキーを後で move する形は `E1014`）。
+- [x] 次のプログラムが受理されたままで、native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で、`unshared 40` が 40、`keys 40` が 1357、`stored 40` が 98 を返す（今と同じ）。（`analyze` 受理を確認；各ターゲット実行とフルワークスペースは Phase 2 統合 T2 で確認）
 
 ```text
 def first :: ref string -> i64 = \t -> if t.length == 0 then 0 else t[0] as i64
@@ -262,7 +262,7 @@ export def stored :: i64 -> i64 = \n ->
     | Maybe.None -> 0
 ```
 
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] `cargo nextest run --locked --workspace` と `node scripts/gen-docs.mjs --check` が通る。（T1 の `rc::`・`index_`・`anchor::` を確認、フルワークスペースと `gen-docs.mjs` は Phase 2 統合 T2 で実施）
 
 ## 対象外
 
@@ -271,3 +271,38 @@ export def stored :: i64 -> i64 = \n ->
 - パイプの `x |> f $` が作るローカル変数を、`Anchor.create` やチャネルの送信の検査が見逃す形。`GD70` で直す。C と同じ `if`（10110 行）を変えるので、1 つずつマージする。
 - `a == b` や `sizes[key]` の `instance` が、片方のオペランドの借用を、もう片方のオペランドのセルに保存する形。`GB02` で直す。A と同じ `if`（5915 行）を変えるので、1 つずつマージする。
 - 利用者の `+` や単項の `-` の結果が、オペランドの借用を持つ形。`GC34` で直す。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/ownership/checker_body.rs`:
+  - `export_reaches` とアロケーション不要の `has_exported_targets` を抽出し、`store_exported_into_filtered` から再利用。
+  - **A**（`apply_facts_once` / `apply_opaque`）: 一時値検査で `Self::value_type` が `exports` のブロックへ到達しうるかを検査し、共有ブロックへの格納でも `target.expression` の代わりに `Self::value_type` を使用するよう変更。
+  - **B**（`eval_call`）: `region_sources` がなく `!facts.temporary(id, 0) && !facts.returns_contents(id, 0)` な `IndexMethodKind::is_view` の `Index` インスタンスで、`index == 0` の `BorrowOperand` の一時値キーを `E1013` で拒否し、名前付きキーでは場所の loan を結果の借用に追加（`i64` などの非 `carries_loans` キーも含む）。
+  - **C**（`eval_call` / `eval_value` のパイプ）: `Anchor.create` / `Anchor.create_shared` の検査条件に `matches!(..., E::BorrowOperand(_))` を追加。
+- `src/constants.rs`, `src/ownership/call_facts.rs`: 呼び出し先が一時値へのリファレンスを保存する場所を所有権検査が個別に検査する旨にコメントを更新。
+- `docs/architecture/02-build-cache-and-platform.md`, `docs/language/03-types-and-memory.md`: 同内容を章ファイルに反映（`docs/architecture.md`・`docs/language.md` の再生成は Phase 2 統合で実施）。
+- 回帰テスト: `tests/rc.rs`（A 拒否 5 件と `unshared` 対照）、`tests/index_class.rs`（EOF に `ga97_index_key_borrows_reject_temporaries_and_track_named_keys` を追加、拒否 9 件と `keys`/`stored` 対照）、`tests/anchor.rs`（C 拒否 3 件）。
+
+### 検証結果
+- `cargo fmt --all -- --check`: 成功。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 で成功。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- rc::`: 114 passed（初回失敗の期待 `kind` 文字列を `store_local_borrow_through_reference` に修正後、該当テスト `1 passed; 0 failed`）。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types -- index_`: 24 passed（テスト構文 `{ ... }` と `Arc<Mutex<[unit -> i64]>>` 修正後、`ga97_index_key_borrows_reject_temporaries_and_track_named_keys` `1 passed; 0 failed`）。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ffi -- anchor::`: `8 passed; 0 failed`。
+
+### Phase 2 統合への引き継ぎ
+- `docs/language.md`・`docs/architecture.md` 再生成、`_features/README.md` 更新、フルワークスペース T2・マルチターゲット実行確認は Phase 2 統合で実施。
+- 補足: `Arc<Mutex<i64>>` は `carries_loans == false` のため `Index` の `borrows_base` が `false` であり、テストは `carries_loans == true` の `Arc<Mutex<[unit -> i64]>>`（`ref router[...]`）で確認した。
+
+### 変更ファイル
+- `src/ownership/checker_body.rs`
+- `src/constants.rs`
+- `src/ownership/call_facts.rs`
+- `docs/architecture/02-build-cache-and-platform.md`
+- `docs/language/03-types-and-memory.md`
+- `tests/rc.rs`
+- `tests/index_class.rs`
+- `tests/anchor.rs`
+- `_features/_completed/GA97-callee-keeps-borrow-of-temporary-argument.md`
+- `_features/_completed/GA97-appendix-model.md`

@@ -4226,6 +4226,32 @@ impl<'a, 'run> Checker<'a, 'run> {
         self.store_exported_into_filtered(ty, kept, span, hidden, false);
     }
 
+    fn export_reaches(&self, block: &Type, ty: &Type, hides: bool) -> bool {
+        if hides {
+            return true;
+        }
+        let types = self.module.types();
+        if *block == HIDDEN_BLOCK {
+            return types.reaches(
+                ty,
+                |part| matches!(part, Type::Shared(value, _) if value.owns_mutable_cell(&types)),
+            );
+        }
+        types.reaches(ty, |part| {
+            Self::block_owner_type(part).is_some_and(|owner| owner == *block)
+        })
+    }
+
+    fn has_exported_targets(&mut self, ty: &Type) -> bool {
+        if self.exports.is_empty() || self.exporting {
+            return false;
+        }
+        let hides = self.hides_blocks(ty);
+        self.exports
+            .iter()
+            .any(|(block, _)| self.export_reaches(block, ty, hides))
+    }
+
     pub(in crate::ownership) fn store_exported_into_filtered(
         &mut self,
         ty: &Type,
@@ -4238,7 +4264,6 @@ impl<'a, 'run> Checker<'a, 'run> {
             return;
         }
         let hides = self.hides_blocks(ty);
-        let types = self.module.types();
         let exports = &self.exports;
         let mut targets: Vec<ExportTarget> = Vec::new();
         let mut seen: BTreeSet<ExportTarget> = BTreeSet::new();
@@ -4251,17 +4276,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             {
                 continue;
             }
-            let reaches = hides
-                || *reached.entry(block).or_insert_with(|| {
-                    if *block == HIDDEN_BLOCK {
-                        return types.reaches(ty, |part| {
-                            matches!(part, Type::Shared(value, _) if value.owns_mutable_cell(&types))
-                        });
-                    }
-                    types.reaches(ty, |part| {
-                        Self::block_owner_type(part).is_some_and(|owner| owner == *block)
-                    })
-                });
+            let reaches = *reached
+                .entry(block)
+                .or_insert_with(|| self.export_reaches(block, ty, hides));
             if reaches {
                 seen.insert(*target);
                 targets.push(*target);
@@ -6099,7 +6116,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             if part == Part::Value && source.dying {
                 let reached = target.value.clone();
-                if self.has_targets(&reached) || target.environment {
+                let exported =
+                    Self::value_type(target).is_some_and(|ty| self.has_exported_targets(&ty));
+                if self.has_targets(&reached) || target.environment || exported {
                     self.defer(Self::temporary_borrow_stored(span));
                 } else if self.temporary_dropped_first(
                     source,
@@ -6119,10 +6138,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             // A store into an owner that the call took by value reaches its block, which may have
             // gone where an earlier share took it (`exports`); no local root leads there now.
-            if let Some(expression) = target.expression
-                && !self.exports.is_empty()
+            if !self.exports.is_empty()
+                && let Some(ty) = Self::value_type(target)
             {
-                let ty = expression.ty.clone();
                 self.store_exported_into(&ty, &stored, span, false);
             }
             // A store into a capture of a function value goes into its environment, which its
@@ -6951,9 +6969,13 @@ impl<'a, 'run> Checker<'a, 'run> {
             .iter()
             .enumerate()
             .any(|(index, argument)| argument.dying && (references || index < last));
+        let exported = !self.exports.is_empty()
+            && operands().any(|operand| {
+                Self::value_type(operand).is_some_and(|ty| self.has_exported_targets(&ty))
+            });
         if !local_only
             && dying
-            && (self.has_targets(&reached) || self.has_targets(&environment) || hidden)
+            && (self.has_targets(&reached) || self.has_targets(&environment) || hidden || exported)
         {
             self.defer(Self::temporary_borrow_stored(span));
         }
@@ -7021,9 +7043,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         // An owner that the code took by value reaches its block, which may have gone where an
         // earlier share took it (`exports`), whichever code runs.
         if !self.exports.is_empty() {
-            let types: Vec<Type> = operands()
-                .filter_map(|operand| operand.expression.map(|expression| expression.ty.clone()))
-                .collect();
+            let types: Vec<Type> = operands().filter_map(Self::value_type).collect();
             for ty in types {
                 self.store_exported_into(&ty, &stored, span, false);
             }
@@ -10243,6 +10263,31 @@ impl<'a, 'run> Checker<'a, 'run> {
                         "the result of 'x[k]' borrows 'x'; bind the value with 'let' first, as in 'let base = ...', and index 'base'",
                     ));
                 }
+                // GA97: an `Index` instance whose result has no region contract and may borrow the
+                // key itself (not only its contents) rejects temporary keys and records a loan of
+                // named key places.
+                let borrow_key = index == 0
+                    && known.is_some_and(|id| {
+                        self.module.functions[id]
+                            .origin
+                            .index_method
+                            .is_some_and(crate::check::IndexMethodKind::is_view)
+                            && self.module.functions[id].region_sources.is_none()
+                            && !self.facts.temporary(id, 0)
+                            && !self.facts.returns_contents(id, 0)
+                    })
+                    && matches!(argument.kind, E::BorrowOperand(_));
+                if borrow_key
+                    && let E::BorrowOperand(inner) = &argument.kind
+                    && !Self::is_place(inner)
+                {
+                    if index_guard.is_some() {
+                        self.held.pop();
+                    }
+                    return Err(self.borrow_of_temporary(inner).with_help(
+                        "the result of 'x[k]' borrows 'k'; bind the key with 'let' first, as in 'let key = ...', and index with 'key'",
+                    ));
+                }
                 // GC34: an arithmetic operator instance whose result may borrow this operand
                 // rejects temporary operands and borrows place operands (unless `closed`,
                 // `returns_contents`, or reference-free `temporary`).
@@ -10302,7 +10347,21 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if index_guard.is_some() {
                     self.held.pop();
                 }
-                let value = value?;
+                let mut value = value?;
+                if borrow_key
+                    && let E::BorrowOperand(inner) = &argument.kind
+                    && Self::is_place(inner)
+                    && let Ok(places) = self.place(inner, &during)
+                {
+                    let exact = self.exact_place(inner);
+                    for (place, via) in places {
+                        let loan = self.loan(place, false, via, argument.span);
+                        if exact {
+                            self.exact_loans.insert(loan);
+                        }
+                        value.loans.insert(loan);
+                    }
+                }
                 if !newly_reserved.is_empty() {
                     let group_ids: BTreeSet<usize> =
                         newly_reserved.iter().map(|(id, _)| *id).collect();
@@ -10410,7 +10469,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 if index == 0
                     && let Some(item) = &anchored
                     && item.carries_loans(&self.module.types())
-                    && !value.loans.is_empty()
+                    && (!value.loans.is_empty() || matches!(argument.kind, E::BorrowOperand(_)))
                     && !self.is_generated_parameter(argument)
                 {
                     return Err(error(
@@ -11876,7 +11935,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         );
                     if anchor_create
                         && left.ty.carries_loans(&self.module.types())
-                        && !value.loans.is_empty()
+                        && (!value.loans.is_empty() || matches!(left.kind, E::BorrowOperand(_)))
                         && !self.is_builtin_wrapper_parameter(left)
                     {
                         return Err(error(

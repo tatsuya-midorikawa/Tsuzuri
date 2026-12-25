@@ -3570,6 +3570,38 @@ fn a_store_into_an_owner_moved_into_a_callee_reaches_where_its_block_went() {
     ] {
         accepts_in_both_editions(&[("Main.tz", main)]);
     }
+    // GA97 A: temporary arguments and forwarded values stored into moved Rc/Arc cells.
+    for (source, kind) in [
+        (
+            "type Cell = Arc<Mutex<[(unit -> i64)]>>\ndef cell :: unit -> Cell = \\() -> Arc.new (Mutex.create [\\() -> 0])\ndef watch :: ref string -> own Cell -> unit = \\value c -> Mutex.with_lock (Arc.get (ref c)) (\\slot -> Array.write 0 (\\() -> value[0] as i64) slot)\ndef add :: ref mut [Cell..] -> i64 -> unit = \\cells n ->\n    let c = cell ()\n    Array.write 0 (Arc.share (ref c)) cells\n    watch (String.repeat n (ref \"b\")) c\nlet mut cells = [cell ()]\nadd (ref mut cells) 40\n0",
+            "store_local_borrow_through_reference",
+        ),
+        (
+            "type Cell = Rc<Mutex<[(unit -> i64)]>>\ndef cell :: unit -> Cell = \\() -> Rc.new (Mutex.create [\\() -> 0])\ndef watch :: ref string -> own Cell -> unit = \\value c -> Mutex.with_lock (Rc.get (ref c)) (\\slot -> Array.write 0 (\\() -> value[0] as i64) slot)\ndef add :: ref mut [Cell..] -> i64 -> unit = \\cells n ->\n    let c = cell ()\n    Array.write 0 (Rc.share (ref c)) cells\n    watch (String.repeat n (ref \"b\")) c\nlet mut cells = [cell ()]\nadd (ref mut cells) 40\n0",
+            "store_local_borrow_through_reference",
+        ),
+        (
+            "def first :: ref string -> i64 = \\t -> if t.length == 0 then 0 else t[0] as i64\ntype Cell = Arc<Mutex<[(unit -> i64)]>>\ndef watch :: ref string -> own Cell -> unit = \\value c -> Mutex.with_lock (Arc.get (ref c)) (\\slot -> Array.write 0 (\\() -> first value) slot)\ndef apply :: (ref string -> Cell -> unit) -> ref string -> own Cell -> unit = \\f value c -> f value c\ndef add :: ref mut [Cell..] -> i64 -> unit = \\cells n ->\n    let c = Arc.new (Mutex.create [\\() -> 0])\n    Array.write 0 (Arc.share (ref c)) cells\n    let text = String.repeat n (ref \"b\")\n    apply watch (ref text) c\nlet mut cells = [Arc.new (Mutex.create [\\() -> 0])]\nadd (ref mut cells) 40\n0",
+            "store_local_borrow_through_reference",
+        ),
+        (
+            "def first :: ref string -> i64 = \\t -> if t.length == 0 then 0 else t[0] as i64\ntype Cell = Arc<Mutex<[(unit -> i64)]>>\ndef watch :: ref string -> own Cell -> unit = \\value c -> Mutex.with_lock (Arc.get (ref c)) (\\slot -> Array.write 0 (\\() -> first value) slot)\ndef apply :: (ref string -> Cell -> unit) -> ref string -> own Cell -> unit = \\f value c -> f value c\ndef add :: ref mut [Cell..] -> i64 -> unit = \\cells n ->\n    let c = Arc.new (Mutex.create [\\() -> 0])\n    Array.write 0 (Arc.share (ref c)) cells\n    apply watch (ref (String.repeat n (ref \"b\"))) c\nlet mut cells = [Arc.new (Mutex.create [\\() -> 0])]\nadd (ref mut cells) 40\n0",
+            "store_local_borrow_through_reference",
+        ),
+        (
+            "def first :: ref string -> i64 = \\t -> if t.length == 0 then 0 else t[0] as i64\ntype Cell = Arc<Mutex<[(unit -> i64)]>>\ndef watch :: ref string -> own Cell -> unit = \\value c -> Mutex.with_lock (Arc.get (ref c)) (\\slot -> Array.write 0 (\\() -> first value) slot)\ndef apply :: (ref string -> Cell -> unit) -> ref string -> own Cell -> unit = \\f value c -> f value c\ndef add :: ref mut [Cell..] -> i64 -> [ref string -> Cell -> unit] -> unit = \\cells n uses ->\n    let c = Arc.new (Mutex.create [\\() -> 0])\n    Array.write 0 (Arc.share (ref c)) cells\n    let text = String.repeat n (ref \"b\")\n    apply uses[n % 2] (ref text) c\nlet mut cells = [Arc.new (Mutex.create [\\() -> 0])]\nadd (ref mut cells) 40 [watch, watch]\n0",
+            "store_local_borrow_through_reference",
+        ),
+    ] {
+        let error = analyze(source).expect_err(source).into_data();
+        assert_eq!(error.code, "E1013", "{source}\n{error:?}");
+        assert_eq!(error.kind, Some(kind), "{source}\n{error:?}");
+    }
+    // GA97 A control: unshared cell still accepts a temporary argument.
+    accepts_in_both_editions(&[(
+        "Main.tz",
+        "def first :: ref string -> i64 = \\t -> if t.length == 0 then 0 else t[0] as i64\ntype Cell = Arc<Mutex<[(unit -> i64)]>>\ndef watch :: ref string -> own Cell -> unit = \\value c -> Mutex.with_lock (Arc.get (ref c)) (\\slot -> Array.write 0 (\\() -> first value) slot)\ndef unshared :: i64 -> i64 = \\n ->\n    let c = Arc.new (Mutex.create [\\() -> 0])\n    watch (String.repeat n (ref \"b\")) c\n    n\nunshared 40",
+    )]);
 }
 
 /// A31, review round 8 (finding 1): the borrow of a lock's contents that `Mutex.with_lock`,
