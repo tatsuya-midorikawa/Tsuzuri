@@ -855,6 +855,7 @@ pub(in crate::check) fn recovery_module(
             span: declaration.name.span,
             type_parameters: Vec::new(),
             constraints: Vec::new(),
+            declared_captures: Vec::new(),
             members: Vec::new(),
             capture_count: 0,
             is_once: false,

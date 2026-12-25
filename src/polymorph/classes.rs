@@ -6073,6 +6073,84 @@ impl Classes {
         self.normalize(constraint, types).map(|_| ())
     }
 
+    /// GC42: validates `class<ty>` at `span` when `class`'s superclasses or the matched
+    /// instance chain contain `Capture`, which `normalize` discards on type variables.
+    pub(in crate::check) fn validate_if_capture_required(
+        &self,
+        class: usize,
+        ty: &Type,
+        span: Span,
+        types: &TypeContext<'_>,
+    ) -> Result<(), Diagnostic> {
+        if !self.mentions_capture(class, ty, types) {
+            return Ok(());
+        }
+        self.validate(
+            &Constraint {
+                class,
+                ty: ty.clone(),
+                span,
+            },
+            types,
+        )
+    }
+
+    fn mentions_capture(&self, class: usize, ty: &Type, types: &TypeContext<'_>) -> bool {
+        let Some(&capture) = self.names.get("Capture") else {
+            return false;
+        };
+        if class == capture {
+            return true;
+        }
+        if self.declarations[class].superclasses.is_empty()
+            && !self.structural(class, ty)
+            && self
+                .matching_instance(class, ty, types)
+                .is_none_or(|(instance, _)| instance.constraints.is_empty())
+        {
+            return false;
+        }
+        let mut pending = vec![(class, ty.clone(), 0usize)];
+        let mut seen = BTreeSet::new();
+        while let Some((current, current_ty, depth)) = pending.pop() {
+            if current == capture {
+                return true;
+            }
+            if depth >= 64 || seen.len() >= MAX_CONSTRAINTS {
+                return true;
+            }
+            if !seen.insert((current, current_ty.clone())) {
+                continue;
+            }
+            let decl = &self.declarations[current];
+            let substitutions = BTreeMap::from([(decl.variable.clone(), current_ty.clone())]);
+            for superclass in &decl.superclasses {
+                pending.push((
+                    superclass.class,
+                    substitute(&superclass.ty, &substitutions),
+                    depth + 1,
+                ));
+            }
+            if self.structural(current, &current_ty) {
+                for element in structural_elements(&current_ty) {
+                    pending.push((current, element.clone(), depth + 1));
+                }
+                continue;
+            }
+            if let Some((instance, inst_subs)) = self.matching_instance(current, &current_ty, types)
+            {
+                for obligation in &instance.constraints {
+                    pending.push((
+                        obligation.class,
+                        substitute(&obligation.ty, &inst_subs),
+                        depth + 1,
+                    ));
+                }
+            }
+        }
+        false
+    }
+
     /// A40: whether `ty` (typically `ref T` with a known referent head) has any direct built-in,
     /// structural, or declared `instance` candidate for `class` without stripping its outer reference.
     pub(in crate::check) fn has_direct_candidate(

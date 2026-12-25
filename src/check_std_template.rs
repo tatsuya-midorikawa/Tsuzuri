@@ -426,6 +426,11 @@ impl StdRemap {
             self.remap_type(&mut constraint.ty);
             self.remap_span(&mut constraint.span);
         }
+        for constraint in &mut function.declared_captures {
+            constraint.class = self.classes[constraint.class];
+            self.remap_type(&mut constraint.ty);
+            self.remap_span(&mut constraint.span);
+        }
         for member in &mut function.members {
             self.remap_type(&mut member.receiver);
             if let Some(sig) = &mut member.signature {

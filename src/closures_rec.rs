@@ -386,6 +386,7 @@ fn lower_group(
             span: value.span,
             type_parameters: Vec::new(),
             constraints: Vec::new(),
+            declared_captures: Vec::new(),
             members: Vec::new(),
             capture_count: captured.len(),
             is_once: false,
