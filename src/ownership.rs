@@ -2095,10 +2095,11 @@ struct Source {
     /// GD21: parameter indices reachable by following loans through local variables from this
     /// argument's store-target loans (as `Checker::apply_store_within` does).
     reaches: BTreeSet<usize>,
-    /// GD22: `local` holds only because the argument is a shared reference to an immutable
-    /// parameter local whose contents carry no local loans (`\x -> w (ref x)`): storing
-    /// `Part::Contents` does not store a local borrow.
-    contents_from_outer: bool,
+    /// GB17: for a reference argument, the provenance of what it points at (`Part::Contents`),
+    /// or `None` when unknown (including when the referent holds a local or overwritten borrow).
+    /// Replaces GD22's boolean `contents_from_outer` so callers both avoid false `E1013` errors
+    /// on `Part::Contents` stores and still propagate the referent's actual loans.
+    contents: Option<BTreeSet<(usize, Part)>>,
 }
 
 /// A31: a call of the function-valued parameter `callee` of a body with `arguments`; with a
@@ -2678,6 +2679,16 @@ struct DropHidden {
 /// A31: one argument of a call application in `Checker::store_memo`, covering every field of
 /// `Arg` and `Value` (`expression`, `origin`, and `part`'s expression by address).
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct StoreValueKey {
+    loans: Vec<usize>,
+    through: Vec<usize>,
+    stored: Vec<usize>,
+    regions: Option<Box<[BTreeSet<usize>]>>,
+    closed_result: [bool; 3],
+    non_direct_share: bool,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct StoreArgKey {
     expression: usize,
     loans: Vec<usize>,
@@ -2692,6 +2703,7 @@ struct StoreArgKey {
     level: usize,
     keeps: Option<usize>,
     reach: Vec<usize>,
+    contents: Option<StoreValueKey>,
     flags: u16,
 }
 
@@ -2786,9 +2798,9 @@ struct Arg<'e> {
     /// (`Source::reaches`); used only as store targets, never as stored values. Only `loans` is
     /// populated (via `hold`).
     reach: Value,
-    /// GD22: `local` holds only because the argument is a shared borrow of an immutable parameter
-    /// local whose contents hold no local loans (`Source::contents_from_outer`).
-    contents_from_outer: bool,
+    /// GB17: substituted provenance value of what a reference argument points at
+    /// (`Source::contents`), returned by `argument_part` for `Part::Contents`.
+    contents: Option<Value>,
 }
 
 impl<'e> Arg<'e> {
@@ -2819,7 +2831,7 @@ impl<'e> Arg<'e> {
             level: 0,
             keeps: None,
             reach: Value::default(),
-            contents_from_outer: false,
+            contents: None,
         }
     }
 }

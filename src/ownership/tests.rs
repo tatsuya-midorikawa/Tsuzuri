@@ -704,6 +704,7 @@ mod retention_tests {
                         hides: false,
                         target: true,
                         ty: Some(module.functions[id("a31_apply")].parameters[1].ty.clone()),
+                        contents: Some(BTreeSet::from([(1, Part::Contents)])),
                         ..Source::default()
                     }],
                 }]),

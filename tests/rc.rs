@@ -9709,3 +9709,133 @@ def main :: unit -> i32 = \\() ->
         d1_msg,
     );
 }
+
+#[test]
+fn gb17_stored_callback_through_adapter_tracks_contents_provenance() {
+    let hdr = "\
+type F = unit -> i64
+record Hold { set: F -> i64 }
+def put :: ref Mutex<[F]> -> F -> i64 = \\cell f ->
+    Mutex.with_lock cell (\\s -> Array.write 0 f (ref mut (deref s)[0..]))
+    1
+def put_own :: ref Mutex<[F]> -> own F -> i64 = \\cell f ->
+    Mutex.with_lock cell (\\s -> Array.write 0 f (ref mut (deref s)[0..]))
+    1
+def get :: ref Mutex<[F]> -> i64 = \\cell -> Mutex.with_lock cell (\\s -> (deref s)[0] ())
+def apply :: own (F -> i64) -> own F -> i64 = \\g x -> g x
+def lend :: own (ref F -> i64) -> own F -> i64 = \\g x -> g (ref x)
+def via :: own (ref F -> i64) -> F -> i64 = \\k f -> k f
+def copy_via :: own (F -> i64) -> F -> i64 = \\k f -> k f
+def make_bad :: own (ref F -> i64) -> i64 = \\g -> { let xs = [7i64, 8]; let v = ref xs; let x = \\() -> v[1]; g (ref x) }
+";
+    let ok_cases = [
+        (
+            "main",
+            "let hold = Hold { set: put (ref cell) }\n    let n = hold.set (\\() -> 5i64)",
+        ),
+        (
+            "annot",
+            "let set: F -> i64 = put (ref cell)\n    let n = set (\\() -> 5i64)",
+        ),
+        (
+            "array",
+            "let sets: [F -> i64] = [put (ref cell)]\n    let n = sets[0] (\\() -> 5i64)",
+        ),
+        (
+            "pipe",
+            "let hold = Hold { set: put (ref cell) }\n    let n = (\\() -> 5i64) |> hold.set",
+        ),
+        (
+            "apply",
+            "let hold = Hold { set: put (ref cell) }\n    let n = apply hold.set (\\() -> 5i64)",
+        ),
+        ("lend", "let n = lend (put (ref cell)) (\\() -> 5i64)"),
+        (
+            "lend_via",
+            "let n = lend (via (put (ref cell))) (\\() -> 5i64)",
+        ),
+        (
+            "lend_copy_via",
+            "let n = lend (copy_via (put_own (ref cell))) (\\() -> 5i64)",
+        ),
+        ("direct", "let n = put (ref cell) (\\() -> 5i64)"),
+        (
+            "unannotated",
+            "let set = put (ref cell)\n    let n = set (\\() -> 5i64)",
+        ),
+        (
+            "bound_field",
+            "let hold = Hold { set: put (ref cell) }\n    let set = hold.set\n    let n = set (\\() -> 5i64)",
+        ),
+        (
+            "own_param",
+            "let hold = Hold { set: put_own (ref cell) }\n    let n = hold.set (\\() -> 5i64)",
+        ),
+    ];
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri_gb17_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    for (name, body) in ok_cases {
+        let case_dir = dir.join(name);
+        std::fs::create_dir_all(&case_dir).unwrap();
+        let src = format!(
+            "{hdr}def main :: unit -> i32 = \\() ->\n    let cell = Mutex.create [\\() -> 0i64]\n    {body}\n    do! IO.puts $\"{{n}} {{get (ref cell)}}\"\n    0\n"
+        );
+        std::fs::write(case_dir.join("Main.tz"), &src).unwrap();
+        let opts: &[&[&str]] = if name == "main" {
+            &[
+                &["run", "--no-cache", "-O0"],
+                &["run", "--no-cache", "-O3"],
+                &["run", "--no-cache", "-O0", "--backend", "fast"],
+            ]
+        } else {
+            &[&["run", "--no-cache", "-O0"]]
+        };
+        for args in opts {
+            let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(*args)
+                .arg(&case_dir)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{name} {args:?}:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+                "1 5\n",
+                "{name} {args:?}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for (name, body) in [
+        (
+            "dangling",
+            "let hold = Hold { set: put (ref cell) }\n    let n = { let xs = [7i64, 8]; let view = ref xs; hold.set (\\() -> view[1]) }",
+        ),
+        (
+            "dangling_lend",
+            "let n = { let xs = [7i64, 8]; let view = ref xs; lend (put (ref cell)) (\\() -> view[1]) }",
+        ),
+        (
+            "dangling_via",
+            "let n = { let xs = [7i64, 8]; let view = ref xs; lend (via (put (ref cell))) (\\() -> view[1]) }",
+        ),
+        ("make_bad", "let n = make_bad (put (ref cell))"),
+    ] {
+        let src = format!(
+            "{hdr}def main :: unit -> i32 = \\() ->\n    let cell = Mutex.create [\\() -> 0i64]\n    {body}\n    do! IO.puts $\"{{n}} {{get (ref cell)}}\"\n    0\n"
+        );
+        let err = analyze_with_edition(&src, Edition::E2028)
+            .expect_err(&format!("{name} must fail with E1013"));
+        assert_eq!(err.code, "E1013", "{name}: {}", err.message);
+    }
+}

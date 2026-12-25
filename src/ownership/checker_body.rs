@@ -4794,6 +4794,11 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// a borrowed operand that is a place is the borrow of the place (`Arg::reference`), which the
     /// operand's own value, what the place holds, does not show.
     pub(in crate::ownership) fn argument_part(&self, argument: &Arg<'_>, part: Part) -> Value {
+        if part == Part::Contents
+            && let Some(contents) = &argument.contents
+        {
+            return contents.clone();
+        }
         let mut value = self.part_value(&argument.value, part);
         if argument.temporary && part == Part::Contents {
             value.absorb(&self.part_value(&argument.value, Part::Value));
@@ -5982,7 +5987,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         level,
                         keeps,
                         reach,
-                        contents_from_outer,
+                        contents,
                     } = argument;
                     let Value {
                         loans,
@@ -6008,6 +6013,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                         level: *level,
                         keeps: *keeps,
                         reach: reach.loans.iter().copied().collect(),
+                        contents: contents.as_ref().map(|v| StoreValueKey {
+                            loans: v.loans.iter().copied().collect(),
+                            through: v.through.iter().copied().collect(),
+                            stored: v.stored.iter().copied().collect(),
+                            regions: v.regions.clone(),
+                            closed_result: v.closed_result,
+                            non_direct_share: v.non_direct_share,
+                        }),
                         flags: u16::from(*local)
                             | u16::from(*external) << 1
                             | u16::from(*temporary) << 2
@@ -6020,8 +6033,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                             | u16::from(*locked) << 9
                             | u16::from(*approximate) << 10
                             | u16::from(*pointing) << 11
-                            | u16::from(*non_direct_share) << 12
-                            | u16::from(*contents_from_outer) << 13,
+                            | u16::from(*non_direct_share) << 12,
                     }
                 })
                 .collect(),
@@ -6140,7 +6152,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             let dropping = std::mem::replace(&mut self.dropping, dropping_part);
             if source.local
-                && (part == Part::Value || !source.contents_from_outer)
+                && (part == Part::Value || source.overwritten || source.contents.is_none())
                 && (target.external
                     || target.keeps.is_some_and(|k| k < source.level)
                     || (from != to && self.has_targets(&target.reach)))
@@ -6322,7 +6334,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.apply_opaque(None, arguments, span, false, Some(named));
                 return;
             };
-            if source.local && (part == Part::Value || !source.contents_from_outer) {
+            if source.local
+                && (part == Part::Value || source.overwritten || source.contents.is_none())
+            {
                 self.defer(self.callee_borrow_stored(Some(named), span, false, source.overwritten));
             }
             if source.locked && part == Part::Value {
@@ -6376,8 +6390,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         for source in &call.arguments {
             let mut value = Value::default();
             let mut reach = Value::default();
-            let mut local_raw = source.local && !source.contents_from_outer;
-            let mut local_ref = source.local && source.contents_from_outer;
+            let mut local = source.local;
             let mut overwritten = source.overwritten;
             let mut external = false;
             let mut dying = source.dying;
@@ -6420,12 +6433,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                         passed = self.shared_copy(&passed);
                     }
                     value.absorb(&passed);
-                    if argument.local && !argument.overwritten {
-                        if argument.contents_from_outer && part == Part::Value {
-                            local_ref = true;
-                        } else {
-                            local_raw = true;
-                        }
+                    if argument.local
+                        && !argument.overwritten
+                        && (part == Part::Value || argument.contents.is_none())
+                    {
+                        local = true;
                     }
                     overwritten |= argument.overwritten;
                     external |= argument.external || argument.expression.is_some();
@@ -6483,8 +6495,24 @@ impl<'a, 'run> Checker<'a, 'run> {
                     }),
                 _ => None,
             };
-            let local = local_raw || local_ref;
-            let contents_from_outer = local_ref && !local_raw;
+            let mut contents = source.contents.as_ref().map(|_| Value::default());
+            if let Some(c_params) = &source.contents {
+                for &(index, part) in c_params {
+                    let Some(argument) = arguments.get(index) else {
+                        contents = None;
+                        break;
+                    };
+                    if argument.overwritten
+                        || (argument.local && (part == Part::Value || argument.contents.is_none()))
+                    {
+                        contents = None;
+                        break;
+                    }
+                    if let Some(cval) = contents.as_mut() {
+                        cval.absorb(&self.argument_part(argument, part));
+                    }
+                }
+            }
             sources.push(Arg {
                 expression: None,
                 value,
@@ -6507,7 +6535,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 level,
                 keeps,
                 reach,
-                contents_from_outer,
+                contents,
             });
         }
         let callee = callee.clone();
@@ -6667,7 +6695,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     ty: None,
                     origin: None,
                     part: None,
-                    contents_from_outer: false,
+                    contents: None,
                 })
                 .collect()
         };
@@ -6851,24 +6879,18 @@ impl<'a, 'run> Checker<'a, 'run> {
                         source.pointing &= self.argument_points(argument);
                         source.keeps = self.keeps_local(argument);
                         source.reaches = self.reaches_of(passed);
-                        source.contents_from_outer = source.local
-                            && !source.overwritten
-                            && !source.dying
-                            && argument.lent
-                            && !passed.loans.is_empty()
-                            && passed.loans.iter().all(|&loan| {
-                                let place = &self.loans[loan].place;
-                                !self.loans[loan].mutable
-                                    && place.fields.is_empty()
-                                    && self
-                                        .parameter_roots
-                                        .contains_key(&(usize::MAX - place.root))
-                                    && !self
-                                        .declarations
-                                        .get(&place.root)
-                                        .is_some_and(|local| local.mutable)
-                            })
-                            && !self.source_of(&self.contents_value(passed)).local;
+                        source.contents = if argument.lent {
+                            let raw_contents = self.argument_part(argument, Part::Contents);
+                            let expanded = self.expand_shares(&raw_contents, ExportTarget::Hidden);
+                            let expanded = match target {
+                                Some(target) => self.expand_shares(&raw_contents, target),
+                                None => expanded,
+                            };
+                            let csrc = self.source_of(&expanded);
+                            (!csrc.local && !csrc.overwritten).then_some(csrc.parameters)
+                        } else {
+                            None
+                        };
                         source
                     })
                     .collect(),

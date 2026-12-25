@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A31・GA29 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（借用検査に小さいプログラムを与えて仕様と比べる調査で見つけ、別の担当が最初から再現して原因を突き止めた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が受理する呼び出しを受理する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 関数値の引数に局所値への参照を渡す本文（コンパイラが作るアダプターを含む）と、その参照の先の値を保存する関数の組み合わせ。最適化レベルとターゲットによらず、`tsuzuri check` で拒否される |
@@ -102,9 +102,9 @@ def copy_via :: own (F -> i64) -> F -> i64 = \k f -> k f
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が `tsuzuri run` の `-O0`・`-O3`・`--backend fast` で `1 5` を出力する。
-- [ ] 表の `E1013` の 7 つの形が受理され、どれも `1 5` を出力する。今受理される 4 つの形の結果は変わらない。
-- [ ] 次の 4 つは、修正の後も `E1013` で拒否される。1 つ目は再現プログラムの 14 行目を置き換えたもの、2 つ目と 3 つ目は、表の定義を足して 13・14 行目を置き換えたもので、4 つ目は、定義を足して 13・14 行目を `let n = make_bad (put (ref cell))` に置き換えたもの。
+- [x] `Main.tz` が `tsuzuri run` の `-O0`・`-O3`・`--backend fast` で `1 5` を出力する。
+- [x] 表の `E1013` の 7 つの形が受理され、どれも `1 5` を出力する。今受理される 4 つの形の結果は変わらない。
+- [x] 次の 4 つは、修正の後も `E1013` で拒否される。1 つ目は再現プログラムの 14 行目を置き換えたもの、2 つ目と 3 つ目は、表の定義を足して 13・14 行目を置き換えたもので、4 つ目は、定義を足して 13・14 行目を `let n = make_bad (put (ref cell))` に置き換えたもの。
 
 ```text
 // dangling: セルに、ブロックの終わりで解放される xs の借用が残る
@@ -120,9 +120,29 @@ let n = { let xs = [7i64, 8]; let view = ref xs; lend (via (put (ref cell))) (\(
 def make_bad :: own (ref F -> i64) -> i64 = \g -> { let xs = [7i64, 8]; let v = ref xs; let x = \() -> v[1]; g (ref x) }
 ```
 
-- [ ] `cargo nextest run --locked --test suite_ownership` が通る。`store_local_borrow_through_reference` を期待する今の項目（`tests/rc.rs`、`tests/parameter_conventions.rs`）の期待値は変えない。
+- [x] `cargo nextest run --locked --test suite_ownership` が通る。`store_local_borrow_through_reference` を期待する今の項目（`tests/rc.rs`、`tests/parameter_conventions.rs`）の期待値は変えない。
 
 ## 対象外
 
 - `own F` を取る関数と読み取りの引数の関数で、アダプターを作らずに済ませる変更。
 - `store_key` に今あるフラグの漏れは、GC46 で直す。同じ関数を変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-25）
+
+- 修正前の HEAD `a08269ef` での再現確認（重要な発見）:
+  - GD22 が導入した `contents_from_outer: bool` により、再現プログラムと表の上位 6 件は受理されるようになっていたが、**`copy_via` の形（`t7_lend_copy_via`）は依然として `E1013` で拒否され、さらに `bad1_dangling`・`bad2_lend`・`bad3_via` の 3 件が誤って受理される（use-after-free）健全性の欠陥が生じていた**。`contents_from_outer` が参照先の中身の来歴（`parameters`）を保存せずに `local` 判定だけを抑止していたためである。
+- 実装した変更:
+  - `src/ownership.rs`: `contents_from_outer: bool` を `Source::contents: Option<BTreeSet<(usize, Part)>>` および `Arg::contents: Option<Value>` に置き換え、`StoreArgKey` に `contents: Option<StoreValueKey>` を追加（`flags` から bit 13 を削除）。
+  - `src/ownership/checker_body.rs`:
+    - `record_higher`: `argument.lent` が真のすべての引数について、`argument_part(argument, Part::Contents)` を `expand_shares` に通して `source_of` を取り、`!csrc.local && !csrc.overwritten` のときに `Some(csrc.parameters)` を記録（それ以外は `None`）。
+    - `apply_higher_call`: `source.contents` の仮引数を呼び出し側引数へ置換して `Arg::contents` を構築し（`overwritten` または `local` で中身が不明な場合は `None`）、`source.parameters` ループでは `part == Part::Contents && argument.contents.is_some()` のときに `local` を伝播しない。
+    - `argument_part`: `part == Part::Contents` かつ `argument.contents` が `Some(contents)` のときはそれを返す。
+    - `apply_facts_once`: `stores.stores` と `stores.hidden` の両方で `source.local && (part == Part::Value || source.overwritten || source.contents.is_none())` に変更。
+    - `store_key`: `contents` を `StoreArgKey` に含める。
+  - `docs/architecture/04-ownership-and-lowering.md`: `StoreFacts` の `HigherOrderCall`／`Source` 説明に `Source::contents`・`Arg::contents` を追記（`docs/architecture.md` の再生成と `gen-docs.mjs --check` は列車統合時に実行）。
+  - `tests/rc.rs`: `gb17_stored_callback_through_adapter_tracks_contents_provenance` を追加（受理 12 ケース: `Main.tz` の `-O0`・`-O3`・`--backend fast` および表の全 11 ケース、拒否 4 ケース: `dangling`・`dangling_lend`・`dangling_via`・`make_bad` の `E1013`）。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership --profile ci`: `505 passed (4 slow), 1 skipped`（`tests/rc.rs`・`tests/parameter_conventions.rs`・`tests/mutable_slices.rs` の GD22 テストを含む）
+- 文書の更新: `docs/architecture/04-ownership-and-lowering.md` のみ（`docs/language.md` および `tsuzuri-docs` は既存の仕様どおりのため不要）。
