@@ -97,6 +97,9 @@ pub struct SplitOptions {
     /// `b.*` ThinLTO buckets into dedicated `m.<module>` units so dominant modules do not collide
     /// on the `-O3` critical path (PB49 D3(a)).
     pub promote_dominant_modules: bool,
+    /// Inline named non-opaque struct/alias definitions as literal structural types in every unit
+    /// so ThinLTO `IRMover` never mismatches caller and callee signatures across units (GC18).
+    pub literal_structs: bool,
 }
 
 /// Minimum module-owned IR bytes to receive a dedicated `m.<module>` unit instead of colliding
@@ -544,6 +547,9 @@ struct Parsed<'a> {
     types: Vec<TypeDef<'a>>,
     type_ids: FastMap<&'a str, usize>,
     type_first: Vec<bool>,
+    /// Resolved literal bodies for named types when `SplitOptions::literal_structs` is set (GC18).
+    /// Empty when disabled; `None` entries stay named (e.g., `opaque` or recursive types).
+    type_bodies: Vec<Option<String>>,
     globals: Vec<Global<'a>>,
     declares: Vec<Declare<'a>>,
     functions: Vec<Function<'a>>,
@@ -1811,7 +1817,13 @@ impl<'p, 'a> Builder<'p, 'a> {
                 if parsed.type_first[first as usize]
                     && let Some(&id) = parsed.type_ids.get(token.name)
                 {
-                    self.type_used(id);
+                    if let Some(body) = parsed.type_bodies.get(id).and_then(Option::as_deref) {
+                        out.push_str(&text[last..token.start]);
+                        out.push_str(body);
+                        last = token.end;
+                    } else {
+                        self.type_used(id);
+                    }
                 }
             }
             Class::Attribute => {
@@ -1849,6 +1861,35 @@ impl<'p, 'a> Builder<'p, 'a> {
                 }
             }
         });
+    }
+
+    /// Writes `text` replacing resolved named types with their literal bodies (GC18), or copies
+    /// `text` verbatim and notes used types when `literal_structs` is disabled.
+    fn rewrite_types(&mut self, text: &str, out: &mut String) {
+        let parsed = self.parsed;
+        if parsed.type_bodies.is_empty() {
+            self.note_types(text);
+            out.push_str(text);
+            return;
+        }
+        let mut last = 0;
+        scan(text, |token| {
+            if token.class == Class::Local {
+                let first = token.name.as_bytes().first().copied().unwrap_or(0);
+                if parsed.type_first[first as usize]
+                    && let Some(&id) = parsed.type_ids.get(token.name)
+                {
+                    if let Some(body) = parsed.type_bodies.get(id).and_then(Option::as_deref) {
+                        out.push_str(&text[last..token.start]);
+                        out.push_str(body);
+                        last = token.end;
+                    } else {
+                        self.type_used(id);
+                    }
+                }
+            }
+        });
+        out.push_str(&text[last..]);
     }
 
     fn function(&mut self, id: usize, out: &mut String, hidden: bool) {
@@ -1998,13 +2039,14 @@ impl<'p, 'a> Builder<'p, 'a> {
             let declaration = parsed.functions[id]
                 .declaration
                 .get_or_init(|| declaration_of(&parsed.functions[id]));
-            let mut text = declaration.before.clone();
-            push_name(&mut text, '@', name);
-            text.push_str(&declaration.after);
+            let mut raw = declaration.before.clone();
+            push_name(&mut raw, '@', name);
+            raw.push_str(&declaration.after);
             if self.tail_marks.is_some_and(|marks| marks[id]) {
-                text.push_str(" \"tz-tail\"");
+                raw.push_str(" \"tz-tail\"");
             }
-            self.note_types(&text);
+            let mut text = String::with_capacity(raw.len() + 1);
+            self.rewrite_types(&raw, &mut text);
             text.push('\n');
             declarations.insert(name.to_owned(), text);
         }
@@ -2022,8 +2064,8 @@ impl<'p, 'a> Builder<'p, 'a> {
         foreign.sort_unstable();
         for id in foreign {
             let global = &parsed.globals[id];
-            let mut text = global.declaration.clone();
-            self.note_types(&text);
+            let mut text = String::with_capacity(global.declaration.len() + 1);
+            self.rewrite_types(&global.declaration, &mut text);
             text.push('\n');
             external_text.insert(global.unit_name().to_owned(), text);
         }
@@ -2298,8 +2340,159 @@ pub fn split_sections(
     split_parsed(parsed, input.modules, options, None)
 }
 
+const MAX_LITERAL_TYPE_BYTES: usize = 64 * 1024;
+const MAX_TOTAL_LITERAL_TYPE_BYTES: usize = 16 * 1024 * 1024;
+
+fn resolve_type_bodies(
+    parsed: &Parsed<'_>,
+    canonical: &[usize],
+) -> Result<Vec<Option<String>>, SplitError> {
+    fn note_needed(text: &str, parsed: &Parsed<'_>, needed: &mut Vec<usize>, seen: &mut [bool]) {
+        scan(text, |token| {
+            if token.class == Class::Local {
+                let first = token.name.as_bytes().first().copied().unwrap_or(0);
+                if parsed.type_first[first as usize]
+                    && let Some(&id) = parsed.type_ids.get(token.name)
+                    && !seen[id]
+                {
+                    seen[id] = true;
+                    needed.push(id);
+                }
+            }
+        });
+    }
+
+    fn resolve(
+        id: usize,
+        parsed: &Parsed<'_>,
+        state: &mut [u8],
+        out: &mut [Option<String>],
+        total_bytes: &mut usize,
+    ) -> Result<bool, SplitError> {
+        match state[id] {
+            2 => return Ok(out[id].is_some()),
+            1 => return Ok(false),
+            _ => {}
+        }
+        let text = parsed.types[id].text;
+        let name_end = if let Some(rest) = text.strip_prefix("%\"") {
+            rest.find('"').map(|i| i + 3)
+        } else {
+            Some(1)
+        };
+        let Some(body) = name_end
+            .and_then(|start| text[start..].split_once(" = type "))
+            .map(|(_, rhs)| rhs.trim())
+        else {
+            state[id] = 2;
+            return Ok(false);
+        };
+        if body == "opaque" {
+            state[id] = 2;
+            return Ok(false);
+        }
+        if body.len() > MAX_LITERAL_TYPE_BYTES {
+            return Err(SplitError::Unsupported {
+                line: 0,
+                what: "literal struct layout exceeds expansion budget",
+            });
+        }
+        state[id] = 1;
+        let mut expanded = String::with_capacity(body.len());
+        let mut last = 0;
+        let mut cycle = false;
+        let mut overflow = false;
+        scan(body, |token| {
+            if overflow {
+                return;
+            }
+            if token.class == Class::Local {
+                let first = token.name.as_bytes().first().copied().unwrap_or(0);
+                if parsed.type_first[first as usize]
+                    && let Some(&dep) = parsed.type_ids.get(token.name)
+                {
+                    if state[dep] == 1 {
+                        cycle = true;
+                    } else {
+                        let resolved = match resolve(dep, parsed, state, out, total_bytes) {
+                            Ok(r) => r,
+                            Err(_) => {
+                                overflow = true;
+                                return;
+                            }
+                        };
+                        if resolved && let Some(dep_body) = out[dep].as_deref() {
+                            let next_len = expanded
+                                .len()
+                                .saturating_add(token.start - last)
+                                .saturating_add(dep_body.len());
+                            if next_len > MAX_LITERAL_TYPE_BYTES {
+                                overflow = true;
+                                return;
+                            }
+                            expanded.push_str(&body[last..token.start]);
+                            expanded.push_str(dep_body);
+                            last = token.end;
+                        }
+                    }
+                }
+            }
+        });
+        state[id] = 2;
+        if overflow {
+            return Err(SplitError::Unsupported {
+                line: 0,
+                what: "literal struct layout exceeds expansion budget",
+            });
+        }
+        if cycle {
+            return Ok(false);
+        }
+        let tail = &body[last..];
+        let final_len = expanded.len().saturating_add(tail.len());
+        if final_len > MAX_LITERAL_TYPE_BYTES {
+            return Err(SplitError::Unsupported {
+                line: 0,
+                what: "literal struct layout exceeds expansion budget",
+            });
+        }
+        *total_bytes = total_bytes.saturating_add(final_len);
+        if *total_bytes > MAX_TOTAL_LITERAL_TYPE_BYTES {
+            return Err(SplitError::Unsupported {
+                line: 0,
+                what: "literal struct layouts exceed total expansion budget",
+            });
+        }
+        expanded.push_str(tail);
+        out[id] = Some(expanded);
+        Ok(true)
+    }
+
+    let count = parsed.types.len();
+    let mut seen = vec![false; count];
+    let mut needed = Vec::new();
+    for (id, function) in parsed.functions.iter().enumerate() {
+        if canonical[id] == id {
+            note_needed(function.text, parsed, &mut needed, &mut seen);
+        }
+    }
+    for global in &parsed.globals {
+        note_needed(global.text, parsed, &mut needed, &mut seen);
+    }
+    for declare in &parsed.declares {
+        note_needed(declare.text, parsed, &mut needed, &mut seen);
+    }
+    let mut state = vec![0u8; count];
+    let mut out = vec![None; count];
+    let mut total_bytes = 0usize;
+    for id in needed {
+        resolve(id, parsed, &mut state, &mut out, &mut total_bytes)?;
+    }
+    Ok(out)
+}
+
 fn split_parsed(
-    parsed: Parsed<'_>,
+    mut parsed: Parsed<'_>,
     module_list: &[&str],
     options: SplitOptions,
     reachability: Option<&BTreeMap<String, u8>>,
@@ -2317,6 +2510,9 @@ fn split_parsed(
         options.promote_dominant_modules,
         reachability,
     )?;
+    if options.literal_structs && !parsed.types.is_empty() {
+        parsed.type_bodies = resolve_type_bodies(&parsed, &plan.canonical)?;
+    }
     let tail_marks = options.mark_tail.then(|| compute_tail_marks(&parsed));
 
     let mut members: BTreeMap<Home<'_>, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
@@ -4768,5 +4964,122 @@ entry:
             .filter_map(|(a, b)| (a.text != b.text).then_some(a.name.as_str()))
             .collect();
         assert_eq!(changed, vec![format!("m.{big_a}").as_str()]);
+    }
+
+    #[test]
+    fn literal_structs_inlines_equal_nested_tuple_forward_and_alias_types() {
+        let ir = "\
+target triple = \"wasm32-unknown-unknown\"
+%tz.record.Main.Size = type { i64, i64 }
+%tz.record.Other.Point = type { i64, %tz.record.Other.Outer }
+%tz.record.Other.Outer = type { %\"tz.union.Other.Color\" }
+%\"tz.union.Other.Color\" = type i8
+define internal i64 @tz.fn.Other.use_point([2 x %tz.record.Other.Point] %p, { i64, i8 } %t) {
+entry:
+  ret i64 1
+}
+define i64 @tz.fn.Main.call_other(%tz.record.Main.Size %s, [2 x %tz.record.Other.Point] %p) {
+entry:
+  %r = call i64 @tz.fn.Other.use_point([2 x %tz.record.Other.Point] %p, { i64, i8 } zeroinitializer)
+  ret i64 %r
+}
+";
+        let modules = ["Main", "Other"];
+        let opts = SplitOptions {
+            literal_structs: true,
+            ..SplitOptions::default()
+        };
+        let units = split_with_options(
+            &SplitInput {
+                ir,
+                modules: &modules,
+            },
+            opts,
+        )
+        .unwrap();
+        for u in &units {
+            assert!(!u.text.contains(" = type "), "{}:\n{}", u.name, u.text);
+            for named in [
+                "%tz.record.Main.Size",
+                "%tz.record.Other.Point",
+                "%tz.record.Other.Outer",
+                "%\"tz.union.Other.Color\"",
+            ] {
+                assert!(
+                    !u.text.contains(named),
+                    "{} still mentions {named}:\n{}",
+                    u.name,
+                    u.text
+                );
+            }
+        }
+        let main_u = unit(&units, "m.Main").text.as_str();
+        let other_u = unit(&units, "m.Other").text.as_str();
+        assert!(
+            main_u.contains("declare hidden i64 @tz.fn.Other.use_point([2 x { i64, { i8 } }]"),
+            "{main_u}"
+        );
+        assert!(
+            other_u.contains("define hidden i64 @tz.fn.Other.use_point([2 x { i64, { i8 } }]"),
+            "{other_u}"
+        );
+
+        let edited_ir = format!("%tz.record.Main.Extra = type {{ i64, i64 }}\n{ir}");
+        let edited_units = split_with_options(
+            &SplitInput {
+                ir: &edited_ir,
+                modules: &modules,
+            },
+            opts,
+        )
+        .unwrap();
+        assert_eq!(unit(&units, "m.Other"), unit(&edited_units, "m.Other"));
+    }
+
+    #[test]
+    fn literal_structs_skips_unused_doubling_chain_and_caps_used_expansion() {
+        let mut chain = String::from("target triple = \"wasm32-unknown-unknown\"\n");
+        chain.push_str("%tz.record.Main.R0 = type { i64 }\n");
+        for i in 1..=24 {
+            chain.push_str(&format!(
+                "%tz.record.Main.R{i} = type {{ %tz.record.Main.R{}, %tz.record.Main.R{} }}\n",
+                i - 1,
+                i - 1
+            ));
+        }
+        let modules = ["Main"];
+        let opts = SplitOptions {
+            literal_structs: true,
+            ..SplitOptions::default()
+        };
+
+        // Unused doubling chain R0..R24 must not be resolved or exhaust memory.
+        let unused_ir = format!("{chain}define i64 @tz.fn.Main.f() {{\nentry:\n  ret i64 0\n}}\n");
+        let units = split_with_options(
+            &SplitInput {
+                ir: &unused_ir,
+                modules: &modules,
+            },
+            opts,
+        )
+        .unwrap();
+        assert_eq!(units.len(), 1);
+
+        // Used doubling chain R0..R24 hits the expansion budget and falls back cleanly.
+        let used_ir = format!(
+            "{chain}define i64 @tz.fn.Main.f(%tz.record.Main.R24 %x) {{\nentry:\n  ret i64 0\n}}\n"
+        );
+        let err = split_with_options(
+            &SplitInput {
+                ir: &used_ir,
+                modules: &modules,
+            },
+            opts,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, SplitError::Unsupported { .. }),
+            "unexpected error: {err:?}"
+        );
     }
 }

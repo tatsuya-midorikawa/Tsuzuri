@@ -2986,3 +2986,167 @@ fn main() {
 
     fs::remove_dir_all(directory).unwrap();
 }
+
+#[test]
+#[cfg(unix)]
+fn gc18_thin_lto_inlines_equal_struct_and_tuple_calls() {
+    use tsuzuri::driver::{LtoMode, OptLevel};
+    if Command::new(clang()).arg("--version").output().is_err() {
+        return;
+    }
+    let objdump = std::env::var_os("TSUZURI_OBJDUMP").unwrap_or_else(|| "llvm-objdump".into());
+    if !Command::new(&objdump)
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    let ext = if cfg!(windows) { ".exe" } else { "" };
+    for (label, geo_src, call_expr) in [
+        (
+            "record",
+            "record Size { w: i64, h: i64 }\nrecord Point { x: i64, y: i64 }\ndef area :: Size -> i64 = \\s -> s.w * s.h\ndef reach :: Point -> i64 = \\p -> Int.max p.x p.y\n",
+            "Geo.area (Geo.Size { w: 3, h: 5 })",
+        ),
+        (
+            "tuple",
+            "record Point { x: i64, y: i64 }\ndef area :: (i64 * i64) -> i64 = \\s -> { let (w, h) = s; w * h }\ndef reach :: Point -> i64 = \\p -> Int.max p.x p.y\n",
+            "Geo.area (3, 5)",
+        ),
+    ] {
+        let directory = scratch(&format!("gc18-inline-{label}"));
+        fs::write(directory.join("Geo.tz"), geo_src).unwrap();
+        fs::write(
+            directory.join("Main.tz"),
+            format!(
+                "def total :: ref [i64] -> ref [i64] -> i64 = \\xs ys ->\n    let mut sum = 0\n    for i in 0 ..< xs.length do sum = sum + Geo.reach (Geo.Point {{ x: xs[i], y: ys[i] }})\n    sum\ndef main :: unit -> i32 = \\() ->\n    let xs = Array.init 64 (\\i -> i * 37 % 4001)\n    let ys = Array.init 64 (\\i -> i * 91 % 3989)\n    let sum = {call_expr} + total (ref xs) (ref ys)\n    do! IO.puts $\"{{sum}}\"\n    0\n"
+            ),
+        )
+        .unwrap();
+        let project = Project::load(&directory).unwrap();
+        let module = project.analyze().unwrap();
+        let out = directory.join(format!("thin{ext}"));
+        driver::build(
+            &module,
+            &project,
+            &out,
+            BuildOptions {
+                optimization: OptLevel::O3,
+                lto: LtoMode::Thin,
+                cache: false,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{label}: {}", e.message));
+        let calls = instructions_naming(&objdump, &out, "Geo.reach");
+        assert!(
+            calls.is_empty(),
+            "{label}: Geo.reach was not inlined under -O3 --lto thin: {calls:?}"
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[test]
+fn gc18_thin_lto_wasm_fixed_arrays_match_full() {
+    use tsuzuri::driver::{LtoMode, OptLevel, Target};
+    let wasm_ld = std::env::var_os("TSUZURI_WASM_LD").unwrap_or_else(|| "wasm-ld".into());
+    if Command::new(clang()).arg("--version").output().is_err()
+        || !Command::new(&wasm_ld)
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    {
+        return;
+    }
+    let directory = scratch("gc18-wasm-fixed");
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: &[Case<'_>] = &[
+        (
+            "vec_push",
+            &[(
+                "Main.tz",
+                "record Size { w: i64, h: i64 }\nrecord Point { x: i64, y: i64 }\nexport def f :: i64 -> i64 = \\k ->\n    let mut sizes: Vec<Size> = Vec.empty()\n    Vec.push_mut (Size { w: k, h: 3 }) (ref mut sizes)\n    let mut edges: Vec<[Point; 2]> = Vec.empty()\n    let edge: [Point; 2] = [Point { x: k, y: 2 }, Point { x: 5, y: k }]\n    Vec.push_mut edge (ref mut edges)\n    $\"{sizes[0].w} {edges[0][1].y}\".length\nexport def g :: i64 -> i64 = \\k ->\n    let mut pairs: Vec<[string; 2]> = Vec.empty()\n    let mut pair: [string; 2] = [$\"key number {k}\", $\"value {k}\"]\n    Array.swap_in 0 1 (ref mut pair)\n    Vec.push_mut pair (ref mut pairs)\n    pairs[0][0].length\n",
+            )],
+            "console.log(`${e.tz_f(3n)} ${e.tz_f(1234n)} ${e.tz_g(3n)} ${e.tz_g(1234n)}`);",
+        ),
+        (
+            "shapes",
+            &[
+                (
+                    "Geo.tz",
+                    "record Size { w: i64, h: i64 }\nrecord Point { x: i64, y: i64 }\ndef area :: Size -> i64 = \\s -> s.w * s.h\ndef cross :: [Point; 2] -> i64 = \\p -> p[0].x * p[1].y - p[0].y * p[1].x\ndef moved :: Point -> [Point; 2] -> i64 = \\a p -> a.x * p[1].y\ndef tagged :: [(Point * i64); 1] -> i64 = \\p -> { let (a, b) = p[0]; a.x * b }\ndef ends2 :: i64 -> [Point; 2] = \\k -> [Point { x: k, y: 2 }, Point { x: 5, y: k }]\ndef ends3 :: i64 -> [Point; 3] = \\k -> [Point { x: k, y: 2 }, Point { x: 5, y: k }, Point { x: 1, y: k }]\n",
+                ),
+                (
+                    "Main.tz",
+                    "export def area :: i64 -> i64 = \\k -> $\"{k} {Geo.area (Geo.Size { w: k, h: 3 })}\".length\nexport def cross :: i64 -> i64 = \\k -> $\"{k} {Geo.cross [Geo.Point { x: k, y: 2 }, Geo.Point { x: 5, y: k }]}\".length\nexport def moved :: i64 -> i64 = \\k -> $\"{k} {Geo.moved (Geo.Point { x: k, y: 1 }) [Geo.Point { x: k, y: 2 }, Geo.Point { x: 5, y: k }]}\".length\nexport def tagged :: i64 -> i64 = \\k -> $\"{k} {Geo.tagged [(Geo.Point { x: k, y: 2 }, k)]}\".length\nexport def ends2 :: i64 -> i64 = \\k -> { let p = Geo.ends2 k; $\"{k} {p[0].x * p[1].y}\".length }\nexport def ends3 :: i64 -> i64 = \\k -> { let p = Geo.ends3 k; $\"{k} {p[0].x * p[2].y}\".length }\nexport def value :: i64 -> i64 = \\k -> { let edges: [[Geo.Point; 2]] = [[Geo.Point { x: k, y: 2 }, Geo.Point { x: 5, y: k }]]; let all = Array.map Geo.cross edges; $\"{k} {all[0]}\".length }\n",
+                ),
+            ],
+            "console.log([e.tz_cross(3n), e.tz_moved(3n), e.tz_tagged(3n), e.tz_ends2(3n), e.tz_ends3(3n), e.tz_value(3n)].join(' '));",
+        ),
+        (
+            "tuple_checked",
+            &[
+                (
+                    "Geo.tz",
+                    "record Point { x: i64, y: i64 }\nrecord Seat { row: i64, free: bool }\ndef area :: (i64 * i64) -> i64 = \\size -> { let (w, h) = size; w * h }\ndef cross :: [Point; 2] -> i64 = \\p -> p[0].x * p[1].y - p[0].y * p[1].x\ndef first_free :: [Seat; 2] -> i64 = \\seats -> if seats[0].free then seats[0].row else seats[1].row\n",
+                ),
+                (
+                    "Main.tz",
+                    "export def area :: i64 -> i64 = \\k -> $\"{k} {Geo.area (k, 3)}\".length\nexport def cross :: i64 -> i64 = \\k -> $\"{k} {Geo.cross [Geo.Point { x: k, y: 2 }, Geo.Point { x: 5, y: k }]}\".length\nexport def seat :: i64 -> i64 = \\k -> { let mut sum = 0; for i in 0 .. k .. 100 do sum = sum + Geo.first_free [Geo.Seat { row: i, free: i > 10 }, Geo.Seat { row: k, free: true }]; $\"{sum}\".length }\n",
+                ),
+            ],
+            "console.log(`${e.tz_cross(3n)} ${e.tz_cross(1234n)} ${e.tz_seat(3n)} ${e.tz_seat(1234n)}`);",
+        ),
+        (
+            "union_alias",
+            &[(
+                "Main.tz",
+                "union Color = Red | Green\nrecord Size { w: i64, c: Color }\nrecord Point { x: i64, y: i8 }\nexport def f :: i64 -> i64 = \\k ->\n    let mut sizes: Vec<Size> = Vec.empty()\n    Vec.push_mut (Size { w: k, c: Color.Green }) (ref mut sizes)\n    let mut edges: Vec<[Point; 2]> = Vec.empty()\n    let edge: [Point; 2] = [Point { x: k, y: 2 }, Point { x: k, y: 5 }]\n    Vec.push_mut edge (ref mut edges)\n    $\"{sizes[0].w} {edges[0][1].x}\".length\n",
+            )],
+            "console.log(`${e.tz_f(3n)} ${e.tz_f(1234n)}`);",
+        ),
+    ];
+    for (name, files, js) in cases {
+        let dir = directory.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        for (file, body) in *files {
+            fs::write(dir.join(file), body).unwrap();
+        }
+        let project = Project::load(&dir).unwrap();
+        let module = project.analyze().unwrap();
+        let run_wasm = |lto: LtoMode| {
+            let wasm = dir.join(format!("{name}-{lto:?}.wasm"));
+            driver::build(
+                &module,
+                &project,
+                &wasm,
+                BuildOptions {
+                    target: Target::Wasm32,
+                    emit: tsuzuri::driver::Emit::Wasm,
+                    optimization: OptLevel::O3,
+                    lto,
+                    cache: false,
+                    ..BuildOptions::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{name} {lto:?}: {}", e.message));
+            let script = format!(
+                "const e = new WebAssembly.Instance(new WebAssembly.Module(require('fs').readFileSync({:?}))).exports; {js}",
+                wasm
+            );
+            let out = Command::new("node").args(["-e", &script]).output().unwrap();
+            assert!(
+                out.status.success(),
+                "{name} {lto:?} failed:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let expected = run_wasm(LtoMode::Full);
+        let got = run_wasm(LtoMode::Thin);
+        assert_eq!(got, expected, "{name}");
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
