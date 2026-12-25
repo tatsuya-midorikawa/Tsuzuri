@@ -3624,20 +3624,20 @@ private def hessenberg_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a]
     (h, q)
 
 // Francis implicit double-shift QR iteration reducing upper Hessenberg `H` to real Schur form `A = Q * T * Q^T`.
-private def real_schur_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a]), Error> = \n src ->
+private def real_schur_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a] * 'a), Error> = \n src ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
     let half: 'a = one / two
-    if n == 0 then Result.Ok ([], [])
-    elif n == 1 then Result.Ok ([src[0]], [one])
+    if n == 0 then Result.Ok ([], [], one)
+    elif n == 1 then Result.Ok ([src[0]], [one], one)
     else
         let scale = max_abs_slice src
         if Math.is_nan scale || Math.is_infinite scale then Result.Error Error.DidNotConverge
         elif scale == zero then
             let z_mat = new ['a](n * n, \_ -> zero)
             let id_mat = new ['a](n * n, \idx -> if idx / n == idx % n then one else zero)
-            Result.Ok (z_mat, id_mat)
+            Result.Ok (z_mat, id_mat, one)
         else
             let eps = machine_eps ()
             let scaled_src = new ['a](n * n, \i -> src[i] / scale)
@@ -3768,9 +3768,7 @@ private def real_schur_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Resul
                             y = t[(k + 2) * n + k]
                             z_b = if k + 3 <= hi then t[(k + 3) * n + k] else zero
             if !ok then Result.Error Error.DidNotConverge
-            else
-                let t_unscaled = new ['a](n * n, \i -> t[i] * scale)
-                Result.Ok (t_unscaled, q)
+            else Result.Ok (t, q, scale)
 
 // Extracts complex eigenvalues and unit-norm right eigenvectors `V` (`A * V = V * diag(w)`) from real Schur `(T, Q)`.
 private def schur_to_eigen :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> ref ['a] -> ([Complex<'a>] * [Complex<'a>]) = \n t q ->
@@ -3784,7 +3782,7 @@ private def schur_to_eigen :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -
     else
         let eps = machine_eps ()
         let t_scale = max_abs_slice t
-        let smin = eps * (if t_scale > one then t_scale else one)
+        let smin = eps * (if t_scale > zero then t_scale else one)
         let mut evals = new [Complex<'a>](n, \_ -> z0)
         let mut idx = 0
         while idx < n do
@@ -3934,9 +3932,11 @@ def eig :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<'a> -> Result<(Tensor<Co
                     let sub = Array.sub (b * n * n) (n * n) pd
                     match real_schur_2d_core n (ref sub) with
                     | Result.Error e -> err = Maybe.Some e
-                    | Result.Ok (tb, qb) ->
+                    | Result.Ok (tb, qb, scale) ->
                         let (wb, vb) = schur_to_eigen n (ref tb) (ref qb)
-                        for i in 0i64 ..< n do Array.write (b * n + i) wb[i] (ref mut w_out)
+                        for i in 0i64 ..< n do
+                            let wi = wb[i]
+                            Array.write (b * n + i) (Complex.of (wi.re * scale) (wi.im * scale)) (ref mut w_out)
                         for i in 0i64 ..< (n * n) do Array.write (b * n * n + i) vb[i] (ref mut v_out)
             match err with
             | Maybe.Some e -> Result.Error e

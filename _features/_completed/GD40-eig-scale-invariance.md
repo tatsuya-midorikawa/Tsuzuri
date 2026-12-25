@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC08 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと、行列を 2 のべき倍した実行の比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試し、native と wasm32 の `-O0`・`-O3`、`--backend fast`、AddressSanitizer で直ることを確かめた。GD41 と GD45 の修正も同時に当てた複製で、`suite_numeric` の `linalg::`・`polynomial::`・`tensor_ops::` のテスト 11 個が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある結果を返すように直すだけである） |
 | 影響 | `Linalg.eig`、`Linalg.eigvals`、`Polynomial.roots`（`f32`・`f64`）。native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で同じ値になる |
@@ -101,15 +101,33 @@ B * 1e-200: w = [0+0i, 0+0i], V = [1+0i, 1+0i, 0+0i, 0+0i]
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`A * 1e-17` の行が `w = [1e-17+0i, 3e-17+0i]` で、`V` の 2 列目の 2 つの要素が `0.70710678118654` から始まる。`B * 1e200` と `B * 1e-200` の行の `w` が `[0+1e+200i, 0-1e+200i]` と `[0+1e-200i, 0-1e-200i]` で、`V` が `B` の行と同じになる。
-- [ ] 表の 7 つの行列で、固有値と固有ベクトルが「正しい値」の列と一致し、`NaN` と無限大を含まない。
-- [ ] 要素が -2〜2 の 2 次の行列 625 個を、`1`・`2^±60`・`2^±600`・`2^±1020` 倍（`f32` は `1`・`2^-30`・`2^70`・`2^-80` 倍）した `Linalg.eig` で、`|A v - w v| / |A|` が `1e-12`（`f32` は `1e-5`）を超えるものが 0 個になる。
-- [ ] 零行列の `eig` が、今と同じく固有値 0 と単位行列を返す。`NaN` か無限大を含む 2 次以上の行列は、今と同じく `DidNotConverge` を返す（1 次の行列は、今と同じく要素をそのまま固有値として返す）。
-- [ ] 要素が -1〜1 の整数の 3 次の行列 19,683 個で、`|A v - w v|` が `1e-12` を超えるものが、今と同じく 0 個である。
-- [ ] `cargo nextest run --locked --test suite_numeric linalg:: polynomial::` が通る。
+- [x] 再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`A * 1e-17` の行が `w = [1e-17+0i, 3e-17+0i]` で、`V` の 2 列目の 2 つの要素が `0.70710678118654` から始まる。`B * 1e200` と `B * 1e-200` の行の `w` が `[0+1e+200i, 0-1e+200i]` と `[0+1e-200i, 0-1e-200i]` で、`V` が `B` の行と同じになる。
+- [x] 表の 7 つの行列で、固有値と固有ベクトルが「正しい値」の列と一致し、`NaN` と無限大を含まない。
+- [x] 要素が -2〜2 の 2 次の行列 625 個を、`1`・`2^±60`・`2^±600`・`2^±1020` 倍（`f32` は `1`・`2^-30`・`2^70`・`2^-80` 倍）した `Linalg.eig` で、`|A v - w v| / |A|` が `1e-12`（`f32` は `1e-5`）を超えるものが 0 個になる。
+- [x] 零行列の `eig` が、今と同じく固有値 0 と単位行列を返す。`NaN` か無限大を含む 2 次以上の行列は、今と同じく `DidNotConverge` を返す（1 次の行列は、今と同じく要素をそのまま固有値として返す）。
+- [x] 要素が -1〜1 の整数の 3 次の行列 19,683 個で、`|A v - w v|` が `1e-12` を超えるものが、今と同じく 0 個である。
+- [x] `cargo nextest run --locked --test suite_numeric linalg:: polynomial::` が通る。
 
 ## 対象外
 
 - 同じ行列の中で要素の大きさがそろっていないとき（係数の大きさが違う多項式のコンパニオン行列など）の誤り。計算の前の平衡化で直すので、GD50 で扱う。
 - 2 行 2 列のブロックの連立方程式の誤りと、反復が収束しない行列。行列の大きさによらない別の誤りなので、GD41 で直す。
   どちらのチケットも `real_schur_2d_core` と `schur_to_eigen` を変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容（`std/Linalg.tz`）:
+  - `real_schur_2d_core` の戻り値を `Result<(['a] * ['a] * 'a), Error>` に変更し、`t_unscaled` の確保と `scale` 倍を廃止して正規化済みの `(t, q, scale)` を返すようにした（`n == 0`、`n == 1`、零行列のときは `scale = one`）。
+  - `schur_to_eigen` の `smin` を `eps * (if t_scale > zero then t_scale else one)` に変更し、零行列での `0 / 0` を避けつつ小さい行列でのしきい値過大化を防いだ。
+  - `eig` で `schur_to_eigen` が返した固有値 `wb[i]` の実部・虚部に `scale` を掛けて `w_out` に書き込むようにした（固有ベクトル `vb` はそのまま使用）。
+- 追加した回帰テスト（`tests/linalg.rs`）:
+  - `eig_is_scale_invariant_across_extreme_magnitudes`: 再現プログラムの 5 行、表の 7 つの行列（`f64` / `f32`）、零行列・`NaN`・`Inf`・1 次行列の境界条件、および要素 `-2..=2` の 2 次行列 625 個 × 倍率（`f64`: `1`, `2^±60`, `2^±600`, `2^±1020`、`f32`: `1`, `2^-30`, `2^70`, `2^-80`）を検証。
+- 実行した検証:
+  - 再現プログラム（修正前）: `A * 1e-17` の 2 列目が `(-0.0897..., 0.9959...)`、`B * 1e200` が `inf` / `nan`、`B * 1e-200` が `0` で再現を確認。
+  - 再現プログラム（修正後、`target/debug/tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast`）: すべてで `A * 1e-17` が `w = [1e-17+0i, 3e-17+0i]`・2 列目 `(0.7071067811865477, 0.7071067811865475)`、`B * 1e200` と `B * 1e-200` が `B` と同じ固有ベクトルと `scale` 倍の固有値を返すことを確認。
+  - 要素 `-1..=1` の 3 次整数行列 19,683 個（`-O3`）: `total=19683 bad=0`。
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric linalg:: polynomial::`: 16 件通過（`linalg::` 11 件、`polynomial::` 5 件、exit 0）。
+- チケットから外れた判断: なし。
+- 更新した文書: なし（既存の仕様記述は変更不要）。`tsuzuri-docs` も変更不要。
+- 変更したファイル: `std/Linalg.tz`, `tests/linalg.rs`, `_features/_completed/GD40-eig-scale-invariance.md`, `_features/_completed/GD40-appendix-model.md`。

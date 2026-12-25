@@ -1533,3 +1533,262 @@ test "einsum ellipsis 144 shape pairs match left-padded shapes" =
 "#,
     );
 }
+
+#[test]
+fn eig_is_scale_invariant_across_extreme_magnitudes() {
+    run_tz_test(
+        r#"using std
+
+def pow2_f64 :: own i64 -> f64 = \exp ->
+    let mut s = 1.0
+    if exp >= 0 then
+        for _ in 0i64 ..< exp do s = s * 2.0
+    else
+        for _ in 0i64 ..< (0 - exp) do s = s * 0.5
+    s
+
+def pow2_f32 :: own i64 -> f32 = \exp ->
+    let mut s = 1.0f32
+    if exp >= 0 then
+        for _ in 0i64 ..< exp do s = s * 2.0f32
+    else
+        for _ in 0i64 ..< (0 - exp) do s = s * 0.5f32
+    s
+
+def max_res_f64 :: own i64 -> ref [f64] -> own f64 -> ref [Complex<f64>] -> ref [Complex<f64>] -> f64 = \n a scale ws vs ->
+    let mut an = 0.0
+    for i in 0i64 ..< (n * n) do
+        let u = a[i] / scale
+        an = an + u * u
+    an = Math.sqrt an
+    let mut worst = 0.0
+    for k in 0i64 ..< n do
+        let lam = Complex.of (ws[k].re / scale) (ws[k].im / scale)
+        assert (!(Math.is_nan ws[k].re || Math.is_infinite ws[k].re || Math.is_nan ws[k].im || Math.is_infinite ws[k].im))
+        let mut rn = 0.0
+        let mut vn = 0.0
+        for r in 0i64 ..< n do
+            let vr = vs[r * n + k]
+            assert (!(Math.is_nan vr.re || Math.is_infinite vr.re || Math.is_nan vr.im || Math.is_infinite vr.im))
+            vn = Math.hypot vn (Complex.abs (ref vr))
+            let mut av = Complex.zero ()
+            for c in 0i64 ..< n do
+                let ac = Complex.of (a[r * n + c] / scale) 0.0
+                let vc = vs[c * n + k]
+                let pr = Complex.mul (ref ac) (ref vc)
+                av = Complex.add (ref av) (ref pr)
+            let lv = Complex.mul (ref lam) (ref vr)
+            let df = Complex.sub (ref av) (ref lv)
+            rn = Math.hypot rn (Complex.abs (ref df))
+        assert (Math.abs (vn - 1.0) <= 1e-12)
+        let rel = if an == 0.0 then rn else rn / an
+        if rel > worst then worst = rel
+    worst
+
+def max_res_f32 :: own i64 -> ref [f32] -> own f32 -> ref [Complex<f32>] -> ref [Complex<f32>] -> f32 = \n a scale ws vs ->
+    let mut an = 0.0f32
+    for i in 0i64 ..< (n * n) do
+        let u = a[i] / scale
+        an = an + u * u
+    an = Math.sqrt an
+    let mut worst = 0.0f32
+    for k in 0i64 ..< n do
+        let lam = Complex.of (ws[k].re / scale) (ws[k].im / scale)
+        assert (!(Math.is_nan ws[k].re || Math.is_infinite ws[k].re || Math.is_nan ws[k].im || Math.is_infinite ws[k].im))
+        let mut rn = 0.0f32
+        let mut vn = 0.0f32
+        for r in 0i64 ..< n do
+            let vr = vs[r * n + k]
+            assert (!(Math.is_nan vr.re || Math.is_infinite vr.re || Math.is_nan vr.im || Math.is_infinite vr.im))
+            vn = Math.hypot vn (Complex.abs (ref vr))
+            let mut av = Complex.zero ()
+            for c in 0i64 ..< n do
+                let ac = Complex.of (a[r * n + c] / scale) 0.0f32
+                let vc = vs[c * n + k]
+                let pr = Complex.mul (ref ac) (ref vc)
+                av = Complex.add (ref av) (ref pr)
+            let lv = Complex.mul (ref lam) (ref vr)
+            let df = Complex.sub (ref av) (ref lv)
+            rn = Math.hypot rn (Complex.abs (ref df))
+        assert (Math.abs (vn - 1.0f32) <= 1e-5f32)
+        let rel = if an == 0.0f32 then rn else rn / an
+        if rel > worst then worst = rel
+    worst
+
+def check_f64_mat :: own i64 -> own [f64] -> own f64 -> own f64 -> unit = \n entries scale tol ->
+    let a = Tensor.of_array [n, n] (Array.copy (ref entries))
+    let va = Tensor.view (ref a)
+    match Linalg.eig (ref va) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (max_res_f64 n (ref entries) scale (ref ws) (ref vs) <= tol)
+    | Result.Error _ -> assert false
+
+def check_f32_mat :: own i64 -> own [f32] -> own f32 -> own f32 -> unit = \n entries scale tol ->
+    let a = Tensor.of_array [n, n] (Array.copy (ref entries))
+    let va = Tensor.view (ref a)
+    match Linalg.eig (ref va) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (max_res_f32 n (ref entries) scale (ref ws) (ref vs) <= tol)
+    | Result.Error _ -> assert false
+
+def check_pair_f64 :: own [f64] -> own f64 -> own f64 -> own f64 -> own f64 -> own f64 -> unit = \entries scale re0 im0 re1 im1 ->
+    let a = Tensor.of_array [2, 2] (Array.copy (ref entries))
+    let va = Tensor.view (ref a)
+    match Linalg.eig (ref va) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (max_res_f64 2 (ref entries) scale (ref ws) (ref vs) <= 1e-14)
+        let e0 = Complex.of re0 im0
+        let e1 = Complex.of re1 im1
+        let d00 = Complex.sub (ref ws[0]) (ref e0)
+        let d11 = Complex.sub (ref ws[1]) (ref e1)
+        let d01 = Complex.sub (ref ws[0]) (ref e1)
+        let d10 = Complex.sub (ref ws[1]) (ref e0)
+        let mag0 = Math.max (Complex.abs (ref e0)) (Complex.abs (ref e1))
+        let err_a = Math.max (Complex.abs (ref d00)) (Complex.abs (ref d11))
+        let err_b = Math.max (Complex.abs (ref d01)) (Complex.abs (ref d10))
+        assert ((Math.min err_a err_b) / mag0 <= 1e-14)
+    | Result.Error _ -> assert false
+
+test "eig preserves eigenvalues and eigenvectors across extreme scales" =
+    // Reproducer matrices (f64)
+    check_pair_f64 [1.0, 2.0, 0.0, 3.0] 1.0 1.0 0.0 3.0 0.0
+    check_pair_f64 [1e-17, 2e-17, 0.0, 3e-17] 1e-17 1e-17 0.0 3e-17 0.0
+    check_pair_f64 [0.0, -1.0, 1.0, 0.0] 1.0 0.0 1.0 0.0 (-1.0)
+    check_pair_f64 [0.0, -1e200, 1e200, 0.0] 1e200 0.0 1e200 0.0 (-1e200)
+    check_pair_f64 [0.0, -1e-200, 1e-200, 0.0] 1e-200 0.0 1e-200 0.0 (-1e-200)
+    let a_tiny = Tensor.of_array [2, 2] [1e-17, 2e-17, 0.0, 3e-17]
+    match Linalg.eig (Tensor.view (ref a_tiny)) with
+    | Result.Ok (_, v) ->
+        let vs = Tensor.as_array (ref v)
+        assert (Math.abs (Math.abs vs[1].re - Math.sqrt 0.5) <= 1e-14)
+        assert (Math.abs (Math.abs vs[3].re - Math.sqrt 0.5) <= 1e-14)
+    | Result.Error _ -> assert false
+
+    // Table matrices (7 cases, f64 & f32)
+    let m4: [f64] = [0.0, -1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -2.0, 0.0, 0.0, 1.0, 0.0]
+    let m4_s = new [f64](16, \i -> m4[i] * 1e-8)
+    let a4 = Tensor.of_array [4, 4] (Array.copy (ref m4_s))
+    match Linalg.eig (Tensor.view (ref a4)) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (max_res_f64 4 (ref m4_s) 1e-8 (ref ws) (ref vs) <= 1e-14)
+        assert (Math.abs (Complex.abs (ref vs[2]) - 0.67) <= 0.01)
+        assert (Math.abs (Complex.abs (ref vs[6]) - 0.63) <= 0.01)
+        assert (Math.abs (Complex.abs (ref vs[10]) - 0.32) <= 0.01)
+        assert (Math.abs (Complex.abs (ref vs[14]) - 0.22) <= 0.01)
+    | Result.Error _ -> assert false
+
+    let m4_f32: [f32] = [0.0f32, -1.0f32, 1.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32, -2.0f32, 0.0f32, 0.0f32, 1.0f32, 0.0f32]
+    let m4_f32_s = new [f32](16, \i -> m4_f32[i] * 3e-4f32)
+    let a4f = Tensor.of_array [4, 4] (Array.copy (ref m4_f32_s))
+    match Linalg.eig (Tensor.view (ref a4f)) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (max_res_f32 4 (ref m4_f32_s) 3e-4f32 (ref ws) (ref vs) <= 1e-6f32)
+        assert (Math.abs (Complex.abs (ref vs[2]) - 0.67f32) <= 0.01f32)
+        assert (Math.abs (Complex.abs (ref vs[6]) - 0.63f32) <= 0.01f32)
+        assert (Math.abs (Complex.abs (ref vs[10]) - 0.32f32) <= 0.01f32)
+        assert (Math.abs (Complex.abs (ref vs[14]) - 0.22f32) <= 0.01f32)
+    | Result.Error _ -> assert false
+
+    check_f32_mat 2 [4e-8f32, 1e-8f32, 2e-8f32, 3e-8f32] 1e-8f32 1e-6f32
+    let a_4123 = Tensor.of_array [2, 2] [4e-8f32, 1e-8f32, 2e-8f32, 3e-8f32]
+    match Linalg.eig (Tensor.view (ref a_4123)) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        let col = if Math.abs (ws[0].re - 2e-8f32) < Math.abs (ws[1].re - 2e-8f32) then 0i64 else 1i64
+        let v0 = vs[col].re
+        let v1 = vs[2 + col].re
+        assert (Math.abs (Math.abs v0 - 0.4472136f32) <= 1e-5f32)
+        assert (Math.abs (Math.abs v1 - 0.8944272f32) <= 1e-5f32)
+        assert (v0 * v1 < 0.0f32)
+    | Result.Error _ -> assert false
+
+    let a_near_f32 = Tensor.of_array [2, 2] [1.0001e-4f32, 1e-4f32, 0.0f32, 1e-4f32]
+    match Linalg.eig (Tensor.view (ref a_near_f32)) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (max_res_f32 2 [1.0001e-4f32, 1e-4f32, 0.0f32, 1e-4f32] 1e-4f32 (ref ws) (ref vs) <= 1e-6f32)
+        let ratio = Math.abs (vs[3].re / vs[1].re)
+        assert (Math.abs (ratio - 1e-4f32) <= 5e-6f32)
+    | Result.Error _ -> assert false
+
+    let a_near_f64 = Tensor.of_array [2, 2] [1.0000001e-10, 1e-10, 0.0, 1e-10]
+    match Linalg.eig (Tensor.view (ref a_near_f64)) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (max_res_f64 2 [1.0000001e-10, 1e-10, 0.0, 1e-10] 1e-10 (ref ws) (ref vs) <= 1e-14)
+        let ratio = Math.abs (vs[3].re / vs[1].re)
+        assert (Math.abs (ratio - 1e-7) <= 1e-9)
+    | Result.Error _ -> assert false
+
+    check_pair_f64 [1e160, -2e160, 1e160, -1e160] 1e160 0.0 1e160 0.0 (-1e160)
+    check_pair_f64 [1e-170, -2e-170, 1e-170, -1e-170] 1e-170 0.0 1e-170 0.0 (-1e-170)
+
+    // Zero, NaN, Inf, and 1x1 edge cases
+    let z3 = Tensor.of_array [3, 3] [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    match Linalg.eig (Tensor.view (ref z3)) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        for i in 0i64 ..< 3 do
+            assert (ws[i].re == 0.0 && ws[i].im == 0.0)
+            for j in 0i64 ..< 3 do
+                let exp = if i == j then 1.0 else 0.0
+                assert (vs[i * 3 + j].re == exp && vs[i * 3 + j].im == 0.0)
+    | Result.Error _ -> assert false
+
+    let nan2 = Tensor.of_array [2, 2] [0.0 / 0.0, 0.0, 0.0, 1.0]
+    match Linalg.eig (Tensor.view (ref nan2)) with
+    | Result.Error Linalg.Error.DidNotConverge -> ()
+    | _ -> assert false
+
+    let inf2 = Tensor.of_array [2, 2] [1.0 / 0.0, 0.0, 0.0, 1.0]
+    match Linalg.eig (Tensor.view (ref inf2)) with
+    | Result.Error Linalg.Error.DidNotConverge -> ()
+    | _ -> assert false
+
+    let nan1 = Tensor.of_array [1, 1] [0.0 / 0.0]
+    match Linalg.eig (Tensor.view (ref nan1)) with
+    | Result.Ok (w, _) -> assert (Math.is_nan (Tensor.as_array (ref w))[0].re)
+    | Result.Error _ -> assert false
+
+    let inf1 = Tensor.of_array [1, 1] [1.0 / 0.0]
+    match Linalg.eig (Tensor.view (ref inf1)) with
+    | Result.Ok (w, _) -> assert (Math.is_infinite (Tensor.as_array (ref w))[0].re)
+    | Result.Error _ -> assert false
+
+    // 625 2x2 matrices with entries in -2..=2 across extreme power-of-two scales
+    let scales_f64: [i64] = [0, 60, -60, 600, -600, 1020, -1020]
+    for si in 0i64 ..< scales_f64.length do
+        let s = pow2_f64 scales_f64[si]
+        for a00 in -2i64 ..= 2 do
+            for a01 in -2i64 ..= 2 do
+                for a10 in -2i64 ..= 2 do
+                    for a11 in -2i64 ..= 2 do
+                        let es = [(a00 as f64) * s, (a01 as f64) * s, (a10 as f64) * s, (a11 as f64) * s]
+                        check_f64_mat 2 es s 1e-12
+
+    let scales_f32: [i64] = [0, -30, 70, -80]
+    for si in 0i64 ..< scales_f32.length do
+        let s = pow2_f32 scales_f32[si]
+        for a00 in -2i64 ..= 2 do
+            for a01 in -2i64 ..= 2 do
+                for a10 in -2i64 ..= 2 do
+                    for a11 in -2i64 ..= 2 do
+                        let es = [(a00 as f32) * s, (a01 as f32) * s, (a10 as f32) * s, (a11 as f32) * s]
+                        check_f32_mat 2 es s 1e-5f32
+"#,
+    );
+}
