@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | D16・PR50 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（どちらも、仕様が決めている値とトラップに合わせる修正で、言語の意味も文書の約束も変えない） |
 | 影響 | A: `r64`・`r128` の `Rational.approximate`。B: `r64` と `i64`、`r128` と `i128` の `+`・`-`・`+=`・`-=`。どちらも native と wasm32 の `-O0`〜`-O3`、`--backend fast`。`as` の変換と、`r64` どうし・`r128` どうしの演算は影響を受けない |
@@ -114,14 +114,37 @@ trap: rational overflow at ./Main.tz:10:20
 
 ## 受け入れ条件
 
-- [ ] A の再現プログラムが、`tsuzuri run`（既定）、`-O0`、`-O3`、`--backend fast` で `62/5`、`267/8`、`-12`、`59/8` を出す。
-- [ ] `Rational.approximate 8 8r` が `8`、`Rational.approximate 8 9r` が `9` になる。`r128` でも、A の表の 4 つの式とこの 2 つが同じ値になる（native と wasm32 の `-O0`・`-O3`）。
-- [ ] 円周率の近似が、今と同じ `22/7`（上限 10）と `355/113`（上限 200）になる。
-- [ ] B の再現プログラムが、同じ 4 つの経路で、何も出力せずに `trap: rational overflow at ./Main.tz:4:11` で終わる。
-- [ ] B の表の、オーバーフローが正しい `+` と `-` の式のすべてで、`try @checked (…) with | e is Exception.OverflowException -> e` が `Error` を返す（`r64` と `r128`、native と wasm32 の `-O0`・`-O3`）。`@checked` の外の `+=`・`-=` は `rational overflow` でトラップする。
-- [ ] `1r + low` と `0r + (low + 1)` が $-2^{63} + 1$、`-1r - low` と `9223372036854775807i64 - 0r` が $2^{63} - 1$ を返す（表せる値まで拒否しない）。
-- [ ] `numeric.ll` と `math.ll` が、`python3 -I src/runtime/generate.py --check` と `python3 -I src/runtime/generate_math.py --check` を通る。
-- [ ] `cargo nextest run --locked --test suite_numeric rational`、`node tests/features.mjs target/debug/tsuzuri rational`、`node tests/rational.mjs target/debug/tsuzuri` が通る。
+- [x] A の再現プログラムが、`tsuzuri run`（既定）、`-O0`、`-O3`、`--backend fast` で `62/5`、`267/8`、`-12`、`59/8` を出す。
+- [x] `Rational.approximate 8 8r` が `8`、`Rational.approximate 8 9r` が `9` になる。`r128` でも、A の表の 4 つの式とこの 2 つが同じ値になる（native と wasm32 の `-O0`・`-O3`）。
+- [x] 円周率の近似が、今と同じ `22/7`（上限 10）と `355/113`（上限 200）になる。
+- [x] B の再現プログラムが、同じ 4 つの経路で、何も出力せずに `trap: rational overflow at ./Main.tz:4:11` で終わる。
+- [x] B の表の、オーバーフローが正しい `+` と `-` の式のすべてで、`try @checked (…) with | e is Exception.OverflowException -> e` が `Error` を返す（`r64` と `r128`、native と wasm32 の `-O0`・`-O3`）。`@checked` の外の `+=`・`-=` は `rational overflow` でトラップする。
+- [x] `1r + low` と `0r + (low + 1)` が $-2^{63} + 1$、`-1r - low` と `9223372036854775807i64 - 0r` が $2^{63} - 1$ を返す（表せる値まで拒否しない）。
+- [x] `numeric.ll` と `math.ll` が、`python3 -I src/runtime/generate.py --check` と `python3 -I src/runtime/generate_math.py --check` を通る。
+- [x] `cargo nextest run --locked --test suite_numeric rational`、`node tests/features.mjs target/debug/tsuzuri rational`、`node tests/rational.mjs target/debug/tsuzuri` が通る。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容:
+  - `src/runtime/numeric.c`:
+    - A: `tsuzuri_rat_approx_big` で最初の商（`q1 == 0`）の上限を `max_den` から `max_num` に変更し、到達不能になった `q1 == 0` 分岐を削除。
+    - B: `tsuzuri_rat64_op` と `tsuzuri_rat128_op` の加減算における片側ゼロ早期リターン経路に、`mb > max64` / `ma > max64` および `mb > max128` / `ma > max128` のオーバーフロー検査を追加（超過時は `0/1` と状態 `1` を返す）。
+  - `src/runtime/numeric.ll`, `src/runtime/math.ll`: 固定版 LLVM/Clang 22.1.8（`/opt/homebrew/opt/llvm@22/bin`）で `generate.py` と `generate_math.py` をこの順に再生成し、`--check` で一致を確認。
+  - `tests/fixtures/rational/Main.tz`: `check_casts_rounding_oei_format_parse_json` に A の 4 式と `8r`/`9r`（`r64`・`r128`）を、`check_r128_and_checked_exceptions` に引数経由の `check_zero_plus_min`（B の全式と対照式、`r64`・`r128`）を追加。
+  - `tests/rational.mjs`: A・B 再現プログラム（`-O0`/`-O3`/`--backend fast`、`+=`/`-=`）と、`r64`±`i64`・`r128`±`i128` の 4 向き × `[0, 1, -1, MIN, MAX]` の BigInt 差分オラクル（native `-O0`/`-O3`/`--backend fast`、wasm32・wasm64 `-O0`/`-O3`）を追加。
+- 変更前再現（HEAD `27600382`、macOS arm64）:
+  - A: `8` / `8` / `-8` / `59/8`。
+  - B: `-9223372036854775808` / `false -9223372036854775808` / `-9223372036854775808` / `false` / `trap: rational overflow at ...:10:20`。
+- 変更後検証（macOS arm64、Node v26.15.1、LLVM 22.1.8）:
+  - A・B 再現プログラム（既定 `tsuzuri run`）: A は `62/5`・`267/8`・`-12`・`59/8`、B は出力なし + `trap: rational overflow at ...:4:11`。
+  - `generate.py --check` / `generate_math.py --check`: 一致（up to date）。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 73 files`。
+  - `cargo nextest run --locked --test suite_numeric rational`: 通過。
+  - `node tests/features.mjs target/debug/tsuzuri rational`: `7 cases passed`（native/WASM `-O0`/`-O3`）。
+  - `node tests/rational.mjs target/debug/tsuzuri`: 通過（4245 r64 + 1172 r128 BigInt オラクル + GD71 再現・スカラーオラクル、native/wasm32/wasm64 `-O0`/`-O3`/`--backend fast`）。
+  - `node tests/size.mjs target/debug/tsuzuri`: 全項目通過（PM17/PM22/PM24/PM25 を含む）。
+- `tsuzuri-docs` 同期: 不要（既存の `docs/language/06-numerics-recursion-abi.md` の仕様どおり）。
+- 変更したファイル: `src/runtime/numeric.c`, `src/runtime/numeric.ll`, `src/runtime/math.ll`, `tests/fixtures/rational/Main.tz`, `tests/rational.mjs`, `_features/_completed/GD71-rational-approximate-and-zero-plus-min.md`, `_features/_completed/GD71-appendix-model.md`。
 
 ## 対象外
 
