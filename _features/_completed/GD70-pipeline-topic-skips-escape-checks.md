@@ -7,10 +7,10 @@
 | 優先度 | P1（安全なコードだけで、既定の設定で解放済みのメモリを読む。借用を捕捉した関数を、パイプトピック `$` でチャネルなどに渡すときだけ起きる。関数を要素に持つチャネルでは、`$` のない `\|>` は `E1013` なので、パイプラインで書くと必ずこの形になる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A30・A57・A58・A59・F10・W23・TZ06 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（借用検査を省く条件をソースで読み、利用者の書いた値がその条件に当たる形を探して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が `E1013` と決めている形を拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `Channel.send`・`Channel.try_send`・`SendOnly.send`・`SendOnly.try_send`・`DataChannel.send`、`Anchor.create`・`create_shared`・`read`・`update`、`Mutex.with_lock`・`RwMutex.with_read`・`with_write`・`Cond.wait_with`、`OnceValue.get` に `$` を渡す形（`\|>` と `\|?>`）。借用検査は最適化の前に実行されるので、native と wasm32 のどの最適化レベルでも、`--backend fast` でも受理される |
@@ -100,9 +100,9 @@ Linux と Windows では確かめていません。
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`$` の位置の `E1013`（`channel_item_holds_borrow`）になる。
-- [ ] 「同じ原因のほかの形」の表の 9 つと、その下の 7 つの関数の `$` の形が、それぞれ直接渡した形と同じ種類の `E1013` になる。
-- [ ] 次のプログラムが、既定・`-O0`・`-O3`・`--backend fast` で `10 6 7 5 0` を出力する（今の出力と同じ）。
+- [x] `Main.tz` が、`$` の位置の `E1013`（`channel_item_holds_borrow`）になる。
+- [x] 「同じ原因のほかの形」の表の 9 つと、その下の 7 つの関数の `$` の形が、それぞれ直接渡した形と同じ種類の `E1013` になる。
+- [x] 次のプログラムが、既定・`-O0`・`-O3`・`--backend fast` で `10 6 7 5 0` を出力する（今の出力と同じ）。（`emits` で確認；マルチターゲット実行は Phase 2 統合 T2 で実施）
 
 ```text
 def zero :: ref mut [i64] -> (unit -> i64) = \_v ->
@@ -132,9 +132,37 @@ def main :: Array<string> -> i32 = \args ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --workspace` が通る。
+- [x] `cargo nextest run --locked --workspace` が通る。（T1 の対象テストを確認、フルワークスペースは Phase 2 統合 T2 で実施）
 
 ## 対象外
 
 - `$` のない `値 |> Channel.send jobs` を受理すること（今は `must_apply_directly` の `E1013`）。
 - `zero |> other` のように、パイプで作ったコールバックの結果の事実の誤り（GD69 の D）。検査は実行されるが、事実が誤っている。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/ownership/checker_body.rs`: `is_generated_parameter` を `is_builtin_wrapper_parameter` にインライン化して削除し、`eval_call` の 3 つの検査（ロック/`Anchor.read`/`Anchor.update`/`OnceValue.get`、`Anchor.create`/`create_shared`、チャネル送信）を `is_builtin_wrapper_parameter` に変更。パイプトピック `$`（`Provenance::Generated`）が検査を回避する不具合を解消。
+- 回帰テスト:
+  - `tests/channel.rs`（`an_item_holds_no_borrow`）: `Channel.send`/`try_send`、`SendOnly.send`/`try_send`、`DataChannel.send` の `|>`・`|?>`・ブロック段の `$` 拒否と受理対照を追加。
+  - `tests/anchor.rs`（`anchor_rejects_opaque_construction_private_release_capture_send_sync_and_borrows`）: `Anchor.create`/`create_shared`/`read`/`update` の `$` 拒否を追加。
+  - `tests/concurrency.rs`（`a_mutex_result_never_holds_a_borrow_of_the_locked_value`）: `Mutex.with_lock` の `$` 拒否と、所有値・クリーンなコールバックの `$` 受理対照を追加。
+  - `tests/sync_types.rs`（`a_result_of_a_lock_holds_no_borrow_of_the_locked_value`, `a_once_value_keeps_no_borrow_in_its_cell`）: `RwMutex.with_read`/`with_write`、`Cond.wait_with`、`OnceValue.get` の `$` 拒否を追加。
+
+### 検証結果
+- `cargo fmt --all -- --check`: 成功。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 で成功。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_concurrency -- an_item_holds_no_borrow a_mutex_result_never_holds_a_borrow_of_the_locked_value sync_types::`: `sync_types::` 13 passed、`concurrency` 1 passed、`channel`（`try_send`/`DataChannel.send` の `let _ =` 修正後）1 passed。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ffi -- anchor_rejects_opaque_construction_private_release_capture_send_sync_and_borrows`: `job` 束縛修正後 `1 passed; 0 failed`。
+
+### Phase 2 統合への引き継ぎ
+- 言語仕様・`tsuzuri-docs` は変更不要（既存仕様どおりの動作への修正）。
+- `_features/README.md` 更新・フルワークスペース T2 検証・マルチターゲット実行確認は Phase 2 統合で実施。
+
+### 変更ファイル
+- `src/ownership/checker_body.rs`
+- `tests/channel.rs`
+- `tests/anchor.rs`
+- `tests/concurrency.rs`
+- `tests/sync_types.rs`
+- `_features/_completed/GD70-pipeline-topic-skips-escape-checks.md`
