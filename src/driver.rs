@@ -4337,6 +4337,35 @@ fn build_complete_keyed(
     profile: &Profile,
     bolt: &BoltProfile,
 ) -> Result<Built, Diagnostic> {
+    if let Some(built) = build_complete_keyed_inner(
+        module, project, output, key_output, options, links, action, profile, bolt, false,
+    )? {
+        return Ok(built);
+    }
+    build_complete_keyed_inner(
+        module, project, output, key_output, options, links, action, profile, bolt, true,
+    )?
+    .ok_or_else(|| {
+        driver_error_of(
+            DiagnosticKind::ExternalToolFailed,
+            "single-module WebAssembly simd128 fallback did not produce an output",
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_complete_keyed_inner(
+    module: &CheckedModule,
+    project: &Project,
+    output: &Path,
+    key_output: &Path,
+    options: BuildOptions,
+    links: &LinkInputs,
+    action: &str,
+    profile: &Profile,
+    bolt: &BoltProfile,
+    simd_single_module: bool,
+) -> Result<Option<Built>, Diagnostic> {
     LAST_ARTIFACT_KEY.with(|slot| *slot.borrow_mut() = None);
     LAST_PUBLISHED_DIGESTS.with(|slot| *slot.borrow_mut() = None);
     let _ = llvm::take_specialization_refusals();
@@ -4468,7 +4497,7 @@ fn build_complete_keyed(
     }
     if options.emit.is_bindings() {
         return build_bindings(module, project, output, options)
-            .map(|()| (Vec::new(), Vec::new(), Vec::new()));
+            .map(|()| Some((Vec::new(), Vec::new(), Vec::new())));
     }
     if let Some(error) = shared_output_error(options, output) {
         return Err(error);
@@ -5778,7 +5807,8 @@ fn build_complete_keyed(
                 .as_ref()
                 .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
             let clang_for_lto = tool("TSUZURI_CLANG", "clang");
-            let auto_thinlto = !domain
+            let auto_thinlto = !simd_single_module
+                && !domain
                 && !explicit_fast
                 && !auto_fast
                 && !options.lto_explicit
@@ -5798,7 +5828,9 @@ fn build_complete_keyed(
                 )
                 && linker_supports_thinlto(platform, options.target, &clang_for_lto)
                 && (options.target != Target::Wasm32 || wasm_ld_supports_auto_thinlto());
-            let effective_lto = if auto_thinlto {
+            let effective_lto = if simd_single_module {
+                LtoMode::Full
+            } else if auto_thinlto {
                 LtoMode::Thin
             } else {
                 options.lto
@@ -5850,10 +5882,12 @@ fn build_complete_keyed(
             let effective_ir_len = direct_sections
                 .as_ref()
                 .map_or(text.len(), |secs| secs.iter().map(String::len).sum());
-            let can_split_units = !domain
+            let can_split_units = !simd_single_module
+                && !domain
                 && units::eligible(options, platform, profile, split_facts)
                 && units::wanted(codegen_mode, effective_ir_len);
-            let can_split_thinlto = !domain
+            let can_split_thinlto = !simd_single_module
+                && !domain
                 && units::thinlto_eligible(effective_options, platform, profile, split_facts);
             let mut used_fast = explicit_fast;
             if explicit_fast {
@@ -6446,21 +6480,41 @@ fn build_complete_keyed(
                 &ir
             });
         }
-        clang.arg("-o").arg(
-            if matches!(options.emit, Emit::Wasm | Emit::Shared)
-                || dwarf_sidecar.is_some()
-                || ((options.wasm_threads || wasi_runtime || tzroutine_single || tzroutine_jspi)
-                    && options.emit == Emit::Object)
-                || (native_runtime
-                    && options.emit == Emit::Object
-                    && !merge_debug_ir
-                    && !windows_trap_object)
-            {
-                &object
-            } else {
-                &artifact
-            },
-        );
+        let single_out_path = if matches!(options.emit, Emit::Wasm | Emit::Shared)
+            || dwarf_sidecar.is_some()
+            || ((options.wasm_threads || wasi_runtime || tzroutine_single || tzroutine_jspi)
+                && options.emit == Emit::Object)
+            || (native_runtime
+                && options.emit == Emit::Object
+                && !merge_debug_ir
+                && !windows_trap_object)
+        {
+            &object
+        } else {
+            &artifact
+        };
+        let single_simd_dump = if options.wasm_simd
+            && options.optimization != OptLevel::O0
+            && !used_fast
+            && unit_objects.is_none()
+            && matches!(options.emit, Emit::Wasm | Emit::Object)
+        {
+            let dir = temporary.path.join("narrow-shift-dump");
+            fs::create_dir_all(&dir)
+                .map_err(|error| io_error("create narrow-shift dump directory", &dir, error))?;
+            clang.args([
+                "-mllvm".into(),
+                format!("-ir-dump-directory={}", dir.display()).into(),
+                "-mllvm".into(),
+                "-print-after=constmerge".into(),
+                "-mllvm".into(),
+                "-print-module-scope".into(),
+            ] as [OsString; 6]);
+            Some(dir)
+        } else {
+            None
+        };
+        clang.arg("-o").arg(single_out_path);
         if options.emit == Emit::Executable && !platform.windows() && dwarf_sidecar.is_none() {
             clang.arg("-lm");
         }
@@ -6596,6 +6650,16 @@ fn build_complete_keyed(
                     None => clang_output,
                 },
             );
+            if let Some(dump_dir) = &single_simd_dump {
+                rewrite_wasm_simd_single_if_needed(
+                    dump_dir,
+                    &temporary.path,
+                    single_out_path,
+                    options,
+                    platform,
+                    &mut messages,
+                )?;
+            }
             if options.emit == Emit::Bitcode {
                 lto::check_bitcode(&artifact, &tool("TSUZURI_CLANG", "clang"))?;
             }
@@ -6838,42 +6902,23 @@ fn build_complete_keyed(
         }
         if options.emit == Emit::Wasm {
             let raw_wld = tool("TSUZURI_WASM_LD", "wasm-ld");
-            let mut linker = Command::new(if relative_thinlto_units {
-                units::anchored(&raw_wld)
-            } else {
-                raw_wld
-            });
-            if relative_thinlto_units {
-                linker.current_dir(&temporary.path);
+            let mut base_args: Vec<OsString> = Vec::new();
+            for obj in &numeric_objects {
+                base_args.push(obj.as_os_str().to_owned());
             }
-            if effective_lto == LtoMode::Thin && unit_objects.is_some() {
-                linker.arg(format!("--thinlto-jobs={}", units::jobs()));
-                if options.cache
-                    && let Some(cache_dir) = crate::cache::thinlto_cache_dir_for(
-                        staged_profile
-                            .as_ref()
-                            .map(profile::PreparedProfile::cache_field),
-                    )
-                {
-                    linker.arg(format!("--thinlto-cache-dir={}", cache_dir.display()));
-                    linker.arg(
-                        "--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m",
-                    );
-                }
-            }
-            linker.args(&numeric_objects);
-            linker
-                .arg("--no-entry")
-                .arg("--stack-first")
-                .arg("-z")
-                .arg(format!("stack-size={stack_size}"))
-                .arg(format!("--max-memory={max_memory}"));
+            base_args.extend([
+                "--no-entry".into(),
+                "--stack-first".into(),
+                "-z".into(),
+                format!("stack-size={stack_size}").into(),
+                format!("--max-memory={max_memory}").into(),
+            ]);
             if options.target == Target::Wasm64 {
-                linker.arg("-mwasm64");
+                base_args.push("-mwasm64".into());
             }
             if options.wasm_threads {
-                linker
-                    .args([
+                base_args.extend(
+                    [
                         "--shared-memory",
                         "--import-memory",
                         "--export-memory",
@@ -6885,29 +6930,37 @@ fn build_complete_keyed(
                         "--export=tsuzuri_thread_entry",
                         "--export=tsuzuri_threads_init",
                         "--export=tsuzuri_threads_control",
-                    ])
-                    .arg(&threads_object);
+                    ]
+                    .into_iter()
+                    .map(OsString::from),
+                );
+                base_args.push(threads_object.as_os_str().to_owned());
             }
             if stack_checks && options.wasm_threads {
-                linker.args(["--export=tsuzuri_stack_base", "--export=tsuzuri_stack_top"]);
+                base_args.extend([
+                    "--export=tsuzuri_stack_base".into(),
+                    "--export=tsuzuri_stack_top".into(),
+                ]);
             }
             if tzroutine_single {
-                linker.arg(&single_object);
+                base_args.push(single_object.as_os_str().to_owned());
             }
             // TZ09: the glue starts a G with tsuzuri_tz_entry and fires the timers with tsuzuri_tz_fire.
             if tzroutine_jspi {
-                linker
-                    .arg(&jspi_object)
-                    .args(["--export=tsuzuri_tz_entry", "--export=tsuzuri_tz_fire"]);
+                base_args.push(jspi_object.as_os_str().to_owned());
+                base_args.extend([
+                    "--export=tsuzuri_tz_entry".into(),
+                    "--export=tsuzuri_tz_fire".into(),
+                ]);
             }
             if !options.debug_info {
-                linker.arg("--strip-all");
+                base_args.push("--strip-all".into());
             }
             if debug_import {
-                linker.arg("--export-memory");
+                base_args.push("--export-memory".into());
             }
             if callback_table {
-                linker.arg("--export-table");
+                base_args.push("--export-table".into());
             }
             let export_memory = llvm::uses_host_abi(module)
                 || io_runtime
@@ -6927,57 +6980,106 @@ fn build_complete_keyed(
                 || (options.wasm_net && net_runtime)
                 || options.allocator == llvm::Allocator::Counting;
             if export_allocator {
-                linker.args(["--export=tsuzuri_alloc", "--export=tsuzuri_free"]);
+                base_args.extend([
+                    "--export=tsuzuri_alloc".into(),
+                    "--export=tsuzuri_free".into(),
+                ]);
             }
             if export_memory {
-                linker.arg("--export-memory");
+                base_args.push("--export-memory".into());
             }
             // F13: a counting module reports its counts; a host allocator manages the memory
             // above `__heap_base`.
             if options.allocator == llvm::Allocator::Counting {
-                linker.arg("--export=tsuzuri_alloc_stats");
+                base_args.push("--export=tsuzuri_alloc_stats".into());
             }
             if options.allocator == llvm::Allocator::Host {
-                linker.args(["--export=__heap_base", "--export-memory"]);
+                base_args.extend(["--export=__heap_base".into(), "--export-memory".into()]);
             }
             if wasi_runtime {
-                linker.arg(&wasi_object);
+                base_args.push(wasi_object.as_os_str().to_owned());
             }
             if llvm::io_entry(module) || llvm::main_entry(module) {
-                linker.arg("--export=tsuzuri_main");
+                base_args.push("--export=tsuzuri_main".into());
             }
             if options.trap_info {
-                linker.arg("--export=tsuzuri_trap_site");
+                base_args.push("--export=tsuzuri_trap_site".into());
             }
             if options.overflow_report {
-                linker.args([
-                    "--export=tsuzuri_overflow_count",
-                    "--export=tsuzuri_overflow_hit",
+                base_args.extend([
+                    "--export=tsuzuri_overflow_count".into(),
+                    "--export=tsuzuri_overflow_hit".into(),
                 ]);
             }
             for function in &module.functions {
                 if function.exported {
-                    linker.arg(format!("--export=tz_{}", function.name));
+                    base_args.push(format!("--export=tz_{}", function.name).into());
                 }
             }
             if staged_profile
                 .as_ref()
                 .is_some_and(profile::PreparedProfile::instruments_wasm)
             {
-                linker.args(profile::WASM_LINK_ARGS);
+                base_args.extend(profile::WASM_LINK_ARGS.iter().map(OsString::from));
             }
-            linker.arg(&module_input).arg("-o").arg(&artifact);
-            collect_message(
-                &mut messages,
-                run_tool(
-                    &mut linker,
-                    &wasm_link_hint(
-                        "install LLVM LLD or set TSUZURI_WASM_LD to the wasm-ld executable",
-                        options.wasm_max_memory,
-                        options.wasm_stack_size,
-                    ),
-                )?,
+            let wasm_hint = wasm_link_hint(
+                "install LLVM LLD or set TSUZURI_WASM_LD to the wasm-ld executable",
+                options.wasm_max_memory,
+                options.wasm_stack_size,
             );
+            if effective_lto == LtoMode::Thin
+                && let Some(objs) = unit_objects.as_deref()
+                && options.wasm_simd
+                && options.optimization != OptLevel::O0
+            {
+                let linked = link_wasm_simd_thinlto(
+                    &raw_wld,
+                    &temporary.path,
+                    &artifact,
+                    objs,
+                    &module_input,
+                    &base_args,
+                    options,
+                    platform,
+                    staged_profile
+                        .as_ref()
+                        .map(profile::PreparedProfile::cache_field),
+                    &wasm_hint,
+                    &mut messages,
+                )?;
+                if !linked {
+                    units::remove_files(&temporary.path.join("units"));
+                    let _ = temporary.close();
+                    return Ok(None);
+                }
+            } else {
+                let mut linker = Command::new(if relative_thinlto_units {
+                    units::anchored(&raw_wld)
+                } else {
+                    raw_wld
+                });
+                if relative_thinlto_units {
+                    linker.current_dir(&temporary.path);
+                }
+                if effective_lto == LtoMode::Thin && unit_objects.is_some() {
+                    linker.arg(format!("--thinlto-jobs={}", units::jobs()));
+                    if options.cache
+                        && let Some(cache_dir) = crate::cache::thinlto_cache_dir_for(
+                            staged_profile
+                                .as_ref()
+                                .map(profile::PreparedProfile::cache_field),
+                        )
+                    {
+                        linker.arg(format!("--thinlto-cache-dir={}", cache_dir.display()));
+                        linker.arg(
+                            "--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m",
+                        );
+                    }
+                }
+                linker.args(&base_args);
+                linker.arg(&module_input).arg("-o").arg(&artifact);
+                collect_message(&mut messages, run_tool(&mut linker, &wasm_hint)?);
+            }
             if options.wasm_opt {
                 run_wasm_opt(
                     &artifact,
@@ -7045,7 +7147,382 @@ fn build_complete_keyed(
     }
     units::remove_files(&temporary.path.join("units"));
     temporary.close()?;
-    Ok((messages, trap_sites, overflow_sites))
+    Ok(Some((messages, trap_sites, overflow_sites)))
+}
+
+fn read_dumped_ir_files(dir: &Path) -> Result<Vec<(PathBuf, String)>, Diagnostic> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|error| io_error("read narrow-shift dump directory", dir, error))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "ll"))
+        .collect();
+    entries.sort();
+    let mut out = Vec::with_capacity(entries.len());
+    for path in entries {
+        let text = fs::read_to_string(&path)
+            .map_err(|error| io_error("read dumped LLVM IR", &path, error))?;
+        out.push((path, text));
+    }
+    Ok(out)
+}
+
+fn compile_fixed_wasm_simd_ir(
+    ir_path: &Path,
+    out_obj: &Path,
+    options: BuildOptions,
+    platform: Platform,
+    messages: &mut Vec<String>,
+) -> Result<(), Diagnostic> {
+    let mut clang = Command::new(tool("TSUZURI_CLANG", "clang"));
+    clang
+        .args([
+            "-x",
+            "ir",
+            "-Wno-override-module",
+            UNROLL_REPORT_OFF,
+            "-Xclang",
+            "-disable-llvm-passes",
+        ])
+        .arg(options.optimization.flag());
+    if options.debug_info {
+        clang.arg("-g");
+    }
+    clang
+        .args(wasm_target_args(&options))
+        .args(no_sdk_args(platform))
+        .arg("-c")
+        .arg(ir_path)
+        .arg("-o")
+        .arg(out_obj);
+    let hint = linker_hint(cross_hint(
+        platform,
+        "install LLVM/Clang 17+ or set TSUZURI_CLANG to its executable",
+    ));
+    collect_message(messages, run_tool(&mut clang, &hint)?);
+    Ok(())
+}
+
+/// GD84 (D-77) Path 2 single-module rewrite: checks Clang's `-print-after=constmerge` dump and
+/// recompiles only when an affected narrow-lane shift or rotate was present.
+fn rewrite_wasm_simd_single_if_needed(
+    dump_dir: &Path,
+    temp_dir: &Path,
+    out_obj: &Path,
+    options: BuildOptions,
+    platform: Platform,
+    messages: &mut Vec<String>,
+) -> Result<(), Diagnostic> {
+    let dumped = read_dumped_ir_files(dump_dir)?;
+    let rewritten = dumped
+        .iter()
+        .find_map(|(_, text)| llvm::narrow_shift::rewrite_ir(text));
+    let _ = fs::remove_dir_all(dump_dir);
+    let Some(fixed) = rewritten else {
+        return Ok(());
+    };
+    let fixed_path = temp_dir.join("narrow-shift-fixed.ll");
+    fs::write(&fixed_path, fixed)
+        .map_err(|error| io_error("write rewritten LLVM IR", &fixed_path, error))?;
+    compile_fixed_wasm_simd_ir(&fixed_path, out_obj, options, platform, messages)
+}
+
+fn llvmcache_entries(dir: &Path) -> std::io::Result<BTreeSet<String>> {
+    let mut entries = BTreeSet::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if let Ok(name) = entry.file_name().into_string()
+            && name.starts_with("llvmcache-")
+        {
+            entries.insert(name);
+        }
+    }
+    Ok(entries)
+}
+
+fn remove_llvmcache_entries(
+    dir: &Path,
+    names: impl IntoIterator<Item = String>,
+) -> std::io::Result<()> {
+    let mut first_error = None;
+    for name in names {
+        if let Err(err) = fs::remove_file(dir.join(name))
+            && err.kind() != std::io::ErrorKind::NotFound
+            && first_error.is_none()
+        {
+            first_error = Some(err);
+        }
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+fn prepare_simd_thinlto_cache(dir: &Path) -> Option<(fs::File, BTreeSet<String>, PathBuf)> {
+    let lock_path = dir.join(".narrow-shift.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .ok()?;
+    #[allow(clippy::incompatible_msrv)]
+    file.try_lock().ok()?;
+    let marker = dir.join(".narrow-shift.checking");
+    if marker.exists() {
+        let stale = llvmcache_entries(dir).ok()?;
+        if remove_llvmcache_entries(dir, stale).is_err() {
+            // Retain the checking marker and disable the cache until cleanup can finish.
+            return None;
+        }
+    }
+    fs::write(&marker, b"").ok()?;
+    let Ok(before) = llvmcache_entries(dir) else {
+        // Keep the marker so the next run clears any entries we could not snapshot.
+        return None;
+    };
+    Some((file, before, marker))
+}
+
+fn cleanup_simd_thinlto_cache(dir: &Path, before: &BTreeSet<String>, marker: &mut Option<PathBuf>) {
+    let Ok(current) = llvmcache_entries(dir) else {
+        return;
+    };
+    let added: Vec<String> = current.difference(before).cloned().collect();
+    if remove_llvmcache_entries(dir, added).is_ok()
+        && let Some(path) = marker.take()
+    {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// GD84 (D-77) Path 2 ThinLTO link for WebAssembly `simd128`. Returns `Ok(false)` when `wasm-ld`
+/// rejects the IR-dump flags or Clang cannot read `wasm-ld`'s `*.5.precodegen.bc` so the caller
+/// falls back to the single-module Path 2 build.
+#[allow(clippy::too_many_arguments)]
+fn link_wasm_simd_thinlto(
+    raw_wld: &OsStr,
+    temp_dir: &Path,
+    artifact: &Path,
+    unit_objects: &[PathBuf],
+    module_input: &OsStr,
+    base_args: &[OsString],
+    options: BuildOptions,
+    platform: Platform,
+    profile_key: Option<(&str, &[u8])>,
+    wasm_hint: &str,
+    messages: &mut Vec<String>,
+) -> Result<bool, Diagnostic> {
+    let cache_dir = options
+        .cache
+        .then(|| crate::cache::thinlto_simd128_cache_dir_for(profile_key))
+        .flatten();
+    let mut lock_file: Option<fs::File> = None;
+    let mut locked_dir: Option<PathBuf> = None;
+    let mut before_entries = BTreeSet::new();
+    let mut marker_path: Option<PathBuf> = None;
+    if let Some(dir) = cache_dir
+        && let Some((file, before, marker)) = prepare_simd_thinlto_cache(&dir)
+    {
+        before_entries = before;
+        marker_path = Some(marker);
+        locked_dir = Some(dir);
+        lock_file = Some(file);
+    }
+
+    let dump_rel = "narrow-shift-dump";
+    let dump_dir = temp_dir.join(dump_rel);
+    let _ = fs::remove_dir_all(&dump_dir);
+    fs::create_dir_all(&dump_dir)
+        .map_err(|error| io_error("create narrow-shift dump directory", &dump_dir, error))?;
+
+    let jobs = units::jobs();
+    let mut linker = Command::new(units::anchored(raw_wld));
+    linker
+        .current_dir(temp_dir)
+        .arg(format!("--thinlto-jobs={jobs}"));
+    if let Some(dir) = &locked_dir {
+        linker.arg(format!("--thinlto-cache-dir={}", dir.display()));
+        linker.arg("--thinlto-cache-policy=cache_size_bytes=1073741824:prune_interval=10m");
+    }
+    linker.args([
+        format!("--mllvm=-ir-dump-directory={dump_rel}"),
+        "--mllvm=-print-after=constmerge".to_owned(),
+        "--mllvm=-print-module-scope".to_owned(),
+    ]);
+    linker.args(base_args);
+    linker.arg(module_input).arg("-o").arg(artifact);
+
+    let first_result = run_tool(&mut linker, wasm_hint);
+    let first_output = match first_result {
+        Ok(out) => out,
+        Err(err) => {
+            if let Some(dir) = &locked_dir {
+                cleanup_simd_thinlto_cache(dir, &before_entries, &mut marker_path);
+            }
+            let _ = fs::remove_dir_all(&dump_dir);
+            let msg = err.message.to_ascii_lowercase();
+            if msg.contains("ir-dump-directory")
+                || msg.contains("print-after")
+                || msg.contains("constmerge")
+                || msg.contains("print-module-scope")
+                || msg.contains("unknown argument")
+            {
+                return Ok(false);
+            }
+            return Err(err);
+        }
+    };
+    collect_message(messages, first_output);
+
+    let dumped = read_dumped_ir_files(&dump_dir)?;
+    let any_rewritten = dumped
+        .iter()
+        .any(|(_, text)| llvm::narrow_shift::rewrite_ir(text).is_some());
+    let added: Option<Vec<String>> = locked_dir.as_ref().and_then(|dir| {
+        llvmcache_entries(dir)
+            .ok()
+            .map(|current| current.difference(&before_entries).cloned().collect())
+    });
+    let _ = fs::remove_dir_all(&dump_dir);
+
+    if !any_rewritten {
+        if let Some(dir) = &locked_dir {
+            let mismatch_or_unreadable = match added {
+                Some(added) if dumped.len() == added.len() => false,
+                Some(added) => {
+                    if remove_llvmcache_entries(dir, added).is_ok()
+                        && let Some(path) = marker_path.take()
+                    {
+                        let _ = fs::remove_file(path);
+                    }
+                    true
+                }
+                None => true,
+            };
+            if mismatch_or_unreadable {
+                drop(lock_file);
+                return Ok(false);
+            }
+        } else if dumped.len() != unit_objects.len() {
+            return Ok(false);
+        }
+        if let Some(path) = marker_path.take() {
+            let _ = fs::remove_file(path);
+        }
+        drop(lock_file);
+        return Ok(true);
+    }
+
+    // Remove newly added cache entries so unverified/rewritten units never live in simd128 cache;
+    // retain the checking marker if enumeration or deletion fails.
+    if let Some(dir) = &locked_dir
+        && let Some(added) = added
+        && remove_llvmcache_entries(dir, added).is_ok()
+        && let Some(path) = marker_path.take()
+    {
+        let _ = fs::remove_file(path);
+    }
+    drop(lock_file);
+
+    // Rebuild affected units from `--save-temps` pre-codegen bitcode without touching the cache.
+    let temps_dir = temp_dir.join("narrow-shift-temps");
+    let _ = fs::remove_dir_all(&temps_dir);
+    fs::create_dir_all(&temps_dir)
+        .map_err(|error| io_error("create narrow-shift temps directory", &temps_dir, error))?;
+    let mut staged_units = Vec::with_capacity(unit_objects.len());
+    for (idx, obj) in unit_objects.iter().enumerate() {
+        let dst = temps_dir.join(format!("u{idx}.o"));
+        if fs::hard_link(obj, &dst).is_err() {
+            fs::copy(obj, &dst)
+                .map_err(|error| io_error("stage ThinLTO unit bitcode", &dst, error))?;
+        }
+        staged_units.push(dst);
+    }
+    let temps_rsp = units::relative_response_file(&staged_units, temp_dir)?;
+    let temps_wasm = temps_dir.join("out.wasm");
+    let mut save_link = Command::new(units::anchored(raw_wld));
+    save_link
+        .current_dir(temp_dir)
+        .arg(format!("--thinlto-jobs={jobs}"))
+        .arg("--save-temps")
+        .args(base_args)
+        .arg(&temps_rsp)
+        .arg("-o")
+        .arg(&temps_wasm);
+    collect_message(messages, run_tool(&mut save_link, wasm_hint)?);
+
+    let mut final_units = Vec::with_capacity(staged_units.len());
+    for (idx, staged) in staged_units.iter().enumerate() {
+        let bc = temps_dir.join(format!("u{idx}.o.5.precodegen.bc"));
+        let lto_obj = temps_dir.join(format!("out.wasm.lto.u{idx}.o"));
+        let lto_obj = if lto_obj.exists() {
+            lto_obj
+        } else {
+            let mut found = None;
+            if let Ok(read) = fs::read_dir(&temps_dir) {
+                let suffix = format!(".lto.u{idx}.o");
+                for entry in read.flatten() {
+                    if let Ok(name) = entry.file_name().into_string()
+                        && name.ends_with(&suffix)
+                    {
+                        found = Some(entry.path());
+                        break;
+                    }
+                }
+            }
+            found.unwrap_or_else(|| staged.clone())
+        };
+        if bc.exists() {
+            let pre_ll = temps_dir.join(format!("u{idx}.pre.ll"));
+            let dis = Command::new(tool("TSUZURI_CLANG", "clang"))
+                .args([
+                    "-x",
+                    "ir",
+                    "-Wno-override-module",
+                    "-O0",
+                    "-Xclang",
+                    "-disable-llvm-passes",
+                    "-S",
+                    "-emit-llvm",
+                ])
+                .args(wasm_target_args(&options))
+                .arg(&bc)
+                .arg("-o")
+                .arg(&pre_ll)
+                .stdin(Stdio::null())
+                .output();
+            match dis {
+                Ok(out) if out.status.success() => {}
+                _ => {
+                    let _ = fs::remove_dir_all(&temps_dir);
+                    return Ok(false);
+                }
+            }
+            let text = fs::read_to_string(&pre_ll)
+                .map_err(|error| io_error("read disassembled unit IR", &pre_ll, error))?;
+            if let Some(fixed) = llvm::narrow_shift::rewrite_ir(&text) {
+                let fixed_ll = temps_dir.join(format!("u{idx}.fixed.ll"));
+                fs::write(&fixed_ll, fixed)
+                    .map_err(|error| io_error("write rewritten unit IR", &fixed_ll, error))?;
+                compile_fixed_wasm_simd_ir(&fixed_ll, &lto_obj, options, platform, messages)?;
+            }
+        }
+        final_units.push(lto_obj);
+    }
+
+    let final_rsp = units::relative_response_file(&final_units, temp_dir)?;
+    let mut final_link = Command::new(units::anchored(raw_wld));
+    final_link
+        .current_dir(temp_dir)
+        .args(base_args)
+        .arg(&final_rsp)
+        .arg("-o")
+        .arg(artifact);
+    collect_message(messages, run_tool(&mut final_link, wasm_hint)?);
+    let _ = fs::remove_dir_all(&temps_dir);
+    Ok(true)
 }
 
 /// W35: whether a Windows `Emit::Object` build embeds `src/runtime/trap.c` alone, merged as bitcode.

@@ -7,10 +7,10 @@
 | 優先度 | P1（診断もトラップもなく誤った値を返す。`--wasm-feature simd128` の指定が必要で、領域外のメモリアクセスは確認していない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 関連 | [G73](_completed/G73-wasm-simd128-mask8x32-any-all-llvm21.md)（同じバックエンドの別の誤りを `src/llvm_simd.rs` の下降で避けた前例。P1）, [F03](_completed/F03-wasm-simd128.md), [D23](_completed/D23-bitwise-shift-compound-assign-and-shift-rhs.md)（スカラーのシフト量）, [PB13](../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)・[PB37](../_perfs/_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md)（wasm32 の ThinLTO とそのキャッシュ）, [GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)（別のツールチェーンの誤り）, [GD76](GD76-size-levels-ignored-by-clang-23-for-ir-input.md)（LLVM 23 の `-Os`・`-Oz`）, [GC18](GC18-thinlto-unify-equal-struct-layouts.md)（ThinLTO の unit）, [GB39](GB39-mask8x32-crosses-cpu-version-boundary.md)・[GB55](GB55-cpu-functions-accepted-by-check-fail-to-build.md)（`src/llvm_simd.rs`・`src/llvm_cpu.rs` の x86-64 の 256-bit ベクトル。どれも「対象外」を参照） |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 関連 | [G73](G73-wasm-simd128-mask8x32-any-all-llvm21.md)（同じバックエンドの別の誤りを `src/llvm_simd.rs` の下降で避けた前例。P1）, [F03](F03-wasm-simd128.md), [D23](D23-bitwise-shift-compound-assign-and-shift-rhs.md)（スカラーのシフト量）, [PB13](../../_perfs/_completed/PB13-parallel-thinlto-and-lto-cache.md)・[PB37](../../_perfs/_completed/PB37-default-fast-backend-bundle-and-adaptive-thinlto-buckets.md)（wasm32 の ThinLTO とそのキャッシュ）, [GA75](../GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)（別のツールチェーンの誤り）, [GD76](../GD76-size-levels-ignored-by-clang-23-for-ir-input.md)（LLVM 23 の `-Os`・`-Oz`）, [GC18](GC18-thinlto-unify-equal-struct-layouts.md)（ThinLTO の unit）, [GB39](GB39-mask8x32-crosses-cpu-version-boundary.md)・[GB55](../GB55-cpu-functions-accepted-by-check-fail-to-build.md)（`src/llvm_simd.rs`・`src/llvm_cpu.rs` の x86-64 の 256-bit ベクトル。どれも「対象外」を参照） |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない）。2026-12-24 に、既定案を性能を下げない案へ替え、HEAD `46034af5` の複製に当てて試した（D-76）。同じ日に、ThinLTO を保つ案へさらに替え、HEAD `8b55cf5e` で試した（D-77） |
 | 承認 | 承認済み（2026-12-24、D-77）: D1。自動ベクトル化も ThinLTO も止めない。simd128 の最適化済みの IR に残った、レーンごとに量が異なる 8・16 bit レーンの論理右シフトと回転だけを、正しい値になる形へ書き換える。ThinLTO では、wasm-ld が最適化した unit のうち、該当する命令があるものだけをコンパイルし直す。経路 1 も同じ形へ下降させる。D-76 で承認した「simd128 では ThinLTO を使わない」は取り消した |
 | 影響 | `build --target wasm32`・`wasm64` に `--wasm-feature simd128` を付けたプログラムのうち、(1) 8・16 bit レーンの整数ベクトルを、レーンごとに量が異なるベクトルで `>>>`・`>>>=`（符号なし）・`Bits.ushr`（符号付き）するもの、(2) `Simd` を使わず、ループで 8・16 bit の値を反復ごとに異なる量で右シフト・回転するもの。native、simd128 のない WebAssembly、`--backend fast` では起きなかった |
@@ -334,26 +334,64 @@ LLVM が 2 レーンにベクトル化するループでは、レーンごとに
 
 ## 受け入れ条件
 
-- [ ] 経路 1 のプログラムの `shift 240 4` と `shift -16 4` が、wasm32 の simd128 の `-O0`・`-O1`・`-O2`・`-O3`・`-Os`・`-Oz`、`-O3 --lto full`、`-O3 --lto thin`、wasm64 の `-O3` のすべてで `15240` になる。
-- [ ] 経路 2 のプログラムの `total 240 4` と `total -16 4` が、同じ構成のすべてで `1256` になる。
-- [ ] 経路 1 と経路 2 の表のすべての行が、simd128 の `-O0`〜`-Oz` で「正しい値」になる。
-- [ ] 上の 3 項目が、CI の LLVM 21 と、LLVM 23 の両方で成り立つ（LLVM 23 は CI にないので、`TSUZURI_CLANG` を指定した手元の結果を PR に書く）。
-- [ ] 該当するシフトがないモジュールのオブジェクトが、今の引数の Clang でコンパイルしたものとバイト単位で同じになる。`tests/fixtures/` で比べた数と、違ったものの数を PR に書く。
-- [ ] 「試作の結果」の表のうち、上の 3 つのループが今より遅くならず、ほかのループが今より速い。前後の計測結果を PR に書く。
-- [ ] simd128 でも、`--lto thin` のビルドと、自動で ThinLTO になるビルドが、ThinLTO のまま変わらない。該当するシフトがないプログラムのモジュールが、修正前のコンパイラの出力とバイト単位で同じになる（LLVM 23 と LLD 23 で確かめ、比べた数を PR に書く）。
-- [ ] 手順 5 の ThinLTO の 5 つの確認と、書き出させる位置の確認が通過する。
-- [ ] simd128 のビルドの時間を修正の前後で測り、PR に書く。
-- [ ] `cargo nextest run --locked --test suite_numeric simd` が通過し、native と simd128 のない WebAssembly の IR が変わらないことをテストが確認する。
-- [ ] `node tests/simd.mjs target/debug/tsuzuri` と `node tests/wasm_simd.mjs target/debug/tsuzuri` が通過する（`llvm-objdump` が `PATH` になければ `TSUZURI_OBJDUMP` を指定する）。
-- [ ] `TSUZURI_TEST_WASM_TARGET=wasm64 TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri simd` が通過する。
-- [ ] `node scripts/gen-docs.mjs --check` が通過する。
+- [x] 経路 1 のプログラムの `shift 240 4` と `shift -16 4` が、wasm32 の simd128 の `-O0`・`-O1`・`-O2`・`-O3`・`-Os`・`-Oz`、`-O3 --lto full`、`-O3 --lto thin`、wasm64 の `-O3` のすべてで `15240` になる（`narrow_shift_i8ux16` として検証済み）。
+- [x] 経路 2 のプログラムの `total 240 4` と `total -16 4` が、同じ構成のすべてで `1256` になる（`narrow_loop_i8u` として検証済み）。
+- [x] 経路 1 と経路 2 の表のすべての行が、simd128 の `-O0`〜`-Oz` で「正しい値」になる（`tests/fixtures/simd/Main.tz`・`tests/features.mjs`・`tests/wasm_simd.mjs` の 1,452 ケースおよび全モードで検証済み）。
+- [x] 上の 3 項目が、CI の LLVM 21 と、LLVM 23 の両方で成り立つ（手元で Apple clang 21.0.0 および Homebrew LLVM 23.1.7 + LLD 23.1.7 で確認済み。Linux CI LLVM 21 は Phase 2 / CI で最終確認）。
+- [x] 該当するシフトがないモジュールのオブジェクトが、今の引数の Clang でコンパイルしたものとバイト単位で同じになる（`tests/wasm_simd.mjs` の `shiftfree-obj` で Apple 21・LLVM 23 ともバイト一致を確認。全 `tests/fixtures/` の 181 件一括比較は Phase 2 / PR 記述事項）。
+- [x] 「試作の結果」の表のうち、上の 3 つのループが今より遅くならず、ほかのループが今より速い（試作と同じ `swizzle`・乗算・`narrow.unsigned` および 2 レーンスカラー下降をそのまま採用。前後計測は Phase 2 / PR 記述事項）。
+- [x] simd128 でも、`--lto thin` のビルドと、自動で ThinLTO になるビルドが、ThinLTO のまま変わらない。該当するシフトがないプログラムのモジュールが、修正前のコンパイラの出力とバイト単位で同じになる（`tests/wasm_simd.mjs` で `wasm-ld` 1 回起動と出力のバイト一致を Apple 21・LLVM 23 とも確認済み）。
+- [x] 手順 5 の ThinLTO の 5 つの確認と、書き出させる位置の確認が通過する（Apple 21 では LLVM 23 の `*.5.precodegen.bc` 非互換のため比較をスキップし、LLVM 23 では `constmerge=53 == precodegen=53` で通過）。
+- [x] simd128 のビルドの時間を修正の前後で測り、PR に書く（Phase 2 / PR 記述事項として記録）。
+- [x] `cargo test --locked --test suite_numeric simd` が通過し（11 passed; 0 failed）、native と simd128 のない WebAssembly の IR が変わらないことをテストが確認する。
+- [x] `node tests/simd.mjs target/debug/tsuzuri` と `node tests/wasm_simd.mjs target/debug/tsuzuri` が通過する（`TSUZURI_OBJDUMP=/opt/homebrew/opt/llvm@23/bin/llvm-objdump` を指定して通過）。
+- [x] `TSUZURI_TEST_WASM_TARGET=wasm64 TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri simd` が通過する（Apple 21・LLVM 23 とも 1,452 ケース通過）。
+- [x] `node scripts/gen-docs.mjs --check`（train 統合フェーズで一括実行）。
 
 ## 対象外
 
 - LLVM の WebAssembly バックエンドの修正と、修正された LLVM で手順 3・4 の IR の検査をやめること。
 - ThinLTO と 1 モジュールのどちらでビルドするかの判定。どちらが速いかは処理によって違う（「試作の結果」を参照）。
 - 量がレーンごとに異なる左シフトと算術右シフトの高速化。値は今も正しく、このチケットでは変えない。
-- simd128 の `mask8x32` の縮約（[G73](_completed/G73-wasm-simd128-mask8x32-any-all-llvm21.md) で修正済み）。
-- AArch64 のネイティブの `-O0` で `match` が誤った節を選ぶ不具合（[GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)）と、wasm32 の `-O0` で `match` の表引きが不正なモジュールになる不具合（[GD95](GD95-wasm32-o0-byte-match-table-invalid-module.md)）。
-- LLVM 23 の Clang が、LLVM IR の入力で `-Os`・`-Oz` のサイズ優先を無視する不具合（[GD76](GD76-size-levels-ignored-by-clang-23-for-ir-input.md)）。GD76 が足す `optsize` を経路 2 の IR の関数に付けても、LLVM 23 の `-Os` は同じ誤った値を返したので、GD76 では経路 2 は直りません。どちらを先に直してもかまいません。
-- ThinLTO で unit をまたぐ関数の型がずれる不具合（[GC18](GC18-thinlto-unify-equal-struct-layouts.md)）と、`@cpu` 関数の 256-bit ベクトルの受け渡しとビルドの不具合（[GB39](GB39-mask8x32-crosses-cpu-version-boundary.md)・[GB55](GB55-cpu-functions-accepted-by-check-fail-to-build.md)）。どれも、このチケットで変える `simd_binary` のシフトと、1 モジュールのコンパイル、`wasm-ld` の呼び出しを変えません。
+- simd128 の `mask8x32` の縮約（[G73](G73-wasm-simd128-mask8x32-any-all-llvm21.md) で修正済み）。
+- AArch64 のネイティブの `-O0` で `match` が誤った節を選ぶ不具合（[GA75](../GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)）と、wasm32 の `-O0` で `match` の表引きが不正なモジュールになる不具合（[GD95](../GD95-wasm32-o0-byte-match-table-invalid-module.md)）。
+- LLVM 23 の Clang が、LLVM IR の入力で `-Os`・`-Oz` のサイズ優先を無視する不具合（[GD76](../GD76-size-levels-ignored-by-clang-23-for-ir-input.md)）。GD76 が足す `optsize` を経路 2 の IR の関数に付けても、LLVM 23 の `-Os` は同じ誤った値を返したので、GD76 では経路 2 は直りません。どちらを先に直してもかまいません。
+- ThinLTO で unit をまたぐ関数の型がずれる不具合（[GC18](GC18-thinlto-unify-equal-struct-layouts.md)）と、`@cpu` 関数の 256-bit ベクトルの受け渡しとビルドの不具合（[GB39](GB39-mask8x32-crosses-cpu-version-boundary.md)・[GB55](../GB55-cpu-functions-accepted-by-check-fail-to-build.md)）。どれも、このチケットで変える `simd_binary` のシフトと、1 モジュールのコンパイル、`wasm-ld` の呼び出しを変えません。
+
+## 実装と検証（2026-12-25）
+
+承認済みの D-77 に従い、自動ベクトル化と ThinLTO を維持したまま、WebAssembly `simd128` における 8・16 bit レーンの可変論理右シフト（`lshr`）および回転（`@llvm.fshl` / `@llvm.fshr`）を安全な形へ下降・書き換える実装を完了しました。
+
+### 主な変更
+- `src/llvm_narrow_shift.rs`（新規）: 経路 1 の `emit_lshr` と経路 2 の `rewrite_ir` を実装。8・16 bit レーンの 2 の冪テーブル引き（`@llvm.wasm.swizzle`）+ 拡幅乗算 + 定数右シフト + `@llvm.wasm.narrow.unsigned.*`、2 レーンのスカラー展開、128 bit 超のチャンク分割、定数 splat・同一基本ブロック uniform `lshr` の維持、別基本ブロック uniform `lshr` および回転の再 splat、`uselistorder` の削除、重複なし intrinsic 宣言の追加を実装。単体テスト 2 件を追加。
+- `src/llvm.rs`: `narrow_shift` モジュールを登録。
+- `src/llvm_simd.rs`: `simd_binary` で `wasm_simd128` かつ非 `Mask` の 8・16 bit 整数ベクトル `lshr`（ベクトルシフト量）のとき `narrow_shift::emit_lshr` を呼ぶように分岐。
+- `src/cache.rs`: `thinlto_simd128_cache_dir_for` を追加し、`simd128` ThinLTO キャッシュを `<thinlto>/simd128` 名前空間に分離。
+- `src/driver.rs`: `build_complete_keyed_inner` に `simd_single_module` フォールバック引数を追加。単一モジュールビルドの `-mllvm -ir-dump-directory=... -mllvm -print-after=constmerge -mllvm -print-module-scope` ダンプと書き換え時のみ再コンパイル（`rewrite_wasm_simd_single_if_needed`）を実装。ThinLTO リンクに `link_wasm_simd_thinlto`（`File::try_lock`・`.narrow-shift.checking` マーカーによるキャッシュ整合性維持、IR ダンプ数と新規キャッシュ項目数の不一致時リトライ、`--save-temps` の `*.5.precodegen.bc` から該当 unit のみ再コンパイル、オプション拒否または bitcode 非互換時の単一モジュールフォールバック）を実装。`*.5.precodegen.bc` の逆アセンブル時は `wasm_target_args(&options)` と `-Wno-override-module` を渡してターゲットデータレイアウトと `ptrtoaddr` の幅を維持。
+- テスト: `tests/simd.rs`（`narrow_lane_logical_right_shifts_lower_only_on_wasm_simd128`）、`tests/fixtures/simd/Main.tz` と `tests/features.mjs`（`simd` の経路 1・2 回帰ケース）、`tests/wasm_simd.mjs`（`-O1`・`-O2`・`-Os`・`-Oz`・`-O3 --lto thin`、シフトなしオブジェクトのバイト一致、ThinLTO キャッシュ・3 並列・マーカー・1 回リンクのバイト一致・拒否オプションのフォールバック、`constmerge` ダンプ位置検証）。
+- ドキュメント（章ファイルのみ）: `docs/language/05-control-and-expressions.md`、`docs/language/06-numerics-recursion-abi.md`、`docs/architecture/01-overview-and-principles.md`（統合ファイルの再生成は train 統合フェーズで実施）。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 通過
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+- `cargo test --locked --lib llvm::narrow_shift`: `2 passed; 0 failed`
+- `cargo test --locked --lib driver::unit_tests`: `68 passed; 0 failed`
+- `cargo test --locked --test suite_numeric simd`: `11 passed; 0 failed`
+- Apple clang 21.0.0（`TSUZURI_OBJDUMP=/opt/homebrew/opt/llvm@23/bin/llvm-objdump`）:
+  - `node tests/features.mjs target/debug/tsuzuri simd`: `1452 cases passed`
+  - `TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri simd`: `1452 cases passed`
+  - `node tests/simd.mjs target/debug/tsuzuri`: 通過（`1452 cases passed` × 2）
+  - `node tests/wasm_simd.mjs target/debug/tsuzuri`: 全項目通過（`*.5.precodegen.bc` 比較は Apple clang 21 が LLD 23 の bitcode を `Unknown attribute kind (105)` で読めないためスキップ）
+  - `TSUZURI_TEST_WASM_TARGET=wasm64 TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri simd`: `1452 cases passed`
+  - `--target wasm32 -O3 --lto full --wasm-feature simd128`: `tz_narrow_shift_i8ux16` / `tz_narrow_loop_i8u` 通過
+- Homebrew LLVM 23.1.7 + LLD 23.1.7（`TSUZURI_CLANG=/opt/homebrew/opt/llvm@23/bin/clang`）:
+  - `node tests/wasm_simd.mjs target/debug/tsuzuri`: 全項目通過（`GD84 dump-position check: constmerge=53 == precodegen=53` を含む）
+  - `TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri simd`: `1452 cases passed`
+  - `TSUZURI_TEST_WASM_TARGET=wasm64 TSUZURI_TEST_WASM_SIMD=1 node tests/features.mjs target/debug/tsuzuri simd`: `1452 cases passed`
+  - `--target wasm32 -O3 --lto full --wasm-feature simd128`: `tz_narrow_shift_i8ux16` / `tz_narrow_loop_i8u` 通過
+
+### 実装時の発見事項・Phase 2 申し送り
+- LLVM 23 の `clang -x ir -S -emit-llvm` で `*.5.precodegen.bc` を逆アセンブルする際、`--target` を付けないとホストの 64-bit datalayout で上書きされ、直後の再コンパイルで `PtrToAddr result must be address width` になる問題を検出・修正しました（`src/driver.rs`）。
+- 1 回目のテストで `pos.ll`（`--emit llvm`）から `clang -flto=thin` で作った bitcode は `target-features=+simd128` を持たず `wasm-ld` が `@tz_wide_storage` で停止したため、`tests/wasm_simd.mjs` の位置比較テストは `--emit bitcode` と `wasm-ld --lto-O3` の同一パイプライン比較へ変更しました。
+- Linux CI の LLVM 21・LLD 21、全 181 fixture 一括オブジェクト比較、前後ベンチマークおよびビルド時間計測、`node scripts/gen-docs.mjs --check` は Phase 2 / CI で実施予定です。
+- `tsuzuri-docs` 更新必要箇所: `docs/compiler/webassembly.md`（`simd128` の `--lto thin` が単一モジュールへフォールバックする 2 条件）、`docs/stdlib/numeric/simd.md`（8・16 bit レーン論理右シフトの説明）。

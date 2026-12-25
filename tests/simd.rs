@@ -1092,3 +1092,136 @@ fn fat_swz table indices = swz_helper table indices
         assert_eq!(analyze(mismatch).unwrap_err().code, "E1003", "{mismatch}");
     }
 }
+
+#[test]
+fn narrow_lane_logical_right_shifts_lower_only_on_wasm_simd128() {
+    use tsuzuri::llvm::{Allocator, EmitOptions, Entry, F16Path};
+
+    // GD84 (D-77): lane-varying 8-/16-bit logical right shifts (`>>>` on unsigned vectors and
+    // `Bits.ushr` on signed vectors) lower to `@llvm.wasm.swizzle` + widening multiply on
+    // `wasm_simd128`. Native, scalar WASM, scalar shift counts, `i32ux4`, masks, `<<<`, and
+    // arithmetic `>>>` keep their existing IR unchanged.
+    let source = r#"
+def lshr_i8ux16 :: i8ux16 -> i8ux16 -> i8ux16
+fn lshr_i8ux16 x c = x >>> c
+def lshr_i8ux32 :: i8ux32 -> i8ux32 -> i8ux32
+fn lshr_i8ux32 x c = x >>> c
+def lshr_i16ux8 :: i16ux8 -> i16ux8 -> i16ux8
+fn lshr_i16ux8 x c = x >>> c
+def lshr_i16ux16 :: i16ux16 -> i16ux16 -> i16ux16
+fn lshr_i16ux16 x c = x >>> c
+def ushr_i8x16 :: i8x16 -> i8x16 -> i8x16
+fn ushr_i8x16 x c = Bits.ushr x c
+def ushr_i16x8 :: i16x8 -> i16x8 -> i16x8
+fn ushr_i16x8 x c = Bits.ushr x c
+def scalar_i8ux16 :: i8ux16 -> i64 -> i8ux16
+fn scalar_i8ux16 x n = x >>> n
+def lshr_i32ux4 :: i32ux4 -> i32ux4 -> i32ux4
+fn lshr_i32ux4 x c = x >>> c
+def lshr_mask8x16 :: mask8x16 -> mask8x16 -> mask8x16
+fn lshr_mask8x16 x c = x >>> c
+def shl_i8ux16 :: i8ux16 -> i8ux16 -> i8ux16
+fn shl_i8ux16 x c = x <<< c
+def ashr_i8x16 :: i8x16 -> i8x16 -> i8x16
+fn ashr_i8x16 x c = x >>> c
+0
+"#;
+    let module = analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    let options = |wasm, wasm_simd128| EmitOptions {
+        entry: Entry::Library,
+        wasm,
+        wasm_simd128,
+        debug_output: false,
+        runtime_objects: false,
+        allocator: Allocator::System,
+        f16: F16Path::Soft,
+    };
+    let native = llvm::emit_with_options(&module, options(false, false)).unwrap();
+    let wasm_scalar = llvm::emit_with_options(&module, options(true, false)).unwrap();
+    let wasm_simd = llvm::emit_with_options(&module, options(true, true)).unwrap();
+    assert_eq!(
+        wasm_simd,
+        llvm::emit_with_options(&module, options(true, true)).unwrap()
+    );
+
+    let narrow_fns = [
+        ("@tz.fn.Main.lshr_i8ux16", "<16 x i8>"),
+        ("@tz.fn.Main.lshr_i8ux32", "<32 x i8>"),
+        ("@tz.fn.Main.lshr_i16ux8", "<8 x i16>"),
+        ("@tz.fn.Main.lshr_i16ux16", "<16 x i16>"),
+        ("@tz.fn.Main.ushr_i8x16", "<16 x i8>"),
+        ("@tz.fn.Main.ushr_i16x8", "<8 x i16>"),
+    ];
+    fn resolve_body<'a>(ir: &'a str, symbol: &str) -> &'a str {
+        let body = function_body(ir, symbol);
+        if let Some(at) = body.find("@tz.fn.$intrinsic.Bits.ushr.") {
+            let end = body[at..].find('(').unwrap() + at;
+            function_body(ir, &body[at..end])
+        } else {
+            body
+        }
+    }
+    for (symbol, vec_ty) in narrow_fns {
+        let simd_body = resolve_body(&wasm_simd, symbol);
+        assert!(
+            simd_body.contains("@llvm.wasm.swizzle("),
+            "{symbol}:\n{simd_body}"
+        );
+        assert!(
+            !simd_body.lines().any(|line| {
+                let t = line.trim();
+                t.contains(&format!(" = lshr {vec_ty} "))
+                    && !t.contains("<i8 ")
+                    && !t.contains("<i16 ")
+            }),
+            "{symbol}:\n{simd_body}"
+        );
+        for (label, ir) in [("native", &native), ("wasm_scalar", &wasm_scalar)] {
+            let body = resolve_body(ir, symbol);
+            assert!(
+                !body.contains("@llvm.wasm.swizzle("),
+                "{label} {symbol}:\n{body}"
+            );
+            assert!(
+                body.contains(&format!("lshr {vec_ty} ")),
+                "{label} {symbol}:\n{body}"
+            );
+        }
+    }
+
+    assert_eq!(
+        wasm_simd
+            .matches("declare <16 x i8> @llvm.wasm.swizzle(<16 x i8>, <16 x i8>)")
+            .count(),
+        1
+    );
+    assert_eq!(
+        wasm_simd
+            .matches(
+                "declare <16 x i8> @llvm.wasm.narrow.unsigned.v16i8.v8i16(<8 x i16>, <8 x i16>)"
+            )
+            .count(),
+        1
+    );
+    assert_eq!(
+        wasm_simd
+            .matches(
+                "declare <8 x i16> @llvm.wasm.narrow.unsigned.v8i16.v4i32(<4 x i32>, <4 x i32>)"
+            )
+            .count(),
+        1
+    );
+
+    for unchanged in [
+        "@tz.fn.Main.scalar_i8ux16",
+        "@tz.fn.Main.lshr_i32ux4",
+        "@tz.fn.Main.lshr_mask8x16",
+        "@tz.fn.Main.shl_i8ux16",
+        "@tz.fn.Main.ashr_i8x16",
+    ] {
+        let simd_body = function_body(&wasm_simd, unchanged);
+        let scalar_body = function_body(&wasm_scalar, unchanged);
+        assert_eq!(simd_body, scalar_body, "{unchanged}");
+        assert!(!simd_body.contains("@llvm.wasm.swizzle("), "{unchanged}");
+    }
+}

@@ -1462,6 +1462,100 @@ const suites = {
         total = BigInt.asIntN(64, total + chunkChecksum(critical32));
         return ["swizzle_lanes16_all", [seed], total];
       }),
+      // GD84 (D-77): Path 1 and Path 2 narrow-lane logical right shifts and rotates against BigInt.
+      ...(() => {
+        const u = (b, v) => BigInt.asUintN(b, v);
+        const s = (b, v) => BigInt.asIntN(b, v);
+        const m = (b, c) => c & BigInt(b - 1);
+        const lshr = (b, v, c) => u(b, v) >> m(b, c);
+        const ashr = (b, v, c) => s(b, s(b, v) >> m(b, c));
+        const shl = (b, v, c) => u(b, u(b, v) << m(b, c));
+        const rotl = (b, v, c) => {
+          const k = m(b, c), x = u(b, v);
+          return k === 0n ? x : u(b, (x << k) | (x >> (BigInt(b) - k)));
+        };
+        const rotr = (b, v, c) => {
+          const k = m(b, c), x = u(b, v);
+          return k === 0n ? x : u(b, (x >> k) | (x << (BigInt(b) - k)));
+        };
+        const pair = (v1, v0) => v1 * 1000n + v0;
+        const sum64 = (fn) => {
+          let acc = 0n;
+          for (let i = 0n; i < 64n; i++) acc += fn(i);
+          return acc;
+        };
+        const cases = [];
+        for (const value of [240n, -16n, 496n]) {
+          for (const count of [0n, 4n, 7n, 8n, -5n]) {
+            const x8 = u(8, value), sq8 = u(8, x8 * x8);
+            cases.push(
+              ["narrow_shift_i8ux16", [value, count], pair(lshr(8, x8, count), x8)],
+              ["narrow_shift_i8ux32", [value, count], pair(lshr(8, x8, count), x8)],
+              ["narrow_ushr_i8x16", [value, count], pair(lshr(8, x8, count), x8)],
+              ["narrow_shift_assign_i8ux16", [value, count], pair(lshr(8, x8, count), x8)],
+              ["narrow_mul_shift_i8ux16", [value, count], pair(lshr(8, sq8, count), sq8)],
+              ["narrow_mul_shift_i8ux32", [value, count], pair(lshr(8, sq8, count), sq8)],
+              ["narrow_scalar_and_splat", [value, count], pair(lshr(8, x8, count), lshr(8, x8, count))],
+              ["narrow_shl_i8ux16", [value, count], pair(shl(8, x8, count), x8)],
+              ["narrow_ashr_i8x16", [value, count], pair(ashr(8, value, count), s(8, value))],
+              ["narrow_loop_i8u", [value, count], sum64((i) => lshr(8, value + i, count + i))],
+              ["narrow_loop_ushr_i8", [value, count], sum64((i) => s(8, lshr(8, value + i, count + i)))],
+              ["narrow_loop_via_i32u", [value, count], sum64((i) => lshr(8, value + i, (count + i) & 7n))],
+              ["narrow_loop_nonneg_ashr", [value, count], sum64((i) => s(8, value + i) >= 0n ? ashr(8, value + i, count + i) : 0n)],
+              ["narrow_loop_div_pow2", [value, count], sum64((i) => u(8, value + i) / (1n << m(8, count + i)))],
+              ["narrow_loop_rotr_i8u", [value, count], sum64((i) => rotr(8, value + i, count + i))],
+              ["narrow_loop_rotl_i8u", [value, count], sum64((i) => rotl(8, value + i, count + i))],
+              ["narrow_loop_ashr_i8", [value, count], sum64((i) => ashr(8, value + i, count + i))],
+              ["narrow_loop_shl_i8u", [value, count], sum64((i) => shl(8, value + i, count + i))],
+              ["narrow_loop_uniform_i8u", [value, count], sum64((i) => lshr(8, value + i, count))],
+            );
+          }
+          cases.push(["narrow_mask_shr", [value], 0xfffdn]);
+        }
+        cases.push(["narrow_mul_shift_i8ux16", [20n, 2n], 36144n], ["narrow_mul_shift_i8ux32", [20n, 2n], 36144n]);
+        for (const value of [-4096n, 496n]) {
+          for (const count of [0n, 4n, 8n, 12n, -5n]) {
+            const x16 = u(16, value);
+            cases.push(
+              ["narrow_shift_i16ux8", [value, count], pair(lshr(16, x16, count), x16)],
+              ["narrow_shift_i16ux16", [value, count], pair(lshr(16, x16, count), x16)],
+              ["narrow_ushr_i16x8", [value, count], pair(lshr(16, x16, count), x16)],
+              ["narrow_loop_i16u", [value, count], sum64((i) => lshr(16, value + i, count + i))],
+              ["narrow_loop_rotr_i16u", [value, count], sum64((i) => rotr(16, value + i, count + i))],
+              ["narrow_loop_rotl_i16u", [value, count], sum64((i) => rotl(16, value + i, count + i))],
+            );
+          }
+        }
+        cases.push(
+          ["narrow_mul_shift_i16ux8", [300n, 2n], pair(lshr(16, u(16, 300n * 300n), 2n), u(16, 300n * 300n))],
+          ["narrow_lshr_i32ux4", [-268435456n, 28n], 4026546840n],
+          ["narrow_loop_i32u", [-268435456n, 28n], 16106127429n],
+        );
+        const allLanes = (b, lanes, stride, value, count) => {
+          let acc = 0n;
+          for (let k = 0n; k < BigInt(lanes); k++) {
+            const x = u(b, value + k * stride);
+            const lane = lshr(b, u(b, x * x), count + k);
+            acc = BigInt.asIntN(64, BigInt.asIntN(64, acc * 131n) + lane);
+          }
+          return acc;
+        };
+        for (const [value, count] of [[240n, 0n], [-16n, 4n], [496n, -5n]]) {
+          cases.push(
+            ["narrow_all_lanes_i8ux16", [value, count], allLanes(8, 16, 19n, value, count)],
+            ["narrow_all_lanes_i8ux32", [value, count], allLanes(8, 32, 19n, value, count)],
+            ["narrow_all_lanes_ushr_i8x16", [value, count], allLanes(8, 16, 19n, value, count)],
+          );
+        }
+        for (const [value, count] of [[-4096n, 0n], [300n, 4n], [496n, -5n]]) {
+          cases.push(
+            ["narrow_all_lanes_i16ux8", [value, count], allLanes(16, 8, 257n, value, count)],
+            ["narrow_all_lanes_i16ux16", [value, count], allLanes(16, 16, 257n, value, count)],
+            ["narrow_all_lanes_ushr_i16x8", [value, count], allLanes(16, 8, 257n, value, count)],
+          );
+        }
+        return cases;
+      })(),
     ],
     traps: [
       ["simd_extract_trap", [-1n]], ["simd_extract_trap", [4n]], ["simd_load", [-1n]], ["simd_load", [5n]], ["simd_load", [9223372036854775807n]],

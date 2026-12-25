@@ -249,6 +249,7 @@ fn takes_separate_operand(flag: &str) -> bool {
             | "-target"
             | "-Xclang"
             | "-Xlinker"
+            | "-mllvm"
     )
 }
 
@@ -443,27 +444,39 @@ fn main() -> ExitCode {
             .iter()
             .enumerate()
             .filter_map(|(idx, argument)| {
-                PathBuf::from(argument)
-                    .extension()
-                    .is_some_and(|extension| extension == "ll" || extension == "bc")
-                    .then_some(idx)
+                let is_flag_operand = idx > 0
+                    && arguments[idx - 1]
+                        .to_str()
+                        .is_some_and(takes_separate_operand);
+                (!is_flag_operand
+                    && PathBuf::from(argument)
+                        .extension()
+                        .is_some_and(|extension| extension == "ll" || extension == "bc"))
+                .then_some(idx)
             })
             .collect();
         if inputs.is_empty() {
             eprintln!("missing LLVM IR input");
             return ExitCode::FAILURE;
         }
+        let emit_llvm_text = arguments.iter().any(|argument| argument == "-S")
+            && arguments.iter().any(|argument| argument == "-emit-llvm");
         let mut compilation = Command::new(&clang);
-        compilation.args(["-target", &request.llvm, "-x", "ir", "-c"]);
+        compilation.args(["-target", &request.llvm, "-x", "ir"]);
+        if emit_llvm_text {
+            compilation.args(["-S", "-emit-llvm"]);
+        } else {
+            compilation.arg("-c");
+        }
         let mut index = 0;
         while index < arguments.len() {
             let argument = &arguments[index];
             let text = argument.to_string_lossy();
-            // W35: forward cc1 `-Xclang <arg>` pairs (`-Xclang -mlink-bitcode-file -Xclang <bc>`) intact,
-            // instead of splitting `-mlink-bitcode-file` through the `-m*` rule below.
-            if text == "-Xclang" {
+            // W35 / GD84: forward `-Xclang <arg>` and `-mllvm <arg>` pairs intact instead of
+            // splitting `-m*` flags away from their separate operands.
+            if text == "-Xclang" || text == "-mllvm" {
                 if let Some(next) = arguments.get(index + 1) {
-                    compilation.arg("-Xclang").arg(next);
+                    compilation.arg(argument).arg(next);
                     index += 2;
                     continue;
                 }
@@ -472,7 +485,7 @@ fn main() -> ExitCode {
             }
             index += 1;
         }
-        if arguments.iter().any(|argument| argument == "-c") {
+        if arguments.iter().any(|argument| argument == "-c") || emit_llvm_text {
             for &idx in &inputs {
                 compilation.arg(&arguments[idx]);
             }
