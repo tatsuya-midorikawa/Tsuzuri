@@ -2614,6 +2614,136 @@ def main :: unit -> i32 = \\() ->
       assert.equal(epipeResult.signal, null, `must not be killed by SIGPIPE: ${JSON.stringify(epipeResult)}`);
       assert.equal(epipeResult.code, 0, epipeResult.stderrText);
       assert.match(epipeResult.stderrText, /^other \(os error \d+\)\n$/);
+
+      // GC99: multi-threaded broken pipe/socket writes via File.write_slice, File.write_all/writes/append on FIFO,
+      // IO.puts still terminating with SIGPIPE afterwards, and restoring stdout F_SETNOSIGPIPE.
+      const brokenPipeMtProg = program("broken-stdout-pipe-mt", `
+def main :: unit -> i32 = \\() ->
+    tzroutine {
+        let! _ = Time.msleep 1000
+        ()
+    }
+    let data = Array.create 1000000 10ubyte
+    match File.write_slice (File.stdout ()) (ref data) with
+    | Result.Ok _ -> do! IO.eputs "written"
+    | Result.Error error -> do! IO.eputs (Os.message (ref error))
+    let! _ = Time.msleep 100
+    do! IO.eputs "the program goes on"
+    0
+`);
+      const brokenPipeMtBin = brokenPipeMtProg(optimization);
+      const expectedEpipeLines = [`other (os error ${errno.EPIPE})`, "the program goes on"];
+
+      // Socket stdout (Node stdio: "pipe"), closed before start and after first byte, with and without tzroutine.
+      for (const [label, targetBin] of [["single-socket", bin], ["mt-socket", brokenPipeMtBin]]) {
+        const sockClosedBefore = await new Promise((resolvePromise, rejectPromise) => {
+          const child = spawn(targetBin, [], { cwd: nativeDir, stdio: ["ignore", "pipe", "pipe"] });
+          let stderrText = "";
+          child.stderr.on("data", chunk => { stderrText += chunk.toString("utf8"); });
+          child.stdout.destroy();
+          child.on("error", rejectPromise);
+          child.on("close", (code, signal) => resolvePromise({ code, signal, stderrText }));
+        });
+        assert.equal(sockClosedBefore.signal, null, `${label} closed-before: ${JSON.stringify(sockClosedBefore)}`);
+        assert.equal(sockClosedBefore.code, 0, `${label} closed-before: ${sockClosedBefore.stderrText}`);
+        assert.deepEqual(
+          sockClosedBefore.stderrText.trimEnd().split("\n"),
+          label === "mt-socket" ? expectedEpipeLines : [`other (os error ${errno.EPIPE})`],
+        );
+      }
+      const sockClosedAfter = await new Promise((resolvePromise, rejectPromise) => {
+        const child = spawn(brokenPipeMtBin, [], { cwd: nativeDir, stdio: ["ignore", "pipe", "pipe"] });
+        let stderrText = "";
+        let destroyed = false;
+        child.stderr.on("data", chunk => { stderrText += chunk.toString("utf8"); });
+        child.stdout.on("data", () => {
+          if (!destroyed) {
+            destroyed = true;
+            child.stdout.destroy();
+          }
+        });
+        child.on("error", rejectPromise);
+        child.on("close", (code, signal) => resolvePromise({ code, signal, stderrText }));
+      });
+      assert.equal(sockClosedAfter.signal, null, `mt-socket closed-after: ${JSON.stringify(sockClosedAfter)}`);
+      assert.equal(sockClosedAfter.code, 0, sockClosedAfter.stderrText);
+      assert.deepEqual(sockClosedAfter.stderrText.trimEnd().split("\n"), expectedEpipeLines);
+
+      // Real pipe via sh (| head -n 1), plus Parallel.sum before File.write_slice.
+      const mtPipeRes = execute("bash", ["-c", `"$1" 2>"$2" | head -n 1 >/dev/null; printf %s "\${PIPESTATUS[0]}"`, "_", brokenPipeMtBin, join(nativeDir, "gc99-mt.err")]);
+      assert.equal(mtPipeRes.stdout, "0");
+      assert.deepEqual(readFileSync(join(nativeDir, "gc99-mt.err"), "utf8").trimEnd().split("\n"), expectedEpipeLines);
+
+      const brokenPipeParBin = program("broken-stdout-pipe-par", `
+def main :: unit -> i32 = \\() ->
+    let _ = Parallel.sum (Array.init 1000000 (\\i -> i % 7))
+    let data = Array.create 1000000 10ubyte
+    match File.write_slice (File.stdout ()) (ref data) with
+    | Result.Ok _ -> do! IO.eputs "written"
+    | Result.Error error -> do! IO.eputs (Os.message (ref error))
+    let! _ = Time.msleep 100
+    do! IO.eputs "the program goes on"
+    0
+`)(optimization);
+      const parPipeRes = execute("bash", ["-c", `"$1" 2>"$2" | head -n 1 >/dev/null; printf %s "\${PIPESTATUS[0]}"`, "_", brokenPipeParBin, join(nativeDir, "gc99-par.err")]);
+      assert.equal(parPipeRes.stdout, "0");
+      assert.deepEqual(readFileSync(join(nativeDir, "gc99-par.err"), "utf8").trimEnd().split("\n"), expectedEpipeLines);
+
+      // Restore check: after brokenPipeMtBin exits, `yes` in the same pipeline must still die with SIGPIPE (141).
+      const restoreRes = execute("bash", ["-c", `( "$1" 2>/dev/null; yes; echo "yes $?" >&2 ) 2>"$2" | head -n 1 >/dev/null`, "_", brokenPipeMtBin, join(nativeDir, "gc99-restore.err")]);
+      assert.equal(restoreRes.status, 0);
+      assert.match(readFileSync(join(nativeDir, "gc99-restore.err"), "utf8"), /yes 141\n$/);
+
+      // IO.puts after File.write_slice failure on a broken pipe still dies with SIGPIPE (141).
+      const ioAfterBin = program("broken-stdout-io-after", `
+def main :: unit -> i32 = \\() ->
+    tzroutine {
+        let! _ = Time.msleep 1000
+        ()
+    }
+    let data = Array.create 1000000 10ubyte
+    match File.write_slice (File.stdout ()) (ref data) with
+    | Result.Ok _ -> do! IO.eputs "written"
+    | Result.Error error -> do! IO.eputs (Os.message (ref error))
+    let! _ = Time.msleep 100
+    do! IO.eputs "the program goes on"
+    do! IO.puts "x"
+    0
+`)(optimization);
+      const ioAfterRes = execute("bash", ["-c", `"$1" 2>"$2" | head -n 1 >/dev/null; printf %s "\${PIPESTATUS[0]}"`, "_", ioAfterBin, join(nativeDir, "gc99-ioafter.err")]);
+      assert.equal(ioAfterRes.stdout, "141");
+      assert.deepEqual(readFileSync(join(nativeDir, "gc99-ioafter.err"), "utf8").trimEnd().split("\n"), expectedEpipeLines);
+
+      // File.write_all, File.writes, and File.append on a FIFO whose reader stops after 1 byte.
+      const fifoPath = join(nativeDir, `gc99-${optimization}.fifo`);
+      const fifoWriteAllBin = program("broken-fifo-write-all", `
+def main :: Array<string> -> i32 = \\args ->
+    let! wrote = File.write_all (strdup args[0]) (Array.create 1000000 10ubyte)
+    match wrote with
+    | Result.Ok _ -> do! IO.puts "written"
+    | Result.Error error -> do! IO.puts (Os.message (ref error))
+    0
+`)(optimization);
+      const fifoWritesBin = program("broken-fifo-writes", `
+def main :: Array<string> -> i32 = \\args ->
+    let! wrote = File.writes (strdup args[0]) (String.repeat 1000000 (ref "a"))
+    match wrote with
+    | Result.Ok _ -> do! IO.puts "written"
+    | Result.Error error -> do! IO.puts (Os.message (ref error))
+    0
+`)(optimization);
+      const fifoAppendBin = program("broken-fifo-append", `
+def main :: Array<string> -> i32 = \\args ->
+    let! wrote = File.append (strdup args[0]) (String.repeat 1000000 (ref "a"))
+    match wrote with
+    | Result.Ok _ -> do! IO.puts "written"
+    | Result.Error error -> do! IO.puts (Os.message (ref error))
+    0
+`)(optimization);
+      for (const [label, targetBin] of [["write_all", fifoWriteAllBin], ["writes", fifoWritesBin], ["append", fifoAppendBin]]) {
+        const fifoRes = execute("bash", ["-c", `rm -f "$1" && mkfifo "$1" && { head -c 1 "$1" >/dev/null & pid=$!; "$2" "$1"; s=$?; wait "$pid" 2>/dev/null || true; rm -f "$1"; exit $s; }`, "_", fifoPath, targetBin]);
+        assert.deepEqual(lines(fifoRes), [`other (os error ${errno.EPIPE})`], `fifo ${label}`);
+      }
     }
 
     const wasiGuard = spawnSync(process.execPath, ["--no-warnings", wasiHost, wasiBuild("stdclose", optimization), "/work", wasiDir], {
