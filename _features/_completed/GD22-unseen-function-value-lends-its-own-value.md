@@ -7,10 +7,10 @@
 | 優先度 | P1（関数を持つレコードを呼ぶ普通の形で、安全なコードが検査を通り、既定の設定で解放後の使用になる。コールバックが、受け取った借用を外の `Mutex` などに残さなければ起きない） |
 | 規模 | L |
 | 依存 | GD23（`level` と `keeps` を使う）, GD24（`sink_types` を正しくする） |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A31・F10・GA29・GB17（「進め方」の 4 が、参照の先の中身がどこから来たかの記録を使う） |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | レコードのフィールド・配列の要素・`let mut` の変数・関数の結果など、本体が見えない関数値に、関数を渡す呼び出しと、捕捉した関数を呼ぶ関数値。名前付き関数の部分適用だけで書いたプログラムでも起きる。検査の誤りなので、native と wasm32 のすべての最適化レベルと `--backend fast` で起きる |
@@ -362,12 +362,12 @@ A と B は、モジュールにあるすべての関数値の事実を先に調
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` の `tsuzuri check` が、18 行 5 列（`h.with_page …`）の `E1013`（`store_local_borrow_through_reference`）で失敗する。引数のレコードの中の関数を渡すプログラムが、19 行 5 列（`h.with_page …`）の同じ `E1013` で失敗する。
-- [ ] ロックの中身を貸すプログラムが、19 行 5 列（1 つ目の `s.edit …`）の `E1013`（`mutex_result_retains_borrow`）で失敗する。
-- [ ] B の `Main.tz` が 17 行 5 列（`d.open_day …`）、`open_day (ref seen) (work_day 10)` のプログラムが 14 行 5 列の `E1013` で失敗する。B のラムダがロックの中身を貸す形は、19 行 5 列（`d.open_day …`）の `E1013`（`mutex_result_retains_borrow`）で失敗する。
-- [ ] C の 1 つ目のプログラムが 17 行 15 列（`later …`）、`feed (hold rseen) 10` のプログラムが 15 行 10 列（`hold rseen` の位置）の `E1013` で失敗する。`last each` のプログラムは、GD23 の修正と合わせて、23 行 15 列（`later …`）の `E1013` で失敗する。
-- [ ] `let mut open_it` のプログラムが 13 行 5 列（`open_it …`）、`r.run …` のプログラムが 14 行 5 列の `E1013` で失敗する。
-- [ ] 次の 4 つの正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で、順に `10`・`10 20`・`20`・`10 5` を表示する。1 つ目は、借用を残さずに値を足す。2 つ目は、自分の値を貸す関数値がないモジュールで、呼び出し元の値の借用を残す。3 つ目は、捕捉した関数が値を足すだけで借用を残さない。4 つ目は、残す関数と同じ型のコールバックが、部分適用のアダプターを通して、値を足すだけの関数として渡る。
+- [x] A の `Main.tz` の `tsuzuri check` が、18 行 5 列（`h.with_page …`）の `E1013`（`store_local_borrow_through_reference`）で失敗する。引数のレコードの中の関数を渡すプログラムが、19 行 5 列（`h.with_page …`）の同じ `E1013` で失敗する。
+- [x] ロックの中身を貸すプログラムが、19 行 5 列（1 つ目の `s.edit …`）の `E1013`（`mutex_result_retains_borrow`）で失敗する。
+- [x] B の `Main.tz` が 17 行 5 列（`d.open_day …`）、`open_day (ref seen) (work_day 10)` のプログラムが 14 行 5 列の `E1013` で失敗する。B のラムダがロックの中身を貸す形は、19 行 5 列（`d.open_day …`）の `E1013`（`mutex_result_retains_borrow`）で失敗する。
+- [x] C の 1 つ目のプログラムが 17 行 15 列（`later …`）、`feed (hold rseen) 10` のプログラムが 15 行 10 列（`hold rseen` の位置）の `E1013` で失敗する。`last each` のプログラムは、GD23 の修正と合わせて、23 行 15 列（`later …`）の `E1013` で失敗する。
+- [x] `let mut open_it` のプログラムが 13 行 5 列（`open_it …`）、`r.run …` のプログラムが 14 行 5 列の `E1013` で失敗する。
+- [x] 次の 4 つの正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で、順に `10`・`10 20`・`20`・`10 5` を表示する。1 つ目は、借用を残さずに値を足す。2 つ目は、自分の値を貸す関数値がないモジュールで、呼び出し元の値の借用を残す。3 つ目は、捕捉した関数が値を足すだけで借用を残さない。4 つ目は、残す関数と同じ型のコールバックが、部分適用のアダプターを通して、値を足すだけの関数として渡る。
 
 ```text
 record Host { with_page: (ref i64 -> unit) -> unit }
@@ -456,11 +456,38 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_ownership` が通る。
+- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。（Phase 2 統合時に確認）
+- [ ] `cargo nextest run --locked --test suite_ownership` が通る。（T1 で `mutable_slices` 27 件・`rc::` 115 件通過。全件は Phase 2 統合時に確認）
 
 ## 対象外
 
 - 本体が見える関数が、ほかの関数の引数を通して借用を貸す誤り。GD23 で直す。
 - 型ごとの集合が粗いために拒否される正しいプログラム（自分の値を貸す関数値と、呼び出し元の値を貸す関数値の型が同じで、同じモジュールにあるとき）。環境へ書き込む関数値と同じ制限として残す。
   「見つけ方」の列挙では、5 つの修正を合わせると、ラムダ 3 個までの正しい 612 個のうち、61 個が新しく拒否されます（今はすべて受理します）。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/ownership.rs`: `Checker` に `unseen_depth: usize`、`Source`・`Arg` に `contents_from_outer: bool` を追加。
+  - `src/ownership/call_facts.rs`:
+    - `CallFacts`・`JointFacts`・`SinkFlags` に `lend_types`・`lock_types` を追加し、`joint_facts` の不動点と予算超過処理・`HolderReach::close` に接続。
+    - `sink_flags`（および `flag_sites`）で、ラムダ・部分適用・値として使った名前付き関数（`!is_callee`）・ロック組み込み関数（`MutexWith` / `RwMutexWithRead` / `RwMutexWithWrite` / `CondWaitWith`）の部分適用から `lend_types`（`local || overwritten || dying`）と `lock_types`（`locked`）を収集。
+  - `src/ownership/checker_body.rs`:
+    - `store_key` の `flags` ビット 13 に `contents_from_outer` を追加。
+    - `callee_borrow_stored` で `callee` が `None` のときの表記を `"the function value"` に変更。
+    - `keeps_local` で `argument.keeps.is_some()` を保持（`c_last` のような `bound_calls` 経由の `keeps` 伝播）。
+    - `record_higher` で `contents_from_outer`（不変仮引数への共有借用かつ中身が局所 loan を持たない）を記録し、`apply_facts_once` の `stores.stores`・`stores.hidden` では `part == Part::Value || !source.contents_from_outer` のみ `E1013` 化（GB17 未着のため手順 10 の代替印を使用）。
+    - `apply_facts_once` の高階呼び出し適用を `apply_higher_call` へ抽出し、`E::Closure` と部分適用（`call_stores`・`pipe_stores`）で `bound_calls` を呼び出し（C）。
+    - `apply_opaque` 末尾（`!local_only && self.unseen_depth < 2`）で `unseen_calls` を呼び出し、引数内（レコード・タプル・共用体ペイロード内を含む）の関数値へ `lend_types`・`lock_types`・`sink_types`・他引数の書き込み先に応じた仮引数を適用（A/B）。`callee_ty` と `param_ty` の外側 `Type::Reference` を剥がしてから `owned_suffix` を判定。
+  - `docs/language/03-types-and-memory.md`: 「関数の結果が持つ借用」に `lend_types`・`lock_types` と関数値生成位置の検査を追記。
+  - `docs/architecture/04-ownership-and-lowering.md`: A31 の `apply_opaque` 記述に `unseen_calls`・`bound_calls`・`lend_types`・`lock_types`・`contents_from_outer` を追記。
+  - `tests/mutable_slices.rs`: `gd22_unseen_function_values_and_bound_calls_reject_escaping_borrows` を追加（拒否 11 件（`c_feed` は Edition 2027/2028、他 10 件は 2026/2027/2028）・受理 4 件）。
+- 検証（T0/T1）:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- mutable_slices rc::`: `142 passed; 0 failed`（1 回目の `rc::` 115 件全通過 + `c_feed` 版修正後の `mutable_slices` 27 件全通過）
+  - `./target/debug/tsuzuri run -O0 / -O3` で受け入れ条件の正しいプログラム 4 件を実行: それぞれ `10` / `10 20` / `20` / `10 5`
+- 備考:
+  - `tsuzuri-docs` 更新対象: `ownership/lifetimes.md`（「保守的解析の境界条件」の表の `ref mut` や共有セル書き込みの行）に `lend_types`・`lock_types` と関数値生成位置の `E1013` 規則を追記予定。
+  - 統合時の全ワークスペース検証（`suite_ownership` 全件・`examples/`/`benchmarks/`/`tests/fixtures/` 比較・`gen-docs.mjs`）は Phase 2 統合時に実施。
+- 変更ファイル: `src/ownership.rs`, `src/ownership/call_facts.rs`, `src/ownership/checker_body.rs`, `docs/language/03-types-and-memory.md`, `docs/architecture/04-ownership-and-lowering.md`, `tests/mutable_slices.rs`, `_features/_completed/GD22-unseen-function-value-lends-its-own-value.md`, `_features/_completed/GD22-appendix-model.md`。

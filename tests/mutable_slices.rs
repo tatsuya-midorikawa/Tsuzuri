@@ -1909,3 +1909,504 @@ def main :: unit -> i32 = \\() ->
         }
     }
 }
+
+#[test]
+fn gd22_unseen_function_values_and_bound_calls_reject_escaping_borrows() {
+    let a_main = "\
+record Host { with_page: (ref i64 -> unit) -> unit }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def host :: i64 -> Host = \\first -> Host { with_page: \\use -> { let page = numbers first; use (ref page[0]) } }
+
+def main :: unit -> i32 = \\() ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let h = host 10
+    h.with_page (\\price -> keep rseen price)
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let a_record_cb = "\
+record Callback { run: ref i64 -> unit }
+record Host { with_page: Callback -> unit }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def host :: i64 -> Host = \\first -> Host { with_page: \\callback -> { let page = numbers first; callback.run (ref page[0]) } }
+
+def main :: unit -> i32 = \\() ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let h = host 10
+    h.with_page (Callback { run: \\price -> keep rseen price })
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let a_lock = "\
+record Store { edit: (ref mut [i64] -> unit) -> unit }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def store :: ref Mutex<[i64]> -> Store = \\prices -> Store { edit: \\use -> Mutex.with_lock prices use }
+
+def main :: unit -> i32 = \\() ->
+    let prices = Mutex.create (numbers 10)
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let s = store (ref prices)
+    s.edit (\\all -> keep rseen (ref all[0]))
+    s.edit (\\all -> deref all = [])
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let b_main = "\
+record Desk { open_day: ((ref i64 -> unit) -> unit) -> unit }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def desk :: ref Mutex<[unit -> i64]> -> Desk = \\seen -> Desk { open_day: \\work -> work (\\price -> keep seen price) }
+
+def main :: unit -> i32 = \\() ->
+    let seen = Mutex.create [zero]
+    let d = desk (ref seen)
+    d.open_day (\\later -> { let page = numbers 10; later (ref page[0]) })
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let b_lock = "\
+record Desk { open_day: ((ref i64 -> unit) -> unit) -> unit }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def desk :: ref Mutex<[unit -> i64]> -> Desk = \\seen -> Desk { open_day: \\work -> work (\\price -> keep seen price) }
+
+def main :: unit -> i32 = \\() ->
+    let prices = Mutex.create (numbers 10)
+    let rprices = ref prices
+    let seen = Mutex.create [zero]
+    let d = desk (ref seen)
+    d.open_day (\\later -> Mutex.with_lock rprices (\\all -> later (ref all[0])))
+    Mutex.with_lock rprices (\\all -> deref all = [])
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let b_partial = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def open_day :: ref Mutex<[unit -> i64]> -> ((ref i64 -> unit) -> unit) -> unit = \\seen work -> work (\\price -> keep seen price)
+def work_day :: i64 -> (ref i64 -> unit) -> unit = \\first later -> { let page = numbers first; later (ref page[0]) }
+
+def main :: unit -> i32 = \\() ->
+    let seen = Mutex.create [zero]
+    open_day (ref seen) (work_day 10)
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let c_main = "\
+record Job { go: unit -> unit }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def later :: own (ref i64 -> unit) -> Job = \\use -> Job { go: \\() -> { let page = numbers 10; use (ref page[0]) } }
+
+def main :: unit -> i32 = \\() ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let job = later (\\price -> keep rseen price)
+    job.go ()
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let c_feed = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def hold :: ref Mutex<[unit -> i64]> -> ref [i64] -> unit = \\seen prices ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> prices[0]) slot)
+
+def feed :: ([i64] -> unit) -> i64 -> unit = \\use first -> use (numbers first)
+
+def main :: unit -> i32 = \\() ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    feed (hold rseen) 10
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock rseen (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let c_last = "\
+record Job { go: unit -> i64 }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def last :: ((ref i64 -> unit) -> unit) -> i64 = \\each ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    each (\\price -> keep rseen price)
+    let other = numbers 900
+    Mutex.with_lock rseen (\\slot -> slot[0] ()) + 0 * other[0]
+
+def later :: own ((ref i64 -> unit) -> unit) -> Job = \\each -> Job { go: \\() -> last each }
+
+def main :: unit -> i32 = \\() ->
+    let job = later (\\use -> { let page = numbers 10; use (ref page[0]) })
+    do! IO.puts $\"{job.go ()}\"
+    0
+";
+    let mut_open_it = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def put :: ref i64 -> ref mut [ref i64..] -> unit = \\price out -> Array.write 0 price out
+def open_page :: ref mut [ref i64..] -> (ref i64 -> ref mut [ref i64..] -> unit) -> unit = \\out use ->
+    let page = numbers 10
+    use (ref page[0]) out
+
+def main :: unit -> i32 = \\() ->
+    let zero = 0i64
+    let mut seen = [ref zero]
+    let store = put
+    let mut open_it = open_page
+    open_it (ref mut seen[0..]) store
+    let other = numbers 900
+    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    0
+";
+    let runner_src = "\
+record Runner { run: (ref i64 -> ref mut [ref i64..] -> unit) -> ref mut [ref i64..] -> ((ref i64 -> ref mut [ref i64..] -> unit) -> ref mut [ref i64..] -> unit) -> unit }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def put :: ref i64 -> ref mut [ref i64..] -> unit = \\price out -> Array.write 0 price out
+
+def runner :: unit -> Runner = \\() -> Runner { run: \\use out lend -> lend use out }
+
+def main :: unit -> i32 = \\() ->
+    let zero = 0i64
+    let mut seen = [ref zero]
+    let r = runner ()
+    r.run put (ref mut seen[0..]) (\\use out -> { let page = numbers 10; use (ref page[0]) out })
+    let other = numbers 900
+    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    0
+";
+    for (source, expected_kind, at, editions) in [
+        (
+            a_main,
+            "store_local_borrow_through_reference",
+            (16, 5),
+            &[Edition::E2026, Edition::E2027, Edition::E2028][..],
+        ),
+        (
+            a_record_cb,
+            "store_local_borrow_through_reference",
+            (17, 5),
+            &[Edition::E2026, Edition::E2027, Edition::E2028][..],
+        ),
+        (
+            a_lock,
+            "mutex_result_retains_borrow",
+            (17, 5),
+            &[Edition::E2026, Edition::E2027, Edition::E2028][..],
+        ),
+        (
+            b_main,
+            "store_local_borrow_through_reference",
+            (15, 5),
+            &[Edition::E2026, Edition::E2027, Edition::E2028][..],
+        ),
+        (
+            b_lock,
+            "mutex_result_retains_borrow",
+            (17, 5),
+            &[Edition::E2026, Edition::E2027, Edition::E2028][..],
+        ),
+        (
+            b_partial,
+            "store_local_borrow_through_reference",
+            (13, 5),
+            &[Edition::E2026, Edition::E2027, Edition::E2028][..],
+        ),
+        (
+            c_main,
+            "store_local_borrow_through_reference",
+            (15, 15),
+            &[Edition::E2026, Edition::E2027, Edition::E2028][..],
+        ),
+        (
+            c_feed,
+            "store_local_borrow_through_reference",
+            (13, 10),
+            &[Edition::E2027, Edition::E2028][..],
+        ),
+        (
+            c_last,
+            "store_local_borrow_through_reference",
+            (20, 15),
+            &[Edition::E2026, Edition::E2027, Edition::E2028][..],
+        ),
+        (
+            mut_open_it,
+            "store_local_borrow_through_reference",
+            (13, 5),
+            &[Edition::E2026, Edition::E2027, Edition::E2028][..],
+        ),
+        (
+            runner_src,
+            "store_local_borrow_through_reference",
+            (13, 5),
+            &[Edition::E2026, Edition::E2027, Edition::E2028][..],
+        ),
+    ] {
+        for &edition in editions {
+            let error = analyze_with_edition(source, edition).expect_err(source);
+            assert_eq!(
+                (error.code, error.kind),
+                ("E1013", Some(expected_kind)),
+                "edition {edition}\n{source}\n{}",
+                error.message
+            );
+            assert_eq!(
+                position(source, error.span.start),
+                at,
+                "edition {edition}\n{source}\n{}",
+                error.message
+            );
+        }
+    }
+    let ok_sum = "\
+record Host { with_page: (ref i64 -> unit) -> unit }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def host :: i64 -> Host = \\first -> Host { with_page: \\use -> { let page = numbers first; use (ref page[0]) } }
+def main :: unit -> i32 = \\() ->
+    let sum = Mutex.create [0i64]
+    let rsum = ref sum
+    let h = host 10
+    h.with_page (\\price -> Mutex.with_lock rsum (\\slot -> Array.write 0 (slot[0] + deref price) slot))
+    do! IO.puts $\"{Mutex.with_lock rsum (\\slot -> slot[0])}\"
+    0
+";
+    let ok_rows = "\
+record Rows { each: (ref i64 -> unit) -> unit }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def zero :: unit -> i64 = \\() -> 0
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+def rows_of :: ref [i64] -> Rows = \\prices -> Rows { each: \\use -> use (ref prices[0]) }
+def main :: unit -> i32 = \\() ->
+    let prices = numbers 10
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let rows = rows_of (ref prices)
+    rows.each (\\price -> keep rseen price)
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let ok_job = "\
+record Job { go: unit -> unit }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def later :: own (ref i64 -> unit) -> Job = \\use -> Job { go: \\() -> { let page = numbers 10; use (ref page[0]) } }
+def main :: unit -> i32 = \\() ->
+    let sum = Mutex.create [0i64]
+    let rsum = ref sum
+    let job = later (\\price -> Mutex.with_lock rsum (\\slot -> Array.write 0 (slot[0] + deref price) slot))
+    job.go ()
+    job.go ()
+    do! IO.puts $\"{Mutex.with_lock rsum (\\slot -> slot[0])}\"
+    0
+";
+    let ok_work_day = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def zero :: unit -> i64 = \\() -> 0
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+def note :: ref Mutex<[unit -> i64]> -> ref [i64] -> unit = \\seen prices -> { let use = \\(price: ref i64) -> keep seen price; use (ref prices[0]) }
+def work_day :: i64 -> (ref i64 -> unit) -> unit = \\first later -> { let page = numbers first; later (ref page[0]) }
+def total :: ((ref i64 -> unit) -> unit) -> i64 = \\each ->
+    let sum = Mutex.create [0i64]
+    let rsum = ref sum
+    each (\\price -> Mutex.with_lock rsum (\\slot -> Array.write 0 (slot[0] + deref price) slot))
+    Mutex.with_lock rsum (\\slot -> slot[0])
+def main :: unit -> i32 = \\() ->
+    let prices = numbers 5
+    let seen = Mutex.create [zero]
+    note (ref seen) (ref prices)
+    do! IO.puts $\"{total (work_day 10)} {Mutex.with_lock (ref seen) (\\slot -> slot[0] ())}\"
+    0
+";
+    for source in [ok_sum, ok_rows, ok_job, ok_work_day] {
+        for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+            let module = analyze_with_edition(source, edition).unwrap_or_else(|error| {
+                panic!(
+                    "edition {edition}\n{source}\n{}: {}",
+                    error.code, error.message
+                )
+            });
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+            );
+        }
+    }
+
+    // PR #378 review: callback and writable destination bundled in one aggregate argument.
+    let sibling_dest = "\
+record Args { r } { put: ref i64 -> ref mut { r } [ref i64..] -> unit, out: ref mut { r } [ref i64..] }
+record Host { run: Args -> unit }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def host :: i64 -> Host = \\first -> Host { run: \\args -> { let page = numbers first; args.put (ref page[0]) args.out } }
+def main :: unit -> i32 = \\() ->
+    let zero = 0i64
+    let mut seen = [ref zero]
+    let h = host 10
+    h.run (Args { put: Array.write 0, out: ref mut seen[0..] })
+    let other = numbers 900
+    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    0
+";
+    let err = analyze_with_edition(sibling_dest, Edition::E2028).expect_err(sibling_dest);
+    assert_eq!(err.code, "E1013", "{}: {}", err.code, err.message);
+
+    // PR #378 review: nested unseen calls (depth 2 and 3) and wrapper nesting (6 and 7).
+    let deep_unseen_2 = "\
+record H { f: (ref i64 -> unit) -> unit }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def zero :: unit -> i64 = \\() -> 0
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+def make_h :: i64 -> H = \\first -> H { f: \\cb -> { let page = numbers first; cb (ref page[0]) } }
+def main :: unit -> i32 = \\() ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let h1 = make_h 10
+    let h2 = make_h 20
+    h1.f (\\p1 -> h2.f (\\p2 -> keep rseen p1))
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let err = analyze_with_edition(deep_unseen_2, Edition::E2028).expect_err(deep_unseen_2);
+    assert_eq!(err.code, "E1013", "{}: {}", err.code, err.message);
+
+    let deep_unseen_3 = "\
+record H { f: (ref i64 -> unit) -> unit }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def zero :: unit -> i64 = \\() -> 0
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+def make_h :: i64 -> H = \\first -> H { f: \\cb -> { let page = numbers first; cb (ref page[0]) } }
+def main :: unit -> i32 = \\() ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let h1 = make_h 10
+    let h2 = make_h 20
+    let h3 = make_h 30
+    h1.f (\\p1 -> h2.f (\\p2 -> h3.f (\\p3 -> keep rseen p3)))
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let err = analyze_with_edition(deep_unseen_3, Edition::E2028).expect_err(deep_unseen_3);
+    assert_eq!(err.code, "E1013", "{}: {}", err.code, err.message);
+
+    let deep_wrap_6 = "\
+record W1 { w: (ref i64 -> unit) }
+record W2 { w: W1 }
+record W3 { w: W2 }
+record W4 { w: W3 }
+record W5 { w: W4 }
+record W6 { w: W5 }
+record Host { run: W6 -> unit }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def zero :: unit -> i64 = \\() -> 0
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+def make_host :: i64 -> Host = \\first -> Host { run: \\x -> { let page = numbers first; x.w.w.w.w.w.w (ref page[0]) } }
+def main :: unit -> i32 = \\() ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let h = make_host 10
+    h.run (W6 { w: W5 { w: W4 { w: W3 { w: W2 { w: W1 { w: \\price -> keep rseen price } } } } } })
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let err = analyze_with_edition(deep_wrap_6, Edition::E2028).expect_err(deep_wrap_6);
+    assert_eq!(err.code, "E1013", "{}: {}", err.code, err.message);
+
+    let deep_wrap_7 = "\
+record W1 { w: (ref i64 -> unit) }
+record W2 { w: W1 }
+record W3 { w: W2 }
+record W4 { w: W3 }
+record W5 { w: W4 }
+record W6 { w: W5 }
+record W7 { w: W6 }
+record Host { run: W7 -> unit }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def zero :: unit -> i64 = \\() -> 0
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+def make_host :: i64 -> Host = \\first -> Host { run: \\x -> { let page = numbers first; x.w.w.w.w.w.w.w (ref page[0]) } }
+def main :: unit -> i32 = \\() ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let h = make_host 10
+    h.run (W7 { w: W6 { w: W5 { w: W4 { w: W3 { w: W2 { w: W1 { w: \\price -> keep rseen price } } } } } } })
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let err = analyze_with_edition(deep_wrap_7, Edition::E2028).expect_err(deep_wrap_7);
+    assert_eq!(err.code, "E1013", "{}: {}", err.code, err.message);
+}

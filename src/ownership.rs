@@ -1703,6 +1703,7 @@ fn start_checker<'a, 'run>(
         owner_scan: None,
         drop_hidden_types: BTreeMap::new(),
         drop_hiding: false,
+        unseen_depth: 0,
         exports: Vec::new(),
         exported: BTreeSet::new(),
         export_walks: BTreeMap::new(),
@@ -2094,6 +2095,10 @@ struct Source {
     /// GD21: parameter indices reachable by following loans through local variables from this
     /// argument's store-target loans (as `Checker::apply_store_within` does).
     reaches: BTreeSet<usize>,
+    /// GD22: `local` holds only because the argument is a shared reference to an immutable
+    /// parameter local whose contents carry no local loans (`\x -> w (ref x)`): storing
+    /// `Part::Contents` does not store a local borrow.
+    contents_from_outer: bool,
 }
 
 /// A31: a call of the function-valued parameter `callee` of a body with `arguments`; with a
@@ -2470,6 +2475,8 @@ struct Checker<'a, 'run> {
     /// A31: the applications of store facts that the current pass over a call has made
     /// (`settle`); one made again in the same pass changes nothing.
     store_memo: Option<BTreeSet<StoreKey>>,
+    /// GD22: current recursion depth inside `Checker::unseen_calls` (capped at 2).
+    unseen_depth: usize,
     /// A31: how many times a store changed what a place holds or what the body's facts say.
     store_changes: usize,
     /// A31: what was stored in environments that the check cannot name (`store_hidden`), in the
@@ -2779,6 +2786,9 @@ struct Arg<'e> {
     /// (`Source::reaches`); used only as store targets, never as stored values. Only `loans` is
     /// populated (via `hold`).
     reach: Value,
+    /// GD22: `local` holds only because the argument is a shared borrow of an immutable parameter
+    /// local whose contents hold no local loans (`Source::contents_from_outer`).
+    contents_from_outer: bool,
 }
 
 impl<'e> Arg<'e> {
@@ -2809,6 +2819,7 @@ impl<'e> Arg<'e> {
             level: 0,
             keeps: None,
             reach: Value::default(),
+            contents_from_outer: false,
         }
     }
 }

@@ -212,6 +212,12 @@ pub(in crate::ownership) struct CallFacts {
     /// function value of any other type stores nothing where the value's environment reaches, and
     /// a place that holds only function values of other types is no place to store into.
     pub(in crate::ownership) sink_types: BTreeSet<Type>,
+    /// GD22: types (`sink_type`) of function values that may pass a borrow of their own local
+    /// value, an overwritten target, or a temporary to a callback (and holders thereof).
+    pub(in crate::ownership) lend_types: BTreeSet<Type>,
+    /// GD22: types (`sink_type`) of function values that may pass a borrow of a lock's contents
+    /// to a callback (and holders thereof).
+    pub(in crate::ownership) lock_types: BTreeSet<Type>,
     /// A31: the module hands a value that may hold such a function value to code that runs it
     /// later, where no check follows it: the captures of a tzroutine, the item of a channel, an
     /// owned function that a builtin takes (`Routine.go`), the result of an `OnceValue`
@@ -367,6 +373,8 @@ pub(in crate::ownership) fn call_facts_with_growth(
         owned_sinks: joint.owned_sinks,
         owned_types: joint.owned_types,
         sink_types: joint.sink_types,
+        lend_types: joint.lend_types,
+        lock_types: joint.lock_types,
         escapes: joint.escapes,
         reference_sinks: joint.reference_sinks,
         dyn_types: joint.dyn_types,
@@ -1024,6 +1032,8 @@ pub(in crate::ownership) struct JointFacts {
     pub(in crate::ownership) owned_sinks: bool,
     pub(in crate::ownership) owned_types: BTreeSet<Type>,
     pub(in crate::ownership) sink_types: BTreeSet<Type>,
+    pub(in crate::ownership) lend_types: BTreeSet<Type>,
+    pub(in crate::ownership) lock_types: BTreeSet<Type>,
     pub(in crate::ownership) escapes: bool,
     pub(in crate::ownership) reference_sinks: bool,
     pub(in crate::ownership) dyn_types: BTreeSet<crate::check::DynType>,
@@ -1491,6 +1501,8 @@ pub(in crate::ownership) fn joint_facts(
         owned_sinks: false,
         owned_types: BTreeSet::new(),
         sink_types: BTreeSet::new(),
+        lend_types: BTreeSet::new(),
+        lock_types: BTreeSet::new(),
         escapes: false,
         reference_sinks: false,
         dyn_types: module.vtables.keys().map(|(key, _)| key.clone()).collect(),
@@ -1812,6 +1824,8 @@ pub(in crate::ownership) fn joint_facts(
             let found = sink_flags(module, &facts.stores);
             facts.owned_types.extend(found.owned_types);
             facts.sink_types.extend(found.sink_types);
+            facts.lend_types.extend(found.lend_types);
+            facts.lock_types.extend(found.lock_types);
             for stores in &mut facts.stores {
                 if !stores.calls.is_empty() {
                     stores.calls = std::mem::take(&mut stores.calls)
@@ -1847,6 +1861,10 @@ pub(in crate::ownership) fn joint_facts(
         if flags.0 {
             facts.sink_types.extend(found.sink_types);
         }
+        let lends_known = facts.lend_types.len();
+        facts.lend_types.extend(found.lend_types);
+        let locks_known = facts.lock_types.len();
+        facts.lock_types.extend(found.lock_types);
         let self_known = (
             facts.self_borrow_types.clone(),
             facts.self_borrow_paths.clone(),
@@ -1867,6 +1885,8 @@ pub(in crate::ownership) fn joint_facts(
             || escapes != facts.escapes
             || facts.dyn_targets.len() != dyn_known
             || facts.sink_types.len() != sinks_known
+            || facts.lend_types.len() != lends_known
+            || facts.lock_types.len() != locks_known
             || (
                 &facts.self_borrow_types,
                 &facts.self_borrow_paths,
@@ -1907,6 +1927,8 @@ pub(in crate::ownership) fn joint_facts(
         owned_sinks: facts.owned_sinks,
         owned_types: facts.owned_types,
         sink_types: facts.sink_types,
+        lend_types: facts.lend_types,
+        lock_types: facts.lock_types,
         escapes: facts.escapes,
         reference_sinks: facts.reference_sinks,
         dyn_types: facts.dyn_types,
@@ -1982,7 +2004,7 @@ pub(in crate::ownership) fn self_borrow_types(
 
 /// A31: what `sink_flags` finds at one place where a function value is made: whether it is a sink,
 /// whether it owns its cell, and the types of the values that hide an environment that it holds.
-pub(in crate::ownership) type SinkSite = (bool, bool, Vec<Type>);
+pub(in crate::ownership) type SinkSite = (bool, bool, Vec<Type>, bool, bool);
 
 /// A31: whether some function value of the module stores into what its environment reaches
 /// (`CallFacts::sinks`), and whether one owns the cell that it writes (`CallFacts::owned_sinks`),
@@ -2071,6 +2093,8 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
     // The types of the function values that store into what their environment reaches, and of
     // those that may hold such a value in their environment.
     let mut sink_types = BTreeSet::new();
+    let mut lend_types = BTreeSet::new();
+    let mut lock_types = BTreeSet::new();
     // The function values that hold values that hide an environment, with the types of those
     // values: such a function value reaches the owners and the sinks that those values reach.
     let mut holders: Vec<(Type, Vec<Type>)> = Vec::new();
@@ -2090,7 +2114,7 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
     let site = |id: usize,
                 bound: &mut dyn Iterator<Item = &TypedExpr>,
                 locals: &BTreeSet<usize>|
-     -> (bool, bool, Vec<Type>) {
+     -> SinkSite {
         let bound: Vec<&TypedExpr> = bound.collect();
         let facts = &stores[id];
         let count = bound.len();
@@ -2129,7 +2153,18 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
             .map(|value| without_views(&value.ty))
             .filter(|ty| hides_environment(ty, &types))
             .collect();
-        (sink, owns, held)
+        let lends = facts.top
+            || facts.calls.iter().any(|call| {
+                call.arguments
+                    .iter()
+                    .any(|source| source.local || source.overwritten || source.dying)
+            });
+        let locks = facts.top
+            || facts
+                .calls
+                .iter()
+                .any(|call| call.arguments.iter().any(|source| source.locked));
+        (sink, owns, held, lends, locks)
     };
     // A call of a function value that the scan does not see (or of the function that a named
     // function returns) whose result is a function: it may be that function value with the
@@ -2139,9 +2174,9 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
     // parameter) is no place to store into. A builtin that applies a function value it gets to
     // fewer arguments than the value takes (`builtin_partial_applications`) makes such a value
     // with the values that it passes, whose types (`bound`) are given.
-    let staged_types = |bound: Vec<Type>, result: &Type| -> (bool, bool, Vec<Type>) {
+    let staged_types = |bound: Vec<Type>, result: &Type| -> SinkSite {
         if !matches!(result, Type::Function(..)) {
-            return (false, false, Vec::new());
+            return (false, false, Vec::new(), false, false);
         }
         let held: Vec<Type> = bound
             .iter()
@@ -2153,7 +2188,7 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
                 .iter()
                 .any(|ty| may_reach_store_beside_code(ty, &types));
         let owns = sink && bound.iter().any(|ty| ty.owns_mutable_cell(&types));
-        (sink, owns, held)
+        (sink, owns, held, false, false)
     };
     let staged = |bound: &mut dyn Iterator<Item = &TypedExpr>, result: &Type| {
         staged_types(
@@ -2169,31 +2204,38 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
     // Only the partial applications that the module may make (`partial_results`) count: a value
     // of the type of one that it never makes holds no environment of the site.
     let partials = partial_results(module);
-    let mut found = |(sink, owns, held): SinkSite, ty: &Type, arity: Option<usize>| {
-        sinks |= sink;
-        owned |= owns;
-        if !sink && !owns && held.is_empty() {
-            return;
-        }
-        let made = partial_types(ty, arity)
-            .into_iter()
-            .filter(|partial| partials.contains(partial));
-        for ty in std::iter::once(sink_type(ty)).chain(made) {
-            if sink {
-                sink_types.insert(ty.clone());
+    let mut found =
+        |(sink, owns, held, lends, locks): SinkSite, ty: &Type, arity: Option<usize>| {
+            sinks |= sink;
+            owned |= owns;
+            if !sink && !owns && !lends && !locks && held.is_empty() {
+                return;
             }
-            if owns {
-                owned_types.insert(ty.clone());
+            let made = partial_types(ty, arity)
+                .into_iter()
+                .filter(|partial| partials.contains(partial));
+            for ty in std::iter::once(sink_type(ty)).chain(made) {
+                if sink {
+                    sink_types.insert(ty.clone());
+                }
+                if owns {
+                    owned_types.insert(ty.clone());
+                }
+                if lends {
+                    lend_types.insert(ty.clone());
+                }
+                if locks {
+                    lock_types.insert(ty.clone());
+                }
+                if !held.is_empty() {
+                    holders.push((ty, held.clone()));
+                }
             }
-            if !held.is_empty() {
-                holders.push((ty, held.clone()));
-            }
-        }
-    };
+        };
     for function in &module.functions {
         let locals = named_locals(&function.body);
-        let mut pending = vec![&function.body];
-        while let Some(expression) = pending.pop() {
+        let mut pending = vec![(&function.body, false)];
+        while let Some((expression, is_callee)) = pending.pop() {
             match &expression.kind {
                 E::Closure(id, captures) => {
                     let arity = module.functions[*id]
@@ -2213,7 +2255,30 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
                 // parameter types of the builtin name them. `Owned.function` wraps its argument
                 // in a value that the builtins that take an owned function run later
                 // (`Routine.go`, `WaitGroup.go`, `Time.after_func`).
-                E::Function(_) => {
+                E::Function(func_ref) => {
+                    if !is_callee
+                        && let crate::check::FunctionRef::User(id) = func_ref
+                        && let Some(facts) = stores.get(*id)
+                    {
+                        let lends = facts.top
+                            || facts.calls.iter().any(|call| {
+                                call.arguments.iter().any(|source| {
+                                    source.local || source.overwritten || source.dying
+                                })
+                            });
+                        let locks = facts.top
+                            || facts
+                                .calls
+                                .iter()
+                                .any(|call| call.arguments.iter().any(|source| source.locked));
+                        if lends || locks {
+                            found(
+                                (false, false, Vec::new(), lends, locks),
+                                &expression.ty,
+                                Some(module.functions[*id].parameters.len()),
+                            );
+                        }
+                    }
                     use crate::check::Builtin::{
                         AnchorCreate, AnchorCreateShared, AnchorUpdate, ChannelSend,
                         ChannelTrySend, DataChannelSend, OnceValueGet, OwnedCall, OwnedFunction,
@@ -2246,6 +2311,28 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
                                     part.is_owned_function(&types)
                                 })
                             });
+                        }
+                    }
+                }
+                E::GenericFunction(id, _) => {
+                    if !is_callee && let Some(facts) = stores.get(*id) {
+                        let lends = facts.top
+                            || facts.calls.iter().any(|call| {
+                                call.arguments.iter().any(|source| {
+                                    source.local || source.overwritten || source.dying
+                                })
+                            });
+                        let locks = facts.top
+                            || facts
+                                .calls
+                                .iter()
+                                .any(|call| call.arguments.iter().any(|source| source.locked));
+                        if lends || locks {
+                            found(
+                                (false, false, Vec::new(), lends, locks),
+                                &expression.ty,
+                                Some(module.functions[*id].parameters.len()),
+                            );
                         }
                     }
                 }
@@ -2289,16 +2376,24 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
                         // contents that a lock lends): the partial application stores into what
                         // it binds only when a store may reach through a bound value.
                         let scheme = instance.builtin.scheme();
+                        let locks = matches!(
+                            instance.builtin,
+                            crate::check::Builtin::MutexWith
+                                | crate::check::Builtin::RwMutexWithRead
+                                | crate::check::Builtin::RwMutexWithWrite
+                                | crate::check::Builtin::CondWaitWith
+                        );
+                        let reaches_store = arguments
+                            .iter()
+                            .any(|value| may_reach_store(&value.ty, &types));
                         if arguments.len() < scheme.parameters.len()
-                            && scheme.parameters.iter().any(|parameter| {
-                                matches!(parameter, crate::check::BuiltinType::Function(..))
-                            })
-                            && arguments
-                                .iter()
-                                .any(|value| may_reach_store(&value.ty, &types))
+                            && (locks
+                                || (scheme.parameters.iter().any(|parameter| {
+                                    matches!(parameter, crate::check::BuiltinType::Function(..))
+                                }) && reaches_store))
                         {
                             found(
-                                (true, false, Vec::new()),
+                                (reaches_store, false, Vec::new(), false, locks),
                                 &expression.ty,
                                 scheme.parameters.len().checked_sub(arguments.len()),
                             );
@@ -2314,7 +2409,11 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
                                     || hides_environment(&value.ty, &types)
                             })
                         {
-                            found((true, true, Vec::new()), &expression.ty, Some(0));
+                            found(
+                                (true, true, Vec::new(), false, false),
+                                &expression.ty,
+                                Some(0),
+                            );
                         }
                         // A partial application that the builtin makes of a function value that
                         // it gets (`Owned.call (ref w) cell`, `List.mapr wr (ref cells)`) binds
@@ -2379,9 +2478,29 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
                 }
                 _ => {}
             }
+            if let E::Call(callee, arguments) = &expression.kind
+                && !arguments.is_empty()
+                && known_callee(module, callee).is_some()
+            {
+                pending.push((callee, true));
+                for argument in arguments {
+                    pending.push((argument, false));
+                }
+                continue;
+            }
+            if let E::Binary(BinaryOp::Pipe, left, right) = &expression.kind
+                && matches!(
+                    &right.kind,
+                    E::Function(crate::check::FunctionRef::User(_)) | E::GenericFunction(..)
+                )
+            {
+                pending.push((left, false));
+                pending.push((right, true));
+                continue;
+            }
             expression
                 .try_for_each_child(&mut |child| {
-                    pending.push(child);
+                    pending.push((child, false));
                     Ok(())
                 })
                 .expect("collecting function values cannot fail");
@@ -2391,13 +2510,19 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
     // its type joins those of the owners (and of the sinks) when a value that it holds may hold
     // one of them, until no more do. A closure that captured a `ref` to a record whose cell holds
     // functions of no such type reaches none.
-    if (sinks || owned) && !holders.is_empty() {
+    if (sinks || owned || !lend_types.is_empty() || !lock_types.is_empty()) && !holders.is_empty() {
         let reach = HolderReach::new(&holders, &types);
         if sinks {
             reach.close(&holders, &mut sink_types);
         }
         if owned {
             reach.close(&holders, &mut owned_types);
+        }
+        if !lend_types.is_empty() {
+            reach.close(&holders, &mut lend_types);
+        }
+        if !lock_types.is_empty() {
+            reach.close(&holders, &mut lock_types);
         }
     }
     // Code that gets a dyn value reaches the value that it stores only through the methods of
@@ -2424,6 +2549,8 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
         owned,
         owned_types,
         sink_types,
+        lend_types,
+        lock_types,
         references,
         escaping,
         wrapped,
@@ -2438,10 +2565,15 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
 pub(in crate::ownership) fn flag_sites(module: &CheckedModule) -> BTreeSet<usize> {
     let mut sites: BTreeSet<usize> = module.vtables.values().flatten().copied().collect();
     for function in &module.functions {
-        let mut pending = vec![&function.body];
-        while let Some(expression) = pending.pop() {
+        let mut pending = vec![(&function.body, false)];
+        while let Some((expression, is_callee)) = pending.pop() {
             match &expression.kind {
                 E::Closure(id, _) => {
+                    sites.insert(*id);
+                }
+                E::Function(crate::check::FunctionRef::User(id)) | E::GenericFunction(id, _)
+                    if !is_callee =>
+                {
                     sites.insert(*id);
                 }
                 E::Call(callee, arguments) => {
@@ -2450,20 +2582,35 @@ pub(in crate::ownership) fn flag_sites(module: &CheckedModule) -> BTreeSet<usize
                     {
                         sites.insert(id);
                     }
+                    if !arguments.is_empty() && known_callee(module, callee).is_some() {
+                        pending.push((callee, true));
+                        for argument in arguments {
+                            pending.push((argument, false));
+                        }
+                        continue;
+                    }
                 }
-                E::Binary(BinaryOp::Pipe, _, right) => {
+                E::Binary(BinaryOp::Pipe, left, right) => {
                     let (callee, arguments) = piped_application(right);
                     if let Some(id) = known_callee(module, callee)
                         && arguments.len() + 1 < module.functions[id].parameters.len()
                     {
                         sites.insert(id);
                     }
+                    if matches!(
+                        &right.kind,
+                        E::Function(crate::check::FunctionRef::User(_)) | E::GenericFunction(..)
+                    ) {
+                        pending.push((left, false));
+                        pending.push((right, true));
+                        continue;
+                    }
                 }
                 _ => {}
             }
             expression
                 .try_for_each_child(&mut |child| {
-                    pending.push(child);
+                    pending.push((child, false));
                     Ok(())
                 })
                 .expect("collecting function values cannot fail");
@@ -3154,6 +3301,8 @@ pub(in crate::ownership) struct SinkFlags {
     /// The types (`sink_type`) of the function values that store into what their environment
     /// reaches, and of those that may hold one in their environment (`CallFacts::sink_types`).
     pub(in crate::ownership) sink_types: BTreeSet<Type>,
+    pub(in crate::ownership) lend_types: BTreeSet<Type>,
+    pub(in crate::ownership) lock_types: BTreeSet<Type>,
     pub(in crate::ownership) references: bool,
     /// The types of the values that the module hands to code that runs later.
     pub(in crate::ownership) escaping: BTreeSet<Type>,
