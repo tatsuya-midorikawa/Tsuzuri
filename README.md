@@ -1335,7 +1335,7 @@ node tests/server.mjs target/release/tsuzuri   # PB06: tsuzuri serve（Unix だ�
 node tests/wasm_threads.mjs target/release/tsuzuri
 node tests/wasm_threads_stress.mjs target/release/tsuzuri   # WASM threads の pool を 1〜7 ワーカーで、グループ・入れ子・共有状態・pipeline の厳密な値と照合する（PR06）。引数は [コンパイラ] [rounds（既定 12）]。止まったら watchdog が終了させる
 node tests/wasm_memory.mjs target/release/tsuzuri
-node tests/wasm_heap.mjs   # WASM の heap だけを wasm32・wasm64 で検査（compiler は不要。wasm64 は Node.js 24 以降。PM05）。手で導いたアドレス、不変条件の検査、穴を複数残す確保（大きな一時配列を解放したあとに小さなブロックが生き残る列）、取っておく穴の上限（最近の最大の要求の 2 倍まで、1/64 ずつ忘れる）、生きているデータが一定の乱数列や、数十 KB のブロックの無作為な置き換えで heap が上限まで伸びないこと
+node tests/wasm_heap.mjs   # WASM の heap だけを wasm32・wasm64 で検査（compiler は不要。wasm64 は Node.js 24 以降。PM05）。手で導いたアドレス、不変条件の検査、穴を複数残す確保と 2 個目以降の見送り上限（16 KiB、GC23。大きな一時配列を解放したあとに小さなブロックが生き残る列と、部品をまとめて解放する列）、取っておく穴の上限（最近の最大の要求の 2 倍まで、1/64 ずつ忘れる）、生きているデータが一定の乱数列や、数十 KB のブロックの無作為な置き換えで heap が上限まで伸びないこと
 node tests/bindings.mjs target/release/tsuzuri   # 生成グルー（TSUZURI_TSC で TypeScript の bin/tsc を指定できる。相対パスも解決し、存在しないパスは失敗。CI は .github/workflows/ci.yml で TypeScript 6.0.3 を入れて PR ごとに実行、GA24）
 node tests/bindings_threads.mjs target/release/tsuzuri   # スレッドのグルー（TSUZURI_BROWSER か TSUZURI_PLAYWRIGHT で実ブラウザも）
 node tests/host_bindings.mjs target/release/tsuzuri   # 共有ライブラリと C#・Python・C++ のバインディング（dotnet が無ければ C# を飛ばす）

@@ -45,3 +45,20 @@ fn steady_churn slots rounds spread seed =
         let row = Vec.at index (ref values)
         total = total * 31 + row[0] + row[row.length - 1] + (row.length as i64u)
     total as i64
+
+// GC23: each round allocates 20 small parts (4,000 bytes) and one large temporary (100,000 bytes), keeps one 100-byte
+// digest, and frees the parts and temporary. Without the 16 KiB skipped-byte budget (`@tz.heap.skipped`), every round
+// leaves a new 80 KB hole behind and traps around round 195 in the default 16 MiB heap.
+def bytes :: i64 -> [ubyte]
+fn bytes size = Array.create size 1ubyte
+
+export def grouped :: own i64 -> i64
+fn grouped count =
+    let mut digests: Vec<[ubyte]> = Vec.with_cap count
+    let mut total = 0
+    for r in 0 ..< count do
+        let parts = Array.init 20 (\_ -> bytes 4000)
+        digests = Vec.push_owned (bytes 100) digests
+        let joined = bytes 100000
+        total = total + (parts[r % 20][r] as i64) + (joined[r] as i64)
+    total + Vec.len (ref digests)

@@ -2800,6 +2800,7 @@ const suites = {
     cases: [
       ["churn", [3600n], 1800n * 299999n + 1800n * 37499n + 3600n],
       ["steady_churn", [100n, 10000n, 8000n, 42n], BigInt.asIntN(64, steadyChurnReference(100, 10000, 8000, 42n))],
+      ["grouped", [3000n], 9000n],
     ],
   },
   array_bulk: {

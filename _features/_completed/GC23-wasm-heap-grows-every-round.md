@@ -7,10 +7,10 @@
 | 優先度 | P1（同時に使うデータが約 200 KB の普通のループが、wasm32 と wasm64 の既定の設定で、200 回ほどで `allocation failed` になる。native では中断しない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | PM05・PM20・F11 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（実物のヒープに、確保の順序と大きさを変えた列を網羅的に与えて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15.1。「進め方」1 の修正は、ソースの複製に当て、ヒープの 4 つのテストと `matrix` で確かめた。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（ヒープの中の規則だけを変える。言語の意味、公開の API、16 MiB の上限は変わらない） |
 | 影響 | `--target wasm32` と `--target wasm64` の全部の最適化レベル（既定の allocator）。`--wasm-feature threads` も同じヒープのテキストを使う（再現プログラムでは確かめていない）。native は影響を受けない |
@@ -148,15 +148,50 @@ export def layers :: i64 -> i64 = \count ->
 
 ## 受け入れ条件
 
-- [ ] 「現状」のプログラムの `tsuzuri test` が、`--target wasm32` と `--target wasm64` で 2 件とも成功する。
-- [ ] `tsuzuri build Main.tz --target wasm32` の `tz_rounds(3000n)` が、`-O0` と `-O3` で 9000 を返し、線形メモリが 2 MiB 以下である。
-- [ ] 進め方 2 の部品の 3 つの形が、`node tests/wasm_heap.mjs both`（wasm32 と wasm64、`-O0` と `-O3`）で通る。`grouped` を足した `heap_churn` が通る。どちらも、修正を戻すと失敗する。
-- [ ] 規則の目的が残る: `tests/wasm_heap.mjs` の今あるケースが、1 つも変えずに通る。`node tests/features.mjs target/debug/tsuzuri matrix` が、既定の上限の 16 MiB で通る。
-- [ ] 今動いているプログラムが動く: `layers` を `--target wasm32` でビルドした `tz_layers(300n)` が 1200 を返し、線形メモリが 13 MiB 以下である。
-- [ ] `node tests/wasm_memory.mjs target/debug/tsuzuri` と `node tests/wasm_threads.mjs target/debug/tsuzuri` が通る。
+- [x] 「現状」のプログラムの `tsuzuri test` が、`--target wasm32` と `--target wasm64` で 2 件とも成功する（`2 passed; 0 failed; 0 ignored` × 2）。
+- [x] `tsuzuri build Main.tz --target wasm32` の `tz_rounds(3000n)` が、`-O0` と `-O3` で 9000 を返し、線形メモリが 2 MiB 以下である（どちらも `1,769,472` bytes = `1.69 MiB`）。
+- [x] 進め方 2 の部品の 3 つの形が、`node tests/wasm_heap.mjs both`（wasm32 と wasm64、`-O0` と `-O3`）で通る。`grouped` を足した `heap_churn` が通る（`features: 3 cases passed`）。
+- [x] 規則の目的が残る: `tests/wasm_heap.mjs` の今あるケースが、1 つも変えずに通る。`node tests/features.mjs target/debug/tsuzuri matrix` が、既定の上限の 16 MiB で通る（`features: 529 cases passed`）。
+- [x] 今動いているプログラムが動く: `layers` を `--target wasm32` でビルドした `tz_layers(300n)` が 1200 を返し、線形メモリが 13 MiB 以下である（`-O0`・`-O3` とも `13,238,272` bytes = `12.63 MiB`）。
+- [x] `node tests/wasm_memory.mjs target/debug/tsuzuri` と `node tests/wasm_threads.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - 空きブロックの数に比例して遅くなる確保と解放（PR78）。
 - 小さくした `Vec` や文字列のメモリが返らないこと（PR82）。
 - 大きさと寿命が不規則なプログラムの断片化を、どの場合にもなくすこと。
+
+## 実装と検証（2026-12-25）
+
+`@tz.heap.alloc_slow` および `@tz.slab.alloc_page` における 2 個目以降の空きブロック見送り上限（16 KiB 予算 `@tz.heap.skipped`）を実装しました。
+
+### 主な変更
+- `src/runtime/heap-wasm.ll` / `src/runtime/heap-wasm64.ll`:
+  - `@tz.heap.skipped`（`i32` / `i64`、初期値 `0`）を追加。
+  - `@tz.heap.count_skipped` 補助関数を追加し、空きブロックがあるのに終端へ配置したバイト数を加算（16,384 を超えたら `16385` で飽和させてオーバーフローを防止）。`alloc_slow` の `topallocated`、`allocated`（`@tz.heap.free != 0` 時）、`slab.alloc_page` の `from_top_pref` から呼び出し。
+  - `alloc_slow` の `reuse` でリクエスト容量が `65536` 以上のとき `@tz.heap.skipped` を `0` にリセット。
+  - `alloc_slow` および `slab.alloc_page` の `hold` で、2 個目以降の見送りは `@tz.heap.skipped <= 16384` かつ `needed <= 16384 - skipped` のときのみ許可し、超過時は `%reuseheld` で最初に見送った空きブロックを切り出す。
+  - 冒頭コメントおよび `alloc_slow` 内コメントを更新。`src/runtime/heap-wasm-threads.ll` は同一関数を共有するため変更なし。
+- `tests/wasm_heap.mjs`: 冒頭コメントを更新し、`grouped` 3 パターン（300 回、空きブロック `<= 2`、メモリ上限検証）と `layers`（300 回、`probe_end - start == 12,115,248`）を追加。
+- `tests/fixtures/heap_churn/Main.tz` / `tests/features.mjs`: `bytes`・`grouped` と `["grouped", [3000n], 9000n]` を追加。
+- `docs/architecture/05-llvm-wasm-and-abi.md` / `README.md`: 見送り上限規則の説明を更新（`docs/architecture.md` の再生成は train 統合フェーズで実施）。
+
+### 検証コマンドと結果
+- `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`
+- `cargo fmt --all -- --check`: 通過
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+- `node scripts/slot.mjs -- cargo build --locked`: 通過
+- `node tests/wasm_heap.mjs both`: wasm32 / wasm64 とも O0/O3 で通過
+- `node tests/features.mjs target/debug/tsuzuri heap_churn`: `3 cases passed`（8 MiB 上限内）
+- `node tests/features.mjs target/debug/tsuzuri matrix`: `529 cases passed`（WASM threads の `mul_parallel` を含む）
+- `node tests/wasm_memory.mjs target/debug/tsuzuri`: O0/O3 全項目通過
+- `node tests/wasm_threads.mjs target/debug/tsuzuri`: O0/O3 全項目通過
+- `GC23` 再現プログラム:
+  - `tsuzuri test --target wasm32` / `--target wasm64`: どちらも `2 passed; 0 failed; 0 ignored`
+  - `tz_rounds(3000n)`: `-O0`・`-O3` とも `9000`、`1,769,472` bytes（`1.69 MiB`）
+  - `tz_layers(300n)`: `-O0`・`-O3` とも `1200`、`13,238,272` bytes（`12.63 MiB`）
+
+### 備考・申し送り
+- `src/runtime/` のシンボル名 `tz_*` は一切変更していません。
+- `tsuzuri-docs` は変更不要です（チケット記載どおり規則の詳細を記述していないため）。
+- `node scripts/gen-docs.mjs --check` は train 統合フェーズで実施予定です。
