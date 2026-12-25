@@ -1733,7 +1733,7 @@ pub enum RecordPassing {
 /// W36: the passing of `ty` in a parameter or result position of an `extern def`. A `@c_layout`
 /// record without `ref` is the C struct by value; an unmarked record, `ref R` and `ref mut R` are
 /// pointers; anything that is not a record is `None`. `export def` does not use this: its records
-/// stay pointers. A callback takes no record at all ([`callback`]).
+/// stay pointers. On native targets, a callback may pass or return `@c_layout` records ([`callback`]).
 pub fn extern_record_passing(ty: &Type, types: &TypeContext<'_>) -> Option<RecordPassing> {
     match ty {
         Type::Record(..)

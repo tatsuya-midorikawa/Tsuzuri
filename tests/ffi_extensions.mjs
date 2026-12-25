@@ -549,4 +549,77 @@ try {
     assert.ok(!WebAssembly.Module.exports(new WebAssembly.Module(readFileSync(plain))).some(({ name }) => name === "__indirect_function_table"));
     console.log(`ffi extensions: WASM ${optimization} passed`);
   }
+
+  // GD56: C host includes generated header for all 13 native callback types and links -O0 / -O3 objects.
+  const cbDir = join(root, "gd56");
+  mkdirSync(cbDir);
+  const cbFixture = resolve("tests/fixtures/callback_header");
+  const cbHeader = join(cbDir, "callback_header.h");
+  execute(compiler, ["build", cbFixture, "--emit", "header", "-o", cbHeader]);
+  const cbHeaderText = readFileSync(cbHeader, "utf8");
+  assert.doesNotMatch(cbHeaderText, /tsuzuri_alloc|tsuzuri_free/);
+  const cbHost = join(cbDir, "host.c");
+  writeFileSync(cbHost, `#undef NDEBUG
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include "callback_header.h"
+
+struct tz_handle_4Main_1K_s { int tag; };
+static struct tz_handle_4Main_1K_s handle_k = { 7 };
+
+void tsuzuri_host_Main_cb_mut_i64(void (*arg0)(int64_t *)) {
+    int64_t v = 5; arg0(&v); assert(v == 15);
+}
+void tsuzuri_host_Main_cb_mut_i8(void (*arg0)(int8_t *)) {
+    int8_t v = 3; arg0(&v); assert(v == 5);
+}
+void tsuzuri_host_Main_cb_mut_bool(void (*arg0)(int32_t *)) {
+    int32_t v = 0; arg0(&v); assert(v == 1);
+}
+void tsuzuri_host_Main_cb_mut_k(void (*arg0)(tz_handle_4Main_1K *)) {
+    tz_handle_4Main_1K h = &handle_k; arg0(&h); assert(h == &handle_k);
+}
+void tsuzuri_host_Main_cb_mut_p(void (*arg0)(tz_record_4Main_1P *)) {
+    tz_record_4Main_1P p = { 2, 1.0 }; arg0(&p); assert(p.x == 7 && p.y == 1.5);
+}
+int64_t tsuzuri_host_Main_cb_p_val(int64_t (*arg0)(tz_record_4Main_1P)) {
+    tz_record_4Main_1P p = { 4, 2.5 }; return arg0(p); /* 4 + 5 = 9 */
+}
+int32_t tsuzuri_host_Main_cb_ret_p(tz_record_4Main_1P (*arg0)(int32_t)) {
+    tz_record_4Main_1P p = arg0(4); assert(p.y == 4.25); return p.x; /* 12 */
+}
+int64_t tsuzuri_host_Main_cb_ref_i32s(int64_t (*arg0)(const int32_t *, int64_t)) {
+    const int32_t xs[] = { 1, 2, 3, 4 }; return arg0(xs, 4); /* 10 */
+}
+void tsuzuri_host_Main_cb_mut_f32s(void (*arg0)(float *, int64_t)) {
+    float xs[] = { 1.5f, 3.0f }; arg0(xs, 2); assert(xs[0] == 3.0f && xs[1] == 6.0f);
+}
+float tsuzuri_host_Main_cb_ref_c32s(float (*arg0)(const float *, int64_t)) {
+    const float xs[] = { 1.0f, 0.5f, 2.0f, 1.5f }; return arg0(xs, 2); /* 5.0 */
+}
+int64_t tsuzuri_host_Main_cb_ref_ps(int64_t (*arg0)(const tz_record_4Main_1P *, int64_t)) {
+    const tz_record_4Main_1P xs[] = { { 10, 0.0 }, { 20, 0.0 } }; return arg0(xs, 2); /* 30 */
+}
+void tsuzuri_host_Main_cb_mut_ps(void (*arg0)(tz_record_4Main_1P *, int64_t)) {
+    tz_record_4Main_1P xs[] = { { 1, 2.0 }, { 3, 4.0 } }; arg0(xs, 2);
+    assert(xs[0].x == 2 && xs[0].y == 2.0 && xs[1].x == 4 && xs[1].y == 4.0);
+}
+int32_t tsuzuri_host_Main_cb_ref_p(int32_t (*arg0)(const tz_record_4Main_1P *)) {
+    const tz_record_4Main_1P p = { 5, 0.0 }; return arg0(&p); /* 12 */
+}
+int main(void) {
+    /* 1 + 9 + 12 + 10 + 10 + 30 + 12 = 84 */
+    assert(tz_start(1) == 84);
+    printf("gd56 ok\\n");
+    return 0;
+}
+`);
+  for (const optimization of ["-O0", "-O3"]) {
+    const obj = join(cbDir, `cb${optimization}.o`);
+    const exe = join(cbDir, `cb${optimization}`);
+    execute(compiler, ["build", cbFixture, "--emit", "object", optimization, "--no-cache", "-o", obj]);
+    execute(clang, ["-std=c11", "-Wall", "-Wextra", "-Werror", optimization, `-I${cbDir}`, cbHost, obj, "-o", exe]);
+    assert.equal(execute(exe, []).stdout, "gd56 ok\n", `GD56 ${optimization}`);
+  }
 } finally { rmSync(root, { recursive: true, force: true }); }
