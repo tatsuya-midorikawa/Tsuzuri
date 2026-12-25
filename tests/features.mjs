@@ -4097,10 +4097,15 @@ const suites = {
       ["ga71_pointee", [5n], 11n],
       ["ga71_reborrow_cd", [1n], 4404n],
       ["ga71_reborrow_order", [1n], 46986850n],
+      ["cents", [5n, 1n], 500n],
+      ["cents", [-5n, 1n], 500n],
+      ["item", [2n, 2n], 30n],
+      ["item", [3n, 0n], 0n],
     ],
     traps: [
       ["trap_second_arg", []],
       ["trap_fn_before_arg", []],
+      ["item", [3n, 1n]],
     ],
   },
   maybe_result: {

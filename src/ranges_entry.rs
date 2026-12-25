@@ -644,11 +644,8 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
             if let Some(entries) = by_addr.remove(&address(expr)) {
                 for (target_id, mode) in entries {
                     let target = &module.functions[target_id];
-                    let same_owner = caller_id == target_id
-                        || (caller.module == "$lambda"
-                            && target.module == "$lambda"
-                            && caller.origin.parent.is_some()
-                            && caller.origin.parent == target.origin.parent);
+                    let same_owner =
+                        caller_id == target_id || same_lambda_owner(module, caller_id, target_id);
                     let flags = if same_owner && let Some(args) = site_arg_exprs(module, expr, mode)
                     {
                         let param_offset = if matches!(mode, SiteMode::LocalCall { .. }) {
@@ -656,14 +653,22 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
                         } else {
                             0
                         };
+                        let caller_limit = if caller_id == target_id {
+                            caller.parameters.len()
+                        } else {
+                            caller.capture_count
+                        };
                         (0..args.len())
                             .map(|arg_idx| {
-                                let Some(param) = target.parameters.get(param_offset + arg_idx)
-                                else {
+                                let param_idx = param_offset + arg_idx;
+                                if caller_id != target_id && param_idx >= target.capture_count {
+                                    return false;
+                                }
+                                let Some(param) = target.parameters.get(param_idx) else {
                                     return false;
                                 };
                                 matches!(args[arg_idx].kind, TypedExprKind::Local(id) if id == param.id)
-                                    && caller.parameters.iter().any(|p| {
+                                    && caller.parameters.iter().take(caller_limit).any(|p| {
                                         p.id == param.id && !p.mutable && p.ty == param.ty
                                     })
                             })
@@ -686,24 +691,52 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
     let mut walked_ok = BTreeSet::new();
 
     for component in sccs {
-        for func_id in component {
-            // Finalize `func_id`'s entry facts from all sites targeting `func_id`.
-            if let Some(sites) = sites_by_target.get(&func_id) {
-                let finalized = finalize_function(
-                    module,
-                    func_id,
-                    sites,
-                    captures_ok[func_id],
-                    own_ok[func_id],
-                    own_has_beta[func_id],
-                    &scc_id,
-                    &carry_over_flags,
-                    self_tail_plans.get(&func_id),
-                    &recorded_by_caller,
-                    &walked_ok,
-                );
-                if !finalized.is_empty() {
-                    table.facts.insert(func_id, finalized);
+        for &func_id in &component {
+            // Finalize `func_id`'s entry facts from all sites targeting `func_id` and any
+            // sibling `$lambda` lifted from the same parent in the same SCC (GA91).
+            if let Some(own_sites) = sites_by_target.get(&func_id) {
+                let mut total_sites = own_sites.len();
+                let mut sibling_sites = Vec::new();
+                for &member_id in &component {
+                    if member_id == func_id || !same_lambda_owner(module, func_id, member_id) {
+                        continue;
+                    }
+                    if let Some(sites) = sites_by_target.get(&member_id) {
+                        total_sites = total_sites.saturating_add(sites.len());
+                        if total_sites > MAX_SITES {
+                            break;
+                        }
+                        sibling_sites.push(sites);
+                    }
+                }
+                if total_sites <= MAX_SITES {
+                    let combined;
+                    let group_sites = if sibling_sites.is_empty() {
+                        own_sites.as_slice()
+                    } else {
+                        combined = own_sites
+                            .iter()
+                            .chain(sibling_sites.into_iter().flat_map(|sites| sites.iter()))
+                            .copied()
+                            .collect::<Vec<_>>();
+                        combined.as_slice()
+                    };
+                    let finalized = finalize_function(
+                        module,
+                        func_id,
+                        group_sites,
+                        captures_ok[func_id],
+                        own_ok[func_id],
+                        own_has_beta[func_id],
+                        &scc_id,
+                        &carry_over_flags,
+                        self_tail_plans.get(&func_id),
+                        &recorded_by_caller,
+                        &walked_ok,
+                    );
+                    if !finalized.is_empty() {
+                        table.facts.insert(func_id, finalized);
+                    }
                 }
             }
 
@@ -743,6 +776,15 @@ pub(super) fn entry_table_within(module: &CheckedModule, total_budget: usize) ->
     }
 
     table
+}
+
+fn same_lambda_owner(module: &CheckedModule, caller_id: usize, target_id: usize) -> bool {
+    let caller = &module.functions[caller_id];
+    let target = &module.functions[target_id];
+    caller.module == "$lambda"
+        && target.module == "$lambda"
+        && caller.origin.parent.is_some()
+        && caller.origin.parent == target.origin.parent
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -786,19 +828,42 @@ fn finalize_function(
         }
     }
 
+    let capture_by_local: BTreeMap<usize, usize> = function
+        .parameters
+        .iter()
+        .enumerate()
+        .take(capture_count)
+        .map(|(idx, param)| (param.id, idx))
+        .collect();
+    let map_param = |site: &ResolvedSite, arg_idx: usize| -> Option<usize> {
+        let site_param_idx = site.param_offset + arg_idx;
+        if site.target_id == target_id {
+            return (site_param_idx < param_count).then_some(site_param_idx);
+        }
+        let site_target = &module.functions[site.target_id];
+        if site_param_idx >= site_target.capture_count {
+            return None;
+        }
+        let site_param = site_target.parameters.get(site_param_idx)?;
+        let &target_idx = capture_by_local.get(&site_param.id)?;
+        let target_param = &function.parameters[target_idx];
+        (!site_param.mutable && !target_param.mutable && site_param.ty == target_param.ty)
+            .then_some(target_idx)
+    };
+
     for &site in sites {
         if scc_id[site.caller_id] == scc_id[target_id] {
-            let flags = carry_over_flags.get(&(site.caller_id, target_id, site.site_addr));
+            let flags = carry_over_flags.get(&(site.caller_id, site.target_id, site.site_addr));
             for arg_idx in 0..site.arg_count {
-                let param_idx = site.param_offset + arg_idx;
-                if param_idx >= param_count {
+                let Some(param_idx) = map_param(&site, arg_idx) else {
                     continue;
-                }
+                };
                 if flags.and_then(|f| f.get(arg_idx)).copied().unwrap_or(false) {
                     continue;
                 }
                 let param = &function.parameters[param_idx];
                 if site.caller_id == target_id
+                    && site.target_id == target_id
                     && site.self_tail_jump
                     && can_loop_nonneg
                     && !param.mutable
@@ -824,8 +889,10 @@ fn finalize_function(
             .flatten();
 
         for arg_idx in 0..site.arg_count {
-            let param_idx = site.param_offset + arg_idx;
-            if param_idx >= param_count || poisoned[param_idx] {
+            let Some(param_idx) = map_param(&site, arg_idx) else {
+                continue;
+            };
+            if poisoned[param_idx] {
                 continue;
             }
             let param = &function.parameters[param_idx];
@@ -873,8 +940,10 @@ fn finalize_function(
 
         if let Some(rec) = recorded {
             for p_arg in 0..site.arg_count {
-                let p_idx = site.param_offset + p_arg;
-                if p_idx >= param_count || poisoned[p_idx] {
+                let Some(p_idx) = map_param(&site, p_arg) else {
+                    continue;
+                };
+                if poisoned[p_idx] {
                     continue;
                 }
                 let p_cap = p_idx < capture_count;
@@ -883,8 +952,10 @@ fn finalize_function(
                     continue;
                 }
                 for k_arg in 0..site.arg_count {
-                    let k_idx = site.param_offset + k_arg;
-                    if k_idx >= param_count || poisoned[k_idx] {
+                    let Some(k_idx) = map_param(&site, k_arg) else {
+                        continue;
+                    };
+                    if poisoned[k_idx] {
                         continue;
                     }
                     let k_cap = k_idx < capture_count;

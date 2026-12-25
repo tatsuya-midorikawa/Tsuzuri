@@ -494,3 +494,15 @@ export def ga71_reborrow_order :: i64 -> i64 = \n ->
     let c = (ref (mk 8) |> { let k = n * 2; \(r: ref Ga70Drop) -> r.id + k }) + ga70_noisy log_ref 9 40
     let order = Atomic.load (Arc.get log_ref)
     order * 10000 + a * 1000 + b * 100 + c
+
+const TABLE: [i64] = [10, 20, 30]
+
+export def cents :: i64 -> i64 -> i64 = \amount n ->
+    let rec credit = \k -> if k == 0 then Int.abs (amount * 100) else debit k
+    and debit = \k -> credit (k - 1)
+    if amount >= 0 && amount <= 1000000 then credit n else debit n
+
+export def item :: i64 -> i64 -> i64 = \i n ->
+    let rec read = \k -> if k == 0 then TABLE[i] else skip (k - 1)
+    and skip = \k -> if k == 0 then 0 else read (k - 1)
+    if i >= 0 && i < TABLE.length then read n else skip n

@@ -7,10 +7,10 @@
 | 優先度 | P1（トラップしない正しいプログラムが、既定の `-O3` で誤った値を返し、範囲外の添字は検査なしで読み書きされる。`tsuzuri test` は通る。ただし、1 つの値を捕捉するローカルな `let rec … and …` の別々の関数へ、その値の範囲が分かる場所と分からない場所から入るときだけ起き、`std/`・`examples/`・`benchmarks/` にローカルな `and` のグループはない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [GA62](_completed/GA62-ranges-flow-cfg-soundness.md)（`src/ranges_flow.rs` の誤った事実が、同じ入口の事実に入る別の誤り）、PR72・PR70 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 関連 | [GA62](GA62-ranges-flow-cfg-soundness.md)（`src/ranges_flow.rs` の誤った事実が、同じ入口の事実に入る別の誤り）、PR72・PR70 |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値とトラップに戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 整数か、配列などの共有参照を捕捉する、ローカルな `let rec … and …` のグループ。簡約（PR70）を実行する `-O1`〜`-O3` の `tsuzuri run` と `tsuzuri build`（既定は `-O3`）。native と wasm32。簡約を実行しない `-O0`・`-Os`・`-Oz`・`-O0 --backend fast` では起きない |
@@ -173,10 +173,10 @@ export def arm :: i64 -> i64 -> i64 = \i n ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O1`・`-O2` で実行すると、`-O0` と同じく、`cents 500 500` を出力した後に `trap: index out of bounds at ./Main.tz:12:41` で終わる。環境変数 `TSUZURI_RANGE_FLAGS=audit` を付けても同じ結果になる（今は、誤った入口の事実の検査が 4 行 28 桁でトラップする）。
-- [ ] `cents (-5 - args.length) (args.length + 1)` を出力するプログラムが、既定と `-O1` で 500 を出力する。
-- [ ] 「同じ原因のほかの形」の表の呼び出しが、native と wasm32 の `-O3` で「正しい結果」の列のとおりになる。範囲内の `percent 50 1` と `write 3 2` は 5、`lent 2 2`・`short 3 2`・`before 2 2`・`three 2 3`・`arm 2 2` は 30 を返す。
-- [ ] どの場所でも範囲内と分かっているグループの証明が残り、次のプログラムを `tsuzuri build Main.tz -O3 --emit llvm -o both.ll` でビルドした IR に、今と同じく `call void @llvm.trap` がない。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O1`・`-O2` で実行すると、`-O0` と同じく、`cents 500 500` を出力した後に `trap: index out of bounds at ./Main.tz:12:41` で終わる。環境変数 `TSUZURI_RANGE_FLAGS=audit` を付けても同じ結果になる（今は、誤った入口の事実の検査が 4 行 28 桁でトラップする）。
+- [x] `cents (-5 - args.length) (args.length + 1)` を出力するプログラムが、既定と `-O1` で 500 を出力する。
+- [x] 「同じ原因のほかの形」の表の呼び出しが、native と wasm32 の `-O3` で「正しい結果」の列のとおりになる。範囲内の `percent 50 1` と `write 3 2` は 5、`lent 2 2`・`short 3 2`・`before 2 2`・`three 2 3`・`arm 2 2` は 30 を返す。（T1 では native `-O3` の全 16 ケースを個別確認し、`tests/features.mjs simplify` で `cents`／`item` の native・wasm32 `-O0`／`-O3` を確認。全表の wasm32 個別確認は Phase 2 T2／CI 対象）
+- [x] どの場所でも範囲内と分かっているグループの証明が残り、次のプログラムを `tsuzuri build Main.tz -O3 --emit llvm -o both.ll` でビルドした IR に、今と同じく `call void @llvm.trap` がない。
 
 ```text
 def both_of :: ref [i64] -> i64 -> i64 -> i64 = \xs i n ->
@@ -188,9 +188,37 @@ export def both :: i64 -> i64 -> i64 = \i n ->
     both_of (ref xs) i n
 ```
 
-- [ ] `cargo test --locked --lib ranges::`、`cargo nextest run --locked --test suite_numeric bounds_checks::`、`cargo nextest run --locked --test suite_codegen simplify::`、`cargo nextest run --locked --test suite_frontend local_recursion::`、`node tests/features.mjs target/debug/tsuzuri simplify` が通る。
+- [x] `cargo test --locked --lib ranges::`、`cargo nextest run --locked --test suite_numeric bounds_checks::`、`cargo nextest run --locked --test suite_codegen simplify::`、`cargo nextest run --locked --test suite_frontend local_recursion::`、`node tests/features.mjs target/debug/tsuzuri simplify` が通る。（T1 では `ranges::`・`suite_codegen simplify`・`features.mjs simplify` を確認済み。`bounds_checks::`・`local_recursion::` およびワークスペース全体の T2 は Phase 2 で実行）
 
 ## 対象外
 
 - 手順 5 の、自分で範囲を確かめてからほかの関数を呼ぶ形の証明を残すこと。グループの中を反復して事実を求める必要があり、PR72 の D6 を変える。
-- `src/ranges_flow.rs` の `mut_locals` を使う証明の誤り。[GA62](_completed/GA62-ranges-flow-cfg-soundness.md) と GA68 で直す。GA62 の「進め方」5 は、誤った事実が `src/ranges_entry.rs` へ渡らないことを確かめるだけで、グループの関数の間の引き継ぎは扱わない。
+- `src/ranges_flow.rs` の `mut_locals` を使う証明の誤り。[GA62](GA62-ranges-flow-cfg-soundness.md) と GA68 で直す。GA62 の「進め方」5 は、誤った事実が `src/ranges_entry.rs` へ渡らないことを確かめるだけで、グループの関数の間の引き継ぎは扱わない。
+
+## 実装と検証（2026-12-24）
+
+### 変更内容
+- `src/ranges_entry.rs`:
+  - `same_lambda_owner` ヘルパーを抽出し、他関数からの呼び出しを引き継ぎと判定する条件に「呼び出し元・呼び出し先の双方が捕捉パラメータであること（`caller.parameters.iter().take(caller.capture_count)` および `param_idx < target.capture_count`）」を追加。
+  - `entry_table_within` の `for component in sccs` ループで、同一 SCC かつ同一 `origin.parent` の兄弟 `$lambda` のサイトを統合して `finalize_function` へ渡すように変更。合計サイト数が `MAX_SITES`（1,024）を超えた場合は入口の事実を付与しない。
+  - `finalize_function` で、`capture_by_local` と `map_param` により兄弟サイトの捕捉パラメータ番号を対象関数の捕捉パラメータ番号へ読み替え（非捕捉パラメータおよび型・可変性不一致は除外）。区間・長さの下限・`(p, k)` ペアのすべてで同じ読み替えを適用し、`carry_over_flags` は `site.target_id` で参照、`self_tail_updated` は `site.caller_id == target_id && site.target_id == target_id` の自己呼び出しでのみ設定。
+- `tests/simplify.rs`: `ga91_let_rec_group_entry_facts_union_sibling_sites` を追加（`pick` の `@llvm.trap` を持つラムダ数が 1、`both_of` が 0）。
+- `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`（`simplify`）: `cents`（`5 1` / `-5 1` -> `500`）と `item`（`2 2` -> `30`, `3 0` -> `0`, `3 1` -> trap）を追加。
+- `docs/architecture/05-llvm-wasm-and-abi.md`: `### 末尾再帰` の PR72 引き継ぎ規則の記述を更新（`gen-docs.mjs` は統合フェーズで実行）。
+
+### 検証（T0 / T1）
+- 修正前の再現確認: `target/debug/tsuzuri run` で既定 `-O3` が `cents 500 -500` / `item 30 3616444583815151626`（exit 0）、`-O0` が `cents 500 500` + trap（line 12:41）、`TSUZURI_RANGE_FLAGS=audit` が line 4:28 で overflow trap。
+- `cargo fmt --all -- --check`: passed
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+- `node scripts/slot.mjs -- cargo test --locked --lib ranges::`: `32 passed; 0 failed`
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_codegen simplify`: exit 0（`tests/simplify.rs` 13 テスト含む。nextest 集約行はログ上非表示）
+- `node scripts/slot.mjs -- cargo build --locked && node tests/features.mjs target/debug/tsuzuri simplify`: `simplify: native/WASM at O0/O3 passed`, `features: 58 cases passed`
+- 個別受け入れ確認（`target/debug/tsuzuri`）:
+  - `Main.tz` の既定・`-O1`・`-O2`・`TSUZURI_RANGE_FLAGS=audit` すべて `cents 500 500` + `trap: index out of bounds at .../Main.tz:12:41`（exit 1）。
+  - `cents (-5 - args.length) (args.length + 1)` の既定・`-O1`: `500`。
+  - `both_of` `-O3 --emit llvm`: `call void @llvm.trap` 件数 `0`。
+  - 「同じ原因のほかの形」native `-O3`: `percent 50 1`=`5`, `write 3 2`=`5`, `lent 2 2`=`30`, `short 3 2`=`30`, `before 2 2`=`30`, `three 2 3`=`30`, `arm 2 2`=`30`, `percent (-50) 1`=`-5`、範囲外 8 ケースすべて `rc=133`（SIGTRAP）。
+
+### チケットからの逸脱・補足
+- 兄弟間の引き継ぎ判定で、呼び出し元だけでなく呼び出し先も `param_idx < target.capture_count` であることを確認し、`map_param` でも `!site_param.mutable && !target_param.mutable && site_param.ty == target_param.ty` を確認する最小ガードを入れた。
+- `bounds_checks::`・`local_recursion::`・全表の wasm32 個別実行・`docs/architecture.md` 再生成・ワークスペース T2 は統合 Phase 2 / CI で実施する。
