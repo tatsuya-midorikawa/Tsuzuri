@@ -622,18 +622,23 @@ const WEAK_ALLOC_HEADER: &str = "define weak ptr @tsuzuri_alloc(i64 %size) nounw
 const WEAK_FREE_HEADER: &str = "define weak void @tsuzuri_free(ptr %value) nounwind";
 const WEAK_FREE_TENSOR_PREFIX: &str = "define weak void @tsuzuri_free_tensor_";
 
-/// W05: the copy of `tsuzuri_alloc` and `tsuzuri_free` that a Windows DLL exports. `link.exe`
-/// cannot export a weak definition without COMDAT and LLD names a weak import `.weak.<name>.default.<symbol>`,
-/// so the DLL defines them strongly. Only a Windows `--emit shared` build calls this; every other
-/// output keeps the weak definitions that let several Tsuzuri objects share one host.
-pub(crate) fn with_exported_allocator(ir: String) -> String {
+/// W05 / GC81: the copy of `tsuzuri_alloc`, `tsuzuri_free`, and `tsuzuri_free_tensor_*` that a
+/// shared library defines strongly so each dylib / DLL / SO keeps its own allocator instead of
+/// coalescing weak definitions with another library or the host executable (`dllexport` on Windows).
+/// Objects and LLVM IR keep the weak definitions that let several Tsuzuri objects share one host.
+pub(crate) fn with_exported_allocator(ir: String, dllexport: bool) -> String {
+    let linkage = if dllexport {
+        "define dllexport "
+    } else {
+        "define "
+    };
     let mut output = String::with_capacity(ir.len() + 16);
     for line in ir.lines() {
         if line.starts_with(WEAK_ALLOC_HEADER)
             || line.starts_with(WEAK_FREE_HEADER)
             || line.starts_with(WEAK_FREE_TENSOR_PREFIX)
         {
-            let _ = writeln!(output, "define dllexport {}", &line["define weak ".len()..]);
+            let _ = writeln!(output, "{linkage}{}", &line["define weak ".len()..]);
         } else {
             let _ = writeln!(output, "{line}");
         }

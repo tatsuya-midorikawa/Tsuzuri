@@ -1193,6 +1193,198 @@ try {
     execute(python, [nc14PyTest]);
   }
   console.log("host bindings: NC14 zero-copy Tensor/Tensor.View C ABI, Python buffer protocol, NumPy, and DLPack passed");
+
+  // GC81: each shared library defines `tsuzuri_alloc` / `tsuzuri_free` strongly (with `-Wl,-Bsymbolic`
+  // on ELF) so its internal runtime never resolves to the host executable's or another library's allocator.
+  if (!isWindows) {
+    const gc81 = join(root, "gc81");
+    for (const sub of ["size", "app", "one", "two", "tone", "ttwo", "cross"]) {
+      mkdirSync(join(gc81, sub), { recursive: true });
+    }
+    const noteFile = join(gc81, "note.txt");
+    writeFileSync(noteFile, "hello\n");
+    const bigFile = join(gc81, "big.txt");
+    writeFileSync(bigFile, "a".repeat(20000));
+    const noteEsc = noteFile.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+    const bigEsc = bigFile.replaceAll("\\", "\\\\").replaceAll('"', '\\"');
+    const sizeSrc = `export def size :: ref string -> i64
+fn size path =
+    let! read = File.read_all (strdup path)
+    match read with
+    | Result.Ok bytes -> bytes.length
+    | Result.Error _ -> -1
+`;
+    writeFileSync(join(gc81, "size", "Main.tz"), sizeSrc);
+    writeFileSync(join(gc81, "app", "Main.tz"), `extern "file_size" def file_size :: ref string -> i64
+
+def main :: unit -> i32 = \\() ->
+    let! read = File.read_all "${noteEsc}"
+    let own = match read with
+        | Result.Ok bytes -> bytes.length
+        | Result.Error _ -> -1
+    for i in 0 ..< 5 do
+        do! IO.puts $"call {i}: library {file_size "${noteEsc}"}, program {own}"
+    0
+`);
+    const glueC = join(gc81, "glue.c");
+    const glueObj = join(gc81, "glue.o");
+    writeFileSync(glueC, `long long tz_size(const unsigned short *path, long long length);
+long long file_size(const unsigned short *path, long long length) { return tz_size(path, length); }
+`);
+    execute(clang, ["-std=c11", "-O1", "-c", glueC, "-o", glueObj]);
+    const rpathFlag = process.platform === "darwin" ? "@executable_path/" : "$ORIGIN";
+    const expectedApp = [0, 1, 2, 3, 4].map((i) => `call ${i}: library 6, program 6`).join("\n") + "\n";
+    for (const libOpt of ["-O0", "-O3"]) {
+      const sizeLib = join(gc81, `${libPrefix}size.${extension}`);
+      execute(compiler, ["build", join(gc81, "size"), "--emit", "shared", libOpt, "--no-cache", "-o", sizeLib]);
+      if (process.platform === "darwin") {
+        const fixups = execute("dyld_info", ["-fixups", sizeLib]).stdout;
+        assert.doesNotMatch(fixups, /weak-def-coalesce>\/_tsuzuri_/, fixups);
+      } else if (process.platform === "linux") {
+        const relocs = execute("readelf", ["-r", sizeLib]).stdout;
+        assert.doesNotMatch(relocs, /tsuzuri_(alloc|free)\b/, relocs);
+      }
+      for (const appFlags of [["-O0"], ["-O3"], ["--backend", "fast"]]) {
+        const appBin = join(gc81, `app-${libOpt}-${appFlags.join("")}`);
+        const built = execute(compiler, ["build", join(gc81, "app"), ...appFlags, "--link", glueObj, "-l", "size", "-L", gc81, "--rpath", rpathFlag, "--no-cache", "-o", appBin], false);
+        if (appFlags[0] === "--backend" && /built without the fast backend|not available on/.test(built.stderr)) continue;
+        assert.equal(built.status, 0, built.stderr);
+        assert.equal(execute(appBin, []).stdout, expectedApp, `app ${libOpt} ${appFlags.join(" ")}`);
+      }
+    }
+
+    // Two libraries reading files with different allocators, in both link orders.
+    writeFileSync(join(gc81, "one", "Main.tz"), `export def one_size :: ref string -> i64\nfn one_size path =\n    let! read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length\n    | Result.Error _ -> -1\n`);
+    writeFileSync(join(gc81, "two", "Main.tz"), `export def two_size :: ref string -> i64\nfn two_size path =\n    let! read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length\n    | Result.Error _ -> -1\n`);
+    const oneTwoHost = join(gc81, "one_two.c");
+    writeFileSync(oneTwoHost, `#include <stdint.h>
+#include <stdio.h>
+extern int64_t tz_one_size(const uint16_t *, int64_t);
+extern int64_t tz_two_size(const uint16_t *, int64_t);
+int main(void) {
+    static const uint16_t path[] = u"${noteEsc}";
+    int64_t len = (int64_t)(sizeof(path) / sizeof(path[0]) - 1);
+    printf("one %lld\\ntwo %lld\\n", (long long)tz_one_size(path, len), (long long)tz_two_size(path, len));
+    return 0;
+}
+`);
+    const twoLib = join(gc81, `${libPrefix}two.${extension}`);
+    execute(compiler, ["build", join(gc81, "two"), "--emit", "shared", "--no-cache", "-o", twoLib]);
+    for (const alloc of ["system", "small", "counting"]) {
+      const oneLib = join(gc81, `${libPrefix}one_${alloc}.${extension}`);
+      execute(compiler, ["build", join(gc81, "one"), "--emit", "shared", "--allocator", alloc, "--no-cache", "-o", oneLib]);
+      for (const [order, libs] of [["one-two", [oneLib, twoLib]], ["two-one", [twoLib, oneLib]]]) {
+        const exe = join(gc81, `one-two-${alloc}-${order}`);
+        execute(clang, ["-std=c11", "-O1", oneTwoHost, ...libs, `-Wl,-rpath,${gc81}`, "-o", exe]);
+        assert.equal(execute(exe, []).stdout, "one 6\ntwo 6\n", `${alloc} ${order}`);
+      }
+    }
+
+    // Two `--trap-mode return` libraries trapping 1,000 times each after reading a 20,000-byte file.
+    writeFileSync(join(gc81, "tone", "Main.tz"), `export def tone_size :: ref string -> i64 -> i64\nfn tone_size path divisor =\n    let! read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length / divisor\n    | Result.Error _ -> -1\n`);
+    writeFileSync(join(gc81, "ttwo", "Main.tz"), `export def ttwo_size :: ref string -> i64 -> i64\nfn ttwo_size path divisor =\n    let! read = File.read_all (strdup path)\n    match read with\n    | Result.Ok bytes -> bytes.length / divisor\n    | Result.Error _ -> -1\n`);
+    const toneLib = join(gc81, `${libPrefix}tone.${extension}`);
+    const ttwoLib = join(gc81, `${libPrefix}ttwo.${extension}`);
+    execute(compiler, ["build", join(gc81, "tone"), "--emit", "shared", "--trap-mode", "return", "--no-cache", "-o", toneLib]);
+    execute(compiler, ["build", join(gc81, "ttwo"), "--emit", "shared", "--trap-mode", "return", "--no-cache", "-o", ttwoLib]);
+    const trapTwoHost = join(gc81, "trap_two.c");
+    writeFileSync(trapTwoHost, `#undef NDEBUG
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#elif defined(__linux__)
+#include <malloc.h>
+#endif
+typedef struct { uint32_t site; uint32_t kind; } tsuzuri_trap_info;
+extern int32_t tsuzuri_try_tone_size(tsuzuri_trap_info *, int64_t *, const uint16_t *, int64_t, int64_t);
+extern int32_t tsuzuri_try_ttwo_size(tsuzuri_trap_info *, int64_t *, const uint16_t *, int64_t, int64_t);
+static size_t used_heap(void) {
+#if defined(__APPLE__)
+    malloc_statistics_t st;
+    malloc_zone_statistics(NULL, &st);
+    return st.size_in_use;
+#elif defined(__linux__) && defined(__GLIBC__)
+    return (size_t)mallinfo2().uordblks;
+#else
+    return 0;
+#endif
+}
+int main(void) {
+    static const uint16_t path[] = u"${bigEsc}";
+    int64_t len = (int64_t)(sizeof(path) / sizeof(path[0]) - 1);
+    tsuzuri_trap_info trap = { 0, 0 };
+    int64_t out = 0;
+    for (int i = 0; i < 10; ++i) {
+        assert(tsuzuri_try_tone_size(&trap, &out, path, len, 0) == 1);
+        assert(tsuzuri_try_ttwo_size(&trap, &out, path, len, 0) == 1);
+    }
+    size_t before = used_heap();
+    for (int i = 0; i < 1000; ++i) {
+        assert(tsuzuri_try_tone_size(&trap, &out, path, len, 0) == 1);
+        assert(tsuzuri_try_ttwo_size(&trap, &out, path, len, 0) == 1);
+    }
+    size_t after = used_heap();
+    size_t delta = after > before ? after - before : 0;
+    assert(delta < 100 * 1024);
+    printf("delta %zu\\n", delta);
+    return 0;
+}
+`);
+    for (const [order, libs] of [["tone-ttwo", [toneLib, ttwoLib]], ["ttwo-tone", [ttwoLib, toneLib]]]) {
+      const exe = join(gc81, `trap-two-${order}`);
+      execute(clang, ["-std=c11", "-O1", trapTwoHost, ...libs, `-Wl,-rpath,${gc81}`, "-o", exe]);
+      assert.match(execute(exe, []).stdout, /^delta \d+\n$/, order);
+    }
+
+    // Trap-return library exporting a string (so `tsuzuri_alloc` is emitted) calling another library's `size`.
+    writeFileSync(join(gc81, "cross", "Main.tz"), `extern "call_other" def call_other :: ref string -> i64
+export def label :: i64 -> string
+fn label n = "n=" + str n
+export def bounce :: ref string -> i64 -> i64
+fn bounce path divisor = call_other path / divisor
+`);
+    const callOtherC = join(gc81, "call_other.c");
+    const callOtherObj = join(gc81, "call_other.o");
+    writeFileSync(callOtherC, `#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <dlfcn.h>
+#include <stdint.h>
+int64_t call_other(const uint16_t *path, int64_t len) {
+    int64_t (*fn)(const uint16_t *, int64_t) = (int64_t (*)(const uint16_t *, int64_t))dlsym(RTLD_DEFAULT, "tz_size");
+    return fn(path, len);
+}
+`);
+    execute(clang, ["-std=c11", "-O1", "-fPIC", "-c", callOtherC, "-o", callOtherObj]);
+    const crossLib = join(gc81, `${libPrefix}cross.${extension}`);
+    execute(compiler, ["build", join(gc81, "cross"), "--emit", "shared", "--trap-mode", "return", "--link", callOtherObj, ...(process.platform === "linux" ? ["-l", "dl"] : []), "--no-cache", "-o", crossLib]);
+    const crossHost = join(gc81, "cross_host.c");
+    writeFileSync(crossHost, `#undef NDEBUG
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef struct { uint32_t site; uint32_t kind; } tsuzuri_trap_info;
+extern int32_t tsuzuri_try_bounce(tsuzuri_trap_info *, int64_t *, const uint16_t *, int64_t, int64_t);
+int main(void) {
+    static const uint16_t path[] = u"${noteEsc}";
+    int64_t len = (int64_t)(sizeof(path) / sizeof(path[0]) - 1);
+    tsuzuri_trap_info trap = { 0, 0 };
+    int64_t out = 0;
+    assert(tsuzuri_try_bounce(&trap, &out, path, len, 1) == 0 && out == 6);
+    assert(tsuzuri_try_bounce(&trap, &out, path, len, 0) == 1);
+    printf("cross ok\\n");
+    return 0;
+}
+`);
+    const sizeLib = join(gc81, `${libPrefix}size.${extension}`);
+    for (const [order, libs] of [["cross-size", [crossLib, sizeLib]], ["size-cross", [sizeLib, crossLib]]]) {
+      const exe = join(gc81, `cross-${order}`);
+      execute(clang, ["-std=c11", "-O1", crossHost, ...libs, `-Wl,-rpath,${gc81}`, "-o", exe]);
+      assert.equal(execute(exe, []).stdout, "cross ok\n", order);
+    }
+  }
 } finally {
   rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }

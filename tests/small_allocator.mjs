@@ -492,7 +492,7 @@ int main(int argc, char **argv) {
     console.log(`small allocator: two objects share one state (regions ${onlyA} + ${onlyB} -> ${both})`);
   }
 
-  // G. A shared library has its own allocator (its symbols are hidden): the host loads it and calls it.
+  // G. A shared library has its own allocator (strong definitions bound locally, GC81): the host loads it and calls it.
   if (!windows) {
     const library_ = join(work, process.platform === "darwin" ? "libgrow.dylib" : "libgrow.so");
     build(library, ["--emit", "shared", "--allocator", "small"], library_);
