@@ -7,10 +7,10 @@
 | 優先度 | P1（排他参照をフィールドに持つレコードを使う安全なコードが検査を通り、既定の設定で解放後の使用になる。参照先の一部の借用を先にどこかへ残していなければ起きない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A31・A47・G88 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 排他参照を持つレコード、`let mut` の排他参照、排他参照を選ぶ `if` を関数の引数に書くコード。検査の誤りなので、native と wasm32 のすべての最適化レベルと `--backend fast` で起きる |
@@ -183,19 +183,39 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 「現状」のプログラムの `tsuzuri check` が、18 行 12 列（`finish c` の `c`）の `E1014` で失敗する。
-- [ ] 表の替え方が、渡す値の位置の `E1014` で失敗する。`c |> finish` は 18 行 5 列、`1 |> finish c` は 18 行 17 列、`f c` は 19 行 7 列、`finish >> …` は 18 行 29 列、`finish2 (c, 1)` は 20 行 13 列、レコードを作り直す形と `finish (ref mut c)`・`finish c` は 18 行 12 列。
-- [ ] `if` のプログラムが 17 行 10 列、`cell` のプログラムが 21 行 26 列、`noted` のプログラムが 19 行 12 列の `E1014` で失敗する。`noted` のプログラムの `finish c` を `c.doc.prices = []` に替えた形は、19 行 5 列の `E1014` で失敗する。
-- [ ] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で正しい値を表示する。
+- [x] 「現状」のプログラムの `tsuzuri check` が、18 行 12 列（`finish c` の `c`）の `E1014` で失敗する。
+- [x] 表の替え方が、渡す値の位置の `E1014` で失敗する。`c |> finish` は 18 行 5 列、`1 |> finish c` は 18 行 17 列、`f c` は 19 行 7 列、`finish >> …` は 18 行 29 列、`finish2 (c, 1)` は 20 行 13 列、レコードを作り直す形と `finish (ref mut c)`・`finish c` は 18 行 12 列。
+- [x] `if` のプログラムが 17 行 10 列、`cell` のプログラムが 21 行 26 列、`noted` のプログラムが 19 行 12 列の `E1014` で失敗する。`noted` のプログラムの `finish c` を `c.doc.prices = []` に替えた形は、19 行 5 列の `E1014` で失敗する。
+- [x] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で正しい値を表示する。
   - 「現状」の `finish` を `own Cursor -> i64 = \c -> { c.doc.prices = []; c.at }` に、`finish c` を `let at = finish c` に替え、`seen` を読まずに `at` と `other.length` を表示する（`0 20`）
   - `noted` のプログラムの `finish c` を `let at = c.at` に替え、`deref seen[0]` と `other.length + at` を表示する（`10 20`）
   - `watched`（進め方の 4）を呼んだ後で `Mutex.with_lock (ref page.cell) (\slot -> slot[0] ())` を表示する（`10`）
-- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。
-- [ ] `m[1..] += ref m[..^1]` のプログラム（`tests/index_class.rs` の 1599 行）の `E1014` は、今と同じく 1 回だけ表示される。
-- [ ] `cargo nextest run --locked --test suite_ownership` が通る。
+- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。（Phase 2 統合時に確認）
+- [x] `m[1..] += ref m[..^1]` のプログラム（`tests/index_class.rs` の 1599 行）の `E1014` は、今と同じく 1 回だけ表示される。
+- [ ] `cargo nextest run --locked --test suite_ownership` が通る。（T1 で `mutable_slices` 23 件通過。全件は Phase 2 統合時に確認）
 
 ## 対象外
 
 - `seen[0]` を最後に読んだ後でも、`c` を渡すまで `seen` が借用を持ち続けると見なし、正しいプログラムを拒否すること。今と同じ判定にする。
 - 本体が見えない関数値や、ローカル変数を通した書き込みで、借用が残ること自体を記録しない誤り。GD21・GD22 で直す。
 - 残した借用が生きている間に、参照先を書き換えない関数へ `c` を渡す正しいプログラム。例えば、「現状」の `finish` を `own Cursor -> i64 = \c -> c.at` に、`finish c` を `let at = finish c` に替えた形は、今は受理されて `10 20` を表示しますが、修正の後は 18 行 21 列の `E1014` になります。`ref mut Doc` を取る関数の呼び出しは、今も同じ理由で拒否されます。`c.at` のような、参照先に触れない読み取りと、`ref Cursor` を取る関数の呼び出しは、受理されたままです。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/ownership/checker_body.rs`:
+    - `exclusive_argument` を追加し、`eval_piped_arguments`・`eval_call`・パイプライン（`BinaryOp::Pipe`）で引数を `held` へ積む直前に、値が直接持つ排他借用（`!through` かつ `mutable` かつ `!reserved_loans`）と重なる生存中の共有借用（`Copy` ビューを除く）を `E1014`（`borrow_conflict`）で拒否。
+    - `reborrows_stored_exclusive` で共有借用については `parents` の有無を問わず `stored_exclusive` との重なりで判定。
+    - `shared_borrow_of_exclusive` と `apply_facts_once` の `by_value_exclusive` で、`holds_exclusive_record` 型のパラメータも排他参照と同様に共有の複製（`shared_copy`）へ変換。
+    - `m[1..] += ref m[..^1]` の 2 回目の `E1014` は、降格後の `AddAssign.add_assign rhs (ref mut $compound.win.0)` で `check_reborrowed_holder`（および `reserved_groups`）が `$compound.win.0`（`m[1..]`）に対して同じ `borrowed_here` を報告していたため、`borrow_conflict_reported` 補助関数で包含する既存 `borrow_conflict`（同一 `BorrowedHere` スパン）を抑制。
+  - `docs/architecture/04-ownership-and-lowering.md`: `shared_copy` の段落に排他借用を引数で渡す際の検査を追記。
+  - `tests/mutable_slices.rs`: `gd20_exclusive_arguments_and_holders_conflict_with_kept_shared_borrows` を追加（拒否 12 件・受理 3 件の Edition 2027/2028 検査、`m[1..] += ref m[..^1]` の `error[E1014]` が 1 回のみであることの確認）。
+- 検証（T0/T1）:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- mutable_slices`: `23 passed; 0 failed`
+  - `./target/debug/tsuzuri run -O0 / -O3` で受け入れ条件の正しいプログラム 3 件を実行: それぞれ `0 20` / `10 20` / `10`
+- 備考:
+  - 言語仕様書・`tsuzuri-docs` は既存記述と整合するため変更不要。
+  - 統合時の全ワークスペース検証（`suite_ownership` 全件・`examples/`/`benchmarks/`/`tests/fixtures/` の `Main.tz` 比較・`gen-docs.mjs`）は Phase 2 統合時に実施。
+- 変更ファイル: `src/ownership/checker_body.rs`, `docs/architecture/04-ownership-and-lowering.md`, `tests/mutable_slices.rs`, `_features/_completed/GD20-moved-exclusive-reference-skips-kept-borrow.md`, `_features/_completed/GD20-appendix-model.md`。

@@ -134,6 +134,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             if !self.facts.temporary(id, index) {
                 result.absorb(&value);
             }
+            self.exclusive_argument(argument, &value, argument.span)?;
             self.held.push(value);
         }
         let values = self.held.split_off(start + 1);
@@ -2149,9 +2150,74 @@ impl<'a, 'run> Checker<'a, 'run> {
             .collect()
     }
 
+    /// GD20: passing a value that directly holds an exclusive borrow (a `ref mut` variable or a
+    /// record/tuple containing one) acts like an exclusive access to its target, so any live
+    /// overlapping shared borrow (including a parentless `shared_copy`) conflicts with `E1014`.
+    fn exclusive_argument(
+        &mut self,
+        argument: &TypedExpr,
+        value: &Value,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if matches!(argument.kind, E::BorrowOperand(_)) || value.loans.is_empty() {
+            return Ok(());
+        }
+        let exclusive: Vec<(usize, Place)> = value
+            .loans
+            .iter()
+            .copied()
+            .filter(|id| {
+                !value.through.contains(id)
+                    && self.loans[*id].mutable
+                    && !self.reserved_loans.contains(id)
+            })
+            .map(|id| (id, self.loans[id].place.clone()))
+            .collect();
+        if exclusive.is_empty() {
+            return Ok(());
+        }
+        let active = self.active();
+        for (loan_id, place) in exclusive {
+            for &id in &active {
+                if id == loan_id || value.loans.contains(&id) {
+                    continue;
+                }
+                let other = &self.loans[id];
+                if other.mutable || !other.place.overlaps(&place) {
+                    continue;
+                }
+                if let Some(ty) = other.view.clone() {
+                    self.require_copy(&ty);
+                    if self.is_copy(&ty) {
+                        continue;
+                    }
+                }
+                if self.reported.contains(&place.root) {
+                    return Ok(());
+                }
+                let diagnostic = self.conflict(id, span);
+                return self.report(&place, diagnostic);
+            }
+        }
+        Ok(())
+    }
+
+    fn borrow_conflict_reported(&self, span: Span, borrowed_here: Span) -> bool {
+        self.recovered.iter().any(|d| {
+            d.kind == Some("borrow_conflict")
+                && d.span.source == span.source
+                && span.start <= d.span.start
+                && d.span.end <= span.end
+                && d.related
+                    .iter()
+                    .any(|r| r.role == RelatedRole::BorrowedHere && r.span == borrowed_here)
+        })
+    }
+
     /// G88: whether `loan_id` is a reborrow of one of `stored_exclusive` (derived from it via
     /// `parents` and borrowing an overlapping target place, rather than an unrelated field of the
-    /// holder).
+    /// holder). GD20: for a shared borrow (which may be a parentless `shared_copy`), any overlap
+    /// with one of `stored_exclusive` counts.
     fn reborrows_stored_exclusive(
         &self,
         loan_id: usize,
@@ -2161,6 +2227,11 @@ impl<'a, 'run> Checker<'a, 'run> {
             return false;
         }
         let loan = &self.loans[loan_id];
+        if !loan.mutable {
+            return stored_exclusive
+                .iter()
+                .any(|parent| self.loans[*parent].place.overlaps(&loan.place));
+        }
         loan.parents.iter().any(|parent| {
             stored_exclusive.contains(parent) && self.loans[*parent].place.overlaps(&loan.place)
         })
@@ -2183,13 +2254,16 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             let loan = &self.loans[id];
             if (loan.mutable && !self.reserved_loans.contains(&id)) || mutable_access {
+                let borrowed_here = loan.span;
                 if let Some(ty) = loan.view.clone() {
                     self.require_copy(&ty);
                     if self.is_copy(&ty) {
                         continue;
                     }
                 }
-                if self.reported.contains(&place.root) {
+                if self.reported.contains(&place.root)
+                    || self.borrow_conflict_reported(span, borrowed_here)
+                {
                     return Ok(());
                 }
                 let diagnostic = self.conflict(id, span);
@@ -4946,7 +5020,10 @@ impl<'a, 'run> Checker<'a, 'run> {
             && self
                 .declarations
                 .get(&(usize::MAX - self.loans[loan].place.root))
-                .is_some_and(|local| matches!(local.ty, Type::Reference(_, true)))
+                .is_some_and(|local| {
+                    matches!(local.ty, Type::Reference(_, true))
+                        || local.ty.holds_exclusive_record(&self.module.types())
+                })
     }
 
     /// A31: `value` with each exclusive loan in place of a shared loan of the same place
@@ -6083,8 +6160,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let mut kept_self = None;
                 // A fresh exclusive borrow passed where the callee stores only shared borrows of
                 // what it points at leaves a shared borrow of the same place.
+                let by_value_exclusive = self.module.functions[id]
+                    .parameters
+                    .get(from)
+                    .is_some_and(|p| p.ty.holds_exclusive_record(&self.module.types()));
                 if stores.shared_only.contains(&entry)
-                    && (Self::fresh_exclusive(source) || self_shared)
+                    && (Self::fresh_exclusive(source) || self_shared || by_value_exclusive)
                 {
                     stored = if self_shared {
                         self.path_copy(&stored, paths, pointed.as_ref(), points, false)
@@ -10632,6 +10713,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         current.absorb(&value);
                     }
                 }
+                self.exclusive_argument(argument, &value, argument.span)?;
                 self.held.push(value);
                 // A47: activate all reserved exclusive borrows once all direct arguments have
                 // been evaluated, before executing the call's store/body effects.
@@ -10680,8 +10762,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                                     } else {
                                         (id, *arg_span)
                                     };
-                                    let diagnostic = self.conflict(primary_loan, span);
-                                    self.report(&place, diagnostic)?;
+                                    let borrowed_here = self.loans[primary_loan].span;
+                                    if !self.borrow_conflict_reported(span, borrowed_here) {
+                                        let diagnostic = self.conflict(primary_loan, span);
+                                        self.report(&place, diagnostic)?;
+                                    }
                                 }
                             }
                             for (other_idx, other_arg) in arguments[..=index].iter().enumerate() {
@@ -11958,6 +12043,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                             "Anchor.create values must be proven free of borrowed environments: the anchor table keeps the value beyond borrowed scopes; pass an owned value, or a function that captures a copy",
                             left.span,
                         ));
+                    }
+                    if *operator == BinaryOp::Pipe {
+                        self.exclusive_argument(left, &value, left.span)?;
                     }
                     self.held.push(value.clone());
                     let callee_res = if owned_function || anchor_create {
