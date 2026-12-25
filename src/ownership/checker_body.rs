@@ -6070,7 +6070,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     .into_iter()
                     .map(|piece| (piece.clone(), piece))
                     .collect(),
-                None => vec![(whole_value, target.value.clone())],
+                None => vec![(whole_value, self.argument_part(target, Part::Value))],
             };
             let mut applied: Vec<(Value, Value)> = Vec::with_capacity(pieces.len());
             for (mut stored, reached) in pieces {
@@ -6115,7 +6115,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 applied.push((stored, reached));
             }
             if part == Part::Value && source.dying {
-                let reached = target.value.clone();
+                let reached = self.argument_part(target, Part::Value);
                 let exported =
                     Self::value_type(target).is_some_and(|ty| self.has_exported_targets(&ty));
                 if self.has_targets(&reached) || target.environment || exported {
@@ -11641,12 +11641,21 @@ impl<'a, 'run> Checker<'a, 'run> {
                         else {
                             continue;
                         };
-                        // Each parameter may be an element of any operand.
-                        let mut element = Value::default();
-                        for operand in &operands[..compared] {
-                            element.absorb(&operand.value);
-                        }
-                        let elements = vec![Arg::of(None, element); parameters.len()];
+                        // For structural comparison, argument `i` receives an element of operand `i`.
+                        let elements = if matches!(expression.kind, E::StructuralCompare(..))
+                            && parameters.len() == compared
+                        {
+                            operands[..compared]
+                                .iter()
+                                .map(|operand| Arg::of(None, operand.value.clone()))
+                                .collect()
+                        } else {
+                            let mut element = Value::default();
+                            for operand in &operands[..compared] {
+                                element.absorb(&operand.value);
+                            }
+                            vec![Arg::of(None, element); parameters.len()]
+                        };
                         self.apply_higher(method, &elements, expression.span, 0);
                     }
                 }

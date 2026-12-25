@@ -1928,3 +1928,36 @@ keys 40 + stored 40
 ";
     tsuzuri::analyze(accepted).expect("GA97 accepted index controls must analyze");
 }
+
+#[test]
+fn gb02_index_operand_keeps_borrow_stored_in_container_cell() {
+    let table_def = "\
+record Table { sizes: [i64], seen: Mutex<[(unit -> i64)]> }
+instance Index<Table, string, i64> {
+    fn index key self = {
+        Mutex.with_lock (ref self.seen) (\\slot -> Array.write 0 (\\() -> key[0] as i64) slot);
+        self.sizes[key.length % 3]
+    }
+}
+";
+    let rejected = format!(
+        "{table_def}\
+export def index :: i64 -> i64 = \\n ->
+    let table = Table {{ sizes: [5, 6, 7], seen: Mutex.create [\\() -> 0] }}
+    let size = {{ let key = String.repeat n (ref \"b\"); table[key] }}
+    Mutex.with_lock (ref table.seen) (\\slot -> slot[0] ()) + 0 * size
+index 40"
+    );
+    rejects(&rejected, "E1013");
+
+    let accepted = format!(
+        "{table_def}\
+export def key :: i64 -> i64 = \\n ->
+    let name = String.repeat n (ref \"b\")
+    let table = Table {{ sizes: [5, 6, 7], seen: Mutex.create [\\() -> 0] }}
+    let size = table[name]
+    Mutex.with_lock (ref table.seen) (\\slot -> slot[0] ()) + size
+key 40"
+    );
+    tsuzuri::analyze(&accepted).expect("GB02 accepted index key control must analyze");
+}
