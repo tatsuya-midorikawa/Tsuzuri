@@ -2894,14 +2894,20 @@ static void tzr_unlockm(tzr_g *g) {
     if (--g->locks == 0) g->lockedm = NULL;
 }
 
-/* The entry and the exit of a callback (`tz.callback.*`) that an extern function calls on a G's
- * thread inside its blocking call: the M takes its P again for the callback, and the G stays locked to
- * the M, whose stack holds the host's frames (a wait in the callback sleeps on this thread). The exit
- * goes back into the call. Returns the depth of the call, which the exit restores: 0 when the callback
- * runs elsewhere (a thread of the host, or a pseudo-G), where both do nothing. */
+/* The entry and the exit of a callback (`tz.callback.*`) that an extern function or object release
+ * (`-dealloc`) calls on a G's thread: when the G is inside a blocking call (`syscall_depth > 0`),
+ * the M takes its P again for the callback and the exit goes back into the call; when
+ * `syscall_depth == 0` (GD28: release/dealloc on a G that still holds its P), it locks the G to
+ * the M and returns -1 so the exit only unlocks. Either way the G stays locked to the M, whose
+ * stack holds the host's frames (a wait in the callback sleeps on this thread). Returns 0 when the
+ * callback runs elsewhere (a thread of the host, or a pseudo-G), where both do nothing. */
 TZR_API int32_t tsuzuri_tz_callback_enter(void) {
     tzr_m *m = tzr_this_m();
-    if (m == NULL || m->curg == NULL || m->syscall_depth == 0) return 0;
+    if (m == NULL || m->curg == NULL) return 0;
+    if (m->syscall_depth == 0) {
+        tzr_lockm(m, m->curg);
+        return -1;
+    }
     int32_t depth = m->syscall_depth;
     m->syscall_depth = 0;
     tzr_exitsyscall_for(m, 1);
@@ -2913,6 +2919,7 @@ TZR_API void tsuzuri_tz_callback_exit(int32_t depth) {
     if (depth == 0) return;
     tzr_m *m = tzr_this_m(); /* the same M: the G was locked to it */
     tzr_unlockm(m->curg);
+    if (depth < 0) return;
     tzr_entersyscall(m);
     m->syscall_depth = depth;
 }
