@@ -269,7 +269,7 @@ pub(super) struct PreparedCall {
     pub(super) values: Vec<String>,
     pub(super) owned_args: OwnedCallArgs,
     pub(super) operand_cleanup: Vec<(Type, String, String, Vec<Frame>)>,
-    pub(super) callback_cleanup: Vec<(Type, String, Vec<Frame>)>,
+    pub(super) callback_cleanup: Vec<Vec<(Type, String, Vec<Frame>)>>,
     pub(super) temporary_base: usize,
 }
 

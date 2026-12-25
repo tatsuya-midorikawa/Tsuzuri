@@ -1674,3 +1674,344 @@ test "gc55 style and partial tag" =
         }
     }
 }
+
+#[test]
+fn gb91_a_own_callback_drop_order_matches_spec_without_dropping_specialization() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let source = r#"
+record Lock { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Lock> {
+    fn drop lock =
+        let log = Arc.get (ref lock.log)
+        Atomic.store log (Atomic.load log * 10 + lock.id)
+}
+record Job { run: i64 -> i64, held: Lock }
+
+def lock :: ref Arc<Atomic<i64>> -> i64 -> Lock = \log id ->
+    Lock { id: id, log: Arc.share log }
+def read_log :: ref Arc<Atomic<i64>> -> i64 = \log -> Atomic.load (Arc.get log)
+
+@inline(never)
+def visit :: own (i64 -> i64) -> ref Lock -> i64 = \f other -> f other.id
+
+@inline(never)
+def pass :: own Lock -> own (i64 -> i64) -> i64 = \first f -> f first.id
+
+@inline(never)
+def pass_two :: own (i64 -> i64) -> own (i64 -> i64) -> i64 = \f g -> f 1 + g 2
+
+@inline(never)
+def take_job :: own Job -> i64 = \job -> job.run job.held.id
+
+@inline(never)
+def inner :: own (i64 -> i64) -> i64 = \f -> f 1
+
+@inline(never)
+def outer :: own (i64 -> i64) -> ref Arc<Atomic<i64>> -> i64 = \f log ->
+    let a = inner f
+    let slot = Arc.get log
+    Atomic.store slot (Atomic.load slot * 10 + 9)
+    a
+
+@inline(never)
+def early_pass :: own Lock -> own (i64 -> i64) -> bool -> i64 = \first f stop ->
+    if stop then return f first.id
+    0
+
+@inline(never)
+def branch_outer :: own (i64 -> i64) -> bool -> ref Arc<Atomic<i64>> -> i64 = \f call_it log ->
+    let a = if call_it then inner f else 0
+    let slot = Arc.get log
+    Atomic.store slot (Atomic.load slot * 10 + 9)
+    a
+
+@inline(never)
+def both_via_worker :: own (i64 -> i64) -> i64 = \f -> pass_two f f
+
+def keep_specialized_visit :: i64 -> i64 = \k ->
+    let log = Arc.new (Atomic.create 0)
+    visit (\x -> x + k) (lock (ref log) 2)
+
+test "gb91_a drop orders" =
+    let yes = true
+
+    // visit, lambda vs chosen
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 1)
+    let _ = visit (\x -> x + (Arc.get (ref owner)).id) (lock (ref log) 2)
+    assert (read_log (ref log) == 12)
+
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 1)
+    let _ = visit (if yes then (\x -> x + (Arc.get (ref owner)).id) else (\x -> x)) (lock (ref log) 2)
+    assert (read_log (ref log) == 12)
+
+    // pass, lambda and local name
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 2)
+    let _ = pass (lock (ref log) 1) (\x -> x + (Arc.get (ref owner)).id)
+    assert (read_log (ref log) == 21)
+
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 2)
+    let g = pass
+    let _ = g (lock (ref log) 1) (\x -> x + (Arc.get (ref owner)).id)
+    assert (read_log (ref log) == 21)
+
+    // record field callback
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 1)
+    let _ = take_job (Job { run: \x -> x + (Arc.get (ref owner)).id, held: lock (ref log) 2 })
+    assert (read_log (ref log) == 12)
+
+    // left argument also a function value
+    let log = Arc.new (Atomic.create 0)
+    let o1 = Arc.new (lock (ref log) 1)
+    let o2 = Arc.new (lock (ref log) 2)
+    let _ = pass_two (\x -> x + (Arc.get (ref o1)).id) (\x -> x + (Arc.get (ref o2)).id)
+    assert (read_log (ref log) == 21)
+
+    // forwarded callback drops before "after inner" (9)
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 1)
+    let _ = outer (\x -> x + (Arc.get (ref owner)).id) (ref log)
+    assert (read_log (ref log) == 19)
+
+    // early return inside callee
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 2)
+    let _ = early_pass (lock (ref log) 1) (\x -> x + (Arc.get (ref owner)).id) true
+    assert (read_log (ref log) == 21)
+
+    // callback passed only on one branch
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 1)
+    let _ = branch_outer (\x -> x + (Arc.get (ref owner)).id) true (ref log)
+    assert (read_log (ref log) == 19)
+
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 1)
+    let _ = branch_outer (\x -> x + (Arc.get (ref owner)).id) false (ref log)
+    assert (read_log (ref log) == 91)
+
+    // same function value passed twice in one call (via owning worker)
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 1)
+    let _ = both_via_worker (\x -> x + (Arc.get (ref owner)).id)
+    assert (read_log (ref log) == 1)
+
+    // Array.foldr with callback capturing an Arc<Lock>
+    let log = Arc.new (Atomic.create 0)
+    let owner = Arc.new (lock (ref log) 1)
+    let s = Array.foldr (\acc x -> acc + deref x + (Arc.get (ref owner)).id) 0 [10, 20]
+    assert (s == 32)
+    assert (read_log (ref log) == 1)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    let keep = body(&ir, "tz.fn.Main.keep_specialized_visit");
+    assert!(
+        keep.contains("@tz.specialized."),
+        "non-drop-code visit callback must stay specialized:\n{keep}"
+    );
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+#[test]
+fn gb91_reserves_worker_capacity_before_evaluating_nested_arguments() {
+    let mut source = String::from(
+        "record Boxed { v: i64 }\n\
+         instance Drop<Boxed> { fn drop _ = () }\n\
+         def apply :: (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n\
+         def apply_outer :: own Boxed -> (i64 -> i64) -> i64 -> i64 = \\b f x -> b.v + f x\n",
+    );
+    for i in 0..256 {
+        writeln!(source, "def h{i} :: i64 -> i64 = \\x -> x + {i}").unwrap();
+    }
+    source.push_str("def run :: i64 -> i64 = \\n ->\n    let mut acc = 0\n");
+    for i in 0..255 {
+        writeln!(source, "    acc = acc + apply h{i} 1").unwrap();
+    }
+    source.push_str(
+        "    let s = $\"item-{n}\"\n\
+         \x20   acc + apply_outer (Boxed { v: n }) (\\x -> x + s.length) (apply h255 1)\n\
+         test \"budget boundary\" =\n\
+         \x20   assert (run 10 == 32913)\n",
+    );
+    let module = analyze(&source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+    }
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    let report = run_tests(
+        &module,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("{}", e.message));
+    assert_eq!(report.results.len(), 1);
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}\n{}",
+        report.results[0].failure,
+        report.results[0].output
+    );
+}
+
+#[test]
+fn gb91_rule2_transfers_capture_with_stack_backed_field() {
+    let source = r#"
+record Lock { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Lock> {
+    fn drop self =
+        let atom = Arc.get (ref self.log)
+        Atomic.store atom (Atomic.load atom * 10 + self.id)
+}
+record Bundle { owner: Arc<Lock>, xs: [i64] }
+def make_lock :: i64 -> ref Arc<Atomic<i64>> -> Lock = \id log -> Lock { id, log: Arc.share log }
+def read :: own Bundle -> i64 -> i64 = \b x -> x + b.xs[0] + (Arc.get (ref b.owner)).id
+def pass :: own Lock -> own (i64 -> i64) -> i64 = \l f -> l.id + f 10
+def read_log :: ref Arc<Atomic<i64>> -> i64 = \log -> Atomic.load (Arc.get log)
+
+def run_cases :: unit -> unit = \() ->
+    let log1 = Arc.new (Atomic.create 0)
+    assert (pass (make_lock 1 (ref log1)) (read (Bundle { owner: Arc.new (make_lock 2 (ref log1)), xs: [0] })) == 13)
+    assert (read_log (ref log1) == 21)
+
+    let log2 = Arc.new (Atomic.create 0)
+    let b = Bundle { owner: Arc.new (make_lock 2 (ref log2)), xs: [0] }
+    assert (pass (make_lock 1 (ref log2)) (read b) == 13)
+    assert (read_log (ref log2) == 21)
+
+test "gb91 rule2 stack-backed capture drop order" =
+    let start = Alloc.snapshot ()
+    run_cases ()
+    let used = Alloc.since start
+    assert (used.allocs == used.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}
+
+#[test]
+fn gb91_rule1_capture_order_and_forwarded_early_return() {
+    let source = r#"
+record Lock { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Lock> {
+    fn drop self =
+        let atom = Arc.get (ref self.log)
+        Atomic.store atom (Atomic.load atom * 10 + self.id)
+}
+def make_lock :: i64 -> ref Arc<Atomic<i64>> -> Lock = \id log -> Lock { id, log: Arc.share log }
+def read_log :: ref Arc<Atomic<i64>> -> i64 = \log -> Atomic.load (Arc.get log)
+def add2 :: own Arc<Lock> -> own Arc<Lock> -> i64 -> i64 = \a b x -> (Arc.get (ref a)).id + (Arc.get (ref b)).id + x
+def read1 :: own Arc<Lock> -> i64 -> i64 = \a x -> (Arc.get (ref a)).id + x
+def visit :: own (i64 -> i64) -> ref Lock -> i64 = \f l -> f l.id
+def visit2 :: own (i64 -> i64) -> own (i64 -> i64) -> i64 = \f g -> f 10 + g 20
+def inner :: own (i64 -> i64) -> i64 -> i64 = \f x -> f x
+def fwd_move :: own Lock -> own (i64 -> i64) -> bool -> i64 = \l f stop ->
+    l.id + inner f ({ if stop then return 0; 1 })
+def fwd_clone :: own Lock -> own (i64 -> i64) -> bool -> i64 = \l f stop ->
+    l.id + inner f ({ if stop then return 0; f 2 })
+
+def run_cases :: unit -> unit = \() ->
+    let log1 = Arc.new (Atomic.create 0)
+    assert (visit (add2 (Arc.new (make_lock 1 (ref log1))) (Arc.new (make_lock 2 (ref log1)))) (ref (make_lock 3 (ref log1))) == 6)
+    assert (read_log (ref log1) == 123)
+
+    let log2 = Arc.new (Atomic.create 0)
+    assert (visit2 (add2 (Arc.new (make_lock 1 (ref log2))) (Arc.new (make_lock 2 (ref log2)))) (add2 (Arc.new (make_lock 3 (ref log2))) (Arc.new (make_lock 4 (ref log2)))) == 40)
+    assert (read_log (ref log2) == 3412)
+
+    let log3 = Arc.new (Atomic.create 0)
+    assert (fwd_move (make_lock 1 (ref log3)) (read1 (Arc.new (make_lock 2 (ref log3)))) true == 0)
+    assert (read_log (ref log3) == 21 || read_log (ref log3) == 12)
+
+    let log4 = Arc.new (Atomic.create 0)
+    assert (fwd_move (make_lock 1 (ref log4)) (read1 (Arc.new (make_lock 2 (ref log4)))) false == 4)
+    assert (read_log (ref log4) == 21 || read_log (ref log4) == 12)
+
+    let log5 = Arc.new (Atomic.create 0)
+    assert (fwd_clone (make_lock 1 (ref log5)) (read1 (Arc.new (make_lock 2 (ref log5)))) true == 0)
+    assert (read_log (ref log5) == 21 || read_log (ref log5) == 12)
+
+    let log6 = Arc.new (Atomic.create 0)
+    assert (fwd_clone (make_lock 1 (ref log6)) (read1 (Arc.new (make_lock 2 (ref log6)))) false == 7)
+    assert (read_log (ref log6) == 21 || read_log (ref log6) == 12)
+
+test "gb91 rule1 capture order and forwarded early return" =
+    let start = Alloc.snapshot ()
+    run_cases ()
+    let used = Alloc.since start
+    assert (used.allocs == used.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

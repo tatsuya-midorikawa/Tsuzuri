@@ -14,8 +14,8 @@
 //!   The slots before it are free; `List.cons` fills them downwards.
 //! - I4: every other chunk is full, so its first element is slot 0 (`d = c.next` has
 //!   `d.rest + d.capacity == c.rest`).
-//! - `next` and `rest` never change after the chunk is made, and `capacity` only while a literal
-//!   inside a loop is built (see `list_prefix`).
+//! - `next`, `rest`, and `capacity` never change after the chunk is made (an abandoned heap
+//!   literal drops elements `0..count` in reverse via `Frame::ListPrefix`).
 //!
 //! A suffix of a list is the same chunks with a shorter length, so skipping elements costs no
 //! more than finding the chunk. A list that is built at once is one chunk of exactly its length;
@@ -36,8 +36,7 @@ const LIST_FIRST_CHUNK_BYTES: usize = 32;
 /// A list under construction. `list_builder` allocates its only chunk, `list_append` or
 /// `list_prepend` store the elements, and `list_finish` yields the list.
 pub(super) struct ListBuilder {
-    chunk: String,
-    prefixed: bool,
+    pub(super) chunk: String,
 }
 
 /// The element that a list loop is at: its address, the labels that leave the loop and that go on
@@ -97,7 +96,7 @@ impl FunctionEmitter<'_, '_> {
     }
 
     /// The address of slot `slot` of `chunk`.
-    fn list_slot(&mut self, element: &Type, chunk: &str, slot: &str) -> String {
+    pub(super) fn list_slot(&mut self, element: &Type, chunk: &str, slot: &str) -> String {
         self.value(format!(
             "getelementptr inbounds {}, ptr {chunk}, i32 0, i32 3, i64 {slot}",
             self.list_chunk_type(element)
@@ -166,10 +165,7 @@ impl FunctionEmitter<'_, '_> {
     pub(super) fn list_builder(&mut self, element: &Type, length: &str) -> ListBuilder {
         if length.bytes().all(|byte| byte.is_ascii_digit()) && length != "0" {
             let chunk = self.list_alloc_chunk(element, length, "null", "0");
-            return ListBuilder {
-                chunk,
-                prefixed: false,
-            };
+            return ListBuilder { chunk };
         }
         let entry = self.block.clone();
         let allocate = self.label();
@@ -183,10 +179,7 @@ impl FunctionEmitter<'_, '_> {
         let chunk = self.value(format!(
             "phi ptr [ null, %{entry} ], [ {chunk}, %{allocate} ]"
         ));
-        ListBuilder {
-            chunk,
-            prefixed: false,
-        }
+        ListBuilder { chunk }
     }
 
     /// Stores `value` as the element at position `index`.
@@ -216,33 +209,12 @@ impl FunctionEmitter<'_, '_> {
         self.list_append(element, builder, &position, value);
     }
 
-    /// The list of the first `count` elements stored so far, for the cleanup of a literal that an
-    /// early exit abandons while it builds element `count`. The capacity shrinks to the elements,
-    /// so that the live slots start at slot 0, and `list_finish` restores it.
-    pub(super) fn list_prefix(
-        &mut self,
-        element: &Type,
-        builder: &mut ListBuilder,
-        count: usize,
-    ) -> String {
-        builder.prefixed = true;
-        self.list_store_field(element, &builder.chunk, 2, &count.to_string());
-        let list = self.value(format!(
-            "insertvalue %tz.list zeroinitializer, ptr {}, 0",
-            builder.chunk
-        ));
-        self.value(format!("insertvalue %tz.list {list}, i64 {count}, 1"))
-    }
-
     pub(super) fn list_finish(
         &mut self,
-        element: &Type,
+        _element: &Type,
         builder: &ListBuilder,
         length: &str,
     ) -> String {
-        if builder.prefixed {
-            self.list_store_field(element, &builder.chunk, 2, length);
-        }
         let list = self.value(format!(
             "insertvalue %tz.list zeroinitializer, ptr {}, 0",
             builder.chunk

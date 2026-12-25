@@ -64,6 +64,10 @@ pub(super) struct Specialization {
     pub function: usize,
     pub callbacks: Vec<(CallbackSlot, ClosureTarget)>,
     pub borrowed: usize,
+    /// GB91 Rule 2: sorted capture indices whose `drop_runs_code` ownership transfers from the
+    /// caller into this specialized worker, per callback slot. Empty for Rule 1 and non-owning
+    /// workers.
+    pub owned_captures: Vec<(CallbackSlot, Vec<usize>)>,
 }
 
 /// A saturated direct call to a monomorphized user function, normalized across `Call`,
@@ -90,13 +94,26 @@ pub(super) enum Drain {
 pub(super) struct SavedBody {
     body: usize,
     body_keys: BTreeSet<Specialization>,
+    reserved_body: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RoomReservation {
+    body: bool,
+    program: bool,
 }
 
 pub(super) struct Specializations {
     pub eligible: std::sync::Arc<Vec<BTreeSet<CallbackSlot>>>,
+    /// GB91 Rule 1: subset of `eligible` where the callee keeps the callback alive until the end
+    /// (with no earlier-dropped `drop_runs_code` value after it), or only tail-calls another
+    /// `keeps_last` function with no remaining `drop_runs_code` values.
+    pub keeps_last: std::sync::Arc<Vec<BTreeSet<CallbackSlot>>>,
     limits: Limits,
     body: usize,
     body_keys: BTreeSet<Specialization>,
+    reserved_body: usize,
+    reserved_program: usize,
     pub requests: Vec<Specialization>,
     keys: BTreeMap<Specialization, usize>,
     readable: BTreeMap<ClosureTarget, bool>,
@@ -210,11 +227,15 @@ impl Specializations {
                 eligible[id].remove(&slot);
             }
         }
+        let keeps_last = compute_keeps_last(module, &eligible);
         Self {
             eligible: std::sync::Arc::new(eligible),
+            keeps_last: std::sync::Arc::new(keeps_last),
             limits,
             body: 0,
             body_keys: BTreeSet::new(),
+            reserved_body: 0,
+            reserved_program: 0,
             requests: Vec::new(),
             keys: BTreeMap::new(),
             readable: BTreeMap::new(),
@@ -229,9 +250,12 @@ impl Specializations {
     pub fn worker_clone(&self) -> Self {
         Self {
             eligible: std::sync::Arc::clone(&self.eligible),
+            keeps_last: std::sync::Arc::clone(&self.keeps_last),
             limits: self.limits,
             body: 0,
             body_keys: BTreeSet::new(),
+            reserved_body: 0,
+            reserved_program: 0,
             requests: Vec::new(),
             keys: BTreeMap::new(),
             readable: BTreeMap::new(),
@@ -247,12 +271,14 @@ impl Specializations {
         SavedBody {
             body: std::mem::replace(&mut self.body, function),
             body_keys: std::mem::take(&mut self.body_keys),
+            reserved_body: std::mem::take(&mut self.reserved_body),
         }
     }
 
     pub fn restore_body(&mut self, saved: SavedBody) {
         self.body = saved.body;
         self.body_keys = saved.body_keys;
+        self.reserved_body = saved.reserved_body;
     }
 
     pub fn can_borrow(&mut self, target: ClosureTarget, module: &CheckedModule) -> bool {
@@ -279,7 +305,7 @@ impl Specializations {
         if let Some(id) = self.keys.get(&key) {
             return Some(*id);
         }
-        if self.requests.len() == self.limits.program {
+        if self.requests.len() + self.reserved_program >= self.limits.program {
             // This is an optimization budget, not a limit on valid source programs.
             self.refused = true;
             return None;
@@ -298,9 +324,47 @@ impl Specializations {
         }
     }
 
+    pub fn reserve_room(
+        &mut self,
+        has_deferred: bool,
+        key: &Specialization,
+        need_new: bool,
+    ) -> Option<RoomReservation> {
+        let need_body = need_new || !self.body_keys.contains(key);
+        if need_body && self.body_keys.len() + self.reserved_body >= self.limits.per_body {
+            self.refusals.push(Refusal {
+                caller: self.body,
+                callee: key.function,
+                limit: RefusalLimit::Body,
+            });
+            return None;
+        }
+        let need_program = !has_deferred && (need_new || !self.keys.contains_key(key));
+        if need_program && self.requests.len() + self.reserved_program >= self.limits.program {
+            self.refused = true;
+            self.refusals.push(Refusal {
+                caller: self.body,
+                callee: key.function,
+                limit: RefusalLimit::Program,
+            });
+            return None;
+        }
+        self.reserved_body += usize::from(need_body);
+        self.reserved_program += usize::from(need_program);
+        Some(RoomReservation {
+            body: need_body,
+            program: need_program,
+        })
+    }
+
+    pub fn release_room(&mut self, reservation: RoomReservation) {
+        self.reserved_body -= usize::from(reservation.body);
+        self.reserved_program -= usize::from(reservation.program);
+    }
+
     pub fn request_symbol(&mut self, globals: &mut Globals, key: Specialization) -> Option<String> {
         if !self.body_keys.contains(&key) {
-            if self.body_keys.len() >= self.limits.per_body {
+            if self.body_keys.len() + self.reserved_body >= self.limits.per_body {
                 self.refusals.push(Refusal {
                     caller: self.body,
                     callee: key.function,
@@ -1190,6 +1254,265 @@ fn saturated_slot_call<'a>(
         all.push(piped);
     }
     (all.len() == parameters.len()).then_some((all, later))
+}
+
+/// Whether any sibling field outside `path` inside `ty` may run code when dropped.
+pub(super) fn sibling_drop_runs_code(
+    ty: &Type,
+    path: &[usize],
+    types: &crate::check::TypeContext<'_>,
+) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    match ty {
+        Type::Reference(inner, _) => sibling_drop_runs_code(inner, path, types),
+        Type::Record(id, args) => {
+            if ty.has_user_drop(types) {
+                return true;
+            }
+            let fields = types.record_fields(*id, args);
+            fields.iter().enumerate().any(|(idx, field_ty)| {
+                if idx == path[0] {
+                    sibling_drop_runs_code(field_ty, &path[1..], types)
+                } else {
+                    field_ty.drop_runs_code(types)
+                }
+            })
+        }
+        _ => true,
+    }
+}
+
+fn slot_param_order_allows_rule1(
+    function: &CheckedFunction,
+    slot: &CallbackSlot,
+    types: &crate::check::TypeContext<'_>,
+) -> bool {
+    !function.parameters[..slot.param]
+        .iter()
+        .any(|p| p.ty.drop_runs_code(types))
+        && !sibling_drop_runs_code(&function.parameters[slot.param].ty, &slot.path, types)
+}
+
+fn compute_keeps_last(
+    module: &CheckedModule,
+    eligible: &[BTreeSet<CallbackSlot>],
+) -> Vec<BTreeSet<CallbackSlot>> {
+    let types = module.types();
+    let mut keeps: Vec<BTreeSet<CallbackSlot>> = eligible
+        .iter()
+        .enumerate()
+        .map(|(id, slots)| {
+            let function = &module.functions[id];
+            slots
+                .iter()
+                .filter(|slot| slot_param_order_allows_rule1(function, slot, &types))
+                .cloned()
+                .collect()
+        })
+        .collect();
+    loop {
+        let mut rejected = Vec::new();
+        for (id, function) in module.functions.iter().enumerate() {
+            let has_other_drop_param = |skip: usize| {
+                function
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .any(|(idx, p)| idx != skip && p.ty.drop_runs_code(&types))
+            };
+            for slot in &keeps[id] {
+                let param_id = function.parameters[slot.param].id;
+                let can_tail_forward = !has_other_drop_param(slot.param)
+                    && !sibling_drop_runs_code(
+                        &function.parameters[slot.param].ty,
+                        &slot.path,
+                        &types,
+                    );
+                if !keeps_slot_in_expr(
+                    &function.body,
+                    param_id,
+                    &slot.path,
+                    &keeps,
+                    module,
+                    can_tail_forward,
+                ) {
+                    rejected.push((id, slot.clone()));
+                }
+            }
+        }
+        if rejected.is_empty() {
+            break;
+        }
+        for (id, slot) in rejected {
+            keeps[id].remove(&slot);
+        }
+    }
+    keeps
+}
+
+fn keeps_slot_in_expr(
+    expression: &TypedExpr,
+    local: usize,
+    path: &[usize],
+    keeps: &[BTreeSet<CallbackSlot>],
+    module: &CheckedModule,
+    in_tail: bool,
+) -> bool {
+    use TypedExprKind::*;
+    if !mentions_local(expression, local) {
+        return true;
+    }
+    if let Some((all_args, _)) = saturated_slot_call(expression, local, path) {
+        return all_args
+            .iter()
+            .all(|arg| keeps_slot_in_expr(arg, local, path, keeps, module, false));
+    }
+    if let Some(sat) = as_saturated_direct_call(expression, module) {
+        let mut ok = true;
+        for (index, &argument) in sat.arguments.iter().enumerate() {
+            if !mentions_local(argument, local) {
+                continue;
+            }
+            if path.is_empty() {
+                if matches!(argument.kind, Local(id) if id == local) {
+                    if !in_tail || !keeps[sat.function].contains(&CallbackSlot::direct(index)) {
+                        ok = false;
+                        break;
+                    }
+                } else if !keeps_slot_in_expr(argument, local, path, keeps, module, false) {
+                    ok = false;
+                    break;
+                }
+            } else {
+                let (inner, is_borrow) = match &argument.kind {
+                    Borrow(inner, _) | BorrowOperand(inner) => (inner.as_ref(), true),
+                    _ => (argument, false),
+                };
+                if let Some((id, prefix)) = place_path(inner)
+                    && id == local
+                {
+                    if paths_diverge(&prefix, path) {
+                        continue;
+                    }
+                    if !path.starts_with(&prefix) {
+                        ok = false;
+                        break;
+                    }
+                    let suffix = path[prefix.len()..].to_vec();
+                    let slot = CallbackSlot {
+                        param: index,
+                        path: suffix,
+                    };
+                    if is_borrow {
+                        if !keeps[sat.function].contains(&slot) {
+                            ok = false;
+                            break;
+                        }
+                    } else if !in_tail
+                        || !matches!(argument.kind, Local(arg_id) if arg_id == local)
+                        || !keeps[sat.function].contains(&slot)
+                    {
+                        ok = false;
+                        break;
+                    }
+                } else if !keeps_slot_in_expr(argument, local, path, keeps, module, false) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        return ok;
+    }
+    let types = module.types();
+    match &expression.kind {
+        Cast(inner) => keeps_slot_in_expr(inner, local, path, keeps, module, in_tail),
+        Borrow(inner, false) | BorrowOperand(inner) => {
+            if let Some((id, accessed)) = place_path(inner)
+                && id == local
+            {
+                return paths_diverge(&accessed, path) || accessed == path;
+            }
+            keeps_slot_in_expr(inner, local, path, keeps, module, false)
+        }
+        Block { bindings, result } => {
+            let binds_drop_code = bindings.iter().any(|(l, _)| l.ty.drop_runs_code(&types));
+            bindings
+                .iter()
+                .all(|(_, init)| keeps_slot_in_expr(init, local, path, keeps, module, false))
+                && keeps_slot_in_expr(
+                    result,
+                    local,
+                    path,
+                    keeps,
+                    module,
+                    in_tail && !binds_drop_code,
+                )
+        }
+        If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            keeps_slot_in_expr(condition, local, path, keeps, module, false)
+                && keeps_slot_in_expr(then_branch, local, path, keeps, module, in_tail)
+                && keeps_slot_in_expr(else_branch, local, path, keeps, module, in_tail)
+        }
+        Match(matched) => {
+            keeps_slot_in_expr(&matched.value, local, path, keeps, module, false)
+                && matched.arms.iter().all(|arm| {
+                    let alt_ok = arm.alternatives.iter().all(|alt| {
+                        alt.steps.iter().all(|s| {
+                            keeps_slot_in_expr(s.expression(), local, path, keeps, module, false)
+                        }) && alt
+                            .bindings
+                            .iter()
+                            .all(|(_, e)| keeps_slot_in_expr(e, local, path, keeps, module, false))
+                    });
+                    let guard_ok = arm
+                        .guard
+                        .as_ref()
+                        .is_none_or(|g| keeps_slot_in_expr(g, local, path, keeps, module, false));
+                    let binds_drop_code = arm.alternatives.iter().any(|alt| {
+                        alt.bindings
+                            .iter()
+                            .any(|(l, _)| l.ty.drop_runs_code(&types))
+                    });
+                    alt_ok
+                        && guard_ok
+                        && keeps_slot_in_expr(
+                            &arm.body,
+                            local,
+                            path,
+                            keeps,
+                            module,
+                            in_tail && !binds_drop_code,
+                        )
+                })
+        }
+        While { condition, body } => {
+            keeps_slot_in_expr(condition, local, path, keeps, module, false)
+                && keeps_slot_in_expr(body, local, path, keeps, module, false)
+        }
+        ForRange(fr) => {
+            keeps_slot_in_expr(&fr.start, local, path, keeps, module, false)
+                && keeps_slot_in_expr(&fr.step, local, path, keeps, module, false)
+                && keeps_slot_in_expr(&fr.finish, local, path, keeps, module, false)
+                && keeps_slot_in_expr(&fr.body, local, path, keeps, module, false)
+        }
+        ForEach(fe) => {
+            keeps_slot_in_expr(&fe.source, local, path, keeps, module, false)
+                && keeps_slot_in_expr(&fe.body, local, path, keeps, module, false)
+        }
+        Assign(place, value) => {
+            if mentions_local(place, local) {
+                return false;
+            }
+            keeps_slot_in_expr(value, local, path, keeps, module, false)
+        }
+        _ => false,
+    }
 }
 
 fn non_escaping_slot(

@@ -108,6 +108,7 @@ pub(super) struct Again {
     known_closures: BTreeMap<usize, ClosureTarget>,
     known_field_closures: BTreeMap<(usize, Vec<usize>), ClosureTarget>,
     borrowed_field_paths: BTreeMap<usize, Vec<Vec<usize>>>,
+    owned_callback_captures: BTreeMap<(usize, Vec<usize>), (ClosureTarget, Vec<usize>)>,
     refusals_len: usize,
 }
 
@@ -120,6 +121,7 @@ impl Again {
             known_closures: emitter.known_closures.clone(),
             known_field_closures: emitter.known_field_closures.clone(),
             borrowed_field_paths: emitter.borrowed_field_paths.clone(),
+            owned_callback_captures: emitter.owned_callback_captures.clone(),
             refusals_len: emitter.specializations.refusals.len(),
         }
     }
@@ -153,6 +155,7 @@ impl Again {
         again.known_closures = self.known_closures;
         again.known_field_closures = self.known_field_closures;
         again.borrowed_field_paths = self.borrowed_field_paths;
+        again.owned_callback_captures = self.owned_callback_captures;
         again.emit()
     }
 }
