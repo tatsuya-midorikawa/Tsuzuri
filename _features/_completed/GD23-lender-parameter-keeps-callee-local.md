@@ -7,10 +7,10 @@
 | 優先度 | P1（繰り返しの関数を引数で受け取り、受け取った値をローカル変数に集める普通の形で、安全なコードが検査を通り、既定の設定で解放後の使用になる。渡された借用を複製せずに残さなければ起きない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A31 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 関数を引数で受け取り、その関数に、値を残すコールバックを渡す関数と、その呼び出し元。検査の誤りなので、native と wasm32 のすべての最適化レベルと `--backend fast` で起きる |
@@ -178,10 +178,10 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 「現状」のプログラムの `tsuzuri check` が、20 行 20 列（`first open_page`）の `E1013`（`store_local_borrow_through_reference`）で失敗する。
-- [ ] `open_page` をラムダに替えたプログラムと、`collect each_page` のプログラムが、20 行 20 列の同じ `E1013` で失敗する。`collect each_page` のプログラムで、`each` に渡す関数を `same (…)` で包んだ形も、`collect each_page` の位置の `E1013` で失敗する（`same` の定義と空行を `each_page` の前に足すと、22 行 20 列）。
-- [ ] `collect locked` と `collect lend_first` のプログラムが、21 行 20 列の `E1013` で失敗する。
-- [ ] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で `10` を表示する。1 つ目は `each` が呼び出し元の値を貸し、2 つ目は 1 つの本体の 2 つのローカル変数を渡し、3 つ目は値を足すだけで借用を残さない。3 つ目は、`each` に渡す関数を `same (…)` で包んでも受理される。
+- [x] 「現状」のプログラムの `tsuzuri check` が、20 行 20 列（`first open_page`）の `E1013`（`store_local_borrow_through_reference`）で失敗する。
+- [x] `open_page` をラムダに替えたプログラムと、`collect each_page` のプログラムが、20 行 20 列の同じ `E1013` で失敗する。`collect each_page` のプログラムで、`each` に渡す関数を `same (…)` で包んだ形も、`collect each_page` の位置の `E1013` で失敗する（`same` の定義と空行を `each_page` の前に足すと、22 行 20 列）。
+- [x] `collect locked` と `collect lend_first` のプログラムが、21 行 20 列の `E1013` で失敗する。
+- [x] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で `10` を表示する。1 つ目は `each` が呼び出し元の値を貸し、2 つ目は 1 つの本体の 2 つのローカル変数を渡し、3 つ目は値を足すだけで借用を残さない。3 つ目は、`each` に渡す関数を `same (…)` で包んでも受理される。
 
 ```text
 def numbers :: i64 -> [i64] = \first -> Array.init 20 (\i -> first + i)
@@ -241,10 +241,32 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_ownership` が通る。
+- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。（Phase 2 統合時に確認）
+- [ ] `cargo nextest run --locked --test suite_ownership` が通る。（T1 で `mutable_slices` 24 件通過。全件は Phase 2 統合時に確認）
 
 ## 対象外
 
 - 本体が見えない関数値が、自分のローカル変数の借用を渡す誤り。GD22 で直す。
 - 自分自身を呼ぶ関数が、その呼び出しに、自分のローカル変数に値を残すコールバックを渡す形。試した修正の後も受理されます。原因は再帰する関数の事実を求める所にあり、GD62 の修正で直ります【推定】。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/ownership.rs`: `Source` に `keeps: bool`、`Arg` に `level: usize`・`keeps: Option<usize>`、`StoreArgKey` に `level`・`keeps` を追加。
+  - `src/ownership/checker_body.rs`:
+    - `store_key` で `level`・`keeps` を網羅的に分解してキーへ格納。
+    - `record_higher` で `keeps_local`・`keeps_function` により `Source::keeps` を設定（借用を保持できるローカル変数の参照／セル、引数を環境へ書き込むか別の関数値へ渡すクロージャ、本体が見えない関数値。完全適用の戻り値 `same (...)` は本体が見えない扱い）。
+    - `apply_facts_once` で仮引数の `level`（`local || overwritten || locked` なら `depth + 1` と引数の最大値）と `keeps`（`source.keeps` なら `depth + 1`、および `may_reach_store` の型の値に沿って引数の最小値）を伝播し、`apply_higher_once` の `bound` にも引き継ぎ。
+    - `apply_facts_once` の格納検査で `target.external || target.keeps.is_some_and(|k| k < source.level)` を `E1013` とし、`apply_opaque` のローカル検査・ロック検査にも同じ深さ比較を追加（`callee.keeps` は `sink` が真のときのみ判定し、`total each_page` の `same` 包みを維持）。
+    - 補足: `collect_locked` は `prices` 由来の `local` 借用が `all`（`level = 2`）として渡るため、`apply_opaque` のローカル検査から `E1013`（`store_local_borrow_through_reference`）で拒否。
+  - `docs/architecture/04-ownership-and-lowering.md`: A31 の `overwritten` 記述直後に `level`・`keeps` による深さ比較と `store_key` 更新を追記。
+  - `tests/mutable_slices.rs`: `gd23_lender_parameter_rejects_outer_local_storage` を追加（拒否 6 件・受理 4 件を Edition 2026/2027/2028 で検証）。
+- 検証（T0/T1）:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- mutable_slices`: `24 passed; 0 failed`
+  - `./target/debug/tsuzuri run -O0 / -O3` で受け入れ条件の正しいプログラム 4 件（`first lend`, `go fill`, `total each_page`, `total each_page` + `same`）を実行: すべて `10`
+- 備考:
+  - 言語仕様書・`tsuzuri-docs` は既存記述と整合するため変更不要。
+  - 統合時の全ワークスペース検証（`suite_ownership` 全件・`examples/`/`benchmarks/`/`tests/fixtures/` 比較・`gen-docs.mjs`）は Phase 2 統合時に実施。
+- 変更ファイル: `src/ownership.rs`, `src/ownership/checker_body.rs`, `docs/architecture/04-ownership-and-lowering.md`, `tests/mutable_slices.rs`, `_features/_completed/GD23-lender-parameter-keeps-callee-local.md`, `_features/_completed/GD23-appendix-model.md`。
