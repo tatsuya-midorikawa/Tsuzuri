@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 関連 | [A05](_completed/A05-type-aliases.md)（型別名）, [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの長さと、別名の長さパラメーターの置き換えを導入）, [A49](_completed/A49-const-generic-function-specialization.md)（関数の `const` パラメーターを導入）, [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md)（同じ `TypeAliasExpansion` の別の欠陥）, [GD98](GD98-type-argument-product-factors-checked-as-lengths.md)（同じ積 `<(A * B)>` を `resolve_length` が因子ごとに検査する欠陥）, [GC33](GC33-type-level-constant-expressions-rejected.md)・[GD79](GD79-type-level-comparison-operand-sort.md)（型の中の定数式）, [PR94](../_perfs/PR94-exponential-parenthesized-type-arguments.md)（丸括弧で始まる型引数の構文解析）。どれも「対象外」を参照 |
+| 関連 | [A05](_completed/A05-type-aliases.md)（型別名）, [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの長さと、別名の長さパラメーターの置き換えを導入）, [A49](_completed/A49-const-generic-function-specialization.md)（関数の `const` パラメーターを導入）, [GD82](_completed/GD82-type-alias-length-constant-resolved-in-using-module.md)（同じ `TypeAliasExpansion` の別の欠陥）, [GD98](GD98-type-argument-product-factors-checked-as-lengths.md)（同じ積 `<(A * B)>` を `resolve_length` が因子ごとに検査する欠陥）, [GC33](GC33-type-level-constant-expressions-rejected.md)・[GD79](GD79-type-level-comparison-operand-sort.md)（型の中の定数式）, [PR94](../_perfs/PR94-exponential-parenthesized-type-arguments.md)（丸括弧で始まる型引数の構文解析）。どれも「対象外」を参照 |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -171,7 +171,7 @@ let cex_alias_param_capture () : Lemma
 
 ## 対象外
 
-- 別名の右辺に書いた定数名（`type Row = [i64; LEN]`）が使う側のモジュールで解決される欠陥は、[GD82](GD82-type-alias-length-constant-resolved-in-using-module.md) で扱います。GD82 は右辺の定数を引数の置き換えの前に値へ変えるので、どちらを先に直してもかまいません。
+- 別名の右辺に書いた定数名（`type Row = [i64; LEN]`）が使う側のモジュールで解決される欠陥は、[GD82](_completed/GD82-type-alias-length-constant-resolved-in-using-module.md) で扱います。GD82 は右辺の定数を引数の置き換えの前に値へ変えるので、どちらを先に直してもかまいません。
 - 右辺が `[ubyte; N]` の別名に積を渡したとき、因子を 1 つずつ長さとして検査する欠陥（`Plain<(NEG2 * NEG3)>` の `E1005`）は、[GD98](GD98-type-argument-product-factors-checked-as-lengths.md) が `resolve_length` の `Tuple` の腕で直します。このチケットは積を式に変換するので、`resolve_length` のその腕を変えません。どちらを先に直してもかまいません。
 - 型の中の定数式そのものの欠陥は、[GC33](GC33-type-level-constant-expressions-rejected.md)（選ばれない分岐と `&&`・`||` の右辺のトラップ、式の中の修飾した定数名、長さの式と具体的な長さの単一化の順序）と [GD79](GD79-type-level-comparison-operand-sort.md)（比較の左辺の誤りが `E1003` に変わること）で扱います。GC33 の A は、決まらない長さの式を引数の後で調べ直しますが、再現 1 に残った `N` はどの引数からも決まらないので、このチケットの欠陥は直りません。
 - [PR94](../_perfs/PR94-exponential-parenthesized-type-arguments.md) は、`src/parser.rs:4705-4710` の 2 回の読み取りを 1 回にします。積がタプル型になる動作は変えないので、どちらを先に直してもかまいません。

@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 関連 | [B17](_completed/B17-while-let-conditional-loop.md)（この警告を追加した）, [C08](_completed/C08-mutable-slices.md)（排他スライス `ref mut [T..]`）, [A41](_completed/A41-fixed-array-mutable-slice.md)（配列全体から排他スライスへの変換）, [GD25](GD25-while-let-in-builder-recurses-instead-of-while.md)（`Maybe { }` などのビルダーの中の `while let` の展開を直す。変えるファイルが違うので、どちらを先に直してもよい） |
+| 関連 | [B17](_completed/B17-while-let-conditional-loop.md)（この警告を追加した）, [C08](_completed/C08-mutable-slices.md)（排他スライス `ref mut [T..]`）, [A41](_completed/A41-fixed-array-mutable-slice.md)（配列全体から排他スライスへの変換）, [GD25](_completed/GD25-while-let-in-builder-recurses-instead-of-while.md)（`Maybe { }` などのビルダーの中の `while let` の展開を直す。変えるファイルが違うので、どちらを先に直してもよい） |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -189,7 +189,7 @@ let impl_misses_every_slice (p: place) (st: state)
 
 - 更新した要素がパターンやガードの結果を変えるかどうかの判定は扱いません（D1・D2）。今の警告も、`xs[1] = 9` のような更新を値まで調べずに「更新」と数えます。
 - 残りパターン（`..`）の AND で、到達可能な節に誤った `W1003` が出る件は [GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) で扱います。原因は `src/exhaustiveness.rs` の `intersect` で、このチケットの変更とは重なりません。匿名共用体と `BigInt` の `match` で必要な `W1003` が出ない件は [GC47](GC47-missing-unreachable-warning-anonymous-union-bigint.md) で扱います。
-- `Maybe { }` の中の `while let` で、対象が更新されないときも `W1003` が出ないことは変えません。[GD25](GD25-while-let-in-builder-recurses-instead-of-while.md) も、これを対象外としています。
+- `Maybe { }` の中の `while let` で、対象が更新されないときも `W1003` が出ないことは変えません。[GD25](_completed/GD25-while-let-in-builder-recurses-instead-of-while.md) も、これを対象外としています。
 - `while let head :: tail = todo do` の本体の `todo = tail` が残りのリストを複製する件は [PR95](../_perfs/PR95-list-tail-consumed-in-loops-copies-the-rest.md) で扱います。
 - `while let` の `break`・早期 `return` の判定（`exits_while_let`）と、ガードに呼び出しがあるときに警告しない判定（`guard_has_call_or_wait`）は変えません。
 - 警告を種類ごとに無効にするオプションは追加しません。

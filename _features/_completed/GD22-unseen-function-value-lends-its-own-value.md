@@ -7,9 +7,9 @@
 | 優先度 | P1（関数を持つレコードを呼ぶ普通の形で、安全なコードが検査を通り、既定の設定で解放後の使用になる。コールバックが、受け取った借用を外の `Mutex` などに残さなければ起きない） |
 | 規模 | L |
 | 依存 | GD23（`level` と `keeps` を使う）, GD24（`sink_types` を正しくする） |
-| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A31・F10・GA29・GB17（「進め方」の 4 が、参照の先の中身がどこから来たかの記録を使う） |
-| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 親 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |

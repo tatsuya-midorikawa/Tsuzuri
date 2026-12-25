@@ -7,9 +7,9 @@
 | 優先度 | P1（`Shop.tz` と `Shop/` を並べるだけで `private` の検査が働かず、同じ名前のモジュールがルートにもあれば診断なしに出力が変わるため。領域外の読み書きは起きないので P0 にはしない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | [E01](E01-visibility.md)（`private`）, [E03](E03-hierarchical-modules.md)（階層モジュールとキー）, [E21](E21-own-union-beside-subdirectory-module.md)（同じ配置での `Union.Case` の解決。`case_path` だけを直した）, [M02](M02-objc-typed-message-send.md)（`objc_class`）, [W26](W26-com-objects-in-tsuzuri.md)（自分の `I.Methods` を同じ検索で見つける）, [GD87](../GD87-module-key-collision-between-path-and-namespace.md)（同じファイルの `canonical` の不具合。「対象外」を参照）, [GB46](../GB46-private-case-hides-own-active-pattern.md)（同じファイルの `case` が返す `E1022` のために、自分のアクティブパターンが見つからない不具合。「対象外」を参照） |
-| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 親 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:306-308`・`:330`・`:760`・`:772-773` と MOD-003 が定める動作に戻す修正で、言語仕様は変えない） |
@@ -314,7 +314,7 @@ let cex_private_bypass ()
 
 - `canonical` がモジュール `A` の `B.x` とモジュール `A::B` の `x` を同じ名前 `A.B.x` にする不具合は、[GD87](../GD87-module-key-collision-between-path-and-namespace.md) で直します。このチケットの不具合は `canonical` を通る前に起きるので、片方の修正でもう片方は直りません。どちらを先に直してもかまいません。表のキーをモジュールと宣言名の組に変える変更も含めません。
 - ほかのモジュールの `private` な case と同じ名前の、自分のアクティブパターンが `E1022` になる不具合は、[GB46](../GB46-private-case-hides-own-active-pattern.md) が `src/control.rs` の `pattern_case` で直します。無修飾の名前だけを扱い、`active_pattern` は変えないので、直す順序は問いません。
-- 型別名の右辺に書いた定数名が使う側のモジュールで解決される不具合は [GD82](../GD82-type-alias-length-constant-resolved-in-using-module.md)、括弧付きの長さの中の `Config.SIZE` の不具合は [GC33](../GC33-type-level-constant-expressions-rejected.md) で直します。
+- 型別名の右辺に書いた定数名が使う側のモジュールで解決される不具合は [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md)、括弧付きの長さの中の `Config.SIZE` の不具合は [GC33](../GC33-type-level-constant-expressions-rejected.md) で直します。
 - `E1004`（`unknown record, union, or type alias 'Vault.Secret'`）に `Shop::Vault.Secret` の候補を表示する改善は含めません。
 
 ## 実装と検証（2026-12-25）

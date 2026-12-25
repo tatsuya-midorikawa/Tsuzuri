@@ -269,5 +269,5 @@ let zero_b_is_always_the_binary_prefix (rest:list chr)
 - 2^128 以上のサフィックスなし整数リテラルが、`bigint` や `f64` の文脈でも `E0002` になる不具合（`src/parser.rs` の `integer`）。[GD58](GD58-bigint-wide-literals-type-alias-and-patterns.md) で扱います。
 - サフィックスのない数値リテラルをまとめて型付けするときに、結果が要素の順序で変わる不具合（[GA82](GA82-unsuffixed-literal-group-typing-order.md)）。
 - `Rational.approximate` と有理数の `+`・`-` の不具合（[GD71](GD71-rational-approximate-and-zero-plus-min.md)）と、実行時の `Parse.parse`、有理数の指数表記、固定小数点の `%` の不具合（[GD77](GD77-fixed-rational-parse-exponent-remainder.md)）。どちらもリテラルの変換は変えません。
-- 補間文字列の最初の `{B}` が `E0001` になる不具合（`src/lexer.rs` の `no_byte_suffix`、[GD39](GD39-bare-return-operand-and-interpolation-b-hole.md)）。
+- 補間文字列の最初の `{B}` が `E0001` になる不具合（`src/lexer.rs` の `no_byte_suffix`、[GD39](_completed/GD39-bare-return-operand-and-interpolation-b-hole.md)）。
 - `fx`・`qfx` のスケールを省略したとき、書いた指数からスケールを決める規則。`0e-19fx` のように値が 0 でも、スケールが上限を超えれば `E1003` のままです。

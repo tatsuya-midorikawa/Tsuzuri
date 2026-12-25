@@ -7,9 +7,9 @@
 | 優先度 | P1（C スタイルの波括弧で書いた普通の関数で、入出力と `return` が診断なしに失われるため。メモリ安全性には影響しない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | [G33](G33-spec-rule-ids-conformance.md)（SYN-003 と適合性テストを作った）, [W02](W02-break-in-do-function.md)（その場で実行する本体で `break`・`continue` の対象を外側のループにした）, [W31](W31-top-level-loop-before-do.md)（最初の束縛の型でトップレベルの制御文の扱いを決めた）, [W38](W38-top-level-plain-do-misplaced-e1003.md)・[W43](W43-plain-do-in-lambda-returns-unit.md)（`last_value_hints` を加えた）, [W46](W46-bare-do-body-ending-in-control-statement.md)（束縛のない本体を通常のブロックとして実行した）, [GD38](GD38-implicit-computation-body-builder-selection.md)（同じ `check_implicit` を変える。期待する型のビルダーが 1 つに決まる本体を扱う）, [GD35](../GD35-semicolon-discard-rejected-in-do-body.md)（`do!` のある本体の `式;` を、このチケットが扱う注釈のない束縛に変える。このチケットを先に直す。「進め方」1 を参照） |
-| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 親 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。`;` で終わる文でも、改行で終わる文と同じく、ブランチの `IO` の束縛をその場で実行する（案 A。「文書が定めること」を参照）。`IO` の値を捨てる今の動作を残し、`do!` を持つブランチの値を捨てる文を診断で報告する案 B は採らない |
@@ -248,5 +248,5 @@ let cex_in_loop () : Lemma (braces [Loop 2 prog] == Some [] /\ spec_l [Loop 2 pr
 - 捕捉した `let mut` への代入で出る `E1014` の note の誤り: [GA86](../GA86-e1014-note-for-captured-let-mut.md)。
 - `IO<T>` や `Maybe<T>` を返す関数のように、期待する型のビルダーが 1 つに決まる本体で、束縛が制御文の中にだけあるときの読み方と、`match!` の後ろの文の展開: [GD38](GD38-implicit-computation-body-builder-selection.md)。GD38 は、期待する型が `unit` の位置とトップレベルのコードを変えず、期待する型のない文は扱わないので、「欠陥 1」は GD38 の後も残ります。
 - `do!` のある本体で、`unit` でない値を捨てる `x + 10;` が `E1003` になること: [GD35](../GD35-semicolon-discard-rejected-in-do-body.md)。
-- ビルダーの計算の `while let`: [GD25](../GD25-while-let-in-builder-recurses-instead-of-while.md)。
+- ビルダーの計算の `while let`: [GD25](GD25-while-let-in-builder-recurses-instead-of-while.md)。
 - `let _ = e` と `e;` が所有値を解放する時点: [GB91](../GB91-drop-order-spec-and-implementation-mismatches.md)。
