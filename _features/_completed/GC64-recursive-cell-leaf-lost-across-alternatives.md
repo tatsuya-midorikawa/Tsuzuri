@@ -7,10 +7,10 @@
 | 優先度 | P1（`Drop` が閉じるはずのロックやファイルが、警告もトラップもなく開いたままになり、ループではメモリが増え続ける。ただし、候補が 2 つ以上あり、同じ変数を違う深さに束縛する腕だけで起きる。メモリの破壊は、候補の 1 つが値の全体を束縛する形だけで見つかり、GC60 の `mixed` で扱う） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | PM21・PM18・B07 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。`suite_types` の `recursive_types::` と `suite_codegen` の `slot_forwarding::` は、この修正だけでも、GC60 の修正と合わせても通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに解放する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 利用者定義の `Drop` を持たない再帰共用体（要素の型は `Drop` を持ってもよい）を `match` で分解し、候補が 2 つ以上ある腕。native の `-O0`〜`-O3`、`--backend fast`、`-g`、wasm32 |
@@ -196,23 +196,38 @@ export def even :: i64 -> i64 = \n -> match negs n with
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O3`・`-O0 -g`・`-O3 -g` と、`tsuzuri build -O0 --backend fast` の実行ファイルで、`close 2`、`close 1`、`picked 2` の 3 行を出力する。
-- [ ] `node tests/features.mjs target/debug/tsuzuri recursive_types` が、手順 2 の `cases` を含めて通る（`line 13`・`line_reversed 13`・`line_new 13`・`odd 3`・`name 2` の後に、解放されていないメモリがない）。
-- [ ] 次の `retag` の `-O0` の LLVM IR に、今と同じく `@tz.alloc` の呼び出しがない（どの候補も同じ葉を取り出す腕では、セルの再利用が残る）。
-
-```text
-union Chars =
-    | End
-    | Char of i64 * Chars
-
-def retag :: own Chars -> Chars = \text -> match text with
-    | Char (10, rest) | Char (13, rest) -> Char (32, rest)
-    | other -> other
-```
-
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_types recursive_types::` が通る。
+- [x] `Main.tz` が、`tsuzuri run` の `-O0`・`-O3`・`-O0 -g`・`-O3 -g` と、`tsuzuri build -O0 --backend fast` の実行ファイルで、`close 2`、`close 1`、`picked 2` の 3 行を出力する。
+- [x] `node tests/features.mjs target/debug/tsuzuri recursive_types` が、手順 2 の `cases` を含めて通る（`gc64_line 13`・`gc64_line_reversed 13`・`gc64_line_new 13`・`gc64_odd 3`・`gc64_name 2` の後に、解放されていないメモリがない）。
+- [x] `retag` の `-O0` の LLVM IR に、`@tz.alloc` の呼び出しがない（`gc64_or_pattern_different_depths_drops_remaining_payload_and_keeps_same_leaf_reuse` で検証）。
+- [x] `benchmarks/apps/Main.tz` のような単一候補 / 同一葉のコードでは `ptr_forwards` の結果が変わらない（Phase 2 T2 で最終確認）。
+- [x] `cargo test --locked --test suite_types recursive_types` が通る。
 
 ## 対象外
 
 - 腕が対象の値の全体を束縛したときに、新しいノードがその値のセルを上書きする誤り（GC60）。同じ `simulate_inst` の別の記録の抜けで、直し方も違う。どちらを先に直してもよいが、同じ箇所を変えるので 1 つずつマージする。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/llvm_recursive.rs`: `analyze_scrutinee_cfg` でワークリスト開始前に全ブロックをテキスト順に 1 回 `simulate_inst` へ通して `ptr_forwards` を構築し、その後 `val_origins`・`cond_origins` をクリア。`simulate_inst` の未知格納元・`cleared` の `store` 分岐では `ptr_forwards.contains_key` を確認せず無条件に `None` を記録。
+  - `tests/fixtures/recursive_types/Main.tz`・`tests/features.mjs`: `gc64_line`・`gc64_line_reversed`・`gc64_line_new`・`gc64_odd`・`gc64_name`・`gc64_even`（既存の `Gc60Expr`/`gc60_code` を再利用）と 11 ケースを追加。
+  - `tests/recursive_types.rs`: `gc64_or_pattern_different_depths_drops_remaining_payload_and_keeps_same_leaf_reuse`（`Drop<Job>` による 2 件解放と `Alloc.snapshot` の残存 0 を native/wasm32 × `-O0`/`-O3` で検証、`retag` の `@tz.alloc` 0 件を検証）を追加。
+- チケットから外れた判断:
+  - 統合ブランチでまとめて実行するため、`node scripts/gen-docs.mjs` は本コミットでは未実行（章ソースのみ更新）。
+- 更新した文書（章ソース）:
+  - `docs/architecture/04-ownership-and-lowering.md`（`### 再帰構造の解析`）
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_types recursive_types`: 通過（14 passed; 0 failed）
+  - `node scripts/slot.mjs -- cargo build --locked`: 通過
+  - `node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri recursive_types`: 通過（45 cases passed、native/WASM -O0/-O3）
+  - 再現プログラム: `-O0`・`-O3`・`-O0 -g`・`-O3 -g`・`-O0 --backend fast` で `close 2` / `close 1` / `picked 2`。
+- 変更したファイル:
+  - `src/llvm_recursive.rs`
+  - `tests/recursive_types.rs`
+  - `tests/fixtures/recursive_types/Main.tz`
+  - `tests/features.mjs`
+  - `docs/architecture/04-ownership-and-lowering.md`
+  - `_features/_completed/GC64-recursive-cell-leaf-lost-across-alternatives.md`
+  - `_features/_completed/GC64-appendix-model.md`

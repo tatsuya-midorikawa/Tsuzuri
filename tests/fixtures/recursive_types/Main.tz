@@ -256,3 +256,55 @@ export def gc60_small :: i64 -> i64 = \n -> match (gc60_make n, n) with
         match found with
         | (e, k) -> gc60_code (ref e) * 1000 + gc60_code (ref nine) + k
     | _ -> 0
+
+// GC64: OR-pattern alternatives binding the same variable at different depths must not claim
+// leaves from the outer cell as moved.
+union Gc64Chars =
+    | Gc64End
+    | Gc64Char of i64 * Gc64Chars
+union Gc64Names =
+    | Gc64Nobody
+    | Gc64Name of string * Gc64Names
+
+def rec gc64_len :: ref Gc64Chars -> i64 = \c -> match c with
+    | Gc64End -> 0
+    | Gc64Char (_, rest) -> 1 + gc64_len rest
+
+@inline(never)
+def gc64_text :: i64 -> Gc64Chars = \first ->
+    if first == 10 then Gc64Char (10, Gc64Char (7, Gc64End))
+    else Gc64Char (first, Gc64Char (10, Gc64Char (7, Gc64End)))
+
+@inline(never)
+def gc64_negs :: i64 -> Gc60Expr = \n ->
+    if n == 1 then Gc60Neg (Gc60Num 7)
+    elif n == 2 then Gc60Neg (Gc60Neg (Gc60Num 7))
+    else Gc60Neg (Gc60Neg (Gc60Neg (Gc60Num 7)))
+
+@inline(never)
+def gc64_names :: i64 -> Gc64Names = \n ->
+    Gc64Name ($"the first name {n}", Gc64Name ($"the second name {n}", Gc64Nobody))
+
+export def gc64_line :: i64 -> i64 = \first -> match gc64_text first with
+    | Gc64Char (10, rest) | Gc64Char (13, Gc64Char (10, rest)) -> gc64_len (ref rest)
+    | _ -> 0
+
+export def gc64_line_reversed :: i64 -> i64 = \first -> match gc64_text first with
+    | Gc64Char (13, Gc64Char (10, rest)) | Gc64Char (10, rest) -> gc64_len (ref rest)
+    | _ -> 0
+
+export def gc64_line_new :: i64 -> i64 = \first -> match gc64_text first with
+    | Gc64Char (10, rest) | Gc64Char (13, Gc64Char (10, rest)) -> gc64_len (ref (Gc64Char (32, rest)))
+    | _ -> 0
+
+export def gc64_odd :: i64 -> i64 = \n -> match gc64_negs n with
+    | Gc60Neg (Gc60Neg (Gc60Neg x)) | Gc60Neg x -> gc60_code (ref x)
+    | _ -> 0
+
+export def gc64_name :: i64 -> i64 = \n -> match (n, gc64_names n) with
+    | (1, Gc64Name (s, _rest)) | (2, Gc64Name (_, Gc64Name (s, _rest))) -> s.length
+    | _ -> 0
+
+export def gc64_even :: i64 -> i64 = \n -> match gc64_negs n with
+    | Gc60Neg (Gc60Neg x) | Gc60Neg x -> gc60_code (ref x)
+    | _ -> 0

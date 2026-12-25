@@ -2378,6 +2378,32 @@ impl FunctionEmitter<'_, '_> {
         let mut val_origins: BTreeMap<String, ValOrigin> = BTreeMap::new();
         let mut cond_origins: BTreeMap<String, CondOrigin> = BTreeMap::new();
         let mut ptr_forwards: BTreeMap<String, Option<ValOrigin>> = BTreeMap::new();
+        // GC64: populate `ptr_forwards` over every block in textual order before the worklist so a
+        // slot names a leaf only when every store to that slot writes the same `PayloadPath`.
+        let mut pre_state = vec![SlotState::Unknown; num_cands];
+        let mut pre_loaded = BTreeMap::new();
+        let mut pre_tuples = BTreeMap::new();
+        for block in &blocks {
+            for &inst in &block.insts {
+                simulate_inst(
+                    inst,
+                    candidates,
+                    &node_ty,
+                    has_tag,
+                    &specs,
+                    false,
+                    &loop_enclosed,
+                    &mut pre_state,
+                    &mut val_origins,
+                    &mut cond_origins,
+                    &mut ptr_forwards,
+                    &mut pre_loaded,
+                    &mut pre_tuples,
+                );
+            }
+        }
+        val_origins.clear();
+        cond_origins.clear();
 
         let mut worklist: std::collections::VecDeque<usize> =
             std::collections::VecDeque::from([0usize]);
@@ -3058,9 +3084,7 @@ fn simulate_inst(
                 }
             }
             if cleared {
-                if ptr_forwards.contains_key(dst_ptr) {
-                    ptr_forwards.insert(dst_ptr.to_owned(), None);
-                }
+                ptr_forwards.insert(dst_ptr.to_owned(), None);
                 return;
             }
             if let Some(origin @ ValOrigin::PayloadPath(..)) = val_origins.get(src_ptr) {
@@ -3073,7 +3097,7 @@ fn simulate_inst(
                         }
                     })
                     .or_insert(Some(origin));
-            } else if ptr_forwards.contains_key(dst_ptr) {
+            } else {
                 ptr_forwards.insert(dst_ptr.to_owned(), None);
             }
         }
