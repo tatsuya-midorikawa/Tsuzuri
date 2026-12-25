@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A52・GA29・GA46・GA47・PR52・GA74・GA86 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（A は Lean 4 のモデルと実際の検査を比べる途中で見つけ、別の担当が最初から再現して確かめた。B はその確認中に見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（A52 が決めた条件を満たすコールバックを受理する修正で、受理していたプログラムの意味は変わらない） |
 | 影響 | 外側の `let mut` か `ref mut` を捕捉するラムダを渡す呼び出し。型検査と借用検査の誤りなので、すべての経路とターゲットに共通 |
@@ -104,16 +104,32 @@ A は、コールバックを使う関数の本体を Lean 4 のモデルで列�
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が `60`、B の `Main.tz` が `60 3` を、native と wasm32 の `-O0` と `-O3` で出力する。
-- [ ] A と B の「同じ原因のほかの形」がすべて受理される。
-- [ ] A の `each` を次の本体に替えたプログラムが、今と同じくラムダの位置の `E1005` になる。
+- [x] A の `Main.tz` が `60`、B の `Main.tz` が `60 3` を、native と wasm32 の `-O0` と `-O3` で出力する。
+- [x] A と B の「同じ原因のほかの形」がすべて受理される。
+- [x] A の `each` を次の本体に替えたプログラムが、今と同じくラムダの位置の `E1005` になる。
   - `{ let g = action; let kept = [g]; kept[0] values[0] }`（配列に入れる）
   - `Array.iterr ({ let g = action; \x -> { g (deref x); action 1 } }) values`（元の名前も使う）
-- [ ] `def twice :: own (i64 -> i64) -> ref [i64] -> i64 = \f xs -> { let g = f; g (g xs[0]) }` に `\x -> { sum += x; x }` を渡すプログラムが、今と同じく `E1005` になる。
-- [ ] `let mut text = u8"init"` を捕捉するコールバック `\x -> { text = u8"re-" + u8"buf"; ref text }` を `List.map` に渡すプログラムが、`Array.map` に渡したときと同じ `E1013`（`a callback that captures an exclusive borrow cannot return a value that borrows from that exclusive capture` で始まる診断）になる。`List.fold` の状態として返す形も同じである。
-- [ ] `cargo nextest run --locked --test suite_ownership` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] `def twice :: own (i64 -> i64) -> ref [i64] -> i64 = \f xs -> { let g = f; g (g xs[0]) }` に `\x -> { sum += x; x }` を渡すプログラムが、今と同じく `E1005` になる。
+- [x] `let mut text = u8"init"` を捕捉するコールバック `\x -> { text = u8"re-" + u8"buf"; ref text }` を `List.map` に渡すプログラムが、`Array.map` に渡したときと同じ `E1013`（`a callback that captures an exclusive borrow cannot return a value that borrows from that exclusive capture` で始まる診断）になる。`List.fold` の状態として返す形も同じである。
+- [x] `cargo nextest run --locked --test suite_ownership` が通る。（`node scripts/gen-docs.mjs --check` は列車統合時に実行）
 
 ## 対象外
 
 - 外側の `let mut` を変えられないラムダの診断が「`mut` がない」と説明すること（GA86）。B では診断そのものがなくなるので、GA86 のテストには、直した後も拒否される `Parallel.map` などを使う。
 - `Seq`・`Parallel` など、直列でないか、コールバックを保持する関数。今と同じく拒否する。
+
+## 実装と検証（2026-12-25）
+
+- 実装した変更:
+  - `src/ownership/call_facts.rs`: `body_uses_callback_serially` の `E::Block` 分岐で、束縛 `local = value` が不変かつ別 ID で `is_param_ref_expr(value, active)` のときに残りの束縛と結果に旧 `active` が現れなければ `active = local.id` へ切り替え、ブロックの結果を親の `approved_closure_slot` で検査するように変更（束縛値の検査は `None` を維持）。
+  - `src/check.rs`: `scoped_serial_builtin_callback_params` の `&[0]` に `Builtin::ListMap`・`Builtin::ListMapRef`・`Builtin::ListFoldRef` を追加。
+  - `docs/language/03-types-and-memory.md`: A52 の同期直列組み込み一覧に `List.map`・`List.mapr`・`List.map_owned`・`List.fold`・`List.foldr` を追記（`docs/language.md` の再生成と `gen-docs.mjs --check` は列車統合時に実行）。
+  - `tests/ownership.rs`: `scoped_callbacks_capture_exclusive_borrows_zero_alloc_native_and_wasm` に A・B の全ケース（native・wasm32 × `-O0`・`-O3`）を追加し、`scoped_callbacks_reject_escape_aliasing_reentrancy_and_concurrency` に配列保存・元名重複・二重適用（`E1005`）および `List.map`・`List.fold` からの排他捕捉借用返却（`E1013`）を追加。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership --profile ci`: `504 passed (4 slow), 1 skipped`
+- `tsuzuri-docs` で同期が必要なページ（別リポジトリのため未編集）:
+  - `docs/ownership/borrowing.md`（スコープ付きコールバックの同期直列組み込み一覧）
+- チケットから外れた判断:
+  - 列車統合ルールに従い `docs/language.md` の直接編集と `scripts/gen-docs.mjs` の実行は保留した。

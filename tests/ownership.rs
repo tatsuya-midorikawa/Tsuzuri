@@ -440,6 +440,56 @@ test "ga95 twice" =
     let mut total = 0
     let r = ga95_twice (\i -> { total = total + i; \x -> x + 1 })
     assert (r == 8 && total == 4)
+
+def gb15_each :: own (i64 -> unit) -> ref [i64] -> unit = \action values -> Array.iter action values
+def gb15_each_pipe :: own (i64 -> unit) -> ref [i64] -> unit = \action values -> values |> Array.iter action
+def gb15_each_generic :: Copy<'a> => own ('a -> unit) -> ref ['a] -> unit = \action values -> Array.iter action values
+def gb15_map_arr :: own (i64 -> i64) -> ref [i64] -> [i64] = \f values -> Array.map f values
+def gb15_mapi_arr :: own (i64 -> i64 -> i64) -> ref [i64] -> [i64] = \f values -> Array.mapi f values
+def gb15_iteri_arr :: own (i64 -> i64 -> unit) -> ref [i64] -> unit = \f values -> Array.iteri f values
+def gb15_fold_arr :: own (i64 -> i64 -> i64) -> i64 -> ref [i64] -> i64 = \f acc values -> Array.fold f acc values
+def gb15_foldb_arr :: own (i64 -> i64 -> i64) -> i64 -> ref [i64] -> i64 = \f acc values -> Array.fold_back f acc values
+def gb15_iter_list :: own (i64 -> unit) -> ref [|i64|] -> unit = \f values -> List.iter f values
+def gb15_iteri_list :: own (i64 -> i64 -> unit) -> ref [|i64|] -> unit = \f values -> List.iteri f values
+def gb15_map_list :: own (i64 -> i64) -> ref [|i64|] -> [|i64|] = \f values -> List.map f values
+def gb15_mapi_list :: own (i64 -> i64 -> i64) -> ref [|i64|] -> [|i64|] = \f values -> List.mapi f values
+def gb15_fold_list :: own (i64 -> i64 -> i64) -> i64 -> ref [|i64|] -> i64 = \f acc values -> List.fold f acc values
+def gb15_foldb_list :: own (i64 -> i64 -> i64) -> i64 -> ref [|i64|] -> i64 = \f acc values -> List.fold_back f acc values
+
+test "gb15 callback forwarding and list map/fold" =
+    let mut sum = 0
+    let values = [10, 20, 30]
+    gb15_each (\x -> sum += x) (ref values)
+    gb15_each_pipe (\x -> sum += x) (ref values)
+    gb15_each_generic (\x -> sum += x) (ref values)
+    let _ = gb15_map_arr (\x -> { sum += x; x }) (ref values)
+    let _ = gb15_mapi_arr (\i x -> { sum += i + x; x }) (ref values)
+    gb15_iteri_arr (\i x -> sum += i + x) (ref values)
+    let _ = gb15_fold_arr (\acc x -> { sum += x; acc + x }) 0 (ref values)
+    let _ = gb15_foldb_arr (\x acc -> { sum += x; acc + x }) 0 (ref values)
+    assert (sum == 486)
+
+    let mut seen = 0
+    let items = [|10, 20, 30|]
+    let folded = List.fold (\acc x -> { seen += 1; acc + x }) 0 (ref items)
+    assert (folded == 60 && seen == 3)
+    let mut mapped_seen = 0
+    let mapped = List.map (\x -> { mapped_seen += 1; x + 1 }) (ref items)
+    let mapped_r = List.mapr (\x -> { mapped_seen += 1; deref x + 1 }) (ref items)
+    let mapped_o = List.map_owned (\x -> { mapped_seen += 1; x + 1 }) [|1, 2, 3|]
+    let mapped_p = items |> List.map (\x -> { mapped_seen += 1; x + 1 })
+    let folded_r = List.foldr (\acc x -> { mapped_seen += 1; acc + deref x }) 0 (ref items)
+    assert (mapped_seen == 15 && folded_r == 60)
+    assert (List.len (ref mapped) == 3 && List.len (ref mapped_r) == 3 && List.len (ref mapped_o) == 3 && List.len (ref mapped_p) == 3)
+
+    let mut lsum = 0
+    gb15_iter_list (\x -> lsum += x) (ref items)
+    gb15_iteri_list (\i x -> lsum += i + x) (ref items)
+    let _ = gb15_map_list (\x -> { lsum += x; x }) (ref items)
+    let _ = gb15_mapi_list (\i x -> { lsum += i + x; x }) (ref items)
+    let _ = gb15_fold_list (\acc x -> { lsum += x; acc + x }) 0 (ref items)
+    let _ = gb15_foldb_list (\x acc -> { lsum += x; acc + x }) 0 (ref items)
+    assert (lsum == 366)
 "#;
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
@@ -693,6 +743,36 @@ fn scoped_callbacks_reject_escape_aliasing_reentrancy_and_concurrency() {
                 err.kind,
                 Some("capture_exclusive_in_reusable_function"),
                 "edition={edition:?}\n{partial_src}\ngot {err:?}"
+            );
+        }
+        // 16. GB15: alias-into-array, keeping the original callback name, and double application
+        // through a block alias stay rejected with E1005.
+        for gb15_bad in [
+            "def each :: own (i64 -> unit) -> ref [i64] -> unit = \\action values -> { let g = action; let kept = [g]; kept[0] values[0] }\nlet mut sum = 0\nlet values = [1, 2]\neach (\\x -> sum += x) (ref values)\nsum",
+            "def each :: own (i64 -> unit) -> ref [i64] -> unit = \\action values -> Array.iterr ({ let g = action; \\x -> { g (deref x); action 1 } }) values\nlet mut sum = 0\nlet values = [1, 2]\neach (\\x -> sum += x) (ref values)\nsum",
+            "def twice :: own (i64 -> i64) -> ref [i64] -> i64 = \\f xs -> { let g = f; g (g xs[0]) }\nlet mut sum = 0\nlet values = [1, 2]\ntwice (\\x -> { sum += x; x }) (ref values)",
+        ] {
+            let err = analyze_with_edition(gb15_bad, edition).expect_err(gb15_bad);
+            assert_eq!(
+                err.code, "E1005",
+                "edition={edition:?}\n{gb15_bad}\ngot {err:?}"
+            );
+        }
+        // 17. GB15: List.map and List.fold cannot return a borrow derived from an exclusive capture.
+        for gb15_escape in [
+            "let mut text = u8\"init\"\nlet xs = [|1, 2|]\nlet _ = List.map (\\_x -> { text = u8\"re-\" + u8\"buf\"; ref text }) (ref xs)\n0",
+            "let init = u8\"seed\"\nlet mut text = u8\"init\"\nlet xs = [|1, 2|]\nlet _ = List.fold (\\_acc _x -> { text = u8\"re-\" + u8\"buf\"; ref text }) (ref init) (ref xs)\n0",
+        ] {
+            let err = analyze_with_edition(gb15_escape, edition).expect_err(gb15_escape);
+            assert_eq!(
+                err.code, "E1013",
+                "edition={edition:?}\n{gb15_escape}\ngot {err:?}"
+            );
+            assert!(
+                err.message.starts_with(
+                    "a callback that captures an exclusive borrow cannot return a value that borrows from that exclusive capture"
+                ),
+                "edition={edition:?}\n{gb15_escape}\ngot {err:?}"
             );
         }
     }

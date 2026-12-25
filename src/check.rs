@@ -3320,7 +3320,10 @@ pub(crate) fn scoped_serial_builtin_callback_params(builtin: Builtin) -> &'stati
         | Builtin::ObjcWithAutoreleasePool
         | Builtin::FixedArrayInit
         | Builtin::RcNewCyclic
-        | Builtin::ArcNewCyclic => &[0],
+        | Builtin::ArcNewCyclic
+        | Builtin::ListMap
+        | Builtin::ListMapRef
+        | Builtin::ListFoldRef => &[0],
         Builtin::CondWaitWith => &[2, 3],
         _ => &[],
     }

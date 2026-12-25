@@ -649,15 +649,34 @@ fn body_uses_callback_serially(
         }
         E::RoutineGo(_) | E::HostCall(..) | E::DynDispatch { .. } => false,
         E::Block { bindings, result } => {
-            for (local, value) in bindings {
-                if !body_uses_callback_serially(module, serial, value, local_id, arity, None) {
+            let mut active = local_id;
+            for (pos, (local, value)) in bindings.iter().enumerate() {
+                if local.id != active && !local.mutable && is_param_ref_expr(value, active) {
+                    let rest_mentions_old = bindings[pos + 1..]
+                        .iter()
+                        .any(|(_, v)| expr_mentions_local(v, active))
+                        || expr_mentions_local(result, active);
+                    if rest_mentions_old {
+                        return false;
+                    }
+                    active = local.id;
+                    continue;
+                }
+                if !body_uses_callback_serially(module, serial, value, active, arity, None) {
                     return false;
                 }
-                if local.id == local_id {
+                if local.id == active {
                     return true;
                 }
             }
-            body_uses_callback_serially(module, serial, result, local_id, arity, None)
+            body_uses_callback_serially(
+                module,
+                serial,
+                result,
+                active,
+                arity,
+                approved_closure_slot,
+            )
         }
         _ => {
             let mut ok = true;
