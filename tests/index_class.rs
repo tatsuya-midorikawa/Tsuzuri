@@ -1844,3 +1844,87 @@ cell.tag"
         )
     );
 }
+
+#[test]
+fn ga97_index_key_borrows_reject_temporaries_and_track_named_keys() {
+    for (source, expected_code) in [
+        // B Main.tz: temporary i64 key borrowed by closure result.
+        (
+            "record Router { base: i64 }\ninstance Index<Router, i64, (i64 -> i64)> {\n    fn index key self = { let base = self.base; \\x -> deref key + base + x }\n}\ndef run :: i64 -> i64 = \\n ->\n    let router = Router { base: 1000 }\n    let handle = ref router[n * 2]\n    handle 1\nrun 21",
+            "E1013",
+        ),
+        // B postfix syntax `ref (n * 2)@[router]`.
+        (
+            "record Router { base: i64 }\ninstance Index<Router, i64, (i64 -> i64)> {\n    fn index key self = { let base = self.base; \\x -> deref key + base + x }\n}\ndef run :: i64 -> i64 = \\n ->\n    let router = Router { base: 1000 }\n    let handle = ref (n * 2)@[router]\n    handle 1\nrun 21",
+            "E1013",
+        ),
+        // B string key and literal key escaping function.
+        (
+            "def first :: ref string -> i64 = \\t -> if t.length == 0 then 0 else t[0] as i64\nrecord Router { base: i64 }\ninstance Index<Router, string, (unit -> i64)> {\n    fn index key _self = { \\() -> first key }\n}\ndef finder :: ref Router -> (unit -> i64) = \\router -> ref router[\"none\"]\n0",
+            "E1013",
+        ),
+        // B Maybe<ref string> returning key directly.
+        (
+            "record Router { base: i64 }\ninstance Index<Router, string, Maybe<ref string>> {\n    fn index key _self = Maybe.Some key\n}\ndef run :: i64 -> i64 = \\n ->\n    let router = Router { base: 0 }\n    match ref router[String.repeat n (ref \"b\")] with\n    | Maybe.Some s -> s.length\n    | Maybe.None -> 0\nrun 10",
+            "E1013",
+        ),
+        // B named Probe key (carries_loans) outliving its binding.
+        (
+            "def first :: ref string -> i64 = \\t -> if t.length == 0 then 0 else t[0] as i64\nrecord Router { base: i64 }\nrecord Probe { run: unit -> i64, name: string }\ndef over :: ref Probe -> (unit -> i64) = \\key -> (\\() -> first (ref key.name))\ninstance Index<Router, Probe, (unit -> i64)> { fn index key _self = over key }\ndef named_key :: i64 -> i64 = \\n ->\n    let router = Router { base: 0 }\n    let find = { let key = Probe { run: \\() -> 0, name: String.repeat n (ref \"b\") }; ref router[key] }\n    find ()\nnamed_key 40",
+            "E1013",
+        ),
+        // B moving named Probe key while index result is still live -> E1014.
+        (
+            "def first :: ref string -> i64 = \\t -> if t.length == 0 then 0 else t[0] as i64\nrecord Router { base: i64 }\nrecord Probe { run: unit -> i64, name: string }\ndef over :: ref Probe -> (unit -> i64) = \\key -> (\\() -> first (ref key.name))\ninstance Index<Router, Probe, (unit -> i64)> { fn index key _self = over key }\ndef consume :: own Probe -> i64 = \\p -> p.name.length\ndef moved_key :: i64 -> i64 = \\n ->\n    let router = Router { base: 0 }\n    let key = Probe { run: \\() -> 0, name: String.repeat n (ref \"b\") }\n    let find = ref router[key]\n    let _m = consume key\n    find ()\nmoved_key 40",
+            "E1014",
+        ),
+        // B temporary Probe key -> E1013.
+        (
+            "def first :: ref string -> i64 = \\t -> if t.length == 0 then 0 else t[0] as i64\nrecord Router { base: i64 }\nrecord Probe { run: unit -> i64, name: string }\ndef over :: ref Probe -> (unit -> i64) = \\key -> (\\() -> first (ref key.name))\ninstance Index<Router, Probe, (unit -> i64)> { fn index key _self = over key }\nlet router = Router { base: 0 }\n(ref router[Probe { run: \\() -> 0, name: String.repeat 10 (ref \"b\") }]) ()",
+            "E1013",
+        ),
+        // B postfix named key escaping its scope -> E1013.
+        (
+            "def first :: ref string -> i64 = \\t -> if t.length == 0 then 0 else t[0] as i64\nrecord Router { base: i64 }\nrecord Probe { run: unit -> i64, name: string }\ndef over :: ref Probe -> (unit -> i64) = \\key -> (\\() -> first (ref key.name))\ninstance Index<Router, Probe, (unit -> i64)> { fn index key _self = over key }\nlet router = Router { base: 0 }\nlet find = { let key = Probe { run: \\() -> 0, name: String.repeat 10 (ref \"b\") }; ref key@[router] }\nfind ()",
+            "E1013",
+        ),
+        // B temporary Arc key holding a closure cell returned as share -> E1013.
+        (
+            "record Router { base: i64 }\ninstance Index<Router, Arc<Mutex<[unit -> i64]>>, Arc<Mutex<[unit -> i64]>>> {\n    fn index key _self = Arc.share key\n}\nlet router = Router { base: 0 }\nlet _s = ref router[Arc.new (Mutex.create [\\() -> 0])]\n0",
+            "E1013",
+        ),
+    ] {
+        rejects(source, expected_code);
+    }
+
+    // Accepted controls: `keys` and `stored`.
+    let accepted = "\
+def first :: ref string -> i64 = \\t -> if t.length == 0 then 0 else t[0] as i64
+record Router { base: i64, name: string }
+record Probe { run: unit -> i64, name: string }
+def over :: ref string -> (unit -> i64) = \\text -> (\\() -> first text)
+instance Index<Router, string, (unit -> i64)> { fn index _key self = over (ref self.name) }
+instance Index<Router, bool, ref string> { fn index _key self = ref self.name }
+instance Index<Router, Probe, (unit -> i64)> { fn index key _self = key.run }
+instance Index<Router, i64, (i64 -> i64)> {
+    fn index key self = { let base = self.base; \\x -> deref key + base + x }
+}
+instance Index<Router, (i64 * i64), Maybe<ref string>> { fn index _key self = Maybe.Some (ref self.name) }
+export def keys :: i64 -> i64 = \\n ->
+    let router = Router { base: 1000, name: String.repeat n (ref \"b\") }
+    let by_text = ref router[str n]
+    let by_flag = ref router[n > 0]
+    let by_contents = ref router[Probe { run: \\() -> n, name: str n }]
+    let by_name = { let key = Probe { run: \\() -> n, name: str n }; ref router[key] }
+    let number = n * 2
+    let by_number = ref router[number]
+    by_text () + first by_flag + by_contents () + by_name () + by_number 1
+export def stored :: i64 -> i64 = \\n ->
+    let router = Router { base: 0, name: String.repeat n (ref \"b\") }
+    match ref router[(n, n)] with
+    | Maybe.Some text -> first text
+    | Maybe.None -> 0
+keys 40 + stored 40
+";
+    tsuzuri::analyze(accepted).expect("GA97 accepted index controls must analyze");
+}

@@ -872,8 +872,10 @@ impl Checker<'_> {
     /// A shared borrow of a temporary argument, such as a constant or the
     /// array in `Array.sum (Array.map double xs)`, borrows a value that lives
     /// until the call returns. The call must apply all of its parameters at
-    /// once and return a value that holds no loan; otherwise the ownership
-    /// check asks for a `let`.
+    /// once and return a value that holds no loan; destinations where a callee
+    /// may store the reference (including moved owners' shared blocks, `Index`
+    /// keys, and `Anchor.create`) are checked separately by ownership analysis
+    /// (GA97). Otherwise the ownership check asks for a `let`.
     pub(super) fn temporary_borrows(
         &self,
         callee: &TypedExpr,

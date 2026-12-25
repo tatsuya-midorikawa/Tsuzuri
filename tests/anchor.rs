@@ -102,6 +102,22 @@ fn anchor_rejects_opaque_construction_private_release_capture_send_sync_and_borr
             "E1013",
             Some(DiagnosticKind::AnchorValueRetainsBorrow),
         ),
+        // GA97 C: Anchor.create holding temporary reference (direct, piped, literal) -> E1013
+        (
+            "def main :: unit -> i32 = \\() ->\n    let _a = Anchor.create (ref (String.repeat 3 (ref \"open \")))\n    0\n",
+            "E1013",
+            Some(DiagnosticKind::AnchorValueRetainsBorrow),
+        ),
+        (
+            "def main :: unit -> i32 = \\() ->\n    let _a = ref (Array.init 4 (\\i -> i + 1)) |> Anchor.create\n    0\n",
+            "E1013",
+            Some(DiagnosticKind::AnchorValueRetainsBorrow),
+        ),
+        (
+            "def make :: unit -> Anchor<ref string> = \\() -> Anchor.create (ref \"none\")\ndef main :: unit -> i32 = \\() -> 0\n",
+            "E1013",
+            Some(DiagnosticKind::AnchorValueRetainsBorrow),
+        ),
         // Anchor.create holding closure with borrowed environment -> E1013 / anchor_value_retains_borrow
         (
             "def main :: unit -> i32 = \\() ->\n    let local = \"hi\"\n    let r = ref local\n    let _a = Anchor.create (\\() -> String.len r)\n    0\n",

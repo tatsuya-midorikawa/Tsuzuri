@@ -1093,7 +1093,8 @@ pub(in crate::ownership) struct JointFacts {
 ///
 /// The builtins that take an array, a vector or a map by value and return the updated one
 /// (`Array.__set`, `Array.update`, `Array.swap`, `Vec.push`, ...) store nothing through a reference:
-/// their result holds the loans of every argument.
+/// their result holds the loans of every argument. Whether a call stores a reference to a temporary
+/// argument into a place that outlives the call is checked separately by `checker_body` (GA97).
 fn uses_seq_state(module: &CheckedModule) -> bool {
     fn in_expr(expr: &TypedExpr) -> bool {
         if matches!(
