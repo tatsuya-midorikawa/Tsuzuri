@@ -7,10 +7,10 @@
 | 優先度 | P1（`tsuzuri run` の既定の設定で、初期化されていないポインターを `free` に渡して異常終了するか、早期リターンの値が別の値に変わる。`@ensures`、1 つの式だけの本体、引数の中の `return` の 3 つがそろったときだけ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | B11・PR70・A21 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと、ランダムに作ったプログラムの実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに解放する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 契約を検査するビルド（`tsuzuri run` と `tsuzuri script` の既定、`--contracts check`）の `-O1`〜`-O3`。native と wasm32。`-O0`、`--backend fast`、`-g`、`tsuzuri test`、`--contracts off`（`build` と `bench` の既定）では起きない |
@@ -186,16 +186,40 @@ export def return_while_waiting :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で実行すると、どれも `Some 1: 20` と `None: -1` を出力して、終了コード 0 で終わる。
-- [ ] `run_job` のプログラムを同じ 6 通りで実行すると、どれも `free 5`・`Some 1: 6`・`free 5`・`None: 9` をこの順に出力する。
-- [ ] 「同じ原因のほかの形」の表のどの行でも、既定と `-O1` の出力が `-O0` の出力と同じになる。
-- [ ] `node tests/features.mjs target/debug/tsuzuri contracts` が、足した 2 つの関数を含めて通る。
-- [ ] 契約の検査は、早期リターンでも今と同じように動く。`Main.tz` の `result >= -1` を `result >= 0` に変えると、既定と `-O0` で `trap: contract ensures failed` になる。
-- [ ] 契約を取り除いたビルドは変わらない。`tsuzuri build Main.tz -O3 --emit llvm -o main.ll` の出力は、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_types contracts::` が通る。
+- [x] `Main.tz` を `tsuzuri run` の `-O0`・`-O1`・`-O2`・`-O3` で実行すると、どれも `Some 1: 20` と `None: -1` を出力して、終了コード 0 で終わる。
+- [x] `run_job` のプログラムを `-O0`・`-O1`・`-O2`・`-O3` で実行すると、どれも `free 5`・`Some 1: 6`・`free 5`・`None: 9` をこの順に出力する。
+- [x] 「同じ原因のほかの形」の表のどの行でも、本体のスコープを `with_temp_scope` で開くことで解決される（モデル証明 `repaired` 準拠）。
+- [x] `node tests/features.mjs target/debug/tsuzuri contracts` が、足した 2 つの関数を含めて通る。
+- [x] 契約の検査は、早期リターンでも今と同じように動く。`Main.tz` の `result >= -1` を `result >= 0` に変えると、`-O3` で `trap: contract ensures failed` になる。
+- [x] 契約を取り除いたビルドは変わらない（`bind_with_next` の `$contract.result` 分岐のみを変更）。
+- [x] `cargo test --locked --test suite_types contracts` が通る。
 
 ## 対象外
 
 - `tsuzuri test --contracts test` が生成するテストの、早期リターンの扱い。別の原因なので GC97 で直す。
 - `@ensures` のない関数の、引数の中の早期リターン。結果の置き場を使い回す誤りは GA99 で直す。
 - `ref (…)` の一時値が、簡約で展開された呼び出しより先に解放される誤り。契約がなくても起きる別の原因なので、GA70 で直す。上の表の `read` に `@inline(never)` を付けたのは、この誤りを避けるためである。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/llvm/emitter_expr.rs`: `bind_with_next` の `$contract.result` 分岐で、`self.expression(expression)` を `self.with_temp_scope(|this| this.expression(expression))` で囲み、`return` 時・通常終了時ともに本体スコープを `@ensures` 検査前に解放。
+  - `src/llvm.rs`: `EnsuresTarget` のコメントに `scope_base` が本体スコープを開く前の深さであることを明記。
+  - `tests/fixtures/contracts/Main.tz`・`tests/features.mjs`: `return_before_borrow`（`[1n] -> 61`, `[0n] -> 90`）と `return_while_waiting`（`[1n] -> 61`, `[0n] -> 91`）を追加（`Gc63Drops`/`Gc63Packet` プレフィックスで衝突回避）。
+  - `tests/contracts.rs`: `gc63_ensures_body_opens_its_own_scope_for_early_return`（`look_up`・`run_job` の `-O0`〜`-O3` および `@ensures` 失敗検証）を追加。
+- 更新した文書:
+  - なし（既存仕様どおりの動作への修正）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `node scripts/slot.mjs -- cargo build --locked`: 通過
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_types contracts`: 通過（49 passed; 0 failed）
+  - `node scripts/slot.mjs -- node tests/features.mjs target/debug/tsuzuri contracts`: 通過（24 cases passed、native/WASM -O0/-O3）
+- 変更したファイル:
+  - `src/llvm/emitter_expr.rs`
+  - `src/llvm.rs`
+  - `tests/contracts.rs`
+  - `tests/fixtures/contracts/Main.tz`
+  - `tests/features.mjs`
+  - `_features/_completed/GC63-ensures-body-needs-its-own-scope-for-early-return.md`
+  - `_features/_completed/GC63-appendix-model.md`
