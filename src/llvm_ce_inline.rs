@@ -183,6 +183,11 @@ impl<'a> InlineCtx<'a> {
         expr
     }
 
+    /// Extracts an inlineable continuation closure for std `Maybe`/`Result` CEs.
+    /// Per GB45 (D-75), inlining these continuations into caller control flow (so captured `Arc`
+    /// owner counts do not increase, drops run at consumption/exit, and `return!` stays in tail
+    /// position) is part of the language contract; only `self.caught && raises` (GB31) keeps the
+    /// closure boundary so `@checked` exceptions stay isolated.
     fn extract_inlineable_closure(
         &self,
         expr: &TypedExpr,

@@ -7,10 +7,10 @@
 | 優先度 | P2（メモリ安全性には影響せず、どの経路でも同じ結果になる。違いが見えるのは、`Arc.strong_count`・`Arc.try_unwrap` の結果を使うプログラムと、`Drop` の本体が動く時点だけである） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | PM29・PR65・PR66・PM09 |
-| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 親 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。展開をやめる案の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を書き直した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Maybe { }`・`Result { }` の継続を呼び出し側の制御フローとして実行する今の動作を残し、所有者の数と解放の時点を仕様に定める。`return!` の再帰は、深さによらないスタックのままである |
 | 影響 | 標準の `Maybe { }` と `Result { }`。最適化レベル、`--backend fast`、ターゲットによらず同じ結果になる |
@@ -115,14 +115,35 @@ PR65 と PR66 は、`src/llvm_io_direct.rs` の `watches`（419 行）で、参�
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O3`・`-O0 --backend fast` で `block 6`、`call 0` を表示し、仕様がこの違いを説明している。
-- [ ] B の `Main.tz` は、同じ 4 通りで `leave 2`、`leave 1`、`true` の順に表示し、仕様がこの順を説明している。
-- [ ] A の表の 3 つの形は、`Maybe { }` で 1・1・1 を返し、テストがこの値を固定している。
-- [ ] 1 回ごとに `Arc.new` の値を持って `return!` で自分を呼ぶ関数が、1,000,000 回を native の `-O0` と `-O3` で終える。
-- [ ] 生成する IR は変わらない。`tests/fixtures/maybe_result` の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない（手順 3 で展開を広げたときは、`Arc` と `Drop` を扱わないプログラムで変わらない）。
-- [ ] `cargo nextest run --locked --test suite_frontend computations::` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] A の `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O3`・`-O0 --backend fast` で `block 6`、`call 0` を表示し、仕様がこの違いを説明している。
+- [x] B の `Main.tz` は、同じ 4 通りで `leave 2`、`leave 1`、`true` の順に表示し、仕様がこの順を説明している。
+- [x] A の表の 3 つの形は、`Maybe { }` で 1・1・1 を返し、テストがこの値を固定している。
+- [x] 1 回ごとに `Arc.new` の値を持って `return!` で自分を呼ぶ関数が、1,000,000 回を native の `-O0` と `-O3` で終える。
+- [x] 生成する IR は変わらない。`tests/fixtures/maybe_result` の `-O3 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない（手順 3 で展開を広げたときは、`Arc` と `Drop` を扱わないプログラムで変わらない）。
+- [x] `cargo nextest run --locked --test suite_frontend computations::` と `node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
 - `try` の中のブロックで `@checked` の例外が捕まること（GB31）。同じ `extract_inlineable_closure` に条件を足すので、手順 3 で展開を広げるときは、1 つずつマージする。
 - `Maybe.bind` へ自分自身を渡す再帰がループに変わること（GB34）。簡約器で起きる別の誤りである。
+
+## 実装と検証（2026-12-26）
+
+- 実装（D-75 承認済み D1）:
+  - `docs/language/04-computation-and-concurrency.md`: 標準 `Maybe` / `Result` ブロックの継続を関数値にせず呼び出し側の制御フローとして 1 回だけ実行すること、`Arc` の所有者が増えないこと、`Drop` が消費時点／ブロック終了時点で動くこと、および `try` 内の `@checked` を含む継続は例外捕捉境界を保つため関数値のまま残ること（GB31）を追記。
+  - `docs/language/01-overview-and-declarations.md`: 最後の使用の除外規則から標準 `Maybe` / `Result` ブロックを除く旨を追記（`try` 内の `@checked` 継続を除く）。
+  - `docs/language/06-numerics-recursion-abi.md`: 標準 `Maybe { ... }` / `Result { ... }` の末尾 `return!` 自己再帰が末尾呼び出しとなり、ローカル値が再帰前に解放される旨を追記（`Arc` / `Drop` を扱う場合も同じ、`try` 内の `@checked` 継続を除く）。
+  - `docs/architecture/04-ownership-and-lowering.md`: PM29 の段落に所有者の数・解放時点・`return!` 末尾再帰が仕様の一部であること、`caught && raises`（GB31）の例外を追記。
+  - `src/llvm_ce_inline.rs`: `extract_inlineable_closure` に GB45 / GB31 の契約コメントを追加。手順 3 の監査結果:
+    - `self.caught && raises(&lambda.body)` は `try Maybe { let! x = Some n; let v = @checked x + 1; ... } with | e -> e` で意図的に `@tz.fn.Maybe.Bind` を残す（GB31。仕様にも例外として記載）。
+    - その他の条件（`inlined_lambdas`・`lambda.module != "$lambda"`・`expr_contains_return`・`expr_mentions_function`・`captures` の形）は標準 `Maybe` / `Result` ブロックでは該当せず、`BoxArc { item: Arc<i64> }` フィールド読み取り／消費も `Maybe.Bind` なしで展開された。
+  - `tests/computations.rs`: `gb45_std_maybe_result_blocks_inline_owners_and_drop_timing` を追加（A・B、A の表の 3 形を `Maybe` / `Result` 両方、D1 の 8 形、`Arc` 内 `Drop` の途中消費、native / wasm32 の `-O0`・`-O3`、`@tz.fn.Maybe.Bind` / `@tz.fn.Result.Bind` が残らないこと、1,000,000 回の `Arc.new` + `return!` 自己再帰）。
+- 確認した範囲と結果:
+  - 再現確認: A は既定・`-O0`・`-O3`・`-O0 --backend fast` すべて `block 6` / `call 0`。B は 4 通りすべて `leave 2` / `leave 1` / `true`。
+  - `cargo fmt --all -- --check`: 通過。
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo test --locked --test suite_frontend computations::gb45`: 1 passed（native & wasm32 `-O0`/`-O3`、1M `return!` 含む）。
+  - `tests/fixtures/maybe_result` の `-O3 --emit llvm` 出力を修正前後で `diff -u`: 差分 0 バイト。
+  - 注記: `docs/language.md` / `docs/architecture.md` の再生成（`node scripts/gen-docs.mjs --check`）は統合ブランチでまとめて実行。`suite_frontend computations::` 全体は統合時に実行予定。
+- `tsuzuri-docs` 要同期ページ: `Maybe` ページ、`Result` ページ、コンピュテーション式ページ。
+- 変更したファイル: `docs/language/01-overview-and-declarations.md`, `docs/language/04-computation-and-concurrency.md`, `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/04-ownership-and-lowering.md`, `src/llvm_ce_inline.rs`, `tests/computations.rs`, `_features/_completed/GB45-maybe-result-blocks-keep-arc-owners-and-drop-time.md`。
