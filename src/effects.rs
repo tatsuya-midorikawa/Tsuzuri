@@ -1504,6 +1504,7 @@ fn why(code: &'static str) -> Why {
 /// closures, partial applications, literals and immutable locals bound to them, or a parameter of
 /// the scanned function.
 fn argument<'a>(
+    module: &CheckedModule,
     value: &'a TypedExpr,
     aliases: &BTreeMap<usize, &'a TypedExpr>,
     parameters: &BTreeMap<usize, usize>,
@@ -1527,6 +1528,20 @@ fn argument<'a>(
             TypedExprKind::Closure(id, captures) => {
                 functions.push(*id);
                 pending.extend(captures);
+            }
+            TypedExprKind::Call(callee, arguments)
+                if let Some(idx) = crate::check::pure_rules::identity_parameter_index(
+                    module,
+                    callee,
+                    arguments.len(),
+                ) =>
+            {
+                pending.push(&arguments[idx]);
+                for (j, argument) in arguments.iter().enumerate() {
+                    if j != idx && open(&argument.ty) {
+                        pending.push(argument);
+                    }
+                }
             }
             TypedExprKind::Call(callee, arguments)
                 if matches!(
@@ -1646,6 +1661,8 @@ struct Scan<'s, 'a> {
     /// The copies of function values (`CopyCost::Environment`) that no local of a function
     /// without captures explains yet.
     environment_copies: BTreeSet<(usize, usize, usize)>,
+    flag_locals: BTreeSet<usize>,
+    ignored_flag_calls: BTreeSet<*const TypedExpr>,
 }
 
 impl<'s, 'a> Scan<'s, 'a> {
@@ -1707,9 +1724,13 @@ impl<'s, 'a> Scan<'s, 'a> {
 
     fn classify(&mut self, value: &'a TypedExpr) -> Arg {
         let state = &mut *self.state;
-        argument(value, &self.aliases, &self.parameters, &mut |ty| {
-            state.is_open(ty)
-        })
+        argument(
+            state.module,
+            value,
+            &self.aliases,
+            &self.parameters,
+            &mut |ty| state.is_open(ty),
+        )
     }
 
     /// A call of a function value: of a parameter (Phase 6) or of a value the analysis cannot
@@ -1781,6 +1802,15 @@ impl<'s, 'a> Scan<'s, 'a> {
             match &value.kind {
                 K::Function(FunctionRef::User(id)) => found.push((*id, Vec::new())),
                 K::Closure(id, captures) => found.push((*id, captures.iter().collect())),
+                K::Call(inner, bound)
+                    if let Some(idx) = crate::check::pure_rules::identity_parameter_index(
+                        self.state.module,
+                        inner,
+                        bound.len(),
+                    ) =>
+                {
+                    pending.push(&bound[idx]);
+                }
                 K::Call(inner, bound) if matches!(&inner.ty, Type::Function(parameters, _) if bound.len() < parameters.len()) => {
                     match &inner.kind {
                         K::Function(FunctionRef::User(id)) => {
@@ -2432,6 +2462,37 @@ impl<'s, 'a> Scan<'s, 'a> {
                 false
             }
             K::Call(callee, arguments) => {
+                // GD25: keep the compiler-private `while let` continuation flag pure (without
+                // suppressing alloc/trap/diverge or user atomics).
+                if (self
+                    .ignored_flag_calls
+                    .contains(&(expression as *const TypedExpr))
+                    || crate::check::pure_rules::is_while_let_flag_call(
+                        self.state.module,
+                        expression,
+                        &self.flag_locals,
+                    ))
+                    && let Some(builtin) =
+                        crate::check::pure_rules::resolved_builtin(self.state.module, callee)
+                {
+                    let facts = builtin_facts(builtin);
+                    let why = builtin_why(builtin);
+                    if facts.alloc {
+                        self.source_why(Effect::Alloc, span, why);
+                    }
+                    if facts.trap {
+                        self.source_why(Effect::Trap, span, why);
+                    } else if let Some(reason) = facts.exempt_trap {
+                        self.exempt(Effect::Trap, span, reason);
+                    }
+                    if facts.diverge {
+                        self.source(Effect::Diverge, span, "blocking");
+                    }
+                    for value in arguments.iter().rev() {
+                        stack.push(Item::Node(value, read(false)));
+                    }
+                    return true;
+                }
                 // A call borrows the environment of the function value that it calls.
                 if !self.environment_copies.is_empty() {
                     let mut target = callee.as_ref();
@@ -2803,6 +2864,13 @@ impl<'s, 'a> Scan<'s, 'a> {
                     if !local.mutable {
                         self.aliases.insert(local.id, value);
                     }
+                    crate::check::pure_rules::collect_while_let_flag_init_calls(
+                        self.state.module,
+                        local,
+                        value,
+                        &mut self.flag_locals,
+                        &mut self.ignored_flag_calls,
+                    );
                 }
                 stack.push(Item::Node(
                     result,
@@ -3659,6 +3727,13 @@ fn scan_function(state: &mut State<'_>, id: usize) -> Result<Local, Diagnostic> 
         facts,
         staying,
         environment_copies: BTreeSet::new(),
+        flag_locals: function
+            .parameters
+            .iter()
+            .filter(|parameter| crate::check::pure_rules::is_while_let_flag_local(parameter))
+            .map(|parameter| parameter.id)
+            .collect(),
+        ignored_flag_calls: BTreeSet::new(),
     };
     let copy_sites = std::mem::take(&mut scan.state.copy_sites[id]);
     let user = function.origin.module == ModuleOrigin::User;
@@ -4569,6 +4644,15 @@ pub(crate) fn impurities(
                 facts: None,
                 staying: BTreeSet::new(),
                 environment_copies: BTreeSet::new(),
+                flag_locals: declaration
+                    .parameters
+                    .iter()
+                    .filter(|parameter| {
+                        crate::check::pure_rules::is_while_let_flag_local(parameter)
+                    })
+                    .map(|parameter| parameter.id)
+                    .collect(),
+                ignored_flag_calls: BTreeSet::new(),
             };
             scan.scan_root(condition)?;
             let local = scan.local;

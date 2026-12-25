@@ -384,6 +384,106 @@ C_SUM + Maybe.or 0 (maybe_loop c1) + Result.or 0 (result_loop c2)
         llvm::emit(&module, llvm::Entry::Console).unwrap();
         llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
     }
+
+    // GD25: custom builder `While` is invoked (not recursive `Combine`), `Combine` is not required,
+    // `Delay` is required (`E1018`), owned value stays usable after loop even with shadowing `Arc`/`Atomic`,
+    // and irrefutable `while let` inside `Maybe { }` still warns `W1003`.
+    let loop_tc = r#"
+def Zero :: i64 = 1
+def Delay :: own (unit -> i64) -> (unit -> i64) = \f -> f
+def Run :: own (unit -> i64) -> i64 = \f -> f ()
+def Combine :: i64 -> own (unit -> i64) -> i64 = \first rest -> first + rest ()
+def While :: own (unit -> bool) -> own (unit -> i64) -> i64 = \guard body ->
+    let mut total = 0
+    while total < 3 && guard () do
+        total = total + body ()
+    total
+"#;
+    let loop_no_combine = r#"
+def Zero :: i64 = 1
+def Delay :: own (unit -> i64) -> (unit -> i64) = \f -> f
+def Run :: own (unit -> i64) -> i64 = \f -> f ()
+def While :: own (unit -> bool) -> own (unit -> i64) -> i64 = \guard body ->
+    let mut total = 0
+    while total < 3 && guard () do
+        total = total + body ()
+    total
+"#;
+    let loop_no_delay = r#"
+def Zero :: i64 = 1
+def Run :: own (unit -> i64) -> i64 = \f -> f ()
+def While :: own (unit -> bool) -> own (unit -> i64) -> i64 = \guard body ->
+    let mut total = 0
+    while total < 3 && guard () do
+        total = total + body ()
+    total
+"#;
+    let loop_main = r#"
+def next :: ref Atomic<i64> -> Maybe<i64> = \left ->
+    let n = Atomic.fetch_sub left 1
+    if n > 0 then Some n else None
+test "gd25 loop" =
+    let cell = Atomic.create 10
+    let a = ref cell
+    let rounds = Loop { while Maybe.is_some (next a) do () }
+    let cell2 = Atomic.create 10
+    let b = ref cell2
+    let rounds_let = Loop { while let Some _ = next b do () }
+    assert (rounds == 3 && rounds_let == 3)
+"#;
+    for tc in [loop_tc, loop_no_combine] {
+        let m = tsuzuri::analyze_modules(&[("Loop.tc", tc), ("Main.tz", loop_main)])
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        let report =
+            tsuzuri::driver::run_tests(&m, &tsuzuri::driver::TestOptions::default()).unwrap();
+        assert!(report.results[0].failure.is_none());
+    }
+    let no_delay_err =
+        tsuzuri::analyze_modules(&[("Loop.tc", loop_no_delay), ("Main.tz", loop_main)])
+            .expect_err("missing Delay must fail");
+    assert_eq!(no_delay_err.code, "E1018", "{}", no_delay_err.message);
+    assert!(
+        no_delay_err.message.contains("does not define 'Delay'"),
+        "{}",
+        no_delay_err.message
+    );
+
+    let shadow_main = r#"
+namespace App
+def next :: ref std::Arc<std::Atomic<i64>> -> Maybe<i64> = \count ->
+    let n = std::Atomic.fetch_sub (std::Arc.get count) 1
+    if n > 0 then Some n else None
+def drain :: own std::Arc<std::Atomic<i64>> -> Result<i64, string> = \c ->
+    Result {
+        while let Some x = next (ref c) do
+            do! if x > 0 then Ok () else Error "bad"
+        return std::Atomic.load (std::Arc.get (ref c))
+    }
+test "gd25 shadow" =
+    assert (Result.or 0 (drain (std::Arc.new (std::Atomic.create 3))) == -1)
+"#;
+    let shadow_mod = tsuzuri::analyze_modules(&[
+        ("Arc.tz", "namespace App\ndef dummy :: i64 = 1\n"),
+        ("Atomic.tz", "namespace App\ndef dummy :: i64 = 2\n"),
+        ("Main.tz", shadow_main),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let shadow_report =
+        tsuzuri::driver::run_tests(&shadow_mod, &tsuzuri::driver::TestOptions::default()).unwrap();
+    assert!(shadow_report.results[0].failure.is_none());
+
+    let irref_maybe = analyze(
+        "def f :: i64 -> Maybe<i64> = \\m -> Maybe {\n    while let (a, b) = (m, m) do\n        let _ = a + b\n        do! Some ()\n    return 0\n}\n",
+    )
+    .unwrap();
+    assert!(
+        irref_maybe
+            .warnings
+            .iter()
+            .any(|w| w.code == "W1003" && w.message.contains("irrefutable 'while let'")),
+        "{:?}",
+        irref_maybe.warnings
+    );
 }
 
 #[test]
@@ -822,4 +922,66 @@ export def check_tail :: i64 -> i64 = \n ->
         status.success(),
         "clang rejected emitted LLVM IR:\n{ir_tail}"
     );
+}
+
+#[test]
+fn gd25_pure_builder_while_let_keeps_purity_and_rejects_user_atomic() {
+    let pure_src = r#"
+pure def zero_iter :: i64 -> Maybe<i64> = \m ->
+    Maybe {
+        while let Some x = Some m when false do
+            do! Some ()
+        return 0
+    }
+
+pure def count_down :: i64 -> Maybe<i64> = \m ->
+    Maybe {
+        while let Some cur = (if m > 0 then Some m else None) when cur < 0 do
+            do! Some ()
+        return m
+    }
+
+pure def generic_pure<'a> :: 'a -> i64 -> Maybe<i64> = \_ m ->
+    Maybe {
+        while let Some _ = Some m when false do
+            do! Some ()
+        return 1
+    }
+
+pure def result_pure :: i64 -> Result<i64, string> = \m ->
+    Result {
+        while let Some _ = Some m when false do
+            do! Ok ()
+        return m
+    }
+
+def checked_caller :: i64 -> Maybe<i64> = \n ->
+    @ensures \r -> match zero_iter n with | Some v -> v >= 0 | None -> true
+    zero_iter n
+
+export def run :: i64 -> i64 = \n ->
+    match (zero_iter n, count_down n, generic_pure n n, result_pure n, checked_caller n) with
+    | (Some a, Some b, Some c, Ok d, Some e) -> a + b + c + d + e
+    | _ -> -1
+"#;
+    let module = analyze_with_edition(pure_src, Edition::E2027)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    assert!(
+        ir.contains("tz.fn.Main.zero_iter") || ir.contains("run"),
+        "{ir}"
+    );
+
+    let impure_src = r#"
+pure def bad_user_atomic :: i64 -> Maybe<i64> = \m ->
+    Maybe {
+        let cell = Arc.new (Atomic.create 0i64)
+        while let Some _ = Some m when false do
+            Atomic.store (Arc.get (ref cell)) 1i64
+            do! Some ()
+        return 0
+    }
+"#;
+    let err = analyze_with_edition(impure_src, Edition::E2027).unwrap_err();
+    assert_eq!(err.code, "E1029", "{err:?}");
 }

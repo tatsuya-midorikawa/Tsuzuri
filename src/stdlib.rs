@@ -618,6 +618,18 @@ pub(crate) fn is_opt_in(module: &str) -> bool {
     OPT_IN.iter().any(|opt_in| opt_in.module == module)
 }
 
+/// GD25: builder `while let` expands through `std::Arc` and `std::Atomic`, so load `Atomic`
+/// when `while` is followed by `let`.
+fn has_while_let(text: &str) -> bool {
+    if !text.contains("while") || !text.contains("let") {
+        return false;
+    }
+    let (tokens, _) = crate::lexer::lex_all(text, crate::syntax::Edition::LATEST);
+    tokens
+        .windows(2)
+        .any(|pair| pair[0].kind == TokenKind::While && pair[1].kind == TokenKind::Let)
+}
+
 /// Whether editing one source from `before` to `after` leaves the project's opt-in std module
 /// set unchanged (PB40).
 pub(crate) fn same_opt_in_triggers(before: &str, after: &str) -> bool {
@@ -626,6 +638,7 @@ pub(crate) fn same_opt_in_triggers(before: &str, after: &str) -> bool {
     left.len() == right.len()
         && left.iter().zip(&right).all(|((a, _), (b, _))| a == b)
         && has_bracket_selector(before) == has_bracket_selector(after)
+        && has_while_let(before) == has_while_let(after)
 }
 
 /// The embedded std sources that a program made of `texts` (its user sources)
@@ -739,6 +752,9 @@ pub fn sources_for<'a>(
         if !needed.contains(&module) {
             needed.push(module);
         }
+    }
+    if !needed.contains(&"Atomic") && texts.iter().copied().any(has_while_let) {
+        needed.push("Atomic");
     }
     if needed.contains(&"Matrix")
         && !needed.contains(&"Slice")
@@ -1118,6 +1134,7 @@ mod tests {
         assert_eq!(loaded("let b = 0b101I"), ["BigInt"]);
         assert_eq!(loaded("let b = 0b101n"), ["BigInt"]);
         assert_eq!(loaded("let b: bigint = 2"), ["BigInt"]);
+        assert_eq!(loaded("while let Some x = opt do ()"), ["Atomic"]);
         assert_eq!(loaded("let q = 0.5r"), ["Rational"]);
         assert_eq!(loaded("let q = 1e2qr"), ["Rational"]);
         assert_eq!(loaded("let p = 12.50fx"), ["Fixed"]);
