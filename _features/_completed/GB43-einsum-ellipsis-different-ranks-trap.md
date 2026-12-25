@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC08 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、`std/Linalg.tz` の複製に当てて試した。複製には、GB40・GB41・GB42 の修正も同時に当て、native と wasm32 の `-O0`・`-O3`、`--backend fast` で直ることを確かめた。`tests/linalg.rs` の native のテスト 4 つと `tests/polynomial.rs` のテスト 4 つのプログラムが、この複製で通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある機能を動くようにするだけである） |
 | 影響 | `Linalg.einsum`、`Linalg.einsum_complex`、`Linalg.einsum_path`。2 つ以上のオペランドが `...` を使い、`...` に当たる軸の数がそろっていないとき。native と wasm32 の `-O0`・`-O3`、`--backend fast` でトラップする |
@@ -83,12 +83,26 @@ trap: index out of bounds at ./Main.tz:12:40
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`tsuzuri run` の既定、`-O0`、`-O3`、`--backend fast` で、2 行とも `[12, 34, 56]` を出力する。
-- [ ] 「同じ原因のほかの形」の表の呼び出しが、native と wasm32 の `-O0`・`-O3` で、右の列の値を返す。
-- [ ] `...` の形が `[]`、`[1]`、`[2]`、`[3]`、`[0]`、`[1, 2]`、`[2, 1]`、`[2, 2]`、`[3, 2]`、`[2, 3]`、`[1, 1]`、`[2, 1, 3]` のすべての組で、`"...ij,...jk->...ik"`、`"i...j,...j->i..."`、`"...ij,...jk->ik"`、`"...ii,...i->...i"` の結果が、長さ 1 の軸を足して軸の数をそろえた形の結果と一致する。
-- [ ] ブロードキャストできない組（`"...i,...i->..."` に `[3, 2]` と `[2, 2]`）は、今と同じ `InvalidEinsum` を返す。
-- [ ] `cargo nextest run --locked --test suite_numeric linalg::` が通る。
+- [x] 再現プログラムが、`tsuzuri run` の既定、`-O0`、`-O3`、`--backend fast` で、2 行とも `[12, 34, 56]` を出力する。
+- [x] 「同じ原因のほかの形」の表の呼び出しが、native と wasm32 の `-O0`・`-O3` で、右の列の値を返す。
+- [x] `...` の形が `[]`、`[1]`、`[2]`、`[3]`、`[0]`、`[1, 2]`、`[2, 1]`、`[2, 2]`、`[3, 2]`、`[2, 3]`、`[1, 1]`、`[2, 1, 3]` のすべての組で、`"...ij,...jk->...ik"`、`"i...j,...j->i..."`、`"...ij,...jk->ik"`、`"...ii,...i->...i"` の結果が、長さ 1 の軸を足して軸の数をそろえた形の結果と一致する。
+- [x] ブロードキャストできない組（`"...i,...i->..."` に `[3, 2]` と `[2, 2]`）は、今と同じ `InvalidEinsum` を返す。
+- [x] `cargo nextest run --locked --test suite_numeric linalg::` が通る。
 
 ## 対象外
 
 - `einsum_path` が、かけ算の回数が最小の順を選ばないこと。PR93 で扱う。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容（「進め方」1〜3）:
+  - `std/Linalg.tz`: `expand_ellipsis` に `full_rank` と `own_rank` を渡すように変更し、`-1000 + (full_rank - own_rank) + b`（長さ `own_rank`）へ右端そろえで展開するようにした。入力項は `shapes[i].length - raw_in_arr[i].length + 1`、出力項は `ell_rank` を渡す。
+  - `std/Linalg.tz` の `einsum` の `///` と `docs/language/05-control-and-expressions.md` の「Linalg」に、`...` の軸数がオペランドごとに異なってよく右端そろえでブロードキャストされる旨を追記した（`docs/language.md` の再生成は train 統合時に実施）。
+  - `tests/linalg.rs`: `einsum_ellipsis_different_ranks` を追加（再現・表の全 7 行・`InvalidEinsum` を Native / Wasm32 の `-O0`・`-O3` で検証し、さらに `...` の形 12 種類の全 144 組 × 4 式で左端に長さ 1 の軸を足した形と一致検証）。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric linalg polynomial --no-fail-fast`: 15 passed, 0 failed（10.269s。`linalg::*` 10 件、`polynomial::*` 5 件すべて通過）
+  - 再現プログラム（`target/debug/tsuzuri run` 既定・`-O0`・`-O3`・`--backend fast`）: 4 通りすべて 2 行とも `[12, 34, 56]`
+- チケットから外れた判断: なし（`docs/language.md` と `scripts/gen-docs.mjs` はバッチ統合時の担当のため本コミットでは未更新）。なお `tests/linalg.rs` では、表の `i...,i...->...`（`[3, 2]` と `[3]`）で全要素 1 の場合（`[3, 3]`）と `[1, 2, 3, 4, 5, 6]` の場合（`[9, 12]`）の両方を厳密に検証した。
+- 更新した文書: `docs/language/05-control-and-expressions.md`（`tsuzuri-docs` の `docs/stdlib/numeric/linalg.md` は別リポジトリで要同期）。
+- 変更ファイル: `std/Linalg.tz`, `tests/linalg.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GB43-einsum-ellipsis-different-ranks-trap.md`, `_features/_completed/GB43-appendix-model.md`。

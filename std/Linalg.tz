@@ -1316,19 +1316,20 @@ private def parse_einsum_term :: ref string -> Maybe<[i64]> = \term ->
             ok = false
     if ok then Maybe.Some (Vec.to_array labels) else Maybe.None
 
-private def expand_ellipsis :: ref [i64] -> own i64 -> [i64] = \raw ell_rank ->
+private def expand_ellipsis :: ref [i64] -> own i64 -> own i64 -> [i64] = \raw full_rank own_rank ->
     let mut has_ell = false
     for x in raw do
         if x == (- 1) then has_ell = true
     if !has_ell then Array.copy raw
     else
-        let out_len = raw.length - 1 + ell_rank
+        let offset = full_rank - own_rank
+        let out_len = raw.length - 1 + own_rank
         let mut out = new [i64](out_len, \_ -> 0)
         let mut pos = 0
         for x in raw do
             if x == (- 1) then
-                for b in 0i64 ..< ell_rank do
-                    Array.write pos ((- 1000) + b) (ref mut out)
+                for b in 0i64 ..< own_rank do
+                    Array.write pos ((- 1000) + offset + b) (ref mut out)
                     pos = pos + 1
             else
                 Array.write pos x (ref mut out)
@@ -1390,7 +1391,7 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
                     if !ok then Result.Error (Error.InvalidEinsum (String.trim spec))
                     else
                         let ell_rank = bcast_ell.length
-                        let inputs = new [[i64]](n_ops, \i -> expand_ellipsis (ref raw_in_arr[i]) ell_rank)
+                        let inputs = new [[i64]](n_ops, \i -> expand_ellipsis (ref raw_in_arr[i]) ell_rank (shapes[i].length - raw_in_arr[i].length + 1))
                         let mut dim_labels = Vec.with_cap 16
                         let mut dim_sizes = Vec.with_cap 16
                         for b in 0i64 ..< ell_rank do
@@ -1424,7 +1425,7 @@ private def parse_einsum :: ref string -> ref [[i64]] -> Result<ParsedSubscript,
                                 if ell_arr.length > 0 && !raw_has_ell && ell_rank > 0 then
                                     // Explicit output without `...` sums over ellipsis batch axes (`...ij->ij`).
                                     ()
-                                let out_exp = expand_ellipsis (ref raw_out) ell_rank
+                                let out_exp = expand_ellipsis (ref raw_out) ell_rank ell_rank
                                 // Output labels must be unique and appear in inputs.
                                 for i in 0i64 ..< out_exp.length do
                                     let lbl = out_exp[i]
@@ -1699,7 +1700,7 @@ private def einsum_generic :: Copy<'a> => own 'a -> own ('a -> 'a -> 'a) -> own 
                 Result.Ok (Tensor.clone (ref final_arr[0]))
 
 /// Evaluates an Einstein summation convention string over `operands` (`np.einsum`), supporting explicit `->`,
-/// implicit output, `...` batch broadcasting, traces/diagonals, and optimal multi-operand contraction trees.
+/// implicit output, `...` batch broadcasting (operands may have different numbers of `...` axes, right-aligned), traces/diagonals, and optimal multi-operand contraction trees.
 ///
 /// ```tsuzuri run=[19,%2022,%2043,%2050]
 /// let a = Tensor.of_array [2, 2] [1, 2, 3, 4]
