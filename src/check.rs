@@ -10677,7 +10677,6 @@ pub(crate) fn is_builtin_class(name: &str) -> bool {
     polymorph::BUILTIN_CLASSES.contains(&name)
 }
 
-#[cfg(test)]
 pub(crate) fn polymorph_dispatch_positions(class_name: &str, arity: usize) -> &'static [usize] {
     polymorph::dispatch_positions(class_name, arity)
 }

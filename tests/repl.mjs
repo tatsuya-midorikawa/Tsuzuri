@@ -246,5 +246,87 @@ check("R22", [
   "let rec even = \\n -> if n == 0 then true else odd (n - 1); and odd = \\n -> if n == 0 then false else even (n - 1)",
 ], { quiet: true });
 
+// GC83 A-E + D1: reload preserves order & removes unnamed statements from the same file;
+// partial pattern redefinition keeps untouched names; `def` removes matching `let` (and rejects
+// partial pattern shadowing with E2000); local `and` does not leak into declaration keys;
+// multi-parameter arithmetic instances key by dispatch positions.
+const textReload = "let text = \"  abc \"\nlet text = String.trim text\nlet size = text.length\n";
+const loopReload = "let mut sum = 0\nfor i in 1 ..= 3 do\n    sum = sum + i\nlet twice = sum * 2\n";
+check("GC83-A-D1", [
+  ":load Text.tz",
+  "size",
+  ":load Text.tz",
+  "size",
+  ":load Loop.tz",
+  "sum",
+  ":load Loop.tz",
+  "sum",
+  "twice",
+], [
+  "text: string",
+  "text: string",
+  "size: i64",
+  "it: i64 = 3",
+  "text: string",
+  "text: string",
+  "size: i64",
+  "it: i64 = 3",
+  "sum: i32",
+  "twice: i32",
+  "it: i32 = 6",
+  "sum: i32",
+  "twice: i32",
+  "it: i32 = 6",
+  "it: i32 = 12",
+], { files: { "Text.tz": textReload, "Loop.tz": loopReload }, quiet: true });
+
+check("GC83-B-C", [
+  "let (quotient, rest) = (17 / 5, 17 % 5)",
+  "let quotient = 10",
+  "rest",
+  "let LIMIT = 5",
+  "let d = LIMIT * 2",
+  "let LIMIT = 6",
+  "d",
+  "let twice = \\x -> x + 2",
+  "def twice :: i32 -> i32 = \\x -> x * 2",
+  "twice 5",
+  "let (half, k) = (1, 2)",
+  "def half :: i32 -> i32 = \\x -> x / 2",
+], [
+  "quotient: i32",
+  "rest: i32",
+  "quotient: i32",
+  "it: i32 = 2",
+  "d: i32",
+  "it: i32 = 12",
+  "twice: i32 -> i32",
+  "it: i32 = 10",
+  "half: i32",
+  "k: i32",
+], { errors: ["E2000"] });
+
+check("GC83-D-E", [
+  "def parity :: i64 -> bool = \\n ->",
+  "    let rec even = \\m -> if m == 0 then true else odd (m - 1)",
+  "    and odd = \\m -> if m == 0 then false else even (m - 1)",
+  "    even n",
+  "",
+  "def odd :: i64 -> bool = \\n -> n % 2 == 1",
+  ":type parity 4",
+  "record V { x: i64 }",
+  "instance Mul<V, i64, V> { fn mul v k = V { x: v.x * k } }",
+  "instance Mul<V, V, i64> { fn mul v w = v.x * w.x }",
+  ":type V { x: 3 } * 5i64",
+  "instance Mul<V, i64, i64> { fn mul v k = v.x * k }",
+  ":type V { x: 3 } * 5i64",
+  ":type V { x: 3 } * V { x: 4 }",
+], [
+  "bool",
+  "Main.V",
+  "i64",
+  "i64",
+], { quiet: true });
+
 rmSync(root, { recursive: true, force: true });
 console.log("REPL: scripted sessions, redefinition, session state, commands, limits, diagnostics, and -O0/-O3 passed");

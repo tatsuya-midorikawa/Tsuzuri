@@ -295,6 +295,17 @@ enum Key {
 struct Item {
     /// The names it defines. A statement such as `c = c + 1;` has none and stays until `:reset`.
     keys: Vec<Key>,
+    /// GC83: variable bound names in a statement (including uppercase `let LIMIT = ...`, `as`
+    /// binders, and `TypeTest` binders; resolved nullary union cases and active-pattern
+    /// recognizers are dropped via `fixed_names`).
+    names: Vec<String>,
+    /// GC83: guaranteed variable binders (`let name = ...`, `let mut name = ...`, `as` binders,
+    /// `TypeTest` binders, and array-rest binders) that are never filtered as union cases.
+    fixed_names: BTreeSet<String>,
+    /// GC83: true when the statement is a `let rec ... and ...` group (replaced as a whole).
+    is_rec_group: bool,
+    /// GC83 (D1): canonical path of the `:load` file that introduced this item, if any.
+    loaded_from: Option<std::path::PathBuf>,
     text: String,
     /// `(offset in text, offset in the input)` at the start of each run copied from the input.
     pieces: Vec<(usize, usize)>,
@@ -319,6 +330,8 @@ fn input_offset(pieces: &[(usize, usize)], offset: usize) -> usize {
 struct Session {
     declarations: Vec<Item>,
     bindings: Vec<Item>,
+    /// GC83: nullary union case names from `std` seen in accepted checks.
+    std_non_binders: BTreeSet<String>,
 }
 
 impl Session {
@@ -346,18 +359,34 @@ impl Session {
     }
 
     fn merged(&self, input: &Input) -> Self {
-        let pick = |items: &[Item], inputs: &[Item]| {
-            merge(items, inputs)
-                .into_iter()
-                .map(|placed| match placed {
-                    Placed::Session(index) => items[index].clone(),
-                    Placed::Input(index) => inputs[index].clone(),
-                })
-                .collect()
-        };
+        let decl_values = input.declaration_value_names();
+        let loaded_from = input.loaded_from.as_deref();
+        let declarations = merge_declarations(&self.declarations, &input.declarations, loaded_from)
+            .into_iter()
+            .map(|placed| match placed {
+                Placed::Session(index) => self.declarations[index].clone(),
+                Placed::Input(index) => {
+                    let mut item = input.declarations[index].clone();
+                    item.loaded_from = input.loaded_from.clone();
+                    item
+                }
+            })
+            .collect();
+        let bindings = merge_statements(&self.bindings, &input.bindings, &decl_values, loaded_from)
+            .into_iter()
+            .map(|placed| match placed {
+                Placed::Session(index) => self.bindings[index].clone(),
+                Placed::Input(index) => {
+                    let mut item = input.bindings[index].clone();
+                    item.loaded_from = input.loaded_from.clone();
+                    item
+                }
+            })
+            .collect();
         Self {
-            declarations: pick(&self.declarations, &input.declarations),
-            bindings: pick(&self.bindings, &input.bindings),
+            declarations,
+            bindings,
+            std_non_binders: self.std_non_binders.clone(),
         }
     }
 }
@@ -369,11 +398,13 @@ enum Placed {
     Input(usize),
 }
 
-/// The session's items with the input's (D4): an input item takes the place of the first
-/// session item that shares one of its keys and removes the other such items; the remaining
-/// input items follow, in order. Items of one input never replace each other, so `let c = 1;
-/// let c = c + 1` keeps both.
-fn merge(session: &[Item], input: &[Item]) -> Vec<Placed> {
+fn same_loaded_file(item: &Item, loaded_from: Option<&Path>) -> bool {
+    loaded_from.is_some() && item.loaded_from.as_deref() == loaded_from
+}
+
+/// Merges declarations (order does not matter), removing items from the same reloaded `:load`
+/// file (GC83 D1) in addition to items sharing a key.
+fn merge_declarations(session: &[Item], input: &[Item], loaded_from: Option<&Path>) -> Vec<Placed> {
     let mut placed: Vec<_> = (0..session.len()).map(Placed::Session).collect();
     for (index, item) in input.iter().enumerate() {
         let mut first = None;
@@ -395,7 +426,201 @@ fn merge(session: &[Item], input: &[Item]) -> Vec<Placed> {
             None => placed.push(Placed::Input(index)),
         }
     }
+    if loaded_from.is_some() {
+        placed.retain(|entry| match entry {
+            Placed::Session(old) => !same_loaded_file(&session[*old], loaded_from),
+            Placed::Input(_) => true,
+        });
+    }
     placed
+}
+
+/// GC83: merges top-level statements while preserving input order, keeping partially rebound
+/// pattern `let`s, removing `let rec` groups on any rebound name, removing `let`s shadowed by
+/// declaration `Key::Value` names, and removing items from the same reloaded `:load` file (D1).
+fn merge_statements(
+    session: &[Item],
+    input: &[Item],
+    decl_values: &[String],
+    loaded_from: Option<&Path>,
+) -> Vec<Placed> {
+    let rebound: std::collections::BTreeSet<&str> = input
+        .iter()
+        .flat_map(|item| item.names.iter().map(String::as_str))
+        .chain(decl_values.iter().map(String::as_str))
+        .collect();
+    let removed: Vec<bool> = session
+        .iter()
+        .map(|old| {
+            same_loaded_file(old, loaded_from)
+                || (old.is_rec_group
+                    && old.names.iter().any(|name| rebound.contains(name.as_str())))
+                || (!old.names.is_empty()
+                    && old.names.iter().all(|name| rebound.contains(name.as_str())))
+        })
+        .collect();
+    let shares_name = |a: &Item, b: &Item| a.names.iter().any(|name| b.names.contains(name));
+    let input_idents: Vec<_> = input
+        .iter()
+        .map(|item| free_value_refs(&item.text))
+        .collect();
+    let session_idents: Vec<_> = session
+        .iter()
+        .map(|item| free_value_refs(&item.text))
+        .collect();
+    let after: Vec<usize> = input
+        .iter()
+        .map(|item| {
+            session
+                .iter()
+                .enumerate()
+                .filter(|(idx, old)| !removed[*idx] && shares_name(old, item))
+                .map(|(idx, _)| idx + 1)
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut low = vec![0usize; input.len()];
+    for (i, idents) in input_idents.iter().enumerate() {
+        let mut need = session
+            .iter()
+            .enumerate()
+            .filter(|(idx, old)| {
+                !removed[*idx] && old.names.iter().any(|name| idents.contains(name))
+            })
+            .map(|(idx, _)| idx + 1)
+            .max()
+            .unwrap_or(0)
+            .max(after[i]);
+        for (prev_i, prev_item) in input.iter().enumerate().take(i) {
+            if prev_item.names.iter().any(|name| idents.contains(name)) {
+                need = need.max(low[prev_i]);
+            }
+        }
+        low[i] = need;
+    }
+    let mut upper = vec![session.len(); input.len()];
+    for (i, item) in input.iter().enumerate() {
+        if let Some(pos) = session.iter().enumerate().position(|(idx, old)| {
+            removed[idx] && (same_loaded_file(old, loaded_from) || shares_name(old, item))
+        }) {
+            upper[i] = pos;
+        }
+    }
+    let mut limits = vec![session.len(); input.len()];
+    let mut running = session.len();
+    for i in (0..input.len()).rev() {
+        running = running.min(upper[i]);
+        limits[i] = running;
+    }
+    let name_deadline = |name: &str| {
+        let mut saw_removed = false;
+        for (slot, old) in session.iter().enumerate() {
+            if !removed[slot] && saw_removed && session_idents[slot].contains(name) {
+                return slot;
+            }
+            if old.names.iter().any(|bound| bound == name) {
+                saw_removed = removed[slot];
+            }
+        }
+        session.len()
+    };
+    let mut deadline: Vec<usize> = input
+        .iter()
+        .map(|item| {
+            item.names
+                .iter()
+                .map(|name| name_deadline(name))
+                .min()
+                .unwrap_or(session.len())
+        })
+        .collect();
+    for k in (0..input.len()).rev() {
+        for (j, earlier) in input.iter().enumerate().take(k) {
+            if earlier
+                .names
+                .iter()
+                .any(|name| input_idents[k].contains(name))
+            {
+                deadline[j] = deadline[j].min(deadline[k]);
+            }
+        }
+    }
+    let mut positions = vec![0usize; input.len()];
+    let mut prev = 0usize;
+    let mut conflict_prev = 0usize;
+    for i in 0..input.len() {
+        let want = limits[i].max(low[i]);
+        // Only pull an input item before `prev` when a surviving session item after a removed
+        // slot reads a name this input item rebinds (or feeds), and `low[i]` permits it.
+        let pos = if prev > deadline[i] && low[i] <= deadline[i] {
+            let p = if conflict_prev <= deadline[i] {
+                want.max(conflict_prev)
+            } else {
+                want
+            };
+            conflict_prev = conflict_prev.max(p);
+            p
+        } else {
+            let p = want.max(prev);
+            prev = p;
+            p
+        };
+        positions[i] = pos;
+    }
+    let mut placed = Vec::with_capacity(session.len() + input.len());
+    for (slot, is_removed) in removed.iter().copied().enumerate() {
+        for (i, &pos) in positions.iter().enumerate() {
+            if pos == slot {
+                placed.push(Placed::Input(i));
+            }
+        }
+        if !is_removed {
+            placed.push(Placed::Session(slot));
+        }
+    }
+    for (i, &pos) in positions.iter().enumerate() {
+        if pos >= session.len() {
+            placed.push(Placed::Input(i));
+        }
+    }
+    placed
+}
+
+/// GC83 (C): rejects an input declaration whose `Key::Value` would remain shadowed by a surviving
+/// partial pattern `let` binding in `session`.
+fn partial_shadow_error(session: &[Item], input: &Input) -> Option<Diagnostic> {
+    let decl_values = input.declaration_value_names();
+    if decl_values.is_empty() {
+        return None;
+    }
+    let rebound: std::collections::BTreeSet<&str> = input
+        .bindings
+        .iter()
+        .flat_map(|item| item.names.iter().map(String::as_str))
+        .chain(decl_values.iter().map(String::as_str))
+        .collect();
+    let loaded_from = input.loaded_from.as_deref();
+    for old in session {
+        let is_removed = same_loaded_file(old, loaded_from)
+            || (old.is_rec_group && old.names.iter().any(|name| rebound.contains(name.as_str())))
+            || (!old.names.is_empty()
+                && old.names.iter().all(|name| rebound.contains(name.as_str())));
+        if is_removed {
+            continue;
+        }
+        if let Some(name) = decl_values.iter().find(|name| old.names.contains(name)) {
+            let at = input.anchor();
+            return Some(Diagnostic::of(
+                DiagnosticKind::ReplDeclarationNotAllowed,
+                format!(
+                    "declaration '{name}' partially shadows an existing pattern binding; rebind all names of that 'let' in one input or run :reset"
+                ),
+                Span::new(at, at),
+            ));
+        }
+    }
+    None
 }
 
 /// The part of an input that is evaluated once and not kept.
@@ -412,6 +637,8 @@ enum Body {
 struct Input {
     /// `input`, or the path of `:load`.
     path: String,
+    /// GC83 (D1): canonical path of the `:load` file, if this input came from `:load`.
+    loaded_from: Option<std::path::PathBuf>,
     text: String,
     declarations: Vec<Item>,
     bindings: Vec<Item>,
@@ -421,6 +648,17 @@ struct Input {
 impl Input {
     fn is_empty(&self) -> bool {
         self.declarations.is_empty() && self.bindings.is_empty() && self.body == Body::None
+    }
+
+    fn declaration_value_names(&self) -> Vec<String> {
+        self.declarations
+            .iter()
+            .flat_map(|item| item.keys.iter())
+            .filter_map(|key| match key {
+                Key::Value(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Where generated code and diagnostics without a position point: the start of the body,
@@ -535,6 +773,7 @@ fn classify(path: &str, text: String, program: &Program) -> Result<Input, Diagno
     };
     Ok(Input {
         path: path.to_owned(),
+        loaded_from: None,
         text,
         declarations,
         bindings,
@@ -626,13 +865,36 @@ fn declarations(text: &str, tokens: &[Token], end: usize, program: &Program) -> 
     );
     anchors.extend(program.classes.iter().map(|class| named_type(&class.name)));
     anchors.extend(program.instances.iter().map(|instance| {
-        let ty: String = text[instance.ty.span.start..instance.ty.span.end]
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
+        let strip_ws = |span: Span| -> String {
+            text[span.start..span.end]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect()
+        };
+        let mut all_args = Vec::with_capacity(1 + instance.extra_args.len());
+        all_args.push(&instance.ty);
+        all_args.extend(instance.extra_args.iter());
+        let positions =
+            crate::check::polymorph_dispatch_positions(&instance.class.text, all_args.len());
+        let key_ty = if all_args.len() == 1
+            && matches!(
+                instance.class.text.as_str(),
+                "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Pow"
+            ) {
+            let first = strip_ws(instance.ty.span);
+            format!("{first},{first}")
+        } else if positions.is_empty() {
+            strip_ws(instance.ty.span)
+        } else {
+            positions
+                .iter()
+                .filter_map(|&pos| all_args.get(pos).map(|ty| strip_ws(ty.span)))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
         (
             instance.class.span.start,
-            Key::Instance(instance.class.text.clone(), ty),
+            Key::Instance(instance.class.text.clone(), key_ty),
         )
     }));
     let chunks: Vec<(usize, usize)> = starts
@@ -679,6 +941,10 @@ fn declarations(text: &str, tokens: &[Token], end: usize, program: &Program) -> 
             keys.dedup();
             let mut item = Item {
                 keys,
+                names: Vec::new(),
+                fixed_names: BTreeSet::new(),
+                is_rec_group: false,
+                loaded_from: None,
                 text: String::new(),
                 pieces: Vec::new(),
                 bindings: Vec::new(),
@@ -696,10 +962,9 @@ fn declarations(text: &str, tokens: &[Token], end: usize, program: &Program) -> 
         .collect()
 }
 
-/// The names after `def` and `and` (past `rec`) outside brackets in `start..end`: a signature
-/// whose definition is a separate `fn` or `let` has no AST name in its own chunk.
+/// GC83 (D): only the first top-level `def`, `and`, `fn`, or `let` outside brackets starts the
+/// declaration header; local `and` inside a function body does not name the declaration.
 fn signature_names(tokens: &[Token], start: usize, end: usize) -> Vec<Key> {
-    let mut names = Vec::new();
     let mut depth = 0usize;
     let chunk: Vec<_> = tokens
         .iter()
@@ -724,13 +989,89 @@ fn signature_names(tokens: &[Token], start: usize, end: usize) -> Vec<Key> {
                     next += 1;
                 }
                 if let Some(TokenKind::Ident(name)) = chunk.get(next).map(|token| &token.kind) {
-                    names.push(Key::Value(name.clone()));
+                    return vec![Key::Value(name.clone())];
                 }
+                return Vec::new();
             }
+            TokenKind::Fn | TokenKind::Let if depth == 0 => return Vec::new(),
             _ => {}
         }
     }
-    names
+    Vec::new()
+}
+
+/// GC83 (B): collects guaranteed variable binders into `fixed` (including `as` and `TypeTest`
+/// binders and array-rest binders) and unqualified `PatternKind::Binding` names into `candidates`
+/// so resolved nullary union cases and active-pattern recognizers can be dropped after checking.
+fn pattern_all_names(
+    pattern: &crate::syntax::Pattern,
+    fixed: &mut Vec<String>,
+    candidates: &mut Vec<String>,
+) {
+    use crate::syntax::PatternKind::*;
+    match &pattern.kind {
+        Wildcard | Argument(_) | Literal(_) => {}
+        TypeTest(_, binder, _) => {
+            if let Some(name) = binder
+                && name.text != "_"
+                && !name.text.contains(['.', ':'])
+            {
+                fixed.push(name.text.clone());
+            }
+        }
+        Binding(name) => {
+            if !name.text.contains(['.', ':']) {
+                candidates.push(name.text.clone());
+            }
+        }
+        Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {
+            for item in patterns {
+                pattern_all_names(item, fixed, candidates);
+            }
+        }
+        ArrayRest(rest_pat) => {
+            for item in &rest_pat.prefix {
+                pattern_all_names(item, fixed, candidates);
+            }
+            if let Some(rest) = &rest_pat.rest
+                && rest.text != "_"
+                && !rest.text.contains(['.', ':'])
+            {
+                fixed.push(rest.text.clone());
+            }
+            for item in &rest_pat.suffix {
+                pattern_all_names(item, fixed, candidates);
+            }
+        }
+        Record(_, fields) => {
+            for field in fields {
+                pattern_all_names(&field.pattern, fixed, candidates);
+            }
+        }
+        Cons(left, right) | And(left, right) => {
+            pattern_all_names(left, fixed, candidates);
+            pattern_all_names(right, fixed, candidates);
+        }
+        Or(left, _) => pattern_all_names(left, fixed, candidates),
+        As(inner, name) => {
+            pattern_all_names(inner, fixed, candidates);
+            if !name.text.contains(['.', ':']) {
+                fixed.push(name.text.clone());
+            }
+        }
+        Annotated(inner, _) => pattern_all_names(inner, fixed, candidates),
+    }
+}
+
+fn binding_all_names(binding: &crate::syntax::Binding) -> (Vec<String>, Vec<String>) {
+    let mut fixed = Vec::new();
+    let mut candidates = Vec::new();
+    if let Some((pattern, _)) = binding.pattern.as_deref() {
+        pattern_all_names(pattern, &mut fixed, &mut candidates);
+    } else if binding.name.provenance == Provenance::User && binding.name.text != "_" {
+        fixed.push(binding.name.text.clone());
+    }
+    (fixed, candidates)
 }
 
 /// The entry code's top-level statements (named `let`s and `;`-ended statements, kept in the
@@ -770,6 +1111,14 @@ fn statements(text: &str, tokens: &[Token], entry: &Expr) -> (Vec<Item>, Body) {
         let start = skip_separators(text, boundary, end);
         let mut bound = Vec::new();
         binding.bound_names(&mut bound);
+        let (fixed_names, candidates) = binding_all_names(binding);
+        let mut all_names = fixed_names.clone();
+        for name in candidates {
+            if !all_names.contains(&name) {
+                all_names.push(name);
+            }
+        }
+        let fixed_set: BTreeSet<String> = fixed_names.into_iter().collect();
         // An `and` member is part of the item of its `let rec`: the functions of a group are
         // defined, and replaced, together (B09). Every member keeps its own name and offset, so
         // that each one shows its type.
@@ -778,6 +1127,13 @@ fn statements(text: &str, tokens: &[Token], entry: &Expr) -> (Vec<Item>, Body) {
         {
             let group_start = group.pieces[0].1;
             group.text = text[group_start..end].to_owned();
+            group.is_rec_group = true;
+            for name in all_names {
+                if !group.names.contains(&name) {
+                    group.names.push(name);
+                }
+            }
+            group.fixed_names.extend(fixed_set);
             for ident in bound {
                 group.keys.push(Key::Binding(ident.text.clone()));
                 group
@@ -792,6 +1148,10 @@ fn statements(text: &str, tokens: &[Token], entry: &Expr) -> (Vec<Item>, Body) {
                 .iter()
                 .map(|ident| Key::Binding(ident.text.clone()))
                 .collect(),
+            names: all_names,
+            fixed_names: fixed_set,
+            is_rec_group: binding.recursion != Recursion::None,
+            loaded_from: None,
             text: text[start..end].to_owned(),
             pieces: vec![(0, start)],
             bindings: bound
@@ -953,15 +1313,30 @@ fn generate(session: &Session, input: &Input, tail: Tail<'_>) -> Generated {
         ..Generated::default()
     };
     let mut names = Vec::new();
-    for (items, offsets, inputs) in [
+    let decl_values = input.declaration_value_names();
+    let loaded_from = input.loaded_from.as_deref();
+    let decl_placed = merge_declarations(&session.declarations, &input.declarations, loaded_from);
+    let bind_placed = merge_statements(
+        &session.bindings,
+        &input.bindings,
+        &decl_values,
+        loaded_from,
+    );
+    for (items, offsets, inputs, merged) in [
         (
             &session.declarations,
             declaration_offsets,
             &input.declarations,
+            decl_placed,
         ),
-        (&session.bindings, binding_offsets, &input.bindings),
+        (
+            &session.bindings,
+            binding_offsets,
+            &input.bindings,
+            bind_placed,
+        ),
     ] {
-        for placed in merge(items, inputs) {
+        for placed in merged {
             let (text, origin) = match placed {
                 Placed::Session(index) => (&items[index].text, Origin::Session(offsets[index])),
                 Placed::Input(index) => {
@@ -1104,10 +1479,22 @@ impl Repl {
                     ":load requires one .tz file path",
                 )?
             }
-            "load" => match driver::read_source(Path::new(argument)) {
-                Ok(text) => self.source(argument, text.replace("\r\n", "\n"), output, errors)?,
-                Err(error) => render(errors, [(&error, "input", line)])?,
-            },
+            "load" => {
+                let target = Path::new(argument);
+                match driver::read_source(target) {
+                    Ok(text) => {
+                        let canonical = std::fs::canonicalize(target).ok();
+                        self.source_with_origin(
+                            argument,
+                            text.replace("\r\n", "\n"),
+                            canonical,
+                            output,
+                            errors,
+                        )?;
+                    }
+                    Err(error) => render(errors, [(&error, "input", line)])?,
+                }
+            }
             _ => command_error(
                 errors,
                 line,
@@ -1152,6 +1539,7 @@ impl Repl {
         }
         let input = Input {
             path: "input".to_owned(),
+            loaded_from: None,
             text: line.to_owned(),
             declarations: Vec::new(),
             bindings: Vec::new(),
@@ -1173,6 +1561,17 @@ impl Repl {
         output: &mut impl Write,
         errors: &mut impl Write,
     ) -> io::Result<()> {
+        self.source_with_origin(path, text, None, output, errors)
+    }
+
+    fn source_with_origin(
+        &mut self,
+        path: &str,
+        text: String,
+        loaded_from: Option<std::path::PathBuf>,
+        output: &mut impl Write,
+        errors: &mut impl Write,
+    ) -> io::Result<()> {
         // The session's text is joined from pieces, so a byte order mark cannot stay in it.
         let text = match text.strip_prefix('\u{feff}') {
             Some(rest) => rest.to_owned(),
@@ -1182,33 +1581,89 @@ impl Repl {
             Ok(program) => program,
             Err(error) => return render(errors, [(&error, path, text.as_str())]),
         };
-        let input = match classify(path, text.clone(), &program) {
+        let mut input = match classify(path, text.clone(), &program) {
             Ok(input) => input,
             Err(error) => return render(errors, [(&error, path, text.as_str())]),
         };
-        if input.is_empty() {
+        input.loaded_from = loaded_from;
+        if input.is_empty() && input.loaded_from.is_none() {
             return Ok(());
         }
+        let merged_decls: Vec<Item> = merge_declarations(
+            &self.session.declarations,
+            &input.declarations,
+            input.loaded_from.as_deref(),
+        )
+        .into_iter()
+        .map(|placed| match placed {
+            Placed::Session(index) => self.session.declarations[index].clone(),
+            Placed::Input(index) => input.declarations[index].clone(),
+        })
+        .collect();
+        let mut pre_non_binders = self.session.std_non_binders.clone();
+        declared_non_binders(&merged_decls, &mut pre_non_binders);
+        let original_names: Vec<Vec<String>> = input
+            .bindings
+            .iter()
+            .map(|item| item.names.clone())
+            .collect();
+        for item in &mut input.bindings {
+            item.names
+                .retain(|name| item.fixed_names.contains(name) || !pre_non_binders.contains(name));
+        }
+        if let Some(error) = partial_shadow_error(&self.session.bindings, &input) {
+            return render(errors, [(&error, path, text.as_str())]);
+        }
+        let mut non_binders = BTreeSet::new();
+        let mut std_non_binders = BTreeSet::new();
         let accepted = match input.body.clone() {
-            Body::None => self.statements(&input, output, errors)?,
-            Body::Expression(expression, offset) => {
-                self.expression(&input, &expression, offset, output, errors)?
-            }
+            Body::None => self.statements(
+                &input,
+                &merged_decls,
+                output,
+                errors,
+                &mut non_binders,
+                &mut std_non_binders,
+            )?,
+            Body::Expression(expression, offset) => self.expression(
+                &input,
+                &merged_decls,
+                &expression,
+                offset,
+                output,
+                errors,
+                &mut non_binders,
+                &mut std_non_binders,
+            )?,
             Body::Action(action, pieces) => {
                 let generated = generate(&self.session, &input, Tail::Action(&action, &pieces));
                 match self.check(&generated, &input, errors, false)? {
-                    Some(checked) => match self.evaluate(&checked, &generated, &input, errors)? {
-                        Some(stdout) => {
-                            output.write_all(&stdout)?;
-                            true
+                    Some(checked) => {
+                        collect_non_binders(
+                            &checked.1,
+                            &merged_decls,
+                            &mut non_binders,
+                            &mut std_non_binders,
+                        );
+                        match self.evaluate(&checked, &generated, &input, errors)? {
+                            Some(stdout) => {
+                                output.write_all(&stdout)?;
+                                true
+                            }
+                            None => false,
                         }
-                        None => false,
-                    },
+                    }
                     None => false,
                 }
             }
         };
         if accepted {
+            for (item, orig) in input.bindings.iter_mut().zip(original_names) {
+                item.names = orig;
+                item.names
+                    .retain(|name| item.fixed_names.contains(name) || !non_binders.contains(name));
+            }
+            self.session.std_non_binders = std_non_binders;
             self.session = self.session.merged(&input);
         }
         Ok(())
@@ -1219,8 +1674,11 @@ impl Repl {
     fn statements(
         &mut self,
         input: &Input,
+        merged_decls: &[Item],
         output: &mut impl Write,
         errors: &mut impl Write,
+        non_binders: &mut BTreeSet<String>,
+        std_non_binders: &mut BTreeSet<String>,
     ) -> io::Result<bool> {
         let generated = generate(&self.session, input, Tail::None);
         let index = !generated.bindings.is_empty();
@@ -1234,6 +1692,7 @@ impl Repl {
         {
             return Ok(false);
         }
+        collect_non_binders(&checked.1, merged_decls, non_binders, std_non_binders);
         if let Some(index) = &checked.2 {
             for (name, offset) in &generated.bindings {
                 let ty = type_at(index, *offset, name).unwrap_or_else(|| "?".to_owned());
@@ -1247,13 +1706,17 @@ impl Repl {
     /// `unit` (D3). The program that also shows the value is checked first: for most
     /// expressions it is the only analysis, and the plain `let it = (E)` is checked only when
     /// it fails (Phase 3). The outcome is the same as checking the plain program first.
+    #[allow(clippy::too_many_arguments)]
     fn expression(
         &mut self,
         input: &Input,
+        merged_decls: &[Item],
         expression: &str,
         offset: usize,
         output: &mut impl Write,
         errors: &mut impl Write,
+        non_binders: &mut BTreeSet<String>,
+        std_non_binders: &mut BTreeSet<String>,
     ) -> io::Result<bool> {
         let show = generate(&self.session, input, Tail::Show(expression, offset));
         if show.text.len() > MAX_SOURCE_BYTES {
@@ -1265,10 +1728,12 @@ impl Repl {
         let failed = match shown {
             Ok((module, index)) => {
                 let ty = it_type(index.as_ref().expect("checked with an index"), &show);
-                let Some(stdout) = self.evaluate(&(project, module, None), &show, input, errors)?
+                let Some(stdout) =
+                    self.evaluate(&(project, module.clone(), None), &show, input, errors)?
                 else {
                     return Ok(false);
                 };
+                collect_non_binders(&module, merged_decls, non_binders, std_non_binders);
                 if ty != "unit" {
                     let value = String::from_utf8_lossy(&stdout);
                     let value = value.strip_suffix('\n').unwrap_or(&value);
@@ -1297,6 +1762,7 @@ impl Repl {
         if self.evaluate(&checked, &check, input, errors)?.is_none() {
             return Ok(false);
         }
+        collect_non_binders(&checked.1, merged_decls, non_binders, std_non_binders);
         if ty != "unit" {
             writeln!(output, "it: {ty}")?;
         }
@@ -1410,6 +1876,429 @@ fn it_type(index: &SemanticIndex, generated: &Generated) -> String {
         .it
         .and_then(|offset| type_at(index, offset, "it"))
         .unwrap_or_else(|| "?".to_owned())
+}
+
+fn declared_non_binders(decls: &[Item], out: &mut BTreeSet<String>) {
+    for decl in decls {
+        if let Ok(parsed) = crate::parser::parse(&decl.text) {
+            for union in &parsed.unions {
+                for case in &union.cases {
+                    if case.payload.is_none() {
+                        out.insert(case.name.text.clone());
+                    }
+                }
+            }
+            for pattern in &parsed.active_patterns {
+                for case in &pattern.cases {
+                    out.insert(case.text.clone());
+                }
+            }
+        }
+    }
+}
+
+fn collect_non_binders(
+    module: &CheckedModule,
+    merged_decls: &[Item],
+    out: &mut BTreeSet<String>,
+    std_out: &mut BTreeSet<String>,
+) {
+    out.clear();
+    std_out.clear();
+    for union in &module.unions {
+        for (case_name, payload) in &union.cases {
+            if payload.is_none() {
+                out.insert(case_name.clone());
+                if union.origin == crate::check::ModuleOrigin::Std {
+                    std_out.insert(case_name.clone());
+                }
+            }
+        }
+    }
+    declared_non_binders(merged_decls, out);
+}
+
+fn free_value_refs(text: &str) -> BTreeSet<String> {
+    fn add_pattern_names(pattern: &crate::syntax::Pattern, bound: &mut BTreeSet<String>) {
+        let mut fixed = Vec::new();
+        let mut candidates = Vec::new();
+        pattern_all_names(pattern, &mut fixed, &mut candidates);
+        for name in fixed.into_iter().chain(candidates) {
+            if name != "_" {
+                bound.insert(name);
+            }
+        }
+    }
+    fn add_binding_names(binding: &crate::syntax::Binding, bound: &mut BTreeSet<String>) {
+        let (fixed, candidates) = binding_all_names(binding);
+        for name in fixed.into_iter().chain(candidates) {
+            if name != "_" {
+                bound.insert(name);
+            }
+        }
+    }
+    fn collect_range(
+        range: &crate::syntax::RangeKey,
+        bound: &BTreeSet<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        for expr in [
+            range.start.as_deref(),
+            range.end.as_deref(),
+            range.step.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            collect_expr(expr, bound, out);
+        }
+    }
+    fn collect_block(
+        block: &crate::syntax::ComputationBlock,
+        bound: &BTreeSet<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        use crate::syntax::ComputationStatementKind::*;
+        let mut inner = bound.clone();
+        for stmt in &block.statements {
+            match &stmt.kind {
+                Let(binding, _) => {
+                    collect_expr(&binding.value, &inner, out);
+                    if let Some(let_else) = &binding.else_branch {
+                        collect_expr(&let_else.body, &inner, out);
+                    }
+                    add_binding_names(binding, &mut inner);
+                }
+                LetAnd(bindings) => {
+                    for binding in bindings {
+                        collect_expr(&binding.value, &inner, out);
+                        if let Some(let_else) = &binding.else_branch {
+                            collect_expr(&let_else.body, &inner, out);
+                        }
+                    }
+                    for binding in bindings {
+                        add_binding_names(binding, &mut inner);
+                    }
+                }
+                Match(value, arms) => {
+                    collect_expr(value, &inner, out);
+                    for arm in arms {
+                        let mut arm_bound = inner.clone();
+                        add_pattern_names(&arm.pattern, &mut arm_bound);
+                        if let Some(guard) = &arm.guard {
+                            collect_expr(guard, &arm_bound, out);
+                        }
+                        collect_block(&arm.body, &arm_bound, out);
+                    }
+                }
+                Do(expr) | Operation(_, expr) | Expression(expr) => collect_expr(expr, &inner, out),
+                If(cond, then_b, else_b) => {
+                    collect_expr(cond, &inner, out);
+                    collect_block(then_b, &inner, out);
+                    if let Some(else_b) = else_b {
+                        collect_block(else_b, &inner, out);
+                    }
+                }
+                IfLet(il) => {
+                    collect_expr(&il.value, &inner, out);
+                    let mut then_bound = inner.clone();
+                    add_pattern_names(&il.pattern, &mut then_bound);
+                    if let Some(guard) = &il.guard {
+                        collect_expr(guard, &then_bound, out);
+                    }
+                    collect_block(&il.then_branch, &then_bound, out);
+                    if let Some(else_b) = &il.else_branch {
+                        collect_block(else_b, &inner, out);
+                    }
+                }
+                For(pat, source, body) => {
+                    collect_expr(source, &inner, out);
+                    let mut body_bound = inner.clone();
+                    add_pattern_names(pat, &mut body_bound);
+                    collect_block(body, &body_bound, out);
+                }
+                While(cond, body) => {
+                    collect_expr(cond, &inner, out);
+                    collect_block(body, &inner, out);
+                }
+                WhileLet(wl) => {
+                    collect_expr(&wl.value, &inner, out);
+                    let mut body_bound = inner.clone();
+                    add_pattern_names(&wl.pattern, &mut body_bound);
+                    if let Some(guard) = &wl.guard {
+                        collect_expr(guard, &body_bound, out);
+                    }
+                    collect_block(&wl.body, &body_bound, out);
+                }
+            }
+        }
+    }
+    fn collect_expr(expr: &Expr, bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+        use ExprKind::*;
+        match &expr.kind {
+            Integer(..)
+            | BigInt(_)
+            | Float(..)
+            | String(_)
+            | ByteString(_)
+            | Char(_)
+            | Utf8Char(_)
+            | Bool(_)
+            | Unit
+            | Break
+            | Continue
+            | Hole(_)
+            | TypeFunction(..)
+            | DynDispatch { .. } => {}
+            Return(value) => {
+                if let Some(value) = value {
+                    collect_expr(value, bound, out);
+                }
+            }
+            Name(ident) | QualifiedFunction(ident) => {
+                if !ident.text.contains(['.', ':']) && !bound.contains(&ident.text) {
+                    out.insert(ident.text.clone());
+                }
+            }
+            TypeApply(inner, _)
+            | Unary(_, inner)
+            | Routine(inner)
+            | ComputationBoundary(inner)
+            | Checked(inner)
+            | NewLiteral(inner)
+            | Field(inner, _)
+            | OptionalField(inner, _)
+            | FromEnd(inner)
+            | Borrow(inner, _, _)
+            | Dereference(inner, _)
+            | Cast(inner, _) => collect_expr(inner, bound, out),
+            Binary(_, lhs, rhs)
+            | Index(lhs, rhs)
+            | OptionalIndex(lhs, rhs)
+            | PostfixAt(lhs, rhs)
+            | OptionalPostfixAt(lhs, rhs)
+            | Assign(lhs, rhs)
+            | CompoundAssign {
+                target: lhs,
+                value: rhs,
+                ..
+            }
+            | NewArray(_, lhs, rhs)
+            | NewList(_, lhs, rhs) => {
+                collect_expr(lhs, bound, out);
+                collect_expr(rhs, bound, out);
+            }
+            Call(callee, args) => {
+                collect_expr(callee, bound, out);
+                for arg in args {
+                    collect_expr(arg, bound, out);
+                }
+            }
+            Lambda(params, body) => {
+                let mut inner = bound.clone();
+                for (name, _) in params {
+                    if name.text != "_" {
+                        inner.insert(name.text.clone());
+                    }
+                }
+                collect_expr(body, &inner, out);
+            }
+            Select(arms) => {
+                for arm in arms {
+                    let mut arm_bound = bound.clone();
+                    match &arm.head {
+                        crate::syntax::SelectHead::Recv { name, channel } => {
+                            collect_expr(channel, bound, out);
+                            if name.text != "_" {
+                                arm_bound.insert(name.text.clone());
+                            }
+                        }
+                        crate::syntax::SelectHead::Send { value, channel } => {
+                            collect_expr(value, bound, out);
+                            collect_expr(channel, bound, out);
+                        }
+                        _ => {}
+                    }
+                    if let Some(guard) = &arm.guard {
+                        collect_expr(guard, &arm_bound, out);
+                    }
+                    collect_expr(&arm.body, &arm_bound, out);
+                }
+            }
+            Computation(_, block) => collect_block(block, bound, out),
+            If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                collect_expr(condition, bound, out);
+                collect_expr(then_branch, bound, out);
+                collect_expr(else_branch, bound, out);
+            }
+            IfLet(il) => {
+                collect_expr(&il.value, bound, out);
+                let mut then_bound = bound.clone();
+                add_pattern_names(&il.pattern, &mut then_bound);
+                if let Some(guard) = &il.guard {
+                    collect_expr(guard, &then_bound, out);
+                }
+                collect_expr(&il.then_branch, &then_bound, out);
+                collect_expr(&il.else_branch, bound, out);
+            }
+            While { condition, body } => {
+                collect_expr(condition, bound, out);
+                collect_expr(body, bound, out);
+            }
+            WhileLet(wl) => {
+                collect_expr(&wl.value, bound, out);
+                let mut body_bound = bound.clone();
+                add_pattern_names(&wl.pattern, &mut body_bound);
+                if let Some(guard) = &wl.guard {
+                    collect_expr(guard, &body_bound, out);
+                }
+                collect_expr(&wl.body, &body_bound, out);
+            }
+            For {
+                pattern,
+                source,
+                body,
+            } => {
+                collect_expr(source, bound, out);
+                let mut body_bound = bound.clone();
+                add_pattern_names(pattern, &mut body_bound);
+                collect_expr(body, &body_bound, out);
+            }
+            Range {
+                start,
+                step,
+                finish,
+                ..
+            } => {
+                collect_expr(start, bound, out);
+                if let Some(step) = step {
+                    collect_expr(step, bound, out);
+                }
+                collect_expr(finish, bound, out);
+            }
+            Match { value, arms, .. } => {
+                collect_expr(value, bound, out);
+                for arm in arms {
+                    let mut arm_bound = bound.clone();
+                    add_pattern_names(&arm.pattern, &mut arm_bound);
+                    if let Some(guard) = &arm.guard {
+                        collect_expr(guard, &arm_bound, out);
+                    }
+                    collect_expr(&arm.body, &arm_bound, out);
+                }
+            }
+            Try(t) => {
+                collect_expr(&t.body, bound, out);
+                for arm in &t.arms {
+                    let mut arm_bound = bound.clone();
+                    add_pattern_names(&arm.pattern, &mut arm_bound);
+                    if let Some(guard) = &arm.guard {
+                        collect_expr(guard, &arm_bound, out);
+                    }
+                    collect_expr(&arm.body, &arm_bound, out);
+                }
+                if let Some(finally) = &t.finally {
+                    collect_expr(finally, bound, out);
+                }
+            }
+            Block { bindings, result } => {
+                let mut inner = bound.clone();
+                let mut i = 0;
+                while i < bindings.len() {
+                    if bindings[i].recursion == Recursion::Rec {
+                        let start = i;
+                        i += 1;
+                        while i < bindings.len() && bindings[i].recursion == Recursion::And {
+                            i += 1;
+                        }
+                        for binding in &bindings[start..i] {
+                            add_binding_names(binding, &mut inner);
+                        }
+                        for binding in &bindings[start..i] {
+                            collect_expr(&binding.value, &inner, out);
+                            if let Some(let_else) = &binding.else_branch {
+                                collect_expr(&let_else.body, &inner, out);
+                            }
+                        }
+                    } else {
+                        let binding = &bindings[i];
+                        collect_expr(&binding.value, &inner, out);
+                        if let Some(let_else) = &binding.else_branch {
+                            collect_expr(&let_else.body, &inner, out);
+                        }
+                        add_binding_names(binding, &mut inner);
+                        i += 1;
+                    }
+                }
+                collect_expr(result, &inner, out);
+            }
+            Record { fields, .. } => {
+                for field in fields {
+                    collect_expr(&field.value, bound, out);
+                }
+            }
+            RecordUpdate { base, fields } => {
+                collect_expr(base, bound, out);
+                for field in fields {
+                    collect_expr(&field.value, bound, out);
+                }
+            }
+            Array(items) | List(items) | Tuple(items) => {
+                for item in items {
+                    collect_expr(item, bound, out);
+                }
+            }
+            OptionalPipe(lhs, rhs) => {
+                collect_expr(lhs, bound, out);
+                let mut rhs_bound = bound.clone();
+                rhs_bound.insert("$".to_owned());
+                collect_expr(rhs, &rhs_bound, out);
+            }
+            ArenaCyclic(ac) => {
+                collect_expr(&ac.arena, bound, out);
+                let mut inner = bound.clone();
+                for (name, _, value) in &ac.bindings {
+                    collect_expr(value, &inner, out);
+                    if name.text != "_" {
+                        inner.insert(name.text.clone());
+                    }
+                }
+                if let Some(result) = &ac.result {
+                    collect_expr(result, &inner, out);
+                }
+            }
+            Slice { value, range, .. } => {
+                collect_expr(value, bound, out);
+                collect_range(range, bound, out);
+            }
+            MultiIndex { value, keys, .. } => {
+                collect_expr(value, bound, out);
+                for key in keys.iter() {
+                    match key {
+                        crate::syntax::IndexComponent::Expr(e) => collect_expr(e, bound, out),
+                        crate::syntax::IndexComponent::Range(r) => collect_range(r, bound, out),
+                        crate::syntax::IndexComponent::Whole(_) => {}
+                    }
+                }
+            }
+            Interpolated(interp) => {
+                for hole in &interp.holes {
+                    collect_expr(&hole.value, bound, out);
+                }
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    if let Ok(program) = crate::parser::parse(text)
+        && let Some(entry) = &program.entry
+    {
+        collect_expr(entry, &BTreeSet::new(), &mut out);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2020,5 +2909,237 @@ mod tests {
         assert!(errors.contains(&format!("unknown command ':foo'; {COMMANDS}")));
         assert!(errors.contains(":load requires one .tz file path"));
         assert!(errors.contains(NO_ARGUMENTS));
+    }
+
+    #[test]
+    fn gc83_preserves_order_partial_patterns_declarations_and_overload_keys() {
+        // A: order preserved inside a single input and on :load reload (D1).
+        let mut s = Session::default();
+        s = s.merged(&classify_text("let c = 0\nlet d = c * 2"));
+        s = s.merged(&classify_text("let c = 1; let c = c + 1"));
+        assert_eq!(
+            texts(&s.bindings),
+            ["let c = 1", "let c = c + 1", "let d = c * 2"]
+        );
+        let mut s2 = Session::default();
+        s2 = s2.merged(&classify_text("let b = 3"));
+        s2 = s2.merged(&classify_text("let a = 5; let b = a + 1"));
+        assert_eq!(texts(&s2.bindings), ["let a = 5", "let b = a + 1"]);
+        let mut s3 = Session::default();
+        s3 = s3.merged(&classify_text("let low = 1\nlet high = 9"));
+        s3 = s3.merged(&classify_text("let high = 9\nlet low = high - 8"));
+        assert_eq!(texts(&s3.bindings), ["let high = 9", "let low = high - 8"]);
+
+        // D1: reloading the same canonical file removes unnamed statements too.
+        let file = std::path::PathBuf::from("/tmp/gc83-loop.tz");
+        let mut loaded = classify_text(
+            "let mut sum = 0\nfor i in 1 ..= 3 do sum = sum + i\nlet twice = sum * 2",
+        );
+        loaded.loaded_from = Some(file.clone());
+        let mut s4 = Session::default().merged(&loaded);
+        assert_eq!(s4.bindings.len(), 3);
+        s4 = s4.merged(&loaded);
+        assert_eq!(s4.bindings.len(), 3);
+        let mut emptied = classify_text("");
+        emptied.loaded_from = Some(file);
+        s4 = s4.merged(&emptied);
+        assert!(s4.bindings.is_empty());
+
+        // B: partial pattern redefinition keeps the remaining binding; uppercase names are tracked.
+        let mut s5 =
+            Session::default().merged(&classify_text("let (quotient, rest) = (17 / 5, 17 % 5)"));
+        s5 = s5.merged(&classify_text("let quotient = 10"));
+        assert_eq!(
+            texts(&s5.bindings),
+            [
+                "let (quotient, rest) = (17 / 5, 17 % 5)",
+                "let quotient = 10"
+            ]
+        );
+        s5 = s5.merged(&classify_text("let quotient = 10; let rest = 7"));
+        assert_eq!(texts(&s5.bindings), ["let quotient = 10", "let rest = 7"]);
+        let mut s6 = Session::default().merged(&classify_text("let LIMIT = 5\nlet d = LIMIT * 2"));
+        s6 = s6.merged(&classify_text("let LIMIT = 6"));
+        assert_eq!(texts(&s6.bindings), ["let LIMIT = 6", "let d = LIMIT * 2"]);
+
+        // C: `def` removes a matching `let`, and rejects partially shadowing a pattern `let`.
+        let mut s7 = Session::default().merged(&classify_text("let twice = \\x -> x + 2"));
+        s7 = s7.merged(&classify_text("def twice :: i32 -> i32 = \\x -> x * 2"));
+        assert!(s7.bindings.is_empty());
+        assert_eq!(s7.declarations.len(), 1);
+        let s8 = Session::default().merged(&classify_text("let (twice, k) = (1, 2)"));
+        let err = partial_shadow_error(
+            &s8.bindings,
+            &classify_text("def twice :: i32 -> i32 = \\x -> x * 2"),
+        )
+        .expect("partial shadow must fail");
+        assert_eq!(err.code, "E2000");
+
+        // D: local `and` inside a function body does not leak into declaration keys.
+        let parity = classify_text(
+            "def parity :: i64 -> bool = \\n ->\n    let rec even = \\m -> if m == 0 then true else odd (m - 1)\n    and odd = \\m -> if m == 0 then false else even (m - 1)\n    even n\n",
+        );
+        assert_eq!(parity.declarations[0].keys, [Key::Value("parity".into())]);
+
+        // E: multi-parameter arithmetic instance keys use dispatch positions (not result type).
+        let insts = classify_text(
+            "record V { x: i64 }\ninstance Mul<V, i64, V> { fn mul v k = V { x: v.x * k } }\ninstance Mul<V, V, i64> { fn mul v w = v.x * w.x }\ninstance Mul<V, i64, i64> { fn mul v k = v.x * k }\n",
+        );
+        assert_eq!(
+            insts.declarations[1].keys,
+            [Key::Instance("Mul".into(), "V,i64".into())]
+        );
+        assert_eq!(
+            insts.declarations[2].keys,
+            [Key::Instance("Mul".into(), "V,V".into())]
+        );
+        let mut s9 = Session::default().merged(&classify_text(
+            "record V { x: i64 }\ninstance Mul<V, i64, V> { fn mul v k = V { x: v.x * k } }\ninstance Mul<V, V, i64> { fn mul v w = v.x * w.x }\n",
+        ));
+        s9 = s9.merged(&classify_text(
+            "instance Mul<V, i64, i64> { fn mul v k = v.x * k }",
+        ));
+        assert_eq!(s9.declarations.len(), 3);
+        assert_eq!(
+            s9.declarations[1].text,
+            "instance Mul<V, i64, i64> { fn mul v k = v.x * k }"
+        );
+        assert_eq!(
+            s9.declarations[2].text,
+            "instance Mul<V, V, i64> { fn mul v w = v.x * w.x }"
+        );
+        let mono_mul = classify_text("instance Mul<V> { fn mul v w = v }");
+        assert_eq!(
+            mono_mul.declarations[0].keys,
+            [Key::Instance("Mul".into(), "V,V".into())]
+        );
+
+        // PR #378 review: surviving session dependency must not be moved past the input that uses it.
+        let mut s10 = Session::default().merged(&classify_text("let a = 1\nlet b = a + 1"));
+        s10 = s10.merged(&classify_text("let c = b * 2\nlet a = 2"));
+        assert_eq!(
+            texts(&s10.bindings),
+            ["let a = 2", "let b = a + 1", "let c = b * 2"]
+        );
+
+        // PR #378 review: TypeTest binder is collected in Item.names; nullary union case is excluded.
+        let tt = classify_text("let :? i64 as x = u");
+        assert_eq!(tt.bindings[0].names, ["x"]);
+        assert!(
+            partial_shadow_error(
+                &Session::default().merged(&tt).bindings,
+                &classify_text("def x :: i64 = 2"),
+            )
+            .is_none()
+        );
+        assert!(
+            Session::default()
+                .merged(&tt)
+                .merged(&classify_text("def x :: i64 = 2"))
+                .bindings
+                .is_empty()
+        );
+        let (out_u, err_u) = session(
+            "union Flag = Off | On\nlet ((Off, x) | (On, x)) = (Off, 1i64)\ndef x :: i64 -> i64 = \\n -> n + 1\nx 1\n",
+        );
+        assert_eq!(err_u, "");
+        assert!(out_u.contains("it: i64 = 2"), "got stdout={out_u:?}");
+        let (out_s, err_s) = session(
+            "union UnitFlag = Single\nlet (Single, y) = (Single, 3i64)\ndef y :: i64 -> i64 = \\n -> n + 1\ny 3\n",
+        );
+        assert_eq!(err_s, "");
+        assert!(out_s.contains("it: i64 = 4"), "got stdout={out_s:?}");
+
+        // PR #378 Round 2: genuine mutable / `as` variables matching a union case name stay
+        // replaceable, and a pattern matching that case does not evict the genuine variable.
+        let (out_mut, err_mut) = session(
+            "union Flag = Off | On\nlet mut Off = 1i64\nlet d = Off * 2\nlet mut Off = 2i64\nd\n",
+        );
+        assert_eq!(err_mut, "");
+        assert!(out_mut.contains("it: i64 = 4"), "got stdout={out_mut:?}");
+        let (out_as, err_as) = session(
+            "union Flag = Off | On\nlet _ as Off = 1i64\nlet d = Off * 2\nlet _ as Off = 3i64\nd\n",
+        );
+        assert_eq!(err_as, "");
+        assert!(out_as.contains("it: i64 = 6"), "got stdout={out_as:?}");
+        let (out_case, err_case) = session(
+            "union Flag = Off | On\nlet mut Off = 1i64\nlet ((Off, x) | (On, x)) = (Flag.Off, 10i64)\nOff + x\n",
+        );
+        assert_eq!(err_case, "");
+        assert!(out_case.contains("it: i64 = 11"), "got stdout={out_case:?}");
+
+        // PR #378 Round 2: surviving partial pattern bindings must not reverse input side-effect order.
+        let mut s11 =
+            Session::default().merged(&classify_text("let (a, b) = (1, 2)\nlet (x, y) = (3, 4)"));
+        s11 = s11.merged(&classify_text(
+            "let x = { Debug.print \"first\"; 5 }\nlet a = { Debug.print \"second\"; b }",
+        ));
+        assert_eq!(
+            texts(&s11.bindings),
+            [
+                "let (a, b) = (1, 2)",
+                "let (x, y) = (3, 4)",
+                "let x = { Debug.print \"first\"; 5 }",
+                "let a = { Debug.print \"second\"; b }",
+            ]
+        );
+        let (out_ord, err_ord) = session(
+            "let mut log = \"\"\nlet (a, b) = (1, 2)\nlet (x, y) = (3, 4)\nlet x = { log = log + \"first,\"; 5 }\nlet a = { log = log + \"second\"; b }\nlog\n:list\n",
+        );
+        assert_eq!(err_ord, "");
+        assert!(
+            out_ord.contains("it: string = first,second"),
+            "got stdout={out_ord:?}"
+        );
+        let first_pos = out_ord.find("let x = ").expect("missing let x");
+        let second_pos = out_ord.find("let a = ").expect("missing let a");
+        assert!(first_pos < second_pos, "got stdout={out_ord:?}");
+
+        // Without a surviving reader of removed `u`, input items keep their order after the
+        // surviving partial pattern binding instead of reversing.
+        let mut s12 = Session::default().merged(&classify_text(
+            "let u = 0\nlet (a, b) = (1, 2)\nlet (x, y) = (3, 4)",
+        ));
+        s12 = s12.merged(&classify_text(
+            "let x = { Debug.print \"first\"; 5 }\nlet u = { Debug.print \"second\"; 9 }",
+        ));
+        assert_eq!(
+            texts(&s12.bindings),
+            [
+                "let (a, b) = (1, 2)",
+                "let (x, y) = (3, 4)",
+                "let x = { Debug.print \"first\"; 5 }",
+                "let u = { Debug.print \"second\"; 9 }",
+            ]
+        );
+
+        // PR #378 Round 3: lambda-local and nested-let names matching a surviving binding are not
+        // free session dependencies.
+        let mut s13 = Session::default().merged(&classify_text("let a = 1\nlet b = a + 1"));
+        s13 = s13.merged(&classify_text("let a = (\\b -> b) 2"));
+        assert_eq!(
+            texts(&s13.bindings),
+            ["let a = (\\b -> b) 2", "let b = a + 1"]
+        );
+        let (out_lam, err_lam) = session("let a = 1\nlet b = a + 1\nlet a = (\\b -> b) 2\nb\n");
+        assert_eq!(err_lam, "");
+        assert!(out_lam.contains("it: i32 = 3"), "got stdout={out_lam:?}");
+        let (out_let, err_let) = session("let a = 1\nlet b = a + 1\nlet a = { let b = 5; b }\nb\n");
+        assert_eq!(err_let, "");
+        assert!(out_let.contains("it: i32 = 6"), "got stdout={out_let:?}");
+
+        // PR #378 Round 3: replacing a union drops obsolete case names from non-binder tracking.
+        let (out_rep, err_rep) = session(
+            "union Flag = Off | On\nunion Flag = New\nlet (Off, x) = (1i64, 2i64)\nlet x = 3i64\nOff\n",
+        );
+        assert_eq!(err_rep, "");
+        assert!(out_rep.contains("it: i64 = 1"), "got stdout={out_rep:?}");
+        let (_, err_shadow) = session(
+            "union Flag = Off | On\nunion Flag = New\nlet (Off, x) = (1i64, 2i64)\ndef Off :: i64 = 9\n",
+        );
+        assert!(
+            err_shadow.contains("E2000"),
+            "expected partial-shadow rejection, got stderr={err_shadow:?}"
+        );
     }
 }

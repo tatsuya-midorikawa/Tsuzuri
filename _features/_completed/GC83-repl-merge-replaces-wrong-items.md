@@ -7,10 +7,10 @@
 | 優先度 | P1（A: ファイルを編集して `:load` し直す普通の使い方で、正しいファイルが拒否されるか、メッセージなしに値が変わる。B・C・E だけなら P2、D だけなら P3） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | G13・B09・A37 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。同じファイルを `:load` し直したときは、前の `:load` が入れた項目を全部置き換える |
 | 影響 | `tsuzuri repl` のセッション（手で入力した宣言・`let`・文と、`:load`）。最適化レベルによらない。`tsuzuri run`・`script`・`check` には影響しない |
@@ -189,18 +189,39 @@ A・B の核だけを取り出したモデルは、[GC83-appendix-model.md](GC83
 
 ## 受け入れ条件
 
-- [ ] A の再現 1 の 2 回目の `:load` が受理され、`total` が `it: i32 = 10`、`:list` が `let price = 5`、`let total = price * 2` の順になる。
-- [ ] `Text.tz` を 2 回 `:load` した後の `size` が `it: i64 = 3`、`:list` がファイルと同じ 3 行になる。
-- [ ] A の表の 1 行目の `d` が 4、2 行目の `b` が 6、3 行目の `low` が 1 になり、3 行目の `:load` が受理される。
-- [ ] D1 を既定案で承認した場合: `Loop.tz` を 2 回 `:load` した後の `sum` が 6、`twice` が 12 になる。ファイルから消した `let` を、次の `:load` の後に使うと `E1002` になる。手で入力した `let` と `def` は残る。
-- [ ] B の後に `rest` が `it: i32 = 2`、`quotient` が `it: i32 = 10` になる。両方の名前を 1 つの入力 `let quotient = 10; let rest = 7` で再定義すると、`:list` から `let (quotient, rest) = …` の行が消える。`let label = $"rest {rest}"` がある形も受理される。
-- [ ] `let (Width, b) = (1, 2)` と `let b = 3` の後に、`Width` が `it: i32 = 1`、`b` が `it: i32 = 3` になる。`let LIMIT = 5`、`let d = LIMIT * 2`、`let LIMIT = 6` の後の `d` が 12 になり、`:list` に `let LIMIT = 5` が残らない。
-- [ ] C の `twice 5` が 10、`LIMIT` が `it: i64 = 7` になる。`let (twice, k) = (1, 2)` の後の `def twice` は `E2000` になり、セッションは変わらない。
-- [ ] D の `:type parity 4` が `bool` になる。`and step` を持つ 2 つの関数が、両方とも残る。
-- [ ] E の `:type V { x: 3 } * 5i64` が `Main.V` になる。その後の `instance Mul<V, i64, i64> { fn mul v k = v.x * k }` は `Mul<V, i64, V>` だけを置き換え、`Mul<V, V, i64>` は残る。
-- [ ] 1 つの文の再定義は、今と同じく元の位置で置き換わる（`let a = 2`、`let b = a * 10`、`let a = 5` の後の `b` は 50）。`let rec even = … ; and odd = …` の後の `let odd = 3` は、今と同じく `even` も取り除く。
-- [ ] `let a = 1`、`let d = a + 1`、`let (x, y) = (3, 4)` の後に、`let x = 5` と `let a = 2` を別々に入力すると、`d` が 3、`y` が 4 になる。
-- [ ] `cargo test --locked --lib repl::` と `node tests/repl.mjs target/debug/tsuzuri` が通る（今の期待値は書き換えない）。
+- [x] A の再現 1 の 2 回目の `:load` が受理され、`total` が `it: i32 = 10`、`:list` が `let price = 5`、`let total = price * 2` の順になる。
+- [x] `Text.tz` を 2 回 `:load` した後の `size` が `it: i64 = 3`、`:list` がファイルと同じ 3 行になる。
+- [x] A の表の 1 行目の `d` が 4、2 行目の `b` が 6、3 行目の `low` が 1 になり、3 行目の `:load` が受理される。
+- [x] D1 を既定案で承認した場合: `Loop.tz` を 2 回 `:load` した後の `sum` が 6、`twice` が 12 になる。ファイルから消した `let` を、次の `:load` の後に使うと `E1002` になる。手で入力した `let` と `def` は残る。
+- [x] B の後に `rest` が `it: i32 = 2`、`quotient` が `it: i32 = 10` になる。両方の名前を 1 つの入力 `let quotient = 10; let rest = 7` で再定義すると、`:list` から `let (quotient, rest) = …` の行が消える。`let label = $"rest {rest}"` がある形も受理される。
+- [x] `let (Width, b) = (1, 2)` と `let b = 3` の後に、`Width` が `it: i32 = 1`、`b` が `it: i32 = 3` になる。`let LIMIT = 5`、`let d = LIMIT * 2`、`let LIMIT = 6` の後の `d` が 12 になり、`:list` に `let LIMIT = 5` が残らない。
+- [x] C の `twice 5` が 10、`LIMIT` が `it: i64 = 7` になる。`let (twice, k) = (1, 2)` の後の `def twice` は `E2000` になり、セッションは変わらない。
+- [x] D の `:type parity 4` が `bool` になる。`and step` を持つ 2 つの関数が、両方とも残る。
+- [x] E の `:type V { x: 3 } * 5i64` が `Main.V` になる。その後の `instance Mul<V, i64, i64> { fn mul v k = v.x * k }` は `Mul<V, i64, V>` だけを置き換え、`Mul<V, V, i64>` は残る。
+- [x] 1 つの文の再定義は、今と同じく元の位置で置き換わる（`let a = 2`、`let b = a * 10`、`let a = 5` の後の `b` は 50）。`let rec even = … ; and odd = …` の後の `let odd = 3` は、今と同じく `even` も取り除く。
+- [x] `let a = 1`、`let d = a + 1`、`let (x, y) = (3, 4)` の後に、`let x = 5` と `let a = 2` を別々に入力すると、`d` が 3、`y` が 4 になる。
+- [x] `cargo test --locked --lib repl::` と `node tests/repl.mjs target/debug/tsuzuri` が通る（今の期待値は書き換えない）。
+
+## 実装と検証（2026-12-25）
+
+- 変更ファイル:
+  - `src/check.rs`: `polymorph_dispatch_positions` から `#[cfg(test)]` を削除して非テストビルドでも利用可能化。
+  - `src/repl.rs`:
+    - `Item` に `names: Vec<String>`（大文字パターン束縛を含む全束縛名）・`is_rec_group: bool`・`loaded_from: Option<PathBuf>`（`fs::canonicalize` のパス）を追加し、`Input` にも `loaded_from` を追加（空ファイルへの `:load` 再読み込みでも旧項目を削除）。
+    - `merge_declarations`（D1 の同一ファイル削除を追加）と `merge_statements`（入力順序を保ったまま上限・下限制約位置へ配置し、全束縛名が再束縛された項目・`let rec ... and ...` グループ・宣言の `Key::Value` が上書きした `let`・同一 `:load` ファイルの旧項目のみ削除）を実装。
+    - `partial_shadow_error` で宣言の `Key::Value` が残るパターン `let` の一部だけを覆う場合に `E2000`（`ReplDeclarationNotAllowed`）を返却。
+    - `signature_names` を括弧外で最初の `def`・`and`・`fn`・`let` で打ち切るように修正（D）。
+    - インスタンス鍵を `check::polymorph_dispatch_positions` のディスパッチ位置（単引数の二項算術は `T,T`）に変更（E）。
+    - 単体テスト `gc83_preserves_order_partial_patterns_declarations_and_overload_keys` を追加。
+  - `tests/repl.mjs`: `GC83-A-D1`・`GC83-B-C`・`GC83-D-E` を追加。
+  - 文書ファイル: `docs/architecture/02-build-cache-and-platform.md`（`REPL`）、`README.md`（`:load`）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: ok
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: ok
+  - `cargo test --locked --lib repl::`: `20 passed; 0 failed`
+  - `node tests/repl.mjs target/debug/tsuzuri`: `REPL: scripted sessions, redefinition, session state, commands, limits, diagnostics, and -O0/-O3 passed`
+- 補足:
+  - `tsuzuri-docs`（別リポジトリ）の更新対象: `docs/compiler/cli.md`（`tsuzuri repl` の `:load`、D1）。
 
 ## 対象外
 
