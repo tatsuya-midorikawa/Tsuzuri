@@ -573,9 +573,7 @@ pub(crate) fn windows_abi(ir: String, module: &CheckedModule, executable: bool) 
             "declare void @OutputDebugStringW(ptr)",
             "declare i32 @MultiByteToWideChar(i32, i32, ptr, i32, ptr, i32)",
         ] {
-            if !output.contains(declaration) {
-                let _ = writeln!(output, "{declaration}");
-            }
+            push_declaration_if_missing(&mut output, declaration);
         }
     }
     if has_debug_write {
@@ -584,9 +582,7 @@ pub(crate) fn windows_abi(ir: String, module: &CheckedModule, executable: bool) 
             "declare i64 @_get_osfhandle(i32)",
             "declare ptr @_set_thread_local_invalid_parameter_handler(ptr)",
         ] {
-            if !output.contains(declaration) {
-                let _ = writeln!(output, "{declaration}");
-            }
+            push_declaration_if_missing(&mut output, declaration);
         }
     }
     if needs_trap_fail {
@@ -599,15 +595,13 @@ pub(crate) fn windows_abi(ir: String, module: &CheckedModule, executable: bool) 
             "declare ptr @AddVectoredExceptionHandler(i32, ptr)",
             "declare i32 @SetThreadStackGuarantee(ptr)",
         ] {
-            if !output.contains(declaration) {
-                let _ = writeln!(output, "{declaration}");
-            }
+            push_declaration_if_missing(&mut output, declaration);
         }
     } else if needs_trap_fail {
-        let declaration = "declare void @RaiseFailFastException(ptr, ptr, i32)";
-        if !output.contains(declaration) {
-            let _ = writeln!(output, "{declaration}");
-        }
+        push_declaration_if_missing(
+            &mut output,
+            "declare void @RaiseFailFastException(ptr, ptr, i32)",
+        );
     }
     if has_write {
         output.push_str("declare i32 @_setmode(i32, i32)\ndeclare i32 @_write(i32, ptr, i32)\ndefine internal i64 @write(i32 %fd, ptr %buffer, i64 %length) {\nentry:\n  %mode = call i32 @_setmode(i32 %fd, i32 32768)\n  %bad_mode = icmp eq i32 %mode, -1\n  br i1 %bad_mode, label %failed, label %ready\nfailed:\n  ret i64 -1\nready:\n  %large = icmp ugt i64 %length, 2147483647\n  %chunk = select i1 %large, i64 2147483647, i64 %length\n  %count = trunc i64 %chunk to i32\n  %written = call i32 @_write(i32 %fd, ptr %buffer, i32 %count)\n  %result = sext i32 %written to i64\n  ret i64 %result\n}\n");
@@ -5406,6 +5400,23 @@ fn declared_symbol(line: &str) -> Option<&str> {
         return None;
     }
     Some(&name[..name.find('(')?])
+}
+
+/// GD29: appends `declaration` unless `output` already declares the same symbol name,
+/// regardless of `dllimport` attributes or handle/integer ABI type spelling.
+pub(crate) fn push_declaration_if_missing(output: &mut String, declaration: &str) {
+    let Some(symbol) = declared_symbol(declaration) else {
+        if !output.contains(declaration) {
+            let _ = writeln!(output, "{declaration}");
+        }
+        return;
+    };
+    if !output
+        .lines()
+        .any(|line| declared_symbol(line) == Some(symbol))
+    {
+        let _ = writeln!(output, "{declaration}");
+    }
 }
 
 /// The symbols that `ir` declares more than once, in the order of their first declaration.

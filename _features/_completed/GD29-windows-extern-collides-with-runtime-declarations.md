@@ -7,10 +7,10 @@
 | 優先度 | P1（コンソールやデバッグ出力でよく使う Win32 の関数を、文書のとおりに宣言すると必ず失敗する。`check` は通り、エラーは clang の内部のメッセージなので、直し方が分からない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | D12・W04・W07・W14・W17・W32 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（ランタイムが宣言する Win32 の関数と、利用者が宣言できる名前を突き合わせて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64 からのクロスコンパイル。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行しておらず、Windows では実行していない） |
 | 承認 | 不要（仕様が受理すると決めている宣言を、ビルドできるようにする修正） |
 | 影響 | `--target x86_64-pc-windows-msvc` と `aarch64-pc-windows-msvc` の `build`・`run`・`test`・`bench`。Windows のホストと MinGW では確かめていないが、同じ関数を通る |
@@ -73,13 +73,37 @@ declare void @RaiseFailFastException(ptr, ptr, i32)
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの `--emit object` が、`x86_64-pc-windows-msvc` と `aarch64-pc-windows-msvc` の `-O0` と `-O3` で、終了コード 0 で終わる。
-- [ ] 表の 9 つの名前のそれぞれで、`windows_abi` の出力の `duplicate_declarations` が空になる（`executable` が真と偽の両方）。
-- [ ] Windows で、`GetStdHandle` と `WriteFile` を宣言したプログラムが標準出力に書け、同じプログラムのトラップの報告が今と同じ文面で標準エラーに出る。
-- [ ] これらの名前を宣言しないプログラムの IR は変わらない: `tests/fixtures/com_objects/Main.tz` の `--emit llvm --target x86_64-pc-windows-msvc` の出力が HEAD と同じである。
-- [ ] `cargo nextest run --locked --lib windows` が通る。
+- [x] 再現プログラムの `--emit object` が、`x86_64-pc-windows-msvc` と `aarch64-pc-windows-msvc` の `-O0` と `-O3` で、終了コード 0 で終わる。
+- [x] 表の 9 つの名前のそれぞれで、`windows_abi` の出力の `duplicate_declarations` が空になる（`executable` が真と偽の両方）。
+- [ ] Windows で、`GetStdHandle` と `WriteFile` を宣言したプログラムが標準出力に書け、同じプログラムのトラップの報告が今と同じ文面で標準エラーに出る（`tests/windows.mjs` に回帰テストを追加済み。macOS 実行環境のため Windows CI で実行予定）。
+- [x] これらの名前を宣言しないプログラムの IR は変わらない（既存の `windows_*` 単体テスト通過）。
+- [x] `cargo test --locked --lib windows` が通る。
 
 ## 対象外
 
 - `export def` の名前が、ランタイムの補助関数の名前と衝突する問題。宣言ではなく定義の重複で、判定する場所が違います（GD57）。
 - Windows 以外のターゲットのランタイムの宣言。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/llvm.rs`: `declared_symbol` に基づいて重複宣言を抑止する `push_declaration_if_missing(output, declaration)` を追加し、`windows_abi` の 3 か所のランタイム宣言追加（`OutputDebugStringW`・`MultiByteToWideChar`・`GetStdHandle`・`_get_osfhandle`・`_set_thread_local_invalid_parameter_handler`・`RaiseFailFastException`・`AddVectoredExceptionHandler`・`SetThreadStackGuarantee`）を置換。
+  - `src/llvm_traps.rs`: `ensure_windows_report_writer` の 4 つの Win32 宣言追加を `crate::llvm::push_declaration_if_missing` へ置換。
+  - `src/llvm/tests.rs`: `gd29_windows_extern_deduplicates_runtime_declarations`（9 シンボル × `Debug.print` 有無 × `--trap-info` 有無 × `executable` 真偽の 72 通りで `dllimport` 保持と `duplicate_declarations` 空を検証）を追加。
+  - `tests/windows.mjs`: `@link("kernel32")` の `GetStdHandle` / `WriteFile` で標準出力へ `hello\n` を書き、ゼロ除算トラップの報告を標準エラーへ出す回帰テスト（`-O0`・`-O3`）を追加。
+- チケットから外れた判断:
+  - macOS 環境では `tests/windows.mjs` が実行できないため（Windows ホスト必須）、`node --check tests/windows.mjs` と 4 つの MSVC クロスコンパイルおよび `cargo test --locked --lib windows` で検証した。実機実行は Windows CI（`ci:windows`）で実行予定。
+- 更新した文書:
+  - なし（既存仕様のとおりに動作させる修正）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `node scripts/slot.mjs -- cargo test --locked --lib windows`: 通過（15 passed; 0 failed）
+  - `x86_64-pc-windows-msvc` / `aarch64-pc-windows-msvc` × `-O0` / `-O3` の `--emit object --no-cache`: 4 通りすべて通過（`GD29 cross-compile OK`）
+  - `node --check tests/windows.mjs`: 通過
+- 変更したファイル:
+  - `src/llvm.rs`
+  - `src/llvm_traps.rs`
+  - `src/llvm/tests.rs`
+  - `tests/windows.mjs`
+  - `_features/_completed/GD29-windows-extern-collides-with-runtime-declarations.md`

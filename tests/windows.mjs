@@ -2364,6 +2364,33 @@ if (isMain) {
   }
   console.log(`Windows MSVC: F21 @cpu multiversioning & CPUID dispatch passed (${winCpuRtOut})`);
 
+  // GD29: user `@link("kernel32")` declarations matching runtime Win32 names (`GetStdHandle`,
+  // `WriteFile`) must not collide with runtime `declare` lines and must keep trap reporting working.
+  const gd29Dir = join(directory, "gd29-win32-extern");
+  mkdirSync(gd29Dir, { recursive: true });
+  writeFileSync(join(gd29Dir, "Main.tz"), [
+    '@link("kernel32")',
+    'extern "GetStdHandle" def get_std_handle :: i32 -> i64',
+    '@link("kernel32")',
+    'extern "WriteFile" def write_file :: i64 -> ref [ubyte] -> i32u -> ref mut i32u -> i64 -> i32',
+    "def main :: Array<string> -> i32 = \\args ->",
+    "    let handle = get_std_handle (-11i32)",
+    "    let bytes: [ubyte] = [104i8u, 101i8u, 108i8u, 108i8u, 111i8u, 10i8u]",
+    "    let mut written: i32u = 0i32u",
+    "    let _ = write_file handle (ref bytes) 6i32u (ref mut written) 0",
+    "    if args.length > 0 && args[0] == \"trap\" then 1 / 0 else 0",
+    "",
+  ].join("\n"));
+  for (const optimization of ["-O0", "-O3"]) {
+    const gd29Exe = join(directory, `gd29${optimization}.exe`);
+    cli(["build", gd29Dir, "--no-cache", optimization, "-o", gd29Exe]);
+    assert.equal(execute(gd29Exe, []).stdout, "hello\n", `GD29 stdout ${optimization}`);
+    const trapped = execute(gd29Exe, ["trap"], false);
+    assert.notEqual(trapped.status, 0, `GD29 trap status ${optimization}`);
+    assert.match(trapped.stderr, /integer division by zero/, `GD29 trap stderr ${optimization}: ${trapped.stderr}`);
+  }
+  console.log("Windows MSVC: GD29 user @link Win32 declarations passed");
+
   runGuiStage(compiler, clang, directory);
   console.log("Windows MSVC: native O0/O3, tzroutines and Parallel, linked IR, UTF-8, hardlinks, atomic replacement, object ABI and WASM passed");
     }
