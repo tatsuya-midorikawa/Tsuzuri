@@ -118,13 +118,14 @@ impl<'a, 'run> Checker<'a, 'run> {
         self.held.push(result.clone());
         for (index, argument) in arguments.iter().enumerate() {
             let mark = self.events.as_ref().map_or(0, |events| events.len());
-            if self.facts.serial_callbacks[id]
-                .contains(&(self.module.functions[id].capture_count + index))
-            {
-                self.approved_exclusive_callback = true;
-            }
+            self.approved_exclusive_callback = super::call_facts::user_serial_callback_arity(
+                self.module,
+                &self.facts.serial_callbacks,
+                id,
+                index,
+            );
             let value = self.eval(argument, Use::Consume, &during)?;
-            self.approved_exclusive_callback = false;
+            self.approved_exclusive_callback = None;
             self.event_targets(mark, argument.span, callee);
             if !self.facts.temporary(id, index) {
                 result.absorb(&value);
@@ -7493,31 +7494,39 @@ impl<'a, 'run> Checker<'a, 'run> {
         Ok(value)
     }
 
-    pub(in crate::ownership) fn is_serial_callback_slot(
+    pub(in crate::ownership) fn serial_callback_arity(
         &self,
         mut callee: &TypedExpr,
         index: usize,
         total_args: usize,
-    ) -> bool {
+    ) -> Option<usize> {
         while let E::Cast(inner) = &callee.kind {
             callee = inner;
         }
         match &callee.kind {
             E::Function(crate::check::FunctionRef::User(cid)) | E::GenericFunction(cid, _) => {
-                self.module.functions.get(*cid).is_some_and(|target| {
-                    let arity = target.parameters.len() - target.capture_count;
-                    total_args == arity
-                        && self.facts.serial_callbacks[*cid]
-                            .contains(&(target.capture_count + index))
-                })
+                let target = self.module.functions.get(*cid)?;
+                let arity = target.parameters.len() - target.capture_count;
+                (total_args == arity)
+                    .then(|| {
+                        super::call_facts::user_serial_callback_arity(
+                            self.module,
+                            &self.facts.serial_callbacks,
+                            *cid,
+                            index,
+                        )
+                    })
+                    .flatten()
             }
             E::Function(crate::check::FunctionRef::Builtin(instance)) => {
                 let arity = instance.builtin.scheme().parameters.len();
-                total_args == arity
-                    && crate::check::scoped_serial_builtin_callback_params(instance.builtin)
-                        .contains(&index)
+                (total_args == arity)
+                    .then(|| {
+                        super::call_facts::builtin_serial_callback_arity(instance.builtin, index)
+                    })
+                    .flatten()
             }
-            _ => false,
+            _ => None,
         }
     }
 
@@ -7562,7 +7571,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             E::Lambda(lam) => {
                 self.reserving_borrow = false;
-                if !approved_callback
+                if approved_callback.is_none_or(|args| lam.parameters.len() > args)
                     && let Some(cap) = lam
                         .captures
                         .iter()
@@ -7573,7 +7582,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.eval_lambda(expression, live)
             }
             E::Closure(cid, _) => {
-                if !approved_callback
+                let allowed = approved_callback.is_some_and(|args| {
+                    self.module
+                        .functions
+                        .get(*cid)
+                        .is_some_and(|f| f.parameters.len().saturating_sub(f.capture_count) <= args)
+                });
+                if !allowed
                     && let Some(func) = self.module.functions.get(*cid)
                     && let Some(cap) = func.parameters[..func.capture_count]
                         .iter()
@@ -7591,7 +7606,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         }?;
         self.bound_next = false;
         self.reserving_borrow = false;
-        self.approved_exclusive_callback = false;
+        self.approved_exclusive_callback = None;
         self.piped_call_arg = false;
         if self.dropped.is_some() && !value.loans.is_empty() && self.drop_runs(&expression.ty) {
             let dropped = self.dropped.as_mut().expect("checked above");
@@ -10258,15 +10273,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                     self.just_reserved.clear();
                     self.reserving_mut_arg = true;
                 }
-                if self.is_serial_callback_slot(callee, index, total_call_args) {
-                    self.approved_exclusive_callback = true;
-                }
+                self.approved_exclusive_callback =
+                    self.serial_callback_arity(callee, index, total_call_args);
                 // A31: an argument that the callee may drop, and the temporaries of the argument,
                 // are reported at the call.
                 let site = self.drop_site.replace(expression.span);
                 let value = if borrow_arith && let E::BorrowOperand(inner) = &argument.kind {
                     if !Self::is_place(inner) {
-                        self.approved_exclusive_callback = false;
+                        self.approved_exclusive_callback = None;
                         self.drop_site = site;
                         self.reserving_mut_arg = false;
                         return Err(self.borrow_of_temporary(inner).with_help(
@@ -10277,7 +10291,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 } else {
                     self.eval(argument, Use::Consume, &during)
                 };
-                self.approved_exclusive_callback = false;
+                self.approved_exclusive_callback = None;
                 self.drop_site = site;
                 self.reserving_mut_arg = false;
                 let newly_reserved = if try_reserve {
@@ -11810,13 +11824,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let mark = self.events.as_ref().map_or(0, |events| events.len());
                 if *operator == BinaryOp::Pipe {
                     let (pipe_callee, pipe_args) = piped_application(right);
-                    if self.is_serial_callback_slot(
+                    self.approved_exclusive_callback = self.serial_callback_arity(
                         pipe_callee,
                         pipe_args.len(),
                         pipe_args.len() + 1,
-                    ) {
-                        self.approved_exclusive_callback = true;
-                    }
+                    );
                 }
                 let completed = (*operator == BinaryOp::Pipe)
                     .then(|| self.piped_callee(expression, right))
@@ -11829,11 +11841,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                         && !matches!(left.kind, E::BorrowOperand(_))
                     {
                         let res = self.eval_read_with_holder_guard(left, &during, left.span);
-                        self.approved_exclusive_callback = false;
+                        self.approved_exclusive_callback = None;
                         res?
                     } else {
                         let res = self.eval(left, left_usage, &during);
-                        self.approved_exclusive_callback = false;
+                        self.approved_exclusive_callback = None;
                         res?
                     };
                     if *operator == BinaryOp::Pipe {
@@ -12114,9 +12126,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             E::NewArray(length, initializer) | E::NewList(length, initializer) => {
                 self.eval(length, Use::Consume, &during)?;
-                self.approved_exclusive_callback = true;
+                self.approved_exclusive_callback = Some(1);
                 let value_res = self.eval(initializer, Use::Consume, &during);
-                self.approved_exclusive_callback = false;
+                self.approved_exclusive_callback = None;
                 let value = value_res?;
                 // A31: the initializer runs with each index.
                 if self.tracks_stores() {

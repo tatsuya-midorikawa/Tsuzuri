@@ -1739,7 +1739,7 @@ fn start_checker<'a, 'run>(
         reserving_mut_arg: false,
         reserving_borrow: false,
         just_reserved: Vec::new(),
-        approved_exclusive_callback: false,
+        approved_exclusive_callback: None,
         piped_call_arg: false,
         call_has_piped: false,
         growth_stats: None,
@@ -2614,7 +2614,7 @@ struct Checker<'a, 'run> {
     /// A47: `(loan_id, via)` pairs created by that outermost reserved `E::Borrow(_, true)`.
     just_reserved: Vec<(usize, BTreeSet<usize>)>,
     /// A52: set right before evaluating an argument in a proven synchronous serial callback slot.
-    approved_exclusive_callback: bool,
+    approved_exclusive_callback: Option<usize>,
     /// A52: set right before evaluating `right` of `left |> right` when `right` is a `Call`.
     piped_call_arg: bool,
     /// A52: consumed by `eval_call` when evaluating `right` of `left |> right`.

@@ -420,6 +420,26 @@ test "ga74 control b callback called in arm body not passed to recognizer" =
     let mut x = 1
     call_cb (\() -> { x = x + 1 })
     assert (x == 2)
+
+test "ga95 sums" =
+    let mut total = 0
+    let sums = new [i64] (4, \i -> { total = total + i; total })
+    assert (sums[1] == 1 && sums[2] == 3 && sums[3] == 6 && total == 6)
+
+test "ga95 adders" =
+    let mut total = 0
+    let adders = new [i64 -> i64] (3, \i ->
+        total = total + i
+        let base = total
+        \x -> x + base)
+    assert (adders[1] 10 == 11 && adders[2] 10 == 13)
+
+def ga95_twice :: (i64 -> i64 -> i64) -> i64 = \f -> f 1 2 + f 3 4
+
+test "ga95 twice" =
+    let mut total = 0
+    let r = ga95_twice (\i -> { total = total + i; \x -> x + 1 })
+    assert (r == 8 && total == 4)
 "#;
     struct Scratch(std::path::PathBuf);
     impl Drop for Scratch {
@@ -650,6 +670,31 @@ fn scoped_callbacks_reject_escape_aliasing_reentrancy_and_concurrency() {
         let alias_err = analyze_with_edition(alias_src, edition).expect_err(alias_src);
         assert_eq!(alias_err.code, "E1014", "{alias_err:?}");
         assert_eq!(alias_err.kind, Some("borrow_conflict"), "{alias_err:?}");
+        // 15. GA95: callbacks with more parameters than the slot supplies leave a partial
+        // application that retains exclusive borrows, so they must fail with E1005.
+        for partial_src in [
+            "def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\nlet mut stock = numbers 10\nlet handlers = new [(unit -> i64) -> i64] (2, \\id next ->\n    if id == 0 then { let first = ref stock[0]; let _ = next (); let other = numbers 900; deref first + 0 * other[0] }\n    else { stock = []; 0 })\nhandlers[0] (\\() -> handlers[1] (\\() -> 0))",
+            "def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\nlet mut stock = numbers 10\nlet handlers = new [|(unit -> i64) -> i64|] (2, \\id next ->\n    if id == 0 then { let first = ref stock[0]; let _ = next (); let other = numbers 900; deref first + 0 * other[0] }\n    else { stock = []; 0 })\n0",
+            "def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\nlet mut stock = numbers 10\nlet handlers = Array.init 2 (\\id next ->\n    if id == 0 then { let first = ref stock[0]; let _ = next (); let other = numbers 900; deref first + 0 * other[0] }\n    else { stock = []; 0 })\nhandlers[0] (\\() -> handlers[1] (\\() -> 0))",
+            "def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\nlet mut stock = numbers 10\nlet handlers: [(unit -> i64) -> i64; 2] = FixedArray.init (\\id next ->\n    if id == 0 then { let first = ref stock[0]; let _ = next (); let other = numbers 900; deref first + 0 * other[0] }\n    else { stock = []; 0 })\nhandlers[0] (\\() -> handlers[1] (\\() -> 0))",
+            "def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\nlet mut stock = numbers 10\nlet handlers = (\\(id: i64) (next: unit -> i64) ->\n    if id == 0 then { let first = ref stock[0]; let _ = next (); let other = numbers 900; deref first + 0 * other[0] }\n    else { stock = []; 0 }) |> Array.init 2\nhandlers[0] (\\() -> handlers[1] (\\() -> 0))",
+            "def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef run_all :: (i64 -> (unit -> i64) -> i64) -> i64 = \\f ->\n    let handlers = new [(unit -> i64) -> i64] (2, f)\n    handlers[0] (\\() -> handlers[1] (\\() -> 0))\nlet mut stock = numbers 10\nrun_all (\\id next ->\n    if id == 0 then { let first = ref stock[0]; let _ = next (); let other = numbers 900; deref first + 0 * other[0] }\n    else { stock = []; 0 })",
+            "def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef locked :: i64 -> i64 = \\n ->\n    let mut stock = numbers 10\n    let step = Routine.with_locked_thread (\\() outer (next: unit -> i64) ->\n        if outer then { let first = ref stock[0]; let _ = next (); let other = numbers 900; deref first + 0 * other[0] }\n        else { if n > 0 then stock = []; 0 })\n    step true (\\() -> step false (\\() -> 0))\nlocked 1",
+            "def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef upd :: i64 -> i64 = \\n ->\n    let mut stock = numbers 10\n    let start = [\\(_outer: bool) (next: unit -> i64) -> next ()]\n    let steps = Array.update 0 (\\_old outer next ->\n        if outer then { let first = ref stock[0]; let _ = next (); let other = numbers 900; deref first + 0 * other[0] }\n        else { if n > 0 then stock = []; 0 }) start\n    steps[0] true (\\() -> steps[0] false (\\() -> 0))\nupd 1",
+            "def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef upd :: i64 -> i64 = \\n ->\n    let mut stock = numbers 10\n    let start = [\\(_outer: bool) (next: unit -> i64) -> next ()]\n    let steps = start |> Array.update 0 (\\_old outer next ->\n        if outer then { let first = ref stock[0]; let _ = next (); let other = numbers 900; deref first + 0 * other[0] }\n        else { if n > 0 then stock = []; 0 })\n    steps[0] true (\\() -> steps[0] false (\\() -> 0))\nupd 1",
+            "def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef nested :: (bool -> (unit -> i64) -> i64) -> i64 = \\f ->\n    let step = new [bool -> (unit -> i64) -> i64] (1, \\_i outer next -> f outer next)\n    step[0] true (\\() -> step[0] false (\\() -> 0))\nlet mut stock = numbers 10\nnested (\\outer next ->\n    if outer then { let first = ref stock[0]; let _ = next (); let other = numbers 900; deref first + 0 * other[0] }\n    else { stock = []; 0 })",
+        ] {
+            let err = analyze_with_edition(partial_src, edition).expect_err(partial_src);
+            assert_eq!(
+                err.code, "E1005",
+                "edition={edition:?}\n{partial_src}\ngot {err:?}"
+            );
+            assert_eq!(
+                err.kind,
+                Some("capture_exclusive_in_reusable_function"),
+                "edition={edition:?}\n{partial_src}\ngot {err:?}"
+            );
+        }
     }
 }
 
