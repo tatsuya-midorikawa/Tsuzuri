@@ -95,3 +95,76 @@ long tzpool_foundation_work(long rounds) {
   }
   return total;
 }
+
+// GD28: a class whose `-dealloc` invokes a Block callback, and a helper for `NSData` with a
+// custom `deallocator:` Block.
+@interface TzProbe : NSObject { @public BOOL *freed; }
+@end
+@implementation TzProbe
+- (void)dealloc {
+  *freed = YES;
+  [super dealloc];
+}
+@end
+
+@interface TzNotifier : NSObject {
+  void (^note)(void);
+  BOOL pool;
+}
+@end
+@implementation TzNotifier
++ (instancetype)newWithNote:(void (^)(void))block pool:(BOOL)pool {
+  TzNotifier *it = [self new];
+  it->note = [block copy];
+  it->pool = pool;
+  return it;
+}
+- (void)fire {
+  if (pool) {
+    @autoreleasepool { note(); }
+    return;
+  }
+  BOOL *freed = calloc(1, sizeof(BOOL));
+  TzProbe *probe = [[TzProbe new] autorelease];
+  probe->freed = freed;
+  note();
+  puts(*freed ? "probe: freed" : "probe: alive");
+  free(freed);
+}
+- (void)dealloc {
+  [self fire];
+  [note release];
+  [super dealloc];
+}
+@end
+
+static _Atomic long data_moved;
+static _Atomic long data_dealloc_count;
+
+void tzpool_data_reset(void) {
+  atomic_store(&data_moved, 0);
+  atomic_store(&data_dealloc_count, 0);
+}
+
+void tzpool_data_note(long before) {
+  atomic_fetch_add(&data_dealloc_count, 1);
+  if ((long)(uintptr_t)pthread_self() != before) {
+    atomic_fetch_add(&data_moved, 1);
+  }
+}
+
+long tzpool_data_moved(void) { return atomic_load(&data_moved); }
+long tzpool_data_count(void) { return atomic_load(&data_dealloc_count); }
+
+id tzpool_make_data(void (^dealloc)(void)) {
+  void *bytes = malloc(16);
+  void (^copied)(void) = [dealloc copy];
+  return [[NSData alloc] initWithBytesNoCopy:bytes
+                                      length:16
+                                 deallocator:^(void *ptr, NSUInteger length) {
+                                   (void)length;
+                                   copied();
+                                   [copied release];
+                                   free(ptr);
+                                 }];
+}

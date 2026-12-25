@@ -3200,6 +3200,31 @@ static void cb_urgent_caller(void *arg) {
     tsuzuri_tz_unlock_thread();
 }
 
+static void callback_release_pin_body(void *env) {
+    (void)env;
+    tzr_m *start = tzr_this_m();
+    CHECK(start != NULL && start->curg != NULL && start->syscall_depth == 0);
+    int32_t outer = tsuzuri_tz_callback_enter();
+    int32_t inner = tsuzuri_tz_callback_enter();
+    CHECK(outer == -1 && inner == -1);
+    CHECK(start->curg->locks == 2 && start->curg->lockedm == start && start->syscall_depth == 0);
+    tsuzuri_tz_callback_exit(inner);
+    CHECK(start->curg->locks == 1 && start->curg->lockedm == start && start->syscall_depth == 0);
+    tsuzuri_tz_yield();
+    CHECK(tzr_this_m() == start);
+    CHECK(tsuzuri_tz_sleep(1000000) == 0);
+    CHECK(tzr_this_m() == start);
+    tsuzuri_tz_callback_exit(outer);
+    CHECK(start->curg->locks == 0 && start->curg->lockedm == NULL && start->syscall_depth == 0);
+}
+
+static void test_callback_release_pin(void) {
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(callback_release_pin_body, NULL);
+    join(scope);
+    printf("callback release pin: ok\n");
+}
+
 static void test_callback_urgent(void) {
     /* 1. Direct `tzr_preempt_scan` check on a young running P (`now - seen_at == 0 < TZR_PREEMPT_AFTER`)
      * while sysmon is parked: acquire `tzr_sched.lock` before `tzr_sysmon_state.lock` to match the
@@ -5585,6 +5610,7 @@ int main(int argc, char **argv) {
     RUN("blocking_short_calls", test_blocking_short_calls());
     RUN("blocking_callback", test_blocking_callback());
     RUN("callback_urgent", test_callback_urgent());
+    RUN("callback_release_pin", test_callback_release_pin());
     RUN("locked_thread", test_locked_thread());
     RUN("locked_guarantee", test_locked_guarantee());
     RUN("locked_yield", test_locked_yield());

@@ -40,9 +40,112 @@ extern "tzpool_stack_base" def stack_base :: unit -> unit
 extern "tzpool_stack_used" def stack_used :: unit -> i64
 
 @trusted
+extern class sync TzNotifier : NSObject {
+    class "newWithNote:pool:" make :: ref ObjC.Block<(unit -> unit)> -> bool -> Self
+    fire :: unit -> unit
+}
+
+@trusted
+@returns_retained
+extern "tzpool_make_data" def make_data :: ref ObjC.Block<(unit -> unit)> -> TzPooled
+
+@trusted
+extern "tzpool_data_reset" def data_reset :: unit -> unit
+
+@trusted
+extern "tzpool_data_note" def data_note :: i64 -> unit
+
+@trusted
+extern "tzpool_data_moved" def data_moved :: unit -> i64
+
+@trusted
+extern "tzpool_data_count" def data_count :: unit -> i64
+
+@trusted
 extern "tzpool_foundation_work" def foundation_work :: i64 -> i64
 
 def discard :: own TzPooled -> unit = \_pooled -> ()
+
+def drop_notifier :: own TzNotifier -> unit = \_notifier -> ()
+
+def on_note_yield :: i64 -> unit = \_token -> Routine.yield ()
+
+def rec fib_spin :: i64 -> i64 = \n -> if n < 2 then n else fib_spin (n - 1) + fib_spin (n - 2)
+
+def on_note_preempt :: i64 -> unit = \_token ->
+    let n = fib_spin 36
+    if n < 0 then Routine.yield ()
+
+def dealloc_probe :: unit -> unit = \() ->
+    let done: Channel<i64> = Channel.make 1
+    let signal = Channel.share done
+    tzroutine {
+        let block = ObjC.block on_note_yield 0
+        let object = TzNotifier.make (ref block) false
+        TzNotifier.fire (ref object)
+        drop_notifier object
+        Channel.send signal 1
+    }
+    let _ = Channel.recv done
+    ()
+
+def dealloc_pool :: unit -> unit = \() ->
+    let done: Channel<i64> = Channel.make 1
+    let signal = Channel.share done
+    tzroutine {
+        let block = ObjC.block on_note_yield 0
+        let object = TzNotifier.make (ref block) true
+        drop_notifier object
+        Channel.send signal 1
+    }
+    let _ = Channel.recv done
+    ()
+
+def dealloc_nested_pool :: unit -> unit = \() ->
+    let done: Channel<i64> = Channel.make 1
+    let signal = Channel.share done
+    tzroutine {
+        ObjC.pool (\() ->
+            let block = ObjC.block on_note_yield 0
+            let object = TzNotifier.make (ref block) true
+            drop_notifier object)
+        Channel.send signal 1
+    }
+    let _ = Channel.recv done
+    ()
+
+def dealloc_preempt :: unit -> unit = \() ->
+    let s = 0i64
+    let _ = Routine.scope (ref s) 24 (\_s id ->
+        let block = ObjC.block on_note_preempt 0
+        let object = TzNotifier.make (ref block) true
+        drop_notifier object
+        id)
+    ()
+
+def on_data_yield :: i64 -> unit = \before ->
+    Routine.yield ()
+    data_note before
+
+def dealloc_nsdata :: unit -> string = \() ->
+    data_reset ()
+    let results: Channel<i64> = Channel.make 8
+    for _ in 1 ..= 8 do
+        let result = Channel.share results
+        tzroutine {
+            let mut local = 0i64
+            for _ in 1 ..= 100 do
+                let before = thread ()
+                let block = ObjC.block on_data_yield before
+                let data = make_data (ref block)
+                discard data
+                if thread () != before then local = local + 1
+            Channel.send result local
+        }
+    let mut moved = 0i64
+    for _ in 1 ..= 8 do
+        moved = moved + (match Channel.recv results with | Maybe.Some n -> n | Maybe.None -> 1000)
+    $"{moved} {data_moved ()} {data_count ()}"
 
 // Runs `body` on a tzroutine and returns what it returns.
 def on_routine :: own Owned.Function<unit, string> -> string = \body ->
@@ -245,6 +348,18 @@ def main :: Array<string> -> i32 = \arguments ->
             do! IO.puts $"{live ()}"
         }
         0
+    elif given && arguments[0] == "dealloc_probe" then
+        dealloc_probe ()
+        0
+    elif given && arguments[0] == "dealloc_pool" then
+        dealloc_pool ()
+        0
+    elif given && arguments[0] == "dealloc_nested_pool" then
+        dealloc_nested_pool ()
+        0
+    elif given && arguments[0] == "dealloc_preempt" then
+        dealloc_preempt ()
+        0
     else
         let text =
             if given && arguments[0] == "explicit" then explicit ()
@@ -263,6 +378,7 @@ def main :: Array<string> -> i32 = \arguments ->
             elif given && arguments[0] == "owned" then owned ()
             elif given && arguments[0] == "auto_leak" then auto_leak ()
             elif given && arguments[0] == "pingpong" then pingpong ()
+            elif given && arguments[0] == "dealloc_nsdata" then dealloc_nsdata ()
             else "unknown case"
         do! IO.puts text
         0

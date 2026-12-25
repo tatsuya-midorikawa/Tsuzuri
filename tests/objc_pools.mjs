@@ -213,6 +213,19 @@ try {
     }
     ran += 1;
 
+    // GD28: callbacks invoked from Objective-C `-dealloc` / `NSData` deallocator Blocks stay
+    // pinned to their OS thread so host autorelease pools and autoreleased probes remain alive.
+    const probe = must(executable, ["dealloc_probe"], { env });
+    assert.equal(probe.stdout, "probe: alive\nprobe: alive\n", `dealloc_probe at ${optimization}`);
+    for (let round = 0; round < 10; round++) {
+      must(executable, ["dealloc_pool"], { env });
+      must(executable, ["dealloc_preempt"], { env });
+    }
+    must(executable, ["dealloc_nested_pool"], { env });
+    const nsdata = must(executable, ["dealloc_nsdata"], { env });
+    assert.equal(nsdata.stdout, "0 0 800\n", `dealloc_nsdata at ${optimization}`);
+    ran += 23;
+
     // The runtime of the image calls the two pool functions.
     const undefinedSymbols = must("nm", ["-u", executable]).stdout;
     assert.match(undefinedSymbols, /_objc_autoreleasePoolPush/, `symbols at ${optimization}`);
