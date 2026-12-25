@@ -697,6 +697,8 @@ def two :: i64 -> ref mut [i64] -> (unit -> i64) = \\n v ->
         "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) ((\\_v -> { \\() -> 0i64 }) |> other)\nread ()",
         "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) (zero |> pack).read\nread ()",
         "let m = Mutex.create [42i64, 42]\nlet read = Mutex.with_lock (ref m) (new [ref mut [i64] -> (unit -> i64)] (1, \\_i -> first))[0]\nread ()",
+        // GD70: pipeline topic `$` must not bypass `Mutex.with_lock` callback checks.
+        "let m = Mutex.create [42i64, 42]\nlet read = first |> Mutex.with_lock (ref m) $\nread ()",
     ] {
         let src = format!("{helpers}{body}");
         let msg = rejects(&src, "E1013");
@@ -729,6 +731,27 @@ let returned = Mutex.with_lock (ref m) early
 let rw = RwMutex.create [n, n]
 let piped = RwMutex.with_read (ref rw) (n |> keep)
 joined () + looped () + assigned () + returned () + piped ()
+",
+    );
+    // GD70 accepted control: owned values and clean callbacks passed through `$`.
+    emits(
+        "\
+def zero :: ref mut [i64] -> (unit -> i64) = \\_v -> { \\() -> 0 }
+def head :: ref mut [i64] -> i64 = \\v -> v[0]
+def call :: ref (unit -> i64) -> i64 = \\job -> (deref job) ()
+def total :: own [i64] -> (unit -> i64) = \\items -> { \\() -> Array.sum (ref items) }
+let n = 5i64
+let jobs = Channel.make 4
+total [n, n] |> Channel.send (ref jobs) $
+let _sent = Some (total [n, 1]) |?> Channel.send (ref jobs) $
+let kept = total [n, 2] |> Anchor.create $
+let m = Mutex.create [n, n]
+let front = head |> Mutex.with_lock (ref m) $
+let read = zero |> Mutex.with_lock (ref m) $
+let first = match Channel.recv (ref jobs) with | Some job -> job () | None -> -1
+let second = match Channel.recv (ref jobs) with | Some job -> job () | None -> -1
+let third = match Anchor.read call (Anchor.token (ref kept)) with | Ok sum -> sum | Error _ -> -1
+first + second + third + front + read ()
 ",
     );
 }
