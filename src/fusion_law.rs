@@ -1689,7 +1689,6 @@ impl<'a> FusionCtx<'a> {
                 tail.push((outer_local, inner_res));
                 tail.extend(after_bindings[i + 1..].iter().cloned());
                 inner_plan.tail_bindings = tail;
-                inner_plan.consumer_binding_local = None;
             } else {
                 inner_plan.consumer_binding_local = Some(outer_local);
                 let mut tail = inner_plan.tail_bindings;
@@ -1925,7 +1924,6 @@ impl<'a> FusionCtx<'a> {
                 tail.push((outer_local, inner_res));
                 tail.extend(after_bindings[i + 1..].iter().cloned());
                 inner_plan.tail_bindings = tail;
-                inner_plan.consumer_binding_local = None;
             } else {
                 inner_plan.consumer_binding_local = Some(outer_local);
                 let mut tail = inner_plan.tail_bindings;
@@ -2813,25 +2811,6 @@ impl<'a> FusionCtx<'a> {
                     ty: block_ty.clone(),
                     span: block_span,
                 });
-            } else if !plan.tail_bindings.is_empty() || plan.result.is_some() {
-                let discard = self.fresh_local("$fuse_u", fused_expr.ty.clone(), false, block_span);
-                out_bindings.push((discard, fused_expr));
-                let u = self.fresh_local("$fuse_wf2", Type::Unit, false, block_span);
-                out_bindings.push((u, check));
-                out_bindings.extend(plan.tail_bindings);
-                let result = plan.result.unwrap_or(TypedExpr {
-                    kind: TypedExprKind::Unit,
-                    ty: Type::Unit,
-                    span: block_span,
-                });
-                return Some(TypedExpr {
-                    kind: TypedExprKind::Block {
-                        bindings: out_bindings,
-                        result: Box::new(result),
-                    },
-                    ty: block_ty.clone(),
-                    span: block_span,
-                });
             } else {
                 let res_local =
                     self.fresh_local("$fuse_res", fused_expr.ty.clone(), false, block_span);
@@ -2855,23 +2834,6 @@ impl<'a> FusionCtx<'a> {
 
         if let Some(c_local) = plan.consumer_binding_local {
             out_bindings.push((c_local, fused_expr));
-            out_bindings.extend(plan.tail_bindings);
-            let result = plan.result.unwrap_or(TypedExpr {
-                kind: TypedExprKind::Unit,
-                ty: Type::Unit,
-                span: block_span,
-            });
-            Some(TypedExpr {
-                kind: TypedExprKind::Block {
-                    bindings: out_bindings,
-                    result: Box::new(result),
-                },
-                ty: block_ty.clone(),
-                span: block_span,
-            })
-        } else if !plan.tail_bindings.is_empty() || plan.result.is_some() {
-            let discard = self.fresh_local("$fuse_u", fused_expr.ty.clone(), false, block_span);
-            out_bindings.push((discard, fused_expr));
             out_bindings.extend(plan.tail_bindings);
             let result = plan.result.unwrap_or(TypedExpr {
                 kind: TypedExprKind::Unit,
@@ -4392,6 +4354,16 @@ fn int_lit(val: u128, span: Span) -> TypedExpr {
     }
 }
 
+/// Builtins synthesized directly by `fusion_law` (covered by `emit_typed_builtin`'s fallback).
+pub(super) const SYNTHESIZED_BUILTINS: &[Builtin] = &[
+    Builtin::VecWithCapacity,
+    Builtin::VecPushWithinStd,
+    Builtin::VecIntoArray,
+    Builtin::VecEmpty,
+    Builtin::VecPushMut,
+    Builtin::VecToArray,
+];
+
 fn make_builtin_call(
     builtin: Builtin,
     types: Vec<Type>,
@@ -4400,6 +4372,10 @@ fn make_builtin_call(
     args: Vec<TypedExpr>,
     span: Span,
 ) -> TypedExpr {
+    debug_assert!(
+        builtin == Builtin::WasmHeapFits || SYNTHESIZED_BUILTINS.contains(&builtin),
+        "fusion_law synthesized builtin {builtin:?} missing from SYNTHESIZED_BUILTINS"
+    );
     let fn_ty = Type::function(params, result.clone());
     TypedExpr {
         kind: TypedExprKind::Call(

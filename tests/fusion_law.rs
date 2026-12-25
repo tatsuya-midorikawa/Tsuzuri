@@ -2777,3 +2777,94 @@ test "GD68 keep safe fusion" =
     }
     run_all_modes(keep_source);
 }
+
+#[test]
+fn gb88_synthesized_vec_builtins_and_preserved_consumer_binding() {
+    let filter_map_source = r#"
+@inline(never)
+def filter_map_f64 :: ref [i64] -> f64 = \ages ->
+    let mid = ages |> Array.filter (\a -> a >= 18) |> Array.map (\a -> (a as f64) + 0.5)
+    mid[0] * 100.0 + mid[1] * 10.0 + mid[2]
+
+test "GB88 filter then map to f64" =
+    Test.equal (ref 3490.5) (ref (filter_map_f64 (ref [12i64, 30, 41, 7, 25])))
+"#;
+    let ir_fm = emit_test_ir(filter_map_source, false, llvm::Allocator::Counting, false);
+    let fm_body = fn_body(&ir_fm, "filter_map_f64");
+    assert_eq!(
+        fm_body.matches("@tz.builtin.Vec.push_mut.f64").count(),
+        1,
+        "filter_map_f64 must synthesize one Vec.push_mut.f64:\n{fm_body}"
+    );
+    assert!(
+        !fm_body.contains("@tz.builtin.Vec.push_mut.i64"),
+        "filter_map_f64 must fuse away intermediate i64 builder:\n{fm_body}"
+    );
+    let _ = emit_test_ir(filter_map_source, true, llvm::Allocator::Host, false);
+    run_all_modes(filter_map_source);
+
+    let choose_map_source = r#"
+@inline(never)
+def choose_map_f64 :: ref [i64] -> f64 = \ages ->
+    let mid = ages |> Array.choose (\a -> if a >= 18 then Some a else None) |> Array.map (\a -> (a as f64) + 0.5)
+    mid[0] + mid[1] + mid[2]
+
+test "GB88 choose then map to f64" =
+    Test.equal (ref 97.5) (ref (choose_map_f64 (ref [12i64, 30, 41, 7, 25])))
+"#;
+    let _ = emit_test_ir(choose_map_source, false, llvm::Allocator::Counting, false);
+    let _ = emit_test_ir(choose_map_source, true, llvm::Allocator::Host, false);
+    run_all_modes(choose_map_source);
+
+    let manual_loop_source = r#"
+@inline(never)
+def manual_loop_f64 :: unit -> f64 = \() ->
+    let mut kept = Vec.empty()
+    for a in 0 ..< 50 do
+        if a == 30 || a == 41 then Vec.push_mut a (ref mut kept)
+    let ages = Vec.to_array kept
+    let mid = new [f64] (ages.length, \i -> (ages[i] as f64) + 0.5)
+    mid[0] + mid[1]
+
+test "GB88 manual growing builder then new array of f64" =
+    Test.equal (ref 72.0) (ref (manual_loop_f64 ()))
+"#;
+    let _ = emit_test_ir(manual_loop_source, false, llvm::Allocator::Counting, false);
+    let _ = emit_test_ir(manual_loop_source, true, llvm::Allocator::Host, false);
+    run_all_modes(manual_loop_source);
+
+    let spread_source = r#"
+def spread :: ref [i64] -> i64 = \xs ->
+    let scaled = new [i64] (xs.length, \i -> xs[i] * 10)
+    scaled[scaled.length - 1] - scaled[0]
+
+@inline(never)
+def call_spread :: unit -> i64 = \() ->
+    let squares = new [i64] (3, \i -> (i + 1) * (i + 1))
+    let d = spread (ref squares)
+    d
+
+@inline(never)
+def block_spread :: unit -> i64 = \() ->
+    let squares = new [i64] (3, \i -> (i + 1) * (i + 1))
+    let d = {
+        let scaled = new [i64] (squares.length, \i -> squares[i] * 10);
+        scaled[2] - scaled[0]
+    }
+    d
+
+@inline(never)
+def filter_spread :: ref [i64] -> i64 = \ages ->
+    let picked = ages |> Array.filter (\a -> a >= 18)
+    let d = spread (ref picked)
+    d
+
+test "GB88 preserved consumer_binding_local" =
+    Test.equal (ref 80i64) (ref (call_spread ()))
+    Test.equal (ref 80i64) (ref (block_spread ()))
+    Test.equal (ref (-50i64)) (ref (filter_spread (ref [12i64, 30, 41, 7, 25])))
+"#;
+    let _ = emit_test_ir(spread_source, false, llvm::Allocator::Counting, false);
+    let _ = emit_test_ir(spread_source, true, llvm::Allocator::Host, false);
+    run_all_modes(spread_source);
+}
