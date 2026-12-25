@@ -7,10 +7,10 @@
 | 優先度 | P1（C は、`tsuzuri run` の既定の設定で、契約に反した値がトラップせずに呼び出し元へ渡る。`@ensures`、関数値の戻り値、早期 `return` の 3 つがそろったときだけ起きる。A と B だけなら P2 で、早期 `return` を使う普通の関数で契約のテストの結果が誤るか、プロジェクトのテスト全体が止まる） |
 | 規模 | S |
 | 依存 | GD80（先に直す。「進め方」1 が契約のテストの本体も `$contract.result` に束縛するので、直す前は、早期 `return` の値を使う `@ensures` の添字の境界検査が契約のテストでも消える） |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | A21・B11・A49・PR70 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（契約のある関数を列挙し、生成されたテストの結果を総当たりと比べて見つけ、別の担当が最初から再現して確かめた。C はレビューで見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が定める判定に直す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | A・B は `tsuzuri test --contracts test` が契約から生成するテスト。C は、契約を検査するビルド（`tsuzuri run` の既定、`build --contracts check`）の `-O1`〜`-O3`（native の 3 つと、wasm32 の `-O3` で確かめた）。C は `-O0`・`-g`・`--backend fast`・`tsuzuri test` では起きない |
@@ -150,11 +150,11 @@ def main :: unit -> i32 = \() -> (scaler 0) 1 - 2
 
 ## 受け入れ条件
 
-- [ ] A のプログラムの `tsuzuri test Main.tz --contracts test` が、`cap` を `counterexample: 10` の `not ok`、`round_up` を `ok` にする。A の「ほかの形」の `match` の関数は `not ok`、`limit` を呼ぶ関数は `ok` になる。
-- [ ] B の `last_digit` のプログラムが、`ok 1 - Main unrelated` と `ok 2 - Main contract last_digit` を出して終了コード 0 で終わる。`positive` は `not ok` になる。
-- [ ] B の「ほかの形」の 1 つ目の項目のそれぞれで、契約を満たす関数が `ok` になる。
-- [ ] C のプログラムと「ほかの形」のそれぞれが、`tsuzuri run` の既定・`-O0`・`-O1`・`-O3`・`--backend fast` のどれでも、`contract ensures failed` でトラップする。
-- [ ] 今 `ok` になる次の 3 つの関数が、`ok` のまま変わらない。
+- [x] A のプログラムの `tsuzuri test Main.tz --contracts test` が、`cap` を `counterexample: 10` の `not ok`、`round_up` を `ok` にする。A の「ほかの形」の `match` の関数は `not ok`、`limit` を呼ぶ関数は `ok` になる。
+- [x] B の `last_digit` のプログラムが、`ok 1 - Main unrelated` と `ok 2 - Main contract last_digit` を出して終了コード 0 で終わる。`positive` は `not ok` になる。
+- [x] B の「ほかの形」の 1 つ目の項目のそれぞれで、契約を満たす関数が `ok` になる。
+- [x] C のプログラムと「ほかの形」のそれぞれが、`tsuzuri run` の既定・`-O0`・`-O1`・`-O3`・`--backend fast` のどれでも、`contract ensures failed` でトラップする。
+- [x] 今 `ok` になる次の 3 つの関数が、`ok` のまま変わらない。
 
 ```text
 def half :: i32 -> Maybe<i32> = \n ->
@@ -173,10 +173,41 @@ def size :: own string -> i64 = \s ->
     s.length
 ```
 
-- [ ] `tests/fixtures/contracts/Main.tz` を `--contracts check --emit llvm` と `--contracts off --emit llvm` でビルドした出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_types contracts_property:: contracts::` と `--test suite_codegen simplify::` が通る。
+- [x] `tests/fixtures/contracts/Main.tz` を `--contracts check --emit llvm` と `--contracts off --emit llvm` でビルドした出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_types contracts_property:: contracts::` と `--test suite_codegen simplify::` が通る。
 
 ## 対象外
 
 - 早期 `return` のある関数の `tsuzuri prove` の対応（今は `unsupported Main.f (an early return)`）。
 - `check` モードで、`@ensures` のある関数の早期 `return` が、まだ作っていない一時値を解放する誤り（GC63）。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/contracts.rs`（`property_test`）: `rewrite_early_returns` を削除し、複製した本体を書き換えずに `Provenance::Generated` の局所変数 `$contract.result`（型注釈 `result_ty`）に束縛。`@ensures` の条件がある場合かつ結果名があるときだけ、条件を囲む内側のブロックで `let <held> = $contract.result` を束縛（既存の `shadows` / `runs` / `W1009` 規則を維持）して、A（シャドーイング）と B（暗黙コンピュテーションブロックや `Maybe<bool>` 返却）を解消。
+- `src/check/checker_expr.rs`（`block_bindings`）: 名前が `$contract.result` かつ由来が `Provenance::Generated` で型注釈がある束縛の値を検査する間だけ、`self.return_scope` を `ReturnScope::Target(ty)` に切り替え、結果にかかわらず元へ戻すよう変更。
+- `src/llvm/emitter_expr.rs`（`bind_with_next`）: 早期 `return` を結果スロットと `@ensures` 合流ブロックへ送る条件から `self.function.contracts.ensures > 0` を削除（`$contract_f` の `contracts` は空のため）。
+- `src/llvm_simplify.rs`（`rewrite_block`）: `Provenance::Generated` の `$contract.result` 束縛で値が `ce_inline::expr_contains_return` を満たす場合、`extract_known_with_block` の `allow_hoist` に `false` を渡し、関数値返却関数の早期 `return` が `$contract.result` の前へ移動して `@ensures` 検査を飛ばす不具合（C）を解消。
+- 回帰テスト:
+  - `tests/contracts_property.rs`: `gc97_early_return_contracts_keep_outer_scope_and_implicit_blocks` を追加（A の `cap` / `round_up` / `shadowed_match` / `shadowed_fn`、B の `last_digit` + `unrelated` / `positive` / `in_if` / `in_match` / `in_for` / `in_while` / `after_assign` / `requires_only` / `with_do` / `with_tzroutine`、および既存 `ok` 対照の `half` / `inner` / `size`）。
+  - `tests/contracts.rs`: `gc97_function_result_early_return_keeps_ensures_check` を追加（C の `scaler` / `unused_result` / `in_for` / `in_let` / `named_fn` を `run` 既定・`-O0`・`-O1`・`-O3`・`-O0 --backend fast` で検証）。
+
+### 検証結果
+- `tests/fixtures/contracts/Main.tz` の修正前後 `--contracts check --emit llvm`（6,205 行）と `--contracts off --emit llvm`（5,905 行）diff: どちらもバイト単位で完全一致。
+- `cargo fmt --all -- --check`: 成功。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 で成功。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types -- contracts_property:: contracts::`: `44 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen -- simplify::`: `15 passed; 0 failed`。
+
+### チケットからの差分・Phase 2 への引き継ぎ
+- 言語仕様・アーキテクチャ章の更新は不要（既存仕様どおりの判定への修正）。
+- `_features/README.md` 更新・`node scripts/gen-docs.mjs`・フルワークスペース T2 検証（`nextest` 実行を含む）は Phase 2 統合時に実施する。
+
+### 変更ファイル
+- `src/contracts.rs`
+- `src/check/checker_expr.rs`
+- `src/llvm/emitter_expr.rs`
+- `src/llvm_simplify.rs`
+- `tests/contracts_property.rs`
+- `tests/contracts.rs`
+- `_features/_completed/GC97-contract-tests-early-return.md`

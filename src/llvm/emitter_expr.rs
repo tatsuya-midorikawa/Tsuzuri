@@ -1501,8 +1501,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.deferred_splits.insert(local.id, deferred);
                 continue;
             }
-            if self.function.contracts.ensures > 0
-                && local.name == "$contract.result"
+            if local.name == "$contract.result"
                 && local.provenance == crate::syntax::Provenance::Generated
             {
                 let result_slot = self.slot(&local.ty);

@@ -1176,8 +1176,21 @@ impl<'a> Checker<'a> {
             }
             index += 1;
             let annotation = self.binding_annotation(binding)?;
+            let is_contract_result = binding.name.text == "$contract.result"
+                && binding.name.provenance == Provenance::Generated;
+            let saved_return = is_contract_result
+                .then(|| {
+                    annotation.as_ref().map(|ty| {
+                        std::mem::replace(&mut self.return_scope, ReturnScope::Target(ty.clone()))
+                    })
+                })
+                .flatten();
             let from = self.recovered.len();
-            let value = match self.expression(&binding.value, annotation.as_ref()) {
+            let checked_value = self.expression(&binding.value, annotation.as_ref());
+            if let Some(outer_return) = saved_return {
+                self.return_scope = outer_return;
+            }
+            let value = match checked_value {
                 Ok(value) => value,
                 Err(mut error) => {
                     self.annotation_because(binding, annotation.as_ref(), from, Some(&mut error));

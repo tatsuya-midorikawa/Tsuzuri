@@ -262,3 +262,177 @@ fn doc_shows_the_contract_lines() {
         "{page}"
     );
 }
+
+#[test]
+fn gc97_early_return_contracts_keep_outer_scope_and_implicit_blocks() {
+    // A: shadowed locals and function names inside the body must not capture `@ensures` references.
+    let a_source = "\
+def cap :: i32 -> i32 = \\n ->
+    @requires n >= 0
+    @ensures \\r -> r <= n
+    let n = n + 1
+    if n > 10 then return n
+    0
+
+def round_up :: i32 -> i32 = \\n ->
+    @requires n >= 1 && n <= 1073741824
+    @ensures \\r -> r >= n && r / 2 < n
+    let least = n
+    for n in 0 ..< 30 do
+        if (1 <<< n) >= least then return 1 <<< n
+    1073741824
+
+def shadowed_match :: i32 -> i32 = \\n ->
+    @ensures \\r -> r == n
+    match n + 1 with
+    | 0 -> n
+    | n -> return n
+
+def limit :: i32 -> i32 = \\_ -> 100
+
+def shadowed_fn :: i32 -> i32 = \\n ->
+    @ensures \\r -> r <= limit 0 || n > 100
+    let limit = 5
+    if n <= 100 then return limit
+    n
+";
+    let a_root = project("gc97-a", a_source);
+    let (code, stdout, stderr) = test(&["--contracts", "test"], &a_root);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("not ok 1 - Main contract cap"),
+        "{stdout}{stderr}"
+    );
+    assert!(stdout.contains("counterexample: 10"), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("ok 2 - Main contract round_up"),
+        "{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("not ok 3 - Main contract shadowed_match"),
+        "{stdout}{stderr}"
+    );
+    assert!(
+        stdout.contains("ok 4 - Main contract shadowed_fn"),
+        "{stdout}{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(a_root);
+
+    // B: implicit computation blocks ending in `return` (let + return, control flow, do!, tzroutine)
+    // and functions returning `Maybe<bool>`.
+    let b_source = "\
+def last_digit :: i32 -> i32 = \\n ->
+    @requires n >= 0
+    @ensures \\r -> r < 10
+    let digit = n % 10
+    return digit
+
+test \"unrelated\" = assert (last_digit 25 == 5)
+";
+    let b_root = project("gc97-b", b_source);
+    let (code, stdout, stderr) = test(&["--contracts", "test"], &b_root);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("ok 1 - Main unrelated"), "{stdout}{stderr}");
+    assert!(
+        stdout.contains("ok 2 - Main contract last_digit"),
+        "{stdout}{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(b_root);
+
+    let b_positive = "\
+def positive :: i32 -> Maybe<bool> = \\n ->
+    @ensures \\r -> Maybe.is_some r
+    if n < 0 then
+        let unknown = None
+        return unknown
+    Some (n > 0)
+";
+    let b_pos_root = project("gc97-b-pos", b_positive);
+    let (code, stdout, stderr) = test(&["--contracts", "test"], &b_pos_root);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("not ok 1 - Main contract positive"),
+        "{stdout}{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(b_pos_root);
+
+    let b_shapes = "\
+def in_if :: i32 -> i32 = \\n ->
+    @requires n >= 0
+    @ensures \\r -> r >= 0 && r < 10
+    if n >= 0 then
+        let d = n % 10
+        return d
+    0
+
+def in_match :: i32 -> i32 = \\n ->
+    @requires n >= 0
+    @ensures \\r -> r >= 0 && r < 10
+    match n % 2 with
+    | 0 ->
+        let d = n % 10
+        return d
+    | _ -> n % 10
+
+def in_for :: i32 -> i32 = \\n ->
+    @requires n >= 0
+    @ensures \\r -> r == 0 || r == n % 10
+    for _ in 0 ..< 1 do
+        let d = n % 10
+        return d
+    0
+
+def in_while :: i32 -> i32 = \\n ->
+    @requires n >= 0
+    @ensures \\r -> r == 0 || r == n % 10
+    while true do
+        let d = n % 10
+        return d
+    0
+
+def after_assign :: i32 -> i32 = \\n ->
+    @requires n >= 0
+    @ensures \\r -> r >= 0 && r < 10
+    let mut x = 0
+    x = n % 10
+    return x
+
+def requires_only :: i32 -> i32 = \\n ->
+    @requires n >= 0
+    let d = n % 10
+    return d
+
+def with_do :: i32 -> i32 = \\n ->
+    @requires n >= 0
+    @ensures \\r -> r >= 0
+    do! IO.pure ()
+    if n < 10 then return n
+    n
+
+def with_tzroutine :: i32 -> i32 = \\n ->
+    @requires n >= 0
+    @ensures \\r -> r >= 0
+    let _ = tzroutine { if n > 10 then return; () }
+    n
+
+def half :: i32 -> Maybe<i32> = \\n ->
+    @ensures \\r -> Maybe.is_some r == (n % 2 == 0)
+    let! even = if n % 2 == 0 then Some n else None
+    return even / 2
+
+def inner :: i32 -> i32 = \\n ->
+    @ensures \\r -> r == n
+    let g = \\(x: i32) -> { if x > 10 then return x; x }
+    g n
+
+def size :: own string -> i64 = \\s ->
+    @ensures \\r -> r == s.length
+    if s.length > 3 then return s.length
+    s.length
+";
+    let b_shapes_root = project("gc97-b-shapes", b_shapes);
+    let (code, stdout, stderr) = test(&["--contracts", "test"], &b_shapes_root);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.contains("11 passed; 0 failed"), "{stdout}{stderr}");
+    let _ = std::fs::remove_dir_all(b_shapes_root);
+}

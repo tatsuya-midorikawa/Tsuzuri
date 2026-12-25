@@ -1069,3 +1069,92 @@ Debug.print (v8 true)[0]
     }
     let _ = std::fs::remove_dir_all(ok_dir);
 }
+
+#[test]
+fn gc97_function_result_early_return_keeps_ensures_check() {
+    let modes: &[&[&str]] = &[
+        &["run"],
+        &["run", "-O0"],
+        &["run", "-O1"],
+        &["run", "-O3"],
+        &["run", "-O0", "--backend", "fast"],
+    ];
+    let cases = [
+        (
+            "scaler",
+            "\
+def scaler :: i32 -> pure (i32 -> i32) = \\k ->
+    @ensures \\f -> f 0 == 0
+    if k == 0 then return (\\x -> x + 1)
+    \\x -> k * x
+
+def main :: unit -> i32 = \\() -> (scaler 0) 1 - 2
+",
+        ),
+        (
+            "unused_result",
+            "\
+def check_arg :: i32 -> pure (i32 -> i32) = \\n ->
+    @ensures \\_ -> n < 50
+    if n >= 50 then return (\\x -> x)
+    \\x -> x + 1
+
+def main :: unit -> i32 = \\() -> (check_arg 60) 0
+",
+        ),
+        (
+            "in_for",
+            "\
+def from_for :: i32 -> pure (i32 -> i32) = \\n ->
+    @ensures \\f -> f 0 == 0
+    for i in 0 ..< 2 do
+        if i == n then return (\\x -> x + 1)
+    \\x -> x
+
+def main :: unit -> i32 = \\() -> (from_for 0) 0
+",
+        ),
+        (
+            "in_let",
+            "\
+def from_let :: i32 -> pure (i32 -> i32) = \\n ->
+    @ensures \\f -> f 0 == 0
+    let step = if n < 1 then return (\\x -> x + 1) else n
+    \\x -> x * step
+
+def main :: unit -> i32 = \\() -> (from_let 0) 0
+",
+        ),
+        (
+            "named_fn",
+            "\
+def same :: i32 -> i32 = \\x -> x + 1
+
+def pick :: i32 -> pure (i32 -> i32) = \\k ->
+    @ensures \\f -> f 0 == 0
+    if k == 0 then return same
+    \\x -> x * k
+
+def main :: unit -> i32 = \\() -> (pick 0) 0
+",
+        ),
+    ];
+    for (name, source) in cases {
+        let dir = project(&format!("gc97-{name}"), source);
+        for args in modes {
+            let out = tsuzuri(args, &dir);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "{name} {args:?}: expected trap exit 1, got {:?}, stderr={stderr}",
+                out.status
+            );
+            assert!(
+                stderr.contains("trap: contract ensures failed"),
+                "{name} {args:?}: expected ensures trap, got {stderr:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
