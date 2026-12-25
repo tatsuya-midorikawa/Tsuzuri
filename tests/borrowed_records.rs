@@ -4291,3 +4291,160 @@ def main :: unit -> i32 = \\() ->
     run_3_modes("ok_editor", ok_editor, "7 8 7");
     run_3_modes("ok_grid", &ok_grid, "9");
 }
+
+#[test]
+fn gb14_move_shared_reference_holder_while_reborrowed() {
+    let twice = "\
+def twice :: ref string -> i64 = \\text ->
+    let mut parts: Vec<ref string> = Vec.of_array [text]
+    parts = Vec.add text parts
+    Vec.len (ref parts)
+
+def main :: unit -> i32 = \\() ->
+    let title = \"ab\"
+    do! IO.puts (twice (ref title))
+    0
+";
+    let four_shapes = "\
+record Cursor { r } { text: ref { r } string, word: string }
+
+def width :: ref string -> own (ref string * string) -> i64 = \\text pair ->
+    match ref pair with
+    | (a, b) -> text.length + a.length + b.length
+
+def step :: ref string -> own Cursor -> i64 = \\text cursor ->
+    text.length + cursor.word.length
+
+def tuple :: ref string -> i64 = \\text ->
+    let pair = (text, \"x\")
+    width text pair
+
+def cursor :: ref string -> i64 = \\text ->
+    let state = Cursor { text: text, word: \"xyz\" }
+    step text state
+
+def repeated :: ref string -> i64 = \\text ->
+    let words: Vec<ref string> = Vec.of_array [text]
+    let twice: Vec<ref string> = Vec.add words[0] words
+    Vec.len (ref twice)
+
+def shared_view :: ref string -> i64 = \\text ->
+    let first: Vec<ref string> = Vec.of_array [text]
+    let second: Vec<ref string> = Vec.of_array [text]
+    let view = ref first
+    let moved = second
+    Vec.len view + Vec.len (ref moved)
+
+def main :: unit -> i32 = \\() ->
+    let title = \"ab\"
+    do! IO.puts $\"{tuple (ref title)} {cursor (ref title)} {repeated (ref title)} {shared_view (ref title)}\"
+    0
+";
+    let mixed_tuple_assign = "\
+def count :: ref string -> ref string -> i64 = \\first second ->
+    let mut early = 0i64
+    let mut late = 0i64
+    let head = ref second
+    let mut text = first
+    let mut slot = ref mut early
+    deref slot = text.length
+    (text, slot) = (second, ref mut late)
+    deref slot = text.length
+    early * 100 + late * 10 + head.length
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{count \"abc\" \"defgh\"}\"
+    0
+";
+    for (name, source, expected) in [
+        ("twice", twice, "2"),
+        ("four_shapes", four_shapes, "5 5 2 2"),
+        ("mixed_tuple_assign", mixed_tuple_assign, "355"),
+    ] {
+        let dir = std::env::temp_dir().join(format!(
+            "tsuzuri_gb14_{name}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("Tsuzuri.toml"),
+            "[package]\nname = \"gb14\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("Main.tz"), source).unwrap();
+        for opt in ["-O0", "-O3"] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(["run", "--no-cache", opt])
+                .arg(&dir)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{name} {opt}\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap().trim(),
+                expected,
+                "{name} {opt}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Tuple parameter whose external loan lacks `Loan::mutable` must still reject moving a
+    // reborrowed exclusive reference field.
+    let slot_err = tsuzuri::analyze_with_edition(
+        "\
+record Slot { r } { value: ref mut { r } i64 }
+
+def set :: own Slot -> unit = \\slot -> deref slot.value = 5
+
+def take :: own (Slot * string) -> i64 = \\pair ->
+    let (slot, name) = pair
+    let held = ref (deref slot.value)
+    set slot
+    deref held + name.length
+
+def main :: unit -> i32 = \\() ->
+    let mut n = 1
+    do! IO.puts (take (Slot { value: ref mut n }, \"x\"))
+    0
+",
+        tsuzuri::syntax::Edition::E2028,
+    )
+    .expect_err("must reject moving reborrowed Slot from tuple parameter")
+    .into_data();
+    assert_eq!(slot_err.code, "E1014");
+    assert_eq!(slot_err.kind, Some("move_reborrowed_exclusive_reference"));
+    assert_eq!(
+        slot_err.message,
+        "cannot move an exclusive reference while it is reborrowed"
+    );
+
+    // Direct exclusive reference parameter reborrowed and moved stays rejected.
+    let direct_err = tsuzuri::analyze_with_edition(
+        "\
+def take :: own (ref mut i64) -> i64 = \\r ->
+    let held = ref (deref r)
+    let other = r
+    deref other = 3
+    deref held
+
+def main :: unit -> i32 = \\() ->
+    let mut n = 1
+    do! IO.puts (take (ref mut n))
+    0
+",
+        tsuzuri::syntax::Edition::E2028,
+    )
+    .expect_err("must reject moving reborrowed exclusive reference")
+    .into_data();
+    assert_eq!(direct_err.code, "E1014");
+    assert_eq!(direct_err.kind, Some("move_reborrowed_exclusive_reference"));
+}

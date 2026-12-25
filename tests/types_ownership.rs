@@ -173,7 +173,8 @@ fn partial_move_record_updates_enforce_ownership_borrows_and_a31() {
         "record SelfView {r} { text: string, view: ref {r} string }\n\
          let outer = \"outer\"\n\
          let r = SelfView { text: \"inner\", view: ref outer }\n\
-         { r with view = ref r.text, text = \"replaced\" }",
+         let _next = { r with view = ref r.text, text = \"replaced\" }\n\
+         0",
         "E1014",
     );
 
