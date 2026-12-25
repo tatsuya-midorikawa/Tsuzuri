@@ -955,3 +955,99 @@ export def gb34_b_maybe :: i64 -> i64 = \start ->
     let log = Arc.new (Atomic.create 0)
     let r = Maybe.or (-1) (gb34_walk_maybe (Arc.share (ref log), start))
     gb34_read_log (ref log) * 10 + r
+
+// GB33: do not inline calls or rewrite pipes when a later argument or pipe rhs can jump after a `needs_drop` value.
+record Gb33Pair { first: Gb84Token, second: i64 }
+
+def gb33_token :: i64 -> ref Arc<Atomic<i64>> -> Gb84Token = \digit log ->
+    Gb84Token { digit: digit, log: Arc.share log }
+
+def gb33_weigh_ref :: (i64 -> i64) -> ref Gb84Token -> i64 -> i64 = \f t k -> f (t.digit + k)
+def gb33_weigh_own :: (i64 -> i64) -> own Gb84Token -> i64 -> i64 = \f t k -> f (t.digit + k)
+def gb33_pick :: i64 -> (Gb84Token -> i64) = \k -> { let j = k + 1; \(t: Gb84Token) -> t.digit + j }
+
+def gb33_return_inner :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let measure = \(part: Gb84Token) (k: i64) -> part.digit * k
+    measure (gb33_token 1 log) ({ let held = gb33_token 2 log; if n > 0 then return 0; held.digit })
+
+export def gb33_return :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let _ = gb33_return_inner (ref log) n
+    gb34_read_log (ref log)
+
+export def gb33_break :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let measure = \(part: Gb84Token) (k: i64) -> part.digit * k
+    let mut i = 0
+    while i < 1 do
+        let _ = measure (gb33_token 1 (ref log)) ({ let held = gb33_token 2 (ref log); if n > 0 then break; held.digit })
+        i = i + 1
+    gb34_read_log (ref log)
+
+export def gb33_continue :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let measure = \(part: Gb84Token) (k: i64) -> part.digit * k
+    let mut i = 0
+    while i < 1 do
+        i = i + 1
+        let _ = measure (gb33_token 1 (ref log)) ({ let held = gb33_token 2 (ref log); if n > 0 then continue; held.digit })
+        ()
+    gb34_read_log (ref log)
+
+export def gb33_try_checked :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let measure = \(part: Gb84Token) (k: i64) -> part.digit * k
+    let _ = try measure (gb33_token 1 (ref log)) ({ let held = gb33_token 2 (ref log); @checked n + held.digit }) with | e -> e
+    gb34_read_log (ref log)
+
+def gb33_fn_ref_inner :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    gb33_weigh_ref (\d -> d + n) (ref (gb33_token 1 log)) ({ let held = gb33_token 2 log; if n > 0 then return 0; held.digit })
+
+export def gb33_fn_value_ref :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let _ = gb33_fn_ref_inner (ref log) n
+    gb34_read_log (ref log)
+
+def gb33_fn_own_inner :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    gb33_weigh_own (\d -> d + n) (gb33_token 1 log) ({ let held = gb33_token 2 log; if n > 0 then return 0; held.digit })
+
+export def gb33_fn_value_own :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let _ = gb33_fn_own_inner (ref log) n
+    gb34_read_log (ref log)
+
+def gb33_tuple_inner :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let measure = \(part: Gb84Token) (k: i64) -> part.digit * k
+    let _ = (gb33_token 1 log, measure (gb33_token 2 log) ({ if n > 0 then return 0; 3 }))
+    0
+
+export def gb33_tuple :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let _ = gb33_tuple_inner (ref log) n
+    gb34_read_log (ref log)
+
+def gb33_record_inner :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let measure = \(part: Gb84Token) (k: i64) -> part.digit * k
+    let _ = Gb33Pair { first: gb33_token 1 log, second: measure (gb33_token 2 log) ({ if n > 0 then return 0; 3 }) }
+    0
+
+export def gb33_record :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let _ = gb33_record_inner (ref log) n
+    gb34_read_log (ref log)
+
+def gb33_pipe_block_inner :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    gb33_token 1 log |> ({ let k = { let held = gb33_token 2 log; if n > 0 then return 0; held.digit }; \(t: Gb84Token) -> t.digit + k })
+
+export def gb33_pipe_block :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let _ = gb33_pipe_block_inner (ref log) n
+    gb34_read_log (ref log)
+
+def gb33_pipe_ret_inner :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    gb33_token 1 log |> gb33_pick ({ let held = gb33_token 2 log; if n > 0 then return 0; held.digit })
+
+export def gb33_pipe_ret :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let _ = gb33_pipe_ret_inner (ref log) n
+    gb34_read_log (ref log)

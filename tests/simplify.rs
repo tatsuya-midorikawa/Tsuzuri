@@ -727,3 +727,31 @@ and second :: i64 -> i64 = \\n ->
         "first must keep guaranteed tail call to second:\n{first}"
     );
 }
+
+#[test]
+fn gb33_keeps_calls_with_later_jump_and_inlines_non_jumping_calls() {
+    let source = "\
+record Part { id: i64 }
+instance Drop<Part> { fn drop part = Debug.print $\"release {part.id}\" }
+
+def plain :: i64 -> i64 = \\limit ->
+    let measure = \\(part: Part) (n: i64) -> part.id * n
+    measure (Part { id: 2 }) (limit + 3)
+
+def jumping :: i64 -> i64 = \\limit ->
+    let measure = \\(part: Part) (n: i64) -> part.id * n
+    measure (Part { id: 2 }) ({ if limit > 10 then return 0; 3 })
+";
+    let module = analyze(source).expect("gb33 source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    let plain = function_body(&sim, "@tz.fn.Main.plain(");
+    assert!(
+        !plain.contains("@tz.fn.$lambda."),
+        "non-jumping call must still inline:\n{plain}"
+    );
+    let jumping = function_body(&sim, "@tz.fn.Main.jumping(");
+    assert!(
+        jumping.contains("@tz.fn.$lambda."),
+        "call with a jump in a later argument after a needs_drop arg must not inline:\n{jumping}"
+    );
+}
