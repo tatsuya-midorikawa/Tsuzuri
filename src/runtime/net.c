@@ -1076,7 +1076,17 @@ static int tz_net_prepare(tz_net_fd descriptor) {
 #endif
 #if defined(SO_NOSIGPIPE)
     int enable = 1;
-    if (setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof enable) != 0) return -1;
+    if (setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enable, sizeof enable) != 0) {
+        // GB44: macOS returns EINVAL from setsockopt on a peer-closed Unix socket (or RST TCP socket)
+        // even though accept inherited SO_NOSIGPIPE from the listener; only fail when it is off.
+        int error = errno;
+        int enabled = 0;
+        socklen_t size = sizeof enabled;
+        if (getsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, &size) != 0 || enabled == 0) {
+            errno = error;
+            return -1;
+        }
+    }
 #endif
 #endif
     return 0;
@@ -1390,9 +1400,7 @@ static int64_t tz_net_accept_impl(struct tz_net_buffer *output, int64_t handle, 
             }
             int error = tz_net_errno();
             tz_net_close_fd(descriptor);
-            // macOS refuses a socket option (EINVAL) on a connection that the peer has already reset: like
-            // ECONNABORTED (and WSAECONNRESET on Windows), that is a connection that is gone, and the next one is the answer.
-            if (error != TZ_NET_E_INVAL && !TZ_NET_GONE_BEFORE_ACCEPT(error)) return -tz_net_error(error);
+            if (!TZ_NET_GONE_BEFORE_ACCEPT(error)) return -tz_net_error(error);
             ctx_error = tz_net_ctx_err(ctx);
             if (ctx_error != 0) return -tz_net_error(ctx_error);
             if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return -tz_net_error(TZ_NET_E_TIMEDOUT);
@@ -1444,7 +1452,7 @@ static int64_t tz_net_accept_unix_impl(int64_t handle, int64_t timeout, void *ct
             }
             int error = tz_net_errno();
             tz_net_close_fd(descriptor);
-            if (error != TZ_NET_E_INVAL && !TZ_NET_GONE_BEFORE_ACCEPT(error)) return -tz_net_error(error);
+            if (!TZ_NET_GONE_BEFORE_ACCEPT(error)) return -tz_net_error(error);
             ctx_error = tz_net_ctx_err(ctx);
             if (ctx_error != 0) return -tz_net_error(ctx_error);
             if (timer.timeout_ms > 0 && tz_net_timer_remaining(&timer) <= 0) return -tz_net_error(TZ_NET_E_TIMEDOUT);
