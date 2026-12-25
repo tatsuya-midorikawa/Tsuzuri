@@ -1494,4 +1494,73 @@ scan_positive [1, 20, 3] + diverging_and_closures false (Maybe.Some "ab") + tail
         assert_eq!(m.warnings.len(), 1, "{warn_src}\n{:?}", m.warnings);
         assert_eq!(m.warnings[0].code, "W1003");
     }
+
+    // GD39: bare `return` in `do!`/`Builder { ... }` bodies accepts all terminator positions,
+    // keeps deeper-indented next-line operands, and rejects same-column next-line operands.
+    let gd39_ok = r#"
+def after_let :: i32 -> unit = \n ->
+    if n < 10 then return
+    let _k = n
+    do! IO.pure ()
+def after_do_bang :: i32 -> unit = \n ->
+    if n < 10 then return
+    do! IO.pure ()
+def end_of_body :: unit -> unit = \() ->
+    do! IO.pure ()
+    return
+def end_after_plain :: unit -> unit = \() ->
+    Debug.print "x"
+    return
+def braced_semi :: i32 -> unit = \n -> { if n < 10 then return; do! IO.pure () }
+def braced_block :: i32 -> unit = \n -> { if n < 10 then { return }; do! IO.pure () }
+def match_bang_arm :: Maybe<i64> -> Maybe<unit> = \m ->
+    match! m with
+    | 0 -> return
+    | _ -> ()
+def io_builder_end :: unit -> IO<unit> = \() ->
+    IO {
+        do! IO.pure ()
+        return
+    }
+def maybe_builder_end :: Maybe<unit> -> Maybe<unit> = \m ->
+    let! _x = m
+    return
+def next :: i32 -> i32 = \n ->
+    do! IO.pure ()
+    return
+        n + 1
+"#;
+    let gd39_mod = analyze(gd39_ok).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let next_report = tsuzuri::driver::run_tests(
+        &analyze(&format!(
+            "{gd39_ok}\ntest \"next\" = assert (next 1 == 2)\n"
+        ))
+        .unwrap(),
+        &tsuzuri::driver::TestOptions::default(),
+    )
+    .unwrap();
+    assert!(next_report.results[0].failure.is_none());
+    let _ = gd39_mod;
+
+    // GD39: same-column operand after newline is treated as bare `return` (`E0002` or `E1003`).
+    let same_col =
+        analyze("def f :: i32 -> i32 = \\n ->\n    do! IO.pure ()\n    return\n    n + 1\n")
+            .expect_err("same-column next-line operand after bare return must fail");
+    assert_eq!(same_col.code, "E0002", "{}", same_col.message);
+
+    // GD39: `B` at the start of an interpolation hole works, and formatting `{ B}` produces valid `{B}`.
+    let interp_ok = "const B: i64 = 7\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts $\"offset {B} {B:>4} {B + 1}\"\n    let _u = u8$\"offset {B}\"\n    0\n";
+    analyze(interp_ok).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let formatted = tsuzuri::formatter::format_source(
+        "Main.tz",
+        "const B: i64 = 7\nlet s = $\"offset { B}\"\ns\n",
+        tsuzuri::syntax::SourceKind::Code,
+    )
+    .unwrap();
+    assert!(
+        formatted.formatted.contains("{B}"),
+        "{}",
+        formatted.formatted
+    );
+    analyze(&formatted.formatted).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
 }

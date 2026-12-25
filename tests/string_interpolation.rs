@@ -129,6 +129,35 @@ fn lexes_pieces_and_nested_holes() {
             TokenKind::End,
         ]
     );
+    // GD39: identifier `B` starting the first interpolation hole is not a `'B'` literal suffix.
+    assert_eq!(
+        kinds("$\"{B}\""),
+        [
+            TokenKind::InterpolationStart(piece("", None)),
+            TokenKind::Ident("B".into()),
+            TokenKind::InterpolationEnd(piece("", None)),
+            TokenKind::End,
+        ]
+    );
+    assert_eq!(
+        kinds("u8$\"{B}\""),
+        [
+            TokenKind::InterpolationStart(Box::new(InterpolationPiece {
+                text: StringLiteral::Utf8(String::new()),
+                spec: None,
+            })),
+            TokenKind::Ident("B".into()),
+            TokenKind::InterpolationEnd(Box::new(InterpolationPiece {
+                text: StringLiteral::Utf8(String::new()),
+                spec: None,
+            })),
+            TokenKind::End,
+        ]
+    );
+    for bad in ["$\"{A}\"B", "$\"abc\"B", "u8$\"abc\"B"] {
+        let err = lex(bad).expect_err(bad);
+        assert_eq!(err.code, "E0001", "{bad}: {}", err.message);
+    }
     assert_eq!(kinds("$\"x\" |?> $").len(), 4);
 }
 
