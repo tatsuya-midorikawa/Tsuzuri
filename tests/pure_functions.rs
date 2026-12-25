@@ -894,3 +894,130 @@ fn allocation_counters_are_debug_effects_without_changing_print_diagnostics() {
             .contains("private to the standard Alloc module")
     );
 }
+
+#[test]
+fn pipe_and_comprehension_enforce_purity_without_rejecting_valid_pipelines() {
+    let header = r#"def impure_fn :: i64 -> i64
+fn impure_fn x = { Debug.print $"IMPURE({x})"; x + 1 }
+
+def note :: i64 -> i64
+fn note x = { Debug.print $"NOTE({x})"; x }
+
+def apply :: (i64 -> i64) -> i64
+fn apply f = f 1
+
+record FnBox { f: i64 -> i64 }
+
+class Act<'a> {
+    def act :: 'a -> i64
+}
+instance Act<i64> {
+    fn act x = note x
+}
+"#;
+    for (body, needle) in [
+        (
+            "pure def bypass_pipe_fn :: i64 -> i64 = \\x -> x |> impure_fn\n",
+            "debug",
+        ),
+        (
+            "pure def bypass_pipe_lam :: i64 -> i64 = \\x -> x |> (\\y -> impure_fn y)\n",
+            "debug",
+        ),
+        (
+            "pure def bypass_pipe_box :: i64 -> i64 = \\x -> { let box = FnBox { f: impure_fn }; x |> box.f }\n",
+            "cannot be proven pure",
+        ),
+        (
+            "pure def bypass_new_array :: i64 -> [i64] = \\n -> new [i64](n, \\i -> impure_fn i)\n",
+            "debug",
+        ),
+        (
+            "pure def bypass_new_list :: i64 -> [|i64|] = \\n -> new [|i64|](n, impure_fn)\n",
+            "debug",
+        ),
+        (
+            "pure def bypass_pure_val :: unit -> pure (i64 -> i64) = \\_ -> \\x -> x |> impure_fn\n",
+            "debug",
+        ),
+        (
+            "pure def bypass_pure_parallel :: ref [i64] -> [i64] = \\xs -> Parallel.map (\\x -> x |> impure_fn) xs\n",
+            "debug",
+        ),
+        (
+            "pure def bypass_pipe_builtin :: unit -> unit = \\() -> \"text\" |> Debug.print\n",
+            "debug",
+        ),
+        (
+            "pure def bypass_optional_pipe :: Maybe<i64> -> Maybe<i64> = \\m -> m |?> note\n",
+            "debug",
+        ),
+        (
+            "pure def bypass_pipe_method :: i64 -> i64 = \\n -> n |> Act.act\n",
+            "debug",
+        ),
+        (
+            "pure def bypass_pipe_higher_order :: unit -> i64 = \\() -> note |> apply\n",
+            "debug",
+        ),
+    ] {
+        rejected(&format!("{header}{body}"), needle);
+    }
+
+    // Deferred IO construction over pipe stays accepted.
+    accepted(
+        "pure def build_io :: unit -> IO<unit> = \\() -> IO.pure 1 |> IO.map (\\value -> { Debug.print (ref value); () })\n",
+    );
+
+    // Valid pure pipelines and comprehensions stay accepted and produce expected values.
+    let valid_pipelines = r#"def square :: i64 -> i64 = \x -> x * x
+def half :: i64 -> i64 = \x -> x / 2
+def scale :: i64 -> i64 -> i64 = \k x -> k * x
+
+pure def partial :: i64 -> i64 = \n -> n |> scale 2
+pure def mapped :: ref [i64] -> [i64] = \xs -> xs |> Array.map square
+pure def composed :: i64 -> i64 = \n -> n |> (square >> half)
+pure def filled :: i64 -> [i64] = \n -> new [i64] (n, scale 2)
+pure def filled_list :: i64 -> [|i64|] = \n -> new [|i64|] (n, square)
+pure def chosen :: i64 -> i64 = \n -> n |> (match n with | 0 -> square | _ -> half)
+
+def main :: unit -> i32 = \() ->
+    let xs = [|1, 2, 3|] |> List.to_array
+    do! IO.puts $"{partial 5} {mapped (ref xs)} {composed 6} {filled 3} {chosen 9}"
+    0
+"#;
+    accepted(valid_pipelines);
+
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch")
+        .join(format!("ga64-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let main_tz = dir.join("Main.tz");
+    std::fs::write(&main_tz, valid_pipelines).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["run", "--no-cache", "-O0"])
+        .arg(&main_tz)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "10 [1, 4, 9] 18 [0, 2, 4] 4"
+    );
+
+    // Record field callable is rejected unless typed `pure (i64 -> i64)` with a `pure def`.
+    rejected(
+        "record Ops { run: i64 -> i64 }\ndef square :: i64 -> i64 = \\x -> x * x\npure def field :: i64 -> i64 = \\n -> { let ops = Ops { run: square }; n |> ops.run }\n",
+        "cannot be proven pure",
+    );
+    accepted(
+        "record Ops { run: pure (i64 -> i64) }\npure def square :: i64 -> i64 = \\x -> x * x\npure def field :: i64 -> i64 = \\n -> { let ops = Ops { run: square }; n |> ops.run }\n",
+    );
+}
