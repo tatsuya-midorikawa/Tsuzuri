@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 関連 | [D26](_completed/D26-const-def-vec-string-and-static-automata.md)（`Utf8String.of_str` の定数評価を入れたチケット）, [D11](_completed/D11-const-evaluation.md)（`const def` を入れ、評価を実行時と同じ数値・トラップの意味にすると定めたチケット）, [GA57](_completed/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md)（定数が実行時と違う値になる別の欠陥。修正済み）, [GA65](GA65-const-machine-fill-return-and-utf8-mask.md)（同じ `src/const_machine.rs` の別の欠陥） |
+| 関連 | [D26](_completed/D26-const-def-vec-string-and-static-automata.md)（`Utf8String.of_str` の定数評価を入れたチケット）, [D11](_completed/D11-const-evaluation.md)（`const def` を入れ、評価を実行時と同じ数値・トラップの意味にすると定めたチケット）, [GA57](_completed/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md)（定数が実行時と違う値になる別の欠陥。修正済み）, [GA65](_completed/GA65-const-machine-fill-return-and-utf8-mask.md)（同じ `src/const_machine.rs` の別の欠陥） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -256,7 +256,7 @@ Lean の `of_str_refines_on_well_formed` と F* の `impl_refines_spec_on_well_f
 - 実行時の `Utf8String.of_str`（`tz.utf8string.from_string`）は変えません。孤立サロゲートのトラップが `trap: numeric runtime trap` と表示されることも変えません。
 - `Vec` を持つローカルを `match`・`if let`・`for` で調べた後の使用と、`Vec` を持つ値のフィールド・要素への代入を、定数評価が誤って `E1026` で拒否する欠陥は、[GA79](GA79-const-eval-vec-holding-locals-false-e1026.md) で扱います。
 - 利用者向けリファレンスが定数から呼べると書いている `find_from`・`rfind`・`try_from_utf8_slice` をコンパイラが拒否する不一致は、[GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md) で扱います。
-- `Task::Fill` が `return` の境界を積まない欠陥と、`Utf8StringValidateDetail` の負値のマスクは、[GA65](GA65-const-machine-fill-return-and-utf8-mask.md) で扱います。
+- `Task::Fill` が `return` の境界を積まない欠陥と、`Utf8StringValidateDetail` の負値のマスクは、[GA65](_completed/GA65-const-machine-fill-return-and-utf8-mask.md) で扱います。
 - `src/const_machine.rs` の `trapped` が作るメッセージのうち、trap の表にないもの（`string length exceeds limit`、`invalid UTF-8 bytes` など）を表に足すことは扱いません。
 
 ## 追加の調査結果（2026-12-23）

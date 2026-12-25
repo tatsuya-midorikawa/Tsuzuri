@@ -271,7 +271,7 @@ F* の `cex_i128_switch` は 2 節の `| 0 -> a | _ -> d` を反例にしてい�
 ## 対象外
 
 - `Int.checked_lcm` の `i128`・`i128u` が `llvm.umul.with.overflow.i128` を出力し、`--backend fast` が `E2002` で拒否する件は、[GA87](GA87-checked-lcm-i128-fast-backend-e2002.md) で扱います。
-- `match` の節を書き換えずに残す単純化の規則 H による `-O1`〜`-O3` のコンパイラのパニックは [GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md)、括弧付きパターンの中の負のリテラルの構文解析は [GA80](GA80-parenthesized-pattern-nested-negative-literal.md)、残りパターンを持つ OR の節に出る誤った `W1003` は [GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) で扱います。
+- `match` の節を書き換えずに残す単純化の規則 H による `-O1`〜`-O3` のコンパイラのパニックは [GA76](_completed/GA76-simplifier-unsubstituted-inlined-parameter-panics.md)、括弧付きパターンの中の負のリテラルの構文解析は [GA80](GA80-parenthesized-pattern-nested-negative-literal.md)、残りパターンを持つ OR の節に出る誤った `W1003` は [GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md) で扱います。
 - LLVM の GlobalISel の修正は扱いません。
 - fast バックエンドに 64 bit より広い整数の `switch` の翻訳を足すことは扱いません。修正後はコンパイラが `switch i128` を出力しないので、`match` ではこの `E2002` が出なくなります。
 - x86-64 と、Linux・Windows の AArch64 の `-O0` で同じ誤りが起きるかの調査は扱いません。修正は target によらず `switch i128` を出力しなくします。

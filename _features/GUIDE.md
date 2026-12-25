@@ -2381,7 +2381,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
   1. 欠陥の修正は、今正しく動くプログラムの命令数・使用メモリ・確保の回数・コードの大きさを増やさない形を既定案にする。検査を足すときは、コンパイル時に消す、ループの外へ出す、失敗したときだけ通る経路に置く、の順に検討する。
   2. 正しい結果に必要で避けられない費用は、対象になる形と測定値をチケットに書く。
   3. 実装で方針 1 を守れないと分かったときは、既定案のまま進めず、測定値を添えて利用者に確認する。CI に性能の合否の基準は足さない。
-  4. 承認が不要なチケットの実装にも、同じ方針を使う。[GB18](_completed/GB18-fusion-pipe-argument-order-and-nested-drops.md) の B（型で判定して、正しい融合まで止める案）は取り下げ、GC35 の「進め方」5 で直す。[GB89](GB89-fusion-loses-negative-length-and-heap-limit-traps.md) が止める融合は GD14 が戻すので、GD14 を GB89 の直後に実装する。GB36（トラップしない呼び出し 1 回で約 525 → 586 命令）、GB51（約 406 → 545 命令）、GC55（`dyn` の呼び出しごとの確保 1 回）は、実装の前に費用を減らす形を探す。
+  4. 承認が不要なチケットの実装にも、同じ方針を使う。[GB18](_completed/GB18-fusion-pipe-argument-order-and-nested-drops.md) の B（型で判定して、正しい融合まで止める案）は取り下げ、GC35 の「進め方」5 で直す。[GB89](_completed/GB89-fusion-loses-negative-length-and-heap-limit-traps.md) が止める融合は GD14 が戻すので、GD14 を GB89 の直後に実装する。GB36（トラップしない呼び出し 1 回で約 525 → 586 命令）、GB51（約 406 → 545 命令）、GC55（`dyn` の呼び出しごとの確保 1 回）は、実装の前に費用を減らす形を探す。
 - **GC34 に加えた 3 点**: (a) 「結果はオペランドの中身だけ」と示す証明を、フィールド・タプル・ブロック・`if`・算術だけの本体まで広げ、`Parser` などの今の使い方を受理し続ける。(b) `E1013`・`E1014` のヘルプに、受理される書き換えを出す。(c) 演算子を `own` の `def` で書く形を仕様に載せ、ループ・`return`・`Array.fold` での使い方をテストする。
 - **既定案を替えたチケット**（数は「今 → 新しい案」。特に書かないものは macOS arm64、`-O3` の試作の測定値。以前の案の値をかっこに書いた）:
 
@@ -2389,7 +2389,7 @@ Phase 2 以降の仮の名前（B08 の opt-in フラグ・WASM import、E14 の
 | --- | --- | --- |
 | [GB49](GB49-elementary-functions-exceed-one-ulp.md) | double-double を使わず、丸めを最後の 1 回にする | `sinh` 9.8 → 4.1 ns（9.0）、`tanh` 9.2 → 7.3 ns（20.9）、`logaddexp2` 11.1 → 10.9 ns（43.9） |
 | [GD08](GD08-f16-mean-and-variance-of-many-elements.md) | `f16` の判定を単相化で消し、変換をインラインにする | 10,000 要素の `Array.average` 1 要素あたり 15.4 → 2.9 サイクル。ほかの型の IR は同じ |
-| [GD14](GD14-fused-output-allocated-before-producer-traps.md) | 融合を残し、確保できなかったときだけ順序を直す | 754.2M → 754.2M 命令（1,066.9M） |
+| [GD14](_completed/GD14-fused-output-allocated-before-producer-traps.md) | 融合を残し、確保できなかったときだけ順序を直す | 754.2M → 754.2M 命令（1,066.9M） |
 | [GC35](GC35-hidden-drops-in-effect-checks-and-fusion.md) | `Drop` を融合したループの後へ移す（D2） | 今の結果が正しい融合 32 個がすべて残る（4 個） |
 | [GB38](GB38-wasm-threads-false-deadlock-help-rule.md) | 終わると分かるチャンクは、待つスレッドも手伝う | 295 → 292 ms（347）、245 → 247 ms（412） |
 | [GC99](GC99-file-write-to-broken-pipe-ends-process-by-sigpipe.md) | 記述子の種類で、シグナルの処理を省く | 1,000,000 回の書き込み 1.30 → 1.10 秒（1.88） |

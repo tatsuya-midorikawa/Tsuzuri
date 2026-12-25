@@ -7,9 +7,9 @@
 | 優先度 | P2（トラップは同じ文で起き、領域外のメモリアクセスはないが、文書が定める `Domain.Failure.kind` と `.trap.json` の種別が `-O0` と `-O1`〜`-O3` で異なり、種別で分岐するプログラムが別の分岐を実行する） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合と `Builtin::WasmHeapFits` を入れたチケット。「変えてはいけない意味」の 2 がトラップの種類を挙げる）, [PM05](../../_perfs/_completed/PM05-small-allocator.md)（`runtime_kind` が名前を知らないヘルパーのトラップが `numeric runtime trap` になる不具合を、`@tz.heap.alloc.unlocked` について直した）, [B10](B10-trap-backtrace-and-domains.md)（`Domain.Failure.kind` を定めた）, [F11](F11-wasm-memory-limit.md)（WASM の上限つきヒープの確保失敗。この修正で種別 5 のまま保つ） |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 141 行目・2348 行目・2382 行目が定める種別の報告に実装を合わせる修正。言語仕様、公開 API、種別の番号は変えない） |

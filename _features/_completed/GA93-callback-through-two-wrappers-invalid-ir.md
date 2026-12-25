@@ -7,9 +7,9 @@
 | 優先度 | P1（`total f xs` が `scale f xs` を呼び、`scale` が `Array.map f xs` を呼ぶだけのコードが、`tsuzuri check` を通った後、既定のビルドと実行で必ず失敗する。`own` なしは、コールバックを受け取る普通の書き方である） |
 | 規模 | S |
 | 依存 | [GB87](GB87-simplify-borrowed-callback-copy-dangles.md)（先に直さないと、「現状」の 3 つの関数がクラッシュするようになる。「進め方」1） |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | PR70 |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（受理済みのプログラムをコンパイルできるようにする修正で、言語の意味も文書の約束も変えない） |

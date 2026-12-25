@@ -7,9 +7,9 @@
 | 優先度 | P1（ゼロ除算でトラップする契約を誤って `proved` と報告する健全性違反と、到達不能なアクティブパターンに対して誤った `counterexample` を報告する欠陥） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [A21](A21-contracts-requires-ensures.md)（`@requires`/`@ensures` と `tsuzuri prove`） |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D2_ProveSMT.lean`・`D2_ProveSMT.fst` で発見し、HEAD `bcec3845` の `tsuzuri prove` で双方を実証済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（契約証明器の誤証明と偽反例の修正） |

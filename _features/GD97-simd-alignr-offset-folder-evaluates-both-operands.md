@@ -156,6 +156,6 @@ let rec scalar_agrees_without_logic (k:i64) (e:exp)
 ## 対象外
 
 - 型の中の定数式（`[T; (式)]`、`f::<(式)>`、`fix64<(式)>`）が、選ばれない分岐と短絡した右辺のトラップで拒否される欠陥。[GC33](GC33-type-level-constant-expressions-rejected.md) の B で扱います。原因の関数（`resolve_expr_in_type_mode`）が違い、どちらの修正も他方を直しません。
-- 型の中の定数式の比較の評価。[GC24](GC24-type-level-const-comparisons-evaluated-at-64-bits.md) と [GD79](GD79-type-level-comparison-operand-sort.md) で扱います。
+- 型の中の定数式の比較の評価。[GC24](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md) と [GD79](GD79-type-level-comparison-operand-sort.md) で扱います。
 - 積の因子を 1 つずつ長さとして検査する欠陥。[GD98](GD98-type-argument-product-factors-checked-as-lengths.md) で扱います。
 - 関数の `const` パラメーターをオフセットに使う形。`def shift<const N: i64>` の中の `Simd.alignr prev curr N` は、`N` が 4 の呼び出しでも `E1005` です。`eval_const_scalar` がこの式を定数として扱わないためで、短絡評価とは関係しません。このチケットでは変えません。

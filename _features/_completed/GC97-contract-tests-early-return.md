@@ -7,9 +7,9 @@
 | 優先度 | P1（C は、`tsuzuri run` の既定の設定で、契約に反した値がトラップせずに呼び出し元へ渡る。`@ensures`、関数値の戻り値、早期 `return` の 3 つがそろったときだけ起きる。A と B だけなら P2 で、早期 `return` を使う普通の関数で契約のテストの結果が誤るか、プロジェクトのテスト全体が止まる） |
 | 規模 | S |
 | 依存 | GD80（先に直す。「進め方」1 が契約のテストの本体も `$contract.result` に束縛するので、直す前は、早期 `return` の値を使う `@ensures` の添字の境界検査が契約のテストでも消える） |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | A21・B11・A49・PR70 |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（契約のある関数を列挙し、生成されたテストの結果を総当たりと比べて見つけ、別の担当が最初から再現して確かめた。C はレビューで見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が定める判定に直す修正で、言語の意味も文書の約束も変えない） |

@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | – |
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
-| 関連 | [PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md)・[PR33](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)・[PR44](_completed/PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md)・[PR58](_completed/PR58-priority-queue-owned-pop-hole-sift-and-tournament.md)・[GA91](../_features/GA91-let-rec-group-entry-facts.md)・[D34](../_features/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) |
+| 関連 | [PR15](_completed/PR15-loop-slack-margin-bounds-proofs.md)・[PR33](_completed/PR33-indirect-for-range-and-monotone-shrinking-index-bounds.md)・[PR44](_completed/PR44-zero-copy-string-split-loop-swar-parse-and-concat-compare.md)・[PR58](_completed/PR58-priority-queue-owned-pop-hole-sift-and-tournament.md)・[GA91](../_features/_completed/GA91-let-rec-group-entry-facts.md)・[D34](../_features/D34-regex-simd-teddy-flat-dfa-and-onepass-captures.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 状態 | todo |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `src/` 監査から起票） |

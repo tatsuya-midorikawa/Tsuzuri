@@ -477,5 +477,5 @@ Lean の `impl_eq_spec` と F* の `impl_is_spec` は、モデルが扱う 5 種
 - 関数値の呼び出しそのものの費用（間接呼び出し、アダプター）と、`-O0` の IR に残るフレーム検査の削減。
 - `@no_alloc` の検査（`src/effects.rs`）が、関数値の仮引数を右辺に置くパイプラインを拒否する件。`@no_alloc` を付けた `def pipe_p :: (i64 -> i64) -> i64 -> i64 = \f n -> n |> f` は `E1031`（`this expression copies a function value, whose environment may be heap allocated`）になり、同じ意味の `\f n -> f n` は受理されます（起票時に観測）。`f` は仮引数で、`staying_locals_with` の分類の対象ではありません。`_features/` と `_perfs/` の未完了のチケットに、この違いを扱うものはありません。
 - 簡約パス（`src/llvm_simplify.rs`）がパイプラインを `let` 束縛へ書き換えるときの不具合は、[GA70](../_features/_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) と [GA71](../_features/_completed/GA71-simplifier-pipe-block-copies-borrowed-place.md) が扱います。
-- 純粋性の検査（`src/pure_rules.rs`）がパイプラインの右辺を調べない不具合は、[GA64](../_features/GA64-pure-rules-pipe-and-comprehension-bypass.md) が扱います。
+- 純粋性の検査（`src/pure_rules.rs`）がパイプラインの右辺を調べない不具合は、[GA64](../_features/_completed/GA64-pure-rules-pipe-and-comprehension-bypass.md) が扱います。
 - 解放計画が `&&`・`||` の自己末尾再帰を扱わない性能差は、[PR74](PR74-drop-plan-short-circuit-self-tail.md) が扱います。

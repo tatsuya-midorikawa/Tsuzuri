@@ -7,9 +7,9 @@
 | 優先度 | P1（契約を書いた普通のジェネリック関数が誤っていても、「対象関数がすべて `proved`」を表す終了コード 0 になる。調べていない事実は、どこにも表示されない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | A21・A49・B04 |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（契約を書ける関数の種類ごとに誤った契約を 1 つずつ書いて実行し、見つけた。別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、z3 5.5.0。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（関数ごとに結果を 1 行出し、`proved` 以外は `E1034` にするという仕様の文に合わせる修正である。特殊化した関数の名前の書き方だけを、仕様に足す） |

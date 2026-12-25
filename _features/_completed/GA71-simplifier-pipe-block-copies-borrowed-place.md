@@ -402,7 +402,7 @@ let dangling_after_copy (s:st) (p:nat) (t:nat{t <> p}) (h:nat)
 ## 対象外
 
 - 引数が余るパイプの分岐（`pipe_pre`、`src/llvm_simplify.rs:2336-2364`）と `inline_call` が、貸した一時値を早く解放する欠陥と、解放の順序が変わる欠陥は、[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) が扱います。このチケットは、場所でない左辺（`ref (mks n) |> { .. }`）の値を束縛する今の処理を変えません。GA70 は、同じ関数の `other` の腕（`:2598-2624`）に判定を足す場合があり、テストも同じ 3 つのファイルに足します。このチケットが変えるのは `Borrow` の腕と、「進め方」2 で場所が届くと分かった場合の `BorrowOperand` の腕なので、変更が重ならないようにしてください。
-- 簡約パスがインライン化した仮引数を置き換えずに残し、コンパイラがパニックする欠陥は、[GA76](../GA76-simplifier-unsubstituted-inlined-parameter-panics.md) が扱います。GA76 も `src/llvm_simplify.rs` を変えます。
+- 簡約パスがインライン化した仮引数を置き換えずに残し、コンパイラがパニックする欠陥は、[GA76](GA76-simplifier-unsubstituted-inlined-parameter-panics.md) が扱います。GA76 も `src/llvm_simplify.rs` を変えます。
 - 融合が文をプロデューサのループをまたいで動かす欠陥（`-O1`〜`-O3` の解放後の読み出しを含みます）は、[GA72](GA72-fusion-moves-statements-across-producer.md) が扱います。
 - 関数値を右辺に置いたパイプラインが、同じ意味の呼び出しと異なるエスケープ分類になる性能の問題は、[PR75](../../_perfs/PR75-pipeline-function-value-callee-escape-classification.md) が扱います。
 - 簡約パスを実行しないビルド（`docs/language.md:139` の `-O0`・`-Os`・`-Oz`・`-g`・`--coverage`・`--overflow-report`）は対象にしません。このうち `-O0`・`-Os`・`-Oz`・`-g` では、経路 1 が発生しないことを実行して確認しています。

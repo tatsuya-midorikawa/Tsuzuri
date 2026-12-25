@@ -7,9 +7,9 @@
 | 優先度 | P1（仕様が決めたトラップが何も報告されずに消え、プログラムが続きを実行する。起きるのは、要素ごとに配列を作る二重のループで長さが負になるときに限られる） |
 | 規模 | S |
 | 依存 | GA77（残した検査のトラップの種類を `allocation size overflow` に直す。直す前は、ここの受け入れ条件の種類が `numeric runtime trap` になる） |
-| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | [GA63](GA63-fusion-law-soundness.md)（同じファイルの別の漏れ。直す不具合は重ならない）・GA72・GA73・PR71・PR70・PR52・F11・A20 |
-| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 親 | [PW14](../../_perfs/_completed/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりのトラップに戻す修正で、言語の意味も文書の約束も変えない） |
@@ -204,7 +204,7 @@ def main :: unit -> i32 = \() ->
 3. `docs/architecture/04-ownership-and-lowering.md` の「配列」の「1 段目はループ前、2 段目以降はループ後に挿入して」を、2 の表に合わせて直し、`node scripts/gen-docs.mjs` を実行します。言語仕様と `tsuzuri-docs` は変えません。
 4. 性能への影響: 1 で免除できない個数の検査が残る組のうち、次のものは融合されなくなり、間の配列を 1 つ確保します。
    - 検査が P のループの中にあり、K が途中で抜ける組。手順 6 の `first_big` で、`xs.length` を引数の `m` に変えた形も含みます。`m` はループの中で変わらないので、この形の今の結果は正しいのですが、それを見分ける条件はここでは足しません（「対象外」）。K が抜けなければ、融合は残ります。
-   - 検査が K か間の文にあり、P が無音でない組。間の文に直接ある検査の組は、[GD14](../GD14-fused-output-allocated-before-producer-traps.md) の「進め方」5 が検査を融合したループの後へ移すので、融合に戻る。融合が減ったままの期間を短くするため、GD14 をこのチケットの直後に実装する。
+   - 検査が K か間の文にあり、P が無音でない組。間の文に直接ある検査の組は、[GD14](GD14-fused-output-allocated-before-producer-traps.md) の「進め方」5 が検査を融合したループの後へ移すので、融合に戻る。融合が減ったままの期間を短くするため、GD14 をこのチケットの直後に実装する。
    - 検査が、K から呼ばれる、展開されない関数の中にある組（P が無音でも、呼び出し先の検査は外せない）
 
    1・2 を、GA77 の不具合を防ぐ修正と一緒にソースの複製に当て、`benchmarks/`・`examples/`・`std/`・`tests/fixtures/` のプログラム 230 個のうち、既定の `--emit llvm` の出力に検査が残る 22 個を、修正の前後で比べました。`@tz.alloc(` の数が変わるのは、`Linalg.tensordot` が呼ぶ `tensordot_generic` だけです。`fa_ext` を作るときの添字の検査より先に、`fb_ext` の長さが調べられていた組で、次元の数だけの要素を持つ配列を 1 つ多く確保します。ほかの 21 個は、20 個で命令の順だけが変わり、1 個で出力が同じです。`tests/effects_trap.rs` などの `effects_` のテスト 95 個と、`tests/fusion_law.rs` のテスト 7 個（手順 6 の回帰テストを含む）も通りました。回帰テストは、修正の前の `-O3` で失敗します。

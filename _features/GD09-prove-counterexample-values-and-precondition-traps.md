@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 関連 | A21・[GA66](GA66-prove-smt-contract-div-and-pattern-bind.md)（B は GA66 の欠陥 1 と同じ箇所を直す。「進め方」2 を参照） |
+| 関連 | A21・[GA66](_completed/GA66-prove-smt-contract-div-and-pattern-bind.md)（B は GA66 の欠陥 1 と同じ箇所を直す。「進め方」2 を参照） |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（`tsuzuri prove` の手順を写した Lean 4 のモデルと、反例の文と実行結果の比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、z3 5.5.0。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
@@ -103,7 +103,7 @@ def main :: unit -> i32 = \() -> discount 200 15 - 170
    - あれば、関数の結果を `unsupported (a contract condition that can trap)` にし、位置はその行にします。なければ次へ進みます。時間切れとソルバーの誤りは、ほかの問いと同じく `unknown` と `error` にします。
    - 全部の行で「ない」と分かれば、`@requires` の義務は前提のもとで真にならないので、`traps`（518 行）は変えなくても正しい答えになります。
    - 行の順番で結果が変わります。`@requires n != 0` の次に `@requires per n < 50` を書けば `proved`、逆の順に書けば `unsupported` です。実行時も宣言の順に評価するので、逆の順では `n = 0` でトラップします。
-   - この規則は、[GA66](GA66-prove-smt-contract-div-and-pattern-bind.md) の「追加の調査結果」が欠陥 1 のために勧める規則と同じです。先にマージしたほうが実装し、もう一方は回帰テストだけを足します。GA66 の「進め方」1（呼び先の除算もすべて `a division in a contract` で断る）は、正しく `proved` になる `n != 0 && per n < 50` まで `unsupported` に変え、`assert` のトラップを見逃すので選びません。
+   - この規則は、[GA66](_completed/GA66-prove-smt-contract-div-and-pattern-bind.md) の「追加の調査結果」が欠陥 1 のために勧める規則と同じです。先にマージしたほうが実装し、もう一方は回帰テストだけを足します。GA66 の「進め方」1（呼び先の除算もすべて `a division in a contract` で断る）は、正しく `proved` になる `n != 0 && per n < 50` まで `unsupported` に変え、`assert` のトラップを見逃すので選びません。
    - トラップする引数を「`@requires` を満たさない引数」とみなして `proved` にする案も試しました。`few` と `many` は `proved` になりますが、GA66 の受け入れ条件（`helper_div` を `proved` にしない）と両立しないので選びません。
 3. C: 仕様の「契約（`@requires`・`@ensures`）」の `tsuzuri prove` の段落に、次の内容を足し、`node scripts/gen-docs.mjs` を実行します。`tsuzuri-docs` の「契約と属性」の SMT ソルバーの項にも足します。
    - `@requires` の行をすべて真にする引数がない関数は、どの `@ensures` でも `proved` になる。`@requires` の評価がトラップする引数がある関数は `unsupported` になる。
