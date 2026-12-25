@@ -622,3 +622,108 @@ export def run :: i64 -> i64 = \\v -> run_row (Row {{ name: \"x\", first: v }})
             .unwrap_or_else(|e| panic!("cell emit cols={cols}: {e:?}"));
     }
 }
+
+#[test]
+fn gb34_preserves_tail_call_kinds_and_still_inlines_lambda_wrappers() {
+    let source = "\
+def digits :: unit -> i64 = \\() ->
+    let rec count = \\n total ->
+        if n == 0 then total
+        else
+            let text = $\"{n}\"
+            count (n - 1) (total + text.length)
+    count 10 0
+
+def mutual_digits :: unit -> i64 = \\() ->
+    let rec step_a = \\n total ->
+        if n == 0 then total
+        else
+            let text = $\"{n}\"
+            step_b (n - 1) (total + text.length)
+    and step_b = \\n total ->
+        if n == 0 then total
+        else
+            let text = $\"{n}\"
+            step_a (n - 1) (total + text.length)
+    step_a 10 0
+
+def step :: (i64 -> i64) -> i64 -> i64 = \\next n -> next n
+
+def rec walk_direct :: i64 -> i64 = \\n ->
+    if n == 0 then 0 else step walk_direct (n - 1)
+
+def rec walk_lambda :: i64 -> i64 = \\n ->
+    if n == 0 then 0 else step (\\k -> walk_lambda k) (n - 1)
+
+union Mode = Once | Again
+
+def rec first :: i64 -> i64 = \\n -> second (n + 1)
+and second :: i64 -> i64 = \\n ->
+    let mode = Once
+    match mode with
+    | Once -> n
+    | Again -> first n
+";
+    let module = analyze(source).expect("gb34 source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+
+    // Local `let rec count` compiles to a self-tail loop (`br label %loop`) with no self `call`.
+    let count_calls = sim
+        .split("\ndefine ")
+        .filter(|body| body.starts_with("internal ") && body.contains("@tz.fn.$lambda."))
+        .filter(|body| body.contains("br label %loop"))
+        .count();
+    assert!(
+        count_calls >= 1,
+        "expected lifted local `let rec count` to loop via `br label %loop`:\n{sim}"
+    );
+    let count_self_loop = sim
+        .split("\ndefine ")
+        .find(|body| body.contains("br label %loop") && body.contains("tz.string"))
+        .expect("expected string-allocating `let rec count` loop");
+    let count_header = count_self_loop.lines().next().unwrap();
+    let count_sym = count_header
+        .split_whitespace()
+        .find(|tok| tok.starts_with("@tz.fn.$lambda."))
+        .unwrap()
+        .split('(')
+        .next()
+        .unwrap();
+    assert!(
+        !count_self_loop.contains(&format!("call fastcc i64 {count_sym}("))
+            && !count_self_loop.contains(&format!("call i64 {count_sym}(")),
+        "local `let rec count` must not keep a self call:\n{count_self_loop}"
+    );
+
+    // String-allocating local mutual recursion keeps `musttail call` for both directions.
+    let mutual_musttail = sim
+        .split("\ndefine ")
+        .filter(|body| body.starts_with("internal ") && body.contains("@tz.fn.$lambda."))
+        .filter(|body| body.contains("musttail call"))
+        .count();
+    assert_eq!(
+        mutual_musttail, 2,
+        "expected both local mutual-recursion functions to keep `musttail call`:\n{sim}"
+    );
+
+    // `step walk_direct` does not inline `walk_direct` into a direct self call or loop.
+    let walk_direct = function_body(&sim, "@tz.fn.Main.walk_direct(");
+    assert!(
+        !walk_direct.contains("br label %loop"),
+        "walk_direct must not turn indirect `step walk_direct` into a loop:\n{walk_direct}"
+    );
+
+    // `step (\\k -> walk_lambda k)` still inlines `step` (no call to `@tz.fn.Main.step`).
+    let walk_lambda = function_body(&sim, "@tz.fn.Main.walk_lambda(");
+    assert!(
+        !walk_lambda.contains("@tz.fn.Main.step("),
+        "walk_lambda must still inline `step`:\n{walk_lambda}"
+    );
+
+    // `first` keeps `musttail call` to `second` even after simplification drops `Again -> first n`.
+    let first = function_body(&sim, "@tz.fn.Main.first(");
+    assert!(
+        first.contains("musttail call") && first.contains("@tz.fn.Main.second("),
+        "first must keep guaranteed tail call to second:\n{first}"
+    );
+}

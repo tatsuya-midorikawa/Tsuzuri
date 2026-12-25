@@ -274,3 +274,13 @@ fn bound_parity_job source =
 export def task_group_after_bind :: own i64 -> i64
 fn task_group_after_bind count =
     if Maybe.get (bound_parity_job (Maybe.Some count)) then 1 else 0
+
+// GB34 A: an uncaptured local `let rec` allocating a string per iteration stays a self-tail loop.
+export def digit_sum :: own i64 -> i64
+fn digit_sum limit =
+    let rec count = \n total ->
+        if n == 0 then total
+        else
+            let text = $"{n}"
+            count (n - 1) (total + text.length)
+    count limit 0
