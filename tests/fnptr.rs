@@ -346,3 +346,172 @@ test "wasm fnptr" =
     assert!(test_stderr.contains("E1008"), "stderr: {test_stderr}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gd56_callback_header_supports_all_native_callback_types() {
+    // Reproducer from GD56: callback-only module has `!uses_host_abi`, so no allocator prototypes.
+    let repro = r#"
+extern def play :: (ref mut [f32] -> unit) -> unit
+def fade :: ref mut [f32] -> unit = \block ->
+    for i in 0 ..< block.length do
+        Array.write i (block[i] * 0.5f32) block
+export def start :: i32 -> i32 = \rate ->
+    play fade
+    rate
+"#;
+    let repro_header = emit_c_header(repro).expect("repro header");
+    assert!(
+        repro_header.contains("void tsuzuri_host_Main_play(void (*arg0)(float *, int64_t));"),
+        "{repro_header}"
+    );
+    assert!(
+        !repro_header.contains("tsuzuri_alloc"),
+        "unused host ABI must not declare tsuzuri_alloc:\n{repro_header}"
+    );
+    assert!(
+        !repro_header.contains("tsuzuri_free"),
+        "unused host ABI must not declare tsuzuri_free:\n{repro_header}"
+    );
+
+    let cases: [(&str, &str, bool); 13] = [
+        ("ref mut i64 -> unit", "void (*{name})(int64_t *)", false),
+        ("ref mut i8 -> unit", "void (*{name})(int8_t *)", false),
+        ("ref mut bool -> unit", "void (*{name})(int32_t *)", false),
+        (
+            "ref mut K -> unit",
+            "void (*{name})(tz_handle_4Main_1K *)",
+            false,
+        ),
+        (
+            "ref mut P -> unit",
+            "void (*{name})(tz_record_4Main_1P *)",
+            true,
+        ),
+        ("P -> i64", "int64_t (*{name})(tz_record_4Main_1P)", true),
+        ("i32 -> P", "tz_record_4Main_1P (*{name})(int32_t)", true),
+        (
+            "ref [i32] -> i64",
+            "int64_t (*{name})(const int32_t *, int64_t)",
+            false,
+        ),
+        (
+            "ref mut [f32] -> unit",
+            "void (*{name})(float *, int64_t)",
+            false,
+        ),
+        (
+            "ref [Complex<f32>] -> f32",
+            "float (*{name})(const float *, int64_t)",
+            false,
+        ),
+        (
+            "ref [P] -> i64",
+            "int64_t (*{name})(const tz_record_4Main_1P *, int64_t)",
+            true,
+        ),
+        (
+            "ref mut [P] -> unit",
+            "void (*{name})(tz_record_4Main_1P *, int64_t)",
+            true,
+        ),
+        (
+            "ref P -> i32",
+            "int32_t (*{name})(const tz_record_4Main_1P *)",
+            true,
+        ),
+    ];
+    let dir = std::env::temp_dir().join(format!("tz-gd56-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let mut index = 0;
+    for (sig, expected_fmt, uses_p) in cases {
+        for pos in 0..3 {
+            let (source, expected, name) = match pos {
+                0 => (
+                    format!(
+                        "@c_layout\nrecord P {{ x: i32, y: f64 }}\nextern type copy K\nextern def each :: ({sig}) -> unit\n"
+                    ),
+                    expected_fmt.replace("{name}", "arg0"),
+                    "fn",
+                ),
+                1 => (
+                    format!(
+                        "@c_layout\nrecord P {{ x: i32, y: f64 }}\nextern type copy K\nextern def each :: FnPtr<({sig})> -> unit\n"
+                    ),
+                    expected_fmt.replace("{name}", "arg0"),
+                    "fnptr",
+                ),
+                _ => (
+                    format!(
+                        "@c_layout\nrecord P {{ x: i32, y: f64 }}\nextern type copy K\n@c_layout\nrecord T {{ cb: FnPtr<({sig})> }}\nextern def reg :: ref T -> unit\n"
+                    ),
+                    expected_fmt.replace("{name}", "cb"),
+                    "field",
+                ),
+            };
+            let header = emit_c_header(&source)
+                .unwrap_or_else(|e| panic!("{sig} ({name}): {}: {}", e.code, e.message));
+            assert!(
+                header.contains(&expected),
+                "{sig} ({name}): expected `{expected}` in:\n{header}"
+            );
+            if uses_p {
+                let def_marker = "typedef struct tz_record_4Main_1P {";
+                assert_eq!(
+                    header.matches(def_marker).count(),
+                    1,
+                    "{sig} ({name}): P struct must be defined once:\n{header}"
+                );
+                let def_at = header.find(def_marker).unwrap();
+                let use_at = header.find(&expected).unwrap();
+                assert!(
+                    def_at < use_at,
+                    "{sig} ({name}): P struct must precede use:\n{header}"
+                );
+            }
+            if pos < 2 {
+                assert!(
+                    !header.contains("tsuzuri_alloc"),
+                    "{sig} ({name}): unexpected tsuzuri_alloc:\n{header}"
+                );
+            }
+            let hdr_path = dir.join(format!("case_{index}.h"));
+            let c_path = dir.join(format!("case_{index}.c"));
+            fs::write(&hdr_path, &header).unwrap();
+            fs::write(&c_path, format!("#include \"case_{index}.h\"\n")).unwrap();
+            let c_ok = Command::new("clang")
+                .args([
+                    "-std=c11",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-fsyntax-only",
+                    c_path.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                c_ok.status.success(),
+                "C11 failed for {sig} ({name}):\n{}\n{header}",
+                String::from_utf8_lossy(&c_ok.stderr)
+            );
+            let cpp_ok = Command::new("clang++")
+                .args([
+                    "-std=c++20",
+                    "-x",
+                    "c++",
+                    "-fsyntax-only",
+                    c_path.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                cpp_ok.status.success(),
+                "C++20 failed for {sig} ({name}):\n{}\n{header}",
+                String::from_utf8_lossy(&cpp_ok.stderr)
+            );
+            index += 1;
+        }
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
