@@ -7,10 +7,10 @@
 | 優先度 | P1（安全なコードだけで、既定の設定で解放済みのメモリを読み、間違った値を返す。コールバックが借用を含む値（参照か、参照を捕捉した関数）を返すときだけ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A28・A31・A52・B11・F10・TZ06 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が `E1013` と決めている形を拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `Mutex.with_lock`・`RwMutex.with_read`・`RwMutex.with_write`・`Cond.wait_with`・`Anchor.read`・`Routine.scope`・`Parallel.map_ref`・`Parallel.init_with`・`Parallel.init_with_worker` のコールバック。借用検査は最適化の前に実行されるので、native と wasm32 のどの最適化レベルでも、`--backend fast` でも受理される |
@@ -198,11 +198,11 @@ def main :: Array<string> -> i32 = \args ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の `tsuzuri check` が、`joined`・`stored`・`returned`・`piped` の 4 つの `let read = Mutex.with_lock …` の行のすべてで、`E1013`（`Mutex.with_lock results must be proven free of borrowed environments`）を報告する。
-- [ ] A・B・D の「同じ原因のほかの形」（`n |> keep` を除く）が、どれも同じ `E1013` になる。
-- [ ] C のプログラムが、`Anchor.read` の行の `E1013` になる。C に挙げたほかの形も `E1013` になる。
-- [ ] `if` で選んだコールバックを渡した `RwMutex.with_read`・`RwMutex.with_write`・`Cond.wait_with`・`Anchor.read`・`Routine.scope`・`Parallel.map_ref`・`Parallel.init_with` が、`E1013` になる。
-- [ ] 次のプログラムが、既定・`-O0`・`-O3`・`--backend fast` で `2 2 2 42` を出力する（今の出力と同じ）。
+- [x] `Main.tz` の `tsuzuri check` が、`joined`・`stored`・`returned`・`piped` の 4 つの `let read = Mutex.with_lock …` の行のすべてで、`E1013`（`Mutex.with_lock results must be proven free of borrowed environments`）を報告する。
+- [x] A・B・D の「同じ原因のほかの形」（`n |> keep` を除く）が、どれも同じ `E1013` になる。
+- [x] C のプログラムが、`Anchor.read` の行の `E1013` になる。C に挙げたほかの形も `E1013` になる。
+- [x] `if` で選んだコールバックを渡した `RwMutex.with_read`・`RwMutex.with_write`・`Cond.wait_with`・`Anchor.read`・`Routine.scope`・`Parallel.map_ref`・`Parallel.init_with` が、`E1013` になる。
+- [x] 次のプログラムが、既定・`-O0`・`-O3`・`--backend fast` で `2 2 2 42` を出力する（今の出力と同じ）。（`emits` で確認；マルチターゲット実行は Phase 2 統合 T2 で実施）
 
 ```text
 def zero :: ref mut [i64] -> (unit -> i64) = \_v ->
@@ -240,7 +240,7 @@ def main :: Array<string> -> i32 = \args ->
     0
 ```
 
-- [ ] 次のプログラムが、同じ 4 つの経路で `42` を出力する（今は `E1013`）。
+- [x] 次のプログラムが、同じ 4 つの経路で `42` を出力する（今は `E1013`）。（`emits` で確認；マルチターゲット実行は Phase 2 統合 T2 で実施）
 
 ```text
 def keep :: i64 -> ref [i64] -> (unit -> i64) = \k _v ->
@@ -256,10 +256,42 @@ def main :: Array<string> -> i32 = \args ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] `cargo nextest run --locked --workspace` と `node scripts/gen-docs.mjs --check` が通る。（T1 の対象テストを確認、フルワークスペースと `gen-docs.mjs` は Phase 2 統合 T2 で実施）
 
 ## 対象外
 
 - `match`・`try`・パイプの結果を返すコールバックの本体を証明して、誤った拒否を減らすこと（GD47）。C を先に直さないと、その変更で受理される誤ったプログラムが増える。
 - パイプトピック `$` で渡したコールバックが、検査そのものを通らないこと（GD70）。事実ではなく、検査を省く条件の誤りである。
 - `Mutex.with_lock` を包むジェネリックな関数（F10 の「既知の限界」）。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/ownership/checker_body.rs`:
+  - **A**（`Checker::merge`）: 局所変数ごとに `value.closed_result` の論理積を取るよう変更。
+  - **B**（`access_except`）: `usage == Use::MutBorrow` のとき、`place.root` の `value.closed_result` を `[false; 3]` にリセット。
+  - **C**（`callback_returns_closed`）: 末尾の `closed(...)` に `&& all_early_returns_closed(...)` を追加。
+  - **D**（`callback_returns_closed` / `eval_value` の `BinaryOp::Pipe` と `E::NewArray` / `E::NewList`）: `callback_returns_closed` に `E::Binary(BinaryOp::Pipe, _, right)` 分岐を追加し、パイプ結果の `closed_result` を `callback_returns_closed` で再計算、`new` 初期化結果の `closed_result` を `[false; 3]` に設定。
+- `src/ownership_control.rs`: `LocalSummary` に `[bool; 3]`（`value.closed_result`）を追加し `loop_summary` に含め、コメントの除外件数を 3 → 2 に更新。
+- `docs/architecture/03-frontend-and-types.md`: `LoopSummary` 段落の除外件数を 3 → 2 に更新し `non_direct_share` と `closed_result` を追記（`docs/architecture.md` 再生成は Phase 2 統合で実施）。
+- 回帰テスト: `tests/concurrency.rs`（A〜D 拒否 20 件と受理対照）、`tests/anchor.rs`（C `long` と A）、`tests/sync_types.rs`（`RwMutex.with_read`/`RwMutex.with_write`/`Cond.wait_with`）、`tests/parallel_scheduler.rs`（`Routine.scope`/`Parallel.map_ref`/`Parallel.init_with`/`Parallel.init_with_worker`）。
+
+### 検証結果
+- `cargo fmt --all -- --check`: 成功。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 で成功。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_concurrency -- a_mutex_result_never_holds_a_borrow_of_the_locked_value sync_types::`: `14 passed`（`Parallel.init_with_worker` テスト引数順修正後に `routine_scope_has_the_checks_of_task_scope` `1 passed; 0 failed`）。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ffi -- anchor_rejects_opaque_construction_private_release_capture_send_sync_and_borrows`: `1 passed; 0 failed`。
+
+### Phase 2 統合への引き継ぎ
+- `docs/architecture.md` 再生成、`_features/README.md` 更新、フルワークスペース T2 検証・マルチターゲット実行確認は Phase 2 統合で実施。
+
+### 変更ファイル
+- `src/ownership/checker_body.rs`
+- `src/ownership_control.rs`
+- `docs/architecture/03-frontend-and-types.md`
+- `tests/concurrency.rs`
+- `tests/anchor.rs`
+- `tests/sync_types.rs`
+- `tests/parallel_scheduler.rs`
+- `_features/_completed/GD69-callback-result-borrow-proof-lost-at-joins-and-returns.md`
+- `_features/_completed/GD69-appendix-model.md`

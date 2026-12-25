@@ -77,6 +77,16 @@ fn routine_scope_has_the_checks_of_task_scope() {
             assert_eq!(error.kind, Some("removed_task_api"), "{removed}");
         }
     }
+    // GD69: joined callbacks and early-returning callbacks are rejected for Routine.scope & Parallel.*.
+    for src in [
+        "def first :: ref [i64] -> i64 -> (unit -> i64) = \\v _i -> { let x = ref v[0]; \\() -> deref x }\ndef zero :: ref [i64] -> i64 -> (unit -> i64) = \\_v _i -> { \\() -> 0 }\nlet xs = [1i64, 2]\nlet mut f = zero\nif 1 > 0 then f = first\nlet _r = Routine.scope (ref xs) 2 f\n0",
+        "def first :: ref i64 -> (unit -> i64) = \\x -> { \\() -> deref x }\ndef zero :: ref i64 -> (unit -> i64) = \\_x -> { \\() -> 0 }\nlet xs = [1i64, 2]\nlet mut f = zero\nif 1 > 0 then f = first\nlet _r = Parallel.map_ref f (ref xs)\n0",
+        "def first :: ref [i64] -> i64 -> (unit -> i64) = \\v _i -> { let x = ref v[0]; \\() -> deref x }\ndef zero :: ref [i64] -> i64 -> (unit -> i64) = \\_v _i -> { \\() -> 0 }\nlet xs = [1i64, 2]\nlet mut f = zero\nif 1 > 0 then f = first\nlet _r = Parallel.init_with 2 (ref xs) f\n0",
+        "def early :: ref [i64] -> ref mut i64 -> i64 -> (unit -> i64) = \\v _w i ->\n    let x = ref v[0]\n    if i == 0 then return (\\() -> deref x)\n    \\() -> 0\nlet xs = [1i64, 2]\nlet _r = Parallel.init_with_worker 2 (ref xs) (\\() -> 0i64) early\n0",
+    ] {
+        let err = analyze(src).expect_err(src);
+        assert_eq!(err.code, "E1013", "{src}\n{}", err.message);
+    }
 }
 
 #[test]

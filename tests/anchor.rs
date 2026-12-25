@@ -130,6 +130,17 @@ fn anchor_rejects_opaque_construction_private_release_capture_send_sync_and_borr
             "E1013",
             Some(DiagnosticKind::AnchorValueRetainsBorrow),
         ),
+        // GD69 C & A: early `return` or merged callback in Anchor.read -> E1013 / anchor_result_retains_borrow
+        (
+            "record App { names: [string] }\ndef long :: ref App -> Maybe<ref string> = \\app ->\n    for i in 0 ..< app.names.length do\n        if app.names[i].length > 3 then return Some (ref app.names[i])\n    None\ndef main :: unit -> i32 = \\() ->\n    let app = Anchor.create (App { names: [\"abcd\"] })\n    let _r = Anchor.read long (Anchor.token (ref app))\n    0\n",
+            "E1013",
+            Some(DiagnosticKind::AnchorResultRetainsBorrow),
+        ),
+        (
+            "record App { names: [string] }\ndef first :: ref App -> (unit -> i64) = \\app -> { let s = ref app.names[0]; \\() -> s.length }\ndef zero :: ref App -> (unit -> i64) = \\_app -> { \\() -> 0 }\ndef main :: unit -> i32 = \\() ->\n    let app = Anchor.create (App { names: [\"abcd\"] })\n    let mut f = zero\n    if 1 > 0 then f = first\n    let _r = Anchor.read f (Anchor.token (ref app))\n    0\n",
+            "E1013",
+            Some(DiagnosticKind::AnchorResultRetainsBorrow),
+        ),
         // pure def calling Anchor.read -> E1029
         (
             "pure def bad :: i64 -> i64 = \\tok ->\n    match Anchor.read (\\(n: ref i64) -> deref n) tok with\n    | Result.Ok v -> v\n    | Result.Error _ -> 0\ndef main :: unit -> i32 = \\() -> 0\n",
