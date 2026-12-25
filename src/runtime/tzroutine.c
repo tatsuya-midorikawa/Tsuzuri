@@ -417,13 +417,22 @@ struct tz_trap_hooks {
 };
 extern __attribute__((weak)) struct tz_trap_hooks tsuzuri_trap_hooks;
 #endif
-#ifndef TSUZURI_SYNC_HOOKS_DEFINED
-#define TSUZURI_SYNC_HOOKS_DEFINED
-#define TZ_SYNC_HOOKS_PRESENT (&tsuzuri_sync_hooks != NULL)
-struct tz_sync_hooks {
-    _Atomic(void (*)(void)) abandon;
+#ifndef TSUZURI_BOUNDARY_HOOKS_DEFINED
+#define TSUZURI_BOUNDARY_HOOKS_DEFINED
+#define TZ_BOUNDARY_HOOKS_PRESENT (&tsuzuri_boundary_hooks != NULL)
+typedef struct {
+    void *spawn_scope;
+    uint32_t held_count;
+    uint32_t locks;
+    int32_t syscall_depth;
+    int32_t host_depth;
+    int32_t outside;
+} tsuzuri_boundary_state;
+struct tz_boundary_hooks {
+    _Atomic(void (*)(tsuzuri_boundary_state *)) enter;
+    _Atomic(void (*)(const tsuzuri_boundary_state *)) abandon;
 };
-extern __attribute__((weak)) struct tz_sync_hooks tsuzuri_sync_hooks;
+extern __attribute__((weak)) struct tz_boundary_hooks tsuzuri_boundary_hooks;
 #endif
 #else
 /* The hooks of src/runtime/trap.c, declared as trap.c declares them: without trap.c they are NULL.
@@ -442,12 +451,21 @@ struct tz_trap_hooks {
 };
 __attribute__((weak, visibility("hidden"))) struct tz_trap_hooks tsuzuri_trap_hooks;
 #endif
-#ifndef TSUZURI_SYNC_HOOKS_DEFINED
-#define TSUZURI_SYNC_HOOKS_DEFINED
-struct tz_sync_hooks {
-    _Atomic(void (*)(void)) abandon;
+#ifndef TSUZURI_BOUNDARY_HOOKS_DEFINED
+#define TSUZURI_BOUNDARY_HOOKS_DEFINED
+typedef struct {
+    void *spawn_scope;
+    uint32_t held_count;
+    uint32_t locks;
+    int32_t syscall_depth;
+    int32_t host_depth;
+    int32_t outside;
+} tsuzuri_boundary_state;
+struct tz_boundary_hooks {
+    _Atomic(void (*)(tsuzuri_boundary_state *)) enter;
+    _Atomic(void (*)(const tsuzuri_boundary_state *)) abandon;
 };
-__attribute__((weak, visibility("hidden"))) struct tz_sync_hooks tsuzuri_sync_hooks;
+__attribute__((weak, visibility("hidden"))) struct tz_boundary_hooks tsuzuri_boundary_hooks;
 #endif
 #endif
 
@@ -1847,7 +1865,8 @@ __attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_os_sleep_h
 static int32_t tzr_sleep_if_routine(int64_t ns);
 TZR_API void tsuzuri_tz_blocking_enter(void);
 TZR_API void tsuzuri_tz_blocking_exit(void);
-static void tzr_abandon(void);
+static void tzr_boundary_enter(tsuzuri_boundary_state *state);
+static void tzr_abandon(const tsuzuri_boundary_state *state);
 static int32_t tzr_net_ctx_status(void *opaque);
 #if !defined(_WIN32) || defined(TZ_NET_WINSOCK)
 static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
@@ -1886,10 +1905,13 @@ static void tzr_init(void) {
     atomic_store_explicit(&tsuzuri_blocking_enter_hook, tsuzuri_tz_blocking_enter, memory_order_release);
     atomic_store_explicit(&tsuzuri_blocking_exit_hook, tsuzuri_tz_blocking_exit, memory_order_release);
 #if defined(_WIN32)
-    if (TZ_SYNC_HOOKS_PRESENT)
-        atomic_store_explicit(&tsuzuri_sync_hooks.abandon, tzr_abandon, memory_order_release);
+    if (TZ_BOUNDARY_HOOKS_PRESENT) {
+        atomic_store_explicit(&tsuzuri_boundary_hooks.enter, tzr_boundary_enter, memory_order_release);
+        atomic_store_explicit(&tsuzuri_boundary_hooks.abandon, tzr_abandon, memory_order_release);
+    }
 #else
-    atomic_store_explicit(&tsuzuri_sync_hooks.abandon, tzr_abandon, memory_order_release); /* trap.c, after a trap that a boundary caught */
+    atomic_store_explicit(&tsuzuri_boundary_hooks.enter, tzr_boundary_enter, memory_order_release);
+    atomic_store_explicit(&tsuzuri_boundary_hooks.abandon, tzr_abandon, memory_order_release); /* trap.c, after a trap that a boundary caught */
 #endif
     atomic_store_explicit(&tsuzuri_net_ctx_status_hook, tzr_net_ctx_status, memory_order_release);
 #if !defined(_WIN32) || defined(TZ_NET_WINSOCK)
@@ -4290,9 +4312,7 @@ TZR_API void tsuzuri_tz_held_restore(int32_t depth) {
 }
 
 #if !defined(TZR_JSPI)
-/* A trap that a boundary of --trap-mode return caught leaves its call: the locks that the call's
- * thread took are released (its thread held none when it entered the boundary). */
-static void tzr_abandon(void) { tsuzuri_tz_held_restore(0); }
+/* moved below tzr_timers so tzr_abandon can inspect scope->timers without changing lock order (GB36) */
 #endif
 
 /* Once and OnceValue (TZ06): the word is 0 not run, 1 running, 2 done. begin returns 1 to the caller
@@ -4646,6 +4666,73 @@ static struct {
     .wake = TZR_COND_INIT, /* Linux initializes it with the monotonic clock (tzr_timer_cond_init) */
 #endif
 };
+
+#if !defined(TZR_JSPI)
+/* Records the calling thread's scheduler state on entry to a --trap-mode return boundary without
+ * calling tzr_current(), so an outside host thread is not counted as running (GB36). */
+static void tzr_boundary_enter(tsuzuri_boundary_state *state) {
+    tzr_m *m = tzr_this_m();
+    tzr_g *g = (m != NULL && m->curg != NULL) ? m->curg : tzr_tls_pseudo;
+    if (g == NULL) {
+        state->spawn_scope = NULL;
+        state->held_count = 0;
+        state->locks = 0;
+        state->syscall_depth = 0;
+        state->host_depth = 0;
+        state->outside = 1;
+        return;
+    }
+    state->spawn_scope = g->spawn_scope;
+    state->held_count = g->held_count;
+    state->locks = g->locks;
+    state->syscall_depth = (m != NULL && m->curg != NULL) ? m->syscall_depth : 0;
+    state->host_depth = g->host_depth;
+    state->outside = g->outside;
+}
+
+/* Restores the calling thread's scheduler state saved by tzr_boundary_enter after a trap caught by
+ * a --trap-mode return boundary (GB36). Locks are released before decrementing npseudo_running so
+ * tzr_checkdead does not mistake a waiter about to wake for a deadlock. */
+static void tzr_abandon(const tsuzuri_boundary_state *state) {
+    tzr_m *m = tzr_this_m();
+    int is_worker = m != NULL && m->curg != NULL;
+    if (is_worker && m->syscall_depth > 0) {
+        m->syscall_depth = 0;
+        tzr_exitsyscall(m);
+    }
+    tzr_g *g = is_worker ? m->curg : tzr_tls_pseudo;
+    if (g == NULL) return;
+    tsuzuri_tz_held_restore((int32_t)state->held_count);
+    tzr_scope *target = (tzr_scope *)state->spawn_scope;
+    while (g->spawn_scope != target && g->spawn_scope != NULL) {
+        tzr_scope *scope = g->spawn_scope;
+        g->spawn_scope = scope->outer;
+        tzr_lock_acquire(&scope->lock);
+        int64_t live = scope->live;
+        tzr_lock_release(&scope->lock);
+        tzr_lock_acquire(&tzr_timers.lock);
+        int has_timers = scope->timers != NULL;
+        tzr_lock_release(&tzr_timers.lock);
+        if (live == 0 && !has_timers) free(scope);
+    }
+    if (is_worker) {
+        while (g->locks > state->locks) tzr_unlockm(g);
+        if (state->syscall_depth > 0) {
+            tzr_entersyscall(m);
+            m->syscall_depth = state->syscall_depth;
+        }
+    } else if (g->kind == TZR_KIND_THREAD) {
+        g->host_depth = state->host_depth;
+        if (state->outside && !g->outside) {
+            tzr_mutex_lock(&tzr_sched.lock);
+            g->outside = 1;
+            tzr_sched.npseudo_running--;
+            tzr_checkdead();
+            tzr_mutex_unlock(&tzr_sched.lock);
+        }
+    }
+}
+#endif
 
 #if defined(TZR_JSPI)
 /* WebAssembly has no timer thread (TZ09): the glue sets a setTimeout to the earliest deadline that

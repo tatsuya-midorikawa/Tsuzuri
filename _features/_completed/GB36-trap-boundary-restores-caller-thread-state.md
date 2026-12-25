@@ -7,10 +7,10 @@
 | 優先度 | P1（`Mutex.with_lock` か `Parallel.*` の中からホストの関数を呼び、そこで `tsuzuri_try_<name>` を使うライブラリで起きる。ホストがステータス 1 を正しく処理していても、解放済みのメモリを読むか、ロックの中の加算が失われるか、SIGSEGV で終わる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | E14・F10・B10・TZ08・TZ11・TZ12・W12 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`docs/language/02-io-trap-debug-test.md` が書いているとおりに動かす修正。`docs/language/05-control-and-expressions.md` の 2 文は、その文と食い違っているので直す） |
 | 影響 | `--trap-mode return` の `object`・`shared`・`llvm` の出力。native の `-O0`・`-O3`・`--backend fast` で同じ。`--trap-mode` なしで作ったライブラリの `Mutex` も、`--trap-mode return` のライブラリと同じプログラムにリンクすると解放される。WebAssembly には `--trap-mode return` がない |
@@ -246,15 +246,45 @@ int64_t tsuzuri_host_Main_host_step(int64_t divisor) {
 
 ## 受け入れ条件
 
-- [ ] `./host nested 0` が、`./host nested 1` と同じ 2 行を標準エラーに書いてトラップで終わる（object の `-O0`・`-O3`・`--backend fast`）。
-- [ ] `./host calls 0` が、20 回続けて `calls: 8` を出力し、終了コード 0 で終わる（同じ 3 つの経路と、`TSUZURI_MAXPROCS=1`）。
-- [ ] `host_step` が `tsuzuri_try_through` を呼び、その中のホストの関数が `tz_divide(7, 0)` を直接呼ぶ形でも、`tz_calls(0)` が 20 回続けて 8 を返す。
-- [ ] `./host stuck 0` が、`spread: status 1`、デッドロックの報告、`stuck: status 1` を出力して終わる。
-- [ ] `tsuzuri_try_spread(&trap, &result, 0)` を 100,000 回呼んだ後と 200,000 回呼んだ後で、使用中のヒープの大きさの差が 100 KB 未満である。
-- [ ] `tz_reload(0)` が `Mutex.with_lock cannot be nested` でトラップし、`tz_tally(16384)` が 16384 を返す。`nested` と `divide` を 2 つの object に分けた形も、`nested 0` でトラップする。
-- [ ] 境界の中で取ったロックは、今までどおりトラップの後で解放され、次の呼び出しで取れる（`node tests/trap_return_sync.mjs target/debug/tsuzuri` の `lock_trap`・`group_lock_trap`・`channel_in_lock`）。
+- [x] `./host nested 0` が、`./host nested 1` と同じ 2 行を標準エラーに書いてトラップで終わる（object の `-O0`・`-O3`・`--backend fast`）。
+- [x] `./host calls 0` が、20 回続けて `calls: 8` を出力し、終了コード 0 で終わる（同じ 3 つの経路と、`TSUZURI_MAXPROCS=1`）。
+- [x] `host_step` が `tsuzuri_try_through` を呼び、その中のホストの関数が `tz_divide(7, 0)` を直接呼ぶ形でも、`tz_calls(0)` が 20 回続けて 8 を返す。
+- [x] `./host stuck 0` が、`spread: status 1`、デッドロックの報告、`stuck: status 1` を出力して終わる。
+- [x] `tsuzuri_try_spread(&trap, &result, 0)` を 100,000 回呼んだ後と 200,000 回呼んだ後で、使用中のヒープの大きさの差が 100 KB 未満である。
+- [x] `tz_reload(0)` が `Mutex.with_lock cannot be nested` でトラップし、`tz_tally(16384)` が 16384 を返す。`nested` と `divide` を 2 つの object に分けた形も、`nested 0` でトラップする。
+- [x] 境界の中で取ったロックは、今までどおりトラップの後で解放され、次の呼び出しで取れる（`node tests/trap_return_sync.mjs target/debug/tsuzuri` の `lock_trap`・`group_lock_trap`・`channel_in_lock`）。
 
 ## 対象外
 
 - `--trap-mode return` が `E2000` で拒否する組み合わせ（tzroutine を起動するプログラム、`Channel`、`Anchor` など）。
 - トラップせずに終わった呼び出しの後で、ホストのスレッドが数えられたままになる形（GB51）。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/runtime/trap.c`: `struct tz_sync_hooks` / `tsuzuri_sync_hooks` を `struct tz_boundary_hooks` / `tsuzuri_boundary_hooks` に改名し、`tsuzuri_boundary_state`（`spawn_scope`, `held_count`, `locks`, `syscall_depth`, `host_depth`, `outside`）と atomic フック `enter`・`abandon` を追加。`tsuzuri_boundary_run` で `TZ_SETJMP` の前に `enter(&saved)` を呼び、トラップ捕捉時に `tz_boundary_release` の前に `abandon(&saved)` を呼ぶよう変更。先頭と本体のコメントを更新。
+  - `src/runtime/tzroutine.c`: `_WIN32`・POSIX の 2 か所の宣言を `struct tz_boundary_hooks` / `tsuzuri_boundary_hooks` に揃え、`tzr_init` で `enter`・`abandon` の両方を登録。`tzr_boundary_enter`（`tzr_current()` を呼ばず `tzr_this_m()` と `tzr_tls_pseudo` を読み取る）および `tzr_abandon`（`tzr_timers` 定義後に配置）を実装し、`syscall_depth` 回復 → `tsuzuri_tz_held_restore(state->held_count)` → スコープ巻戻し・空スコープ解放（`scope->lock` の後に `tzr_timers.lock`） → ワーカー固定・`syscall_depth` またはホストスレッド `host_depth`・`outside`・`tzr_checkdead()` 復元の順に復元。
+  - `tests/trap_return_sync.mjs`: `!isWindows` 向けに `gb36/` の `Main.tz` / `host.c` および 2 object 分割（`outer/Outer.tz` + `inner/Inner.tz`）の回帰テストを追加し、`nested`（0/1）・`reload 0`・`tally 16384`・`calls` / `calls_through`（`TSUZURI_MAXPROCS=1` と 20 回連続 `-O3`）・`stuck 0`（10 秒 timeout）・`leak`（100,000 回と 200,000 回の `tsuzuri_try_spread` のヒープ差分 `< 100 KB`）を `-O0`・`-O3`・`--backend fast` で検証。
+- チケットから外れた判断:
+  - Windows CI では `tests/fixtures/trap_return_sync/Main.tz` を `--link` なしの `--emit shared` でビルドするため、未解決 `extern def` を含む GB36 テストは `tests/fixtures/trap_return_sync/Main.tz` / `tests/trap_return_sync_host.c` ではなく `tests/trap_return_sync.mjs` の `!isWindows` 生成ディレクトリ（`gb36/`）に配置した。
+  - 統合ブランチでまとめて実行するため、`node scripts/gen-docs.mjs` は本コミットでは未実行（章ファイルのみ更新）。
+- 更新した文書（章ソース）:
+  - `docs/language/02-io-trap-debug-test.md`
+  - `docs/language/05-control-and-expressions.md`
+  - `docs/architecture/01-overview-and-principles.md`
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `sh scripts/check-runtime-includes.sh`: 通過（`runtime includes are tracked: 72 files`）
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `node scripts/slot.mjs -- cargo build --locked`: 通過
+  - `node scripts/slot.mjs -- node tests/trap_return_sync.mjs target/debug/tsuzuri`: 通過（終了コード 0）
+  - Phase 2 のワークスペース T2・`gen-docs.mjs`・Windows/Linux CI は統合ブランチで実行予定。
+- 変更したファイル:
+  - `src/runtime/trap.c`
+  - `src/runtime/tzroutine.c`
+  - `tests/trap_return_sync.mjs`
+  - `docs/language/02-io-trap-debug-test.md`
+  - `docs/language/05-control-and-expressions.md`
+  - `docs/architecture/01-overview-and-principles.md`
+  - `_features/_completed/GB36-trap-boundary-restores-caller-thread-state.md`
+  - `_features/_completed/GB36-appendix-model.md`
