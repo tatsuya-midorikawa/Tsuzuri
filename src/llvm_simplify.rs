@@ -3184,7 +3184,7 @@ impl<'a> Simplifier<'a> {
         let bound_len = known.bound.len();
         let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
         let mut pre_slots: Vec<Option<(Local, TypedExpr)>> = Vec::new();
-        let mut kind1_entries: Vec<(usize, Local, Known)> = Vec::new();
+        let mut kind1_entries: Vec<(usize, Local, Known, Option<TypedExpr>)> = Vec::new();
         let mut subst_entries: Vec<(usize, TypedExpr)> = Vec::new();
         let mut drop_binding_count: usize = 0;
         let mut kind5_drop_count: usize = 0;
@@ -3206,7 +3206,7 @@ impl<'a> Simplifier<'a> {
                         span: param.span,
                         provenance: Provenance::Generated,
                     };
-                    kind1_entries.push((pre_slots.len(), local, k));
+                    kind1_entries.push((pre_slots.len(), local, k, None));
                     pre_slots.push(None);
                 }
                 KnownArg::Atom(atom)
@@ -3285,6 +3285,22 @@ impl<'a> Simplifier<'a> {
                 {
                     return None;
                 }
+                let orig_arg = if matches!(arg.kind, TypedExprKind::Block { .. }) {
+                    let mut skipped = BTreeSet::new();
+                    let mut cur = &arg;
+                    while let TypedExprKind::Block { bindings, result } = &cur.kind {
+                        for (l, _) in bindings {
+                            skipped.insert(l.id);
+                        }
+                        cur = result;
+                    }
+                    for (hl, _) in &hoisted {
+                        skipped.remove(&hl.id);
+                    }
+                    (!skipped.iter().any(|&id| expr_mentions_local(cur, id))).then(|| cur.clone())
+                } else {
+                    Some(arg.clone())
+                };
                 for (hl, hi) in hoisted {
                     if hl.mutable {
                         added_mutated.push(hl.id);
@@ -3299,7 +3315,7 @@ impl<'a> Simplifier<'a> {
                     span: param.span,
                     provenance: Provenance::Generated,
                 };
-                kind1_entries.push((pre_slots.len(), local, k));
+                kind1_entries.push((pre_slots.len(), local, k, orig_arg));
                 pre_slots.push(None);
                 continue;
             }
@@ -3447,7 +3463,7 @@ impl<'a> Simplifier<'a> {
         // Save/restore outer env entries that collide (fresh IDs never collide, but restore cleanly).
         let mut saved_known = Vec::new();
         let mut saved_pending = Vec::new();
-        for (_, local, known) in &kind1_entries {
+        for (_, local, known, _) in &kind1_entries {
             saved_known.push((local.id, state.env_known.insert(local.id, known.clone())));
             saved_pending.push((
                 local.id,
@@ -3479,11 +3495,20 @@ impl<'a> Simplifier<'a> {
         }
         // Process from highest `slot_idx` to lowest so inserting a staged temporary for a
         // borrowed callback never shifts the saved index of an unprocessed entry.
-        for (slot_idx, local, known) in kind1_entries.into_iter().rev() {
+        for (slot_idx, local, known, orig_arg) in kind1_entries.into_iter().rev() {
             let used = state.pending_mat.get(&local.id).is_some_and(|(_, u)| *u)
                 || body_locals.contains(&local.id);
             if used {
                 if known.borrowed {
+                    let reuse_place = orig_arg.filter(|orig| match &orig.kind {
+                        TypedExprKind::Local(_) => true,
+                        TypedExprKind::Borrow(place, false) => place.is_place(),
+                        _ => false,
+                    });
+                    if let Some(orig) = reuse_place {
+                        pre_slots[slot_idx] = Some((local, orig));
+                        continue;
+                    }
                     // Stage inner value so the borrowed ref outlives the entire inlined block.
                     let inner_expr = self.materialize(&Known {
                         borrowed: false,
