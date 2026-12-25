@@ -14247,13 +14247,97 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The shared borrow of the base of `?[` and `?@[`: its local, its initializer, and a use.
+    fn optional_index_starts_at_temp(&self, mut expr: &TypedExpr) -> bool {
+        let mut through_deref = false;
+        loop {
+            match &expr.kind {
+                TypedExprKind::Field(inner, _)
+                | TypedExprKind::BorrowOperand(inner)
+                | TypedExprKind::ReferenceOperand(inner) => expr = inner,
+                TypedExprKind::Dereference(inner) => {
+                    through_deref = true;
+                    expr = inner;
+                }
+                TypedExprKind::Call(callee, args)
+                    if through_deref
+                        && args.len() == 1
+                        && matches!(
+                            callee.kind,
+                            TypedExprKind::Function(FunctionRef::Builtin(BuiltinInstance {
+                                builtin: Builtin::RcGet | Builtin::ArcGet,
+                                ..
+                            }))
+                        ) =>
+                {
+                    expr = &args[0];
+                }
+                TypedExprKind::Borrow(inner, false) => {
+                    through_deref = false;
+                    expr = inner;
+                }
+                _ => {
+                    return !through_deref
+                        && !expr.is_place()
+                        && constants::constant_id(expr)
+                            .is_none_or(|id| !self.names.constants.contains(&id));
+                }
+            }
+        }
+    }
+
+    fn wrap_optional_index_base(
+        &mut self,
+        base_ref_local: Local,
+        base_borrow: TypedExpr,
+        body: TypedExpr,
+        out_ty: &Type,
+        span: Span,
+        from_temp: bool,
+    ) -> TypedExpr {
+        let kind = if from_temp {
+            let match_ty = base_borrow.ty.clone();
+            let match_span = base_borrow.span;
+            let subject = self.index_generated_local("$opt.match.", match_ty.clone(), match_span);
+            let subject_use = TypedExpr {
+                kind: TypedExprKind::Local(subject.id),
+                ty: match_ty,
+                span: match_span,
+            };
+            TypedExprKind::Match(Box::new(TypedMatch {
+                local: subject,
+                value: Box::new(base_borrow),
+                arms: vec![TypedMatchArm {
+                    alternatives: vec![PatternAlternative {
+                        steps: Vec::new(),
+                        bindings: vec![(base_ref_local, subject_use)],
+                    }],
+                    guard: None,
+                    body,
+                    borrowed: BTreeSet::new(),
+                }],
+            }))
+        } else {
+            TypedExprKind::Block {
+                bindings: vec![(base_ref_local, base_borrow)],
+                result: Box::new(body),
+            }
+        };
+        TypedExpr {
+            kind,
+            ty: out_ty.clone(),
+            span,
+        }
+    }
+
+    /// The shared borrow of the base of `?[` and `?@[`: its local, its initializer, a use, and
+    /// whether the base starts at a temporary (which needs a `match` scope instead of a `let`).
     fn optional_index_base_borrow(
         &mut self,
         base: TypedExpr,
         base_ty: &Type,
         span: Span,
-    ) -> (Local, TypedExpr, TypedExpr) {
+    ) -> (Local, TypedExpr, TypedExpr, bool) {
+        let from_temp = self.optional_index_starts_at_temp(&base);
         let borrow_span = if !base.is_place() {
             if constants::constant_id(&base).is_none_or(|id| !self.names.constants.contains(&id)) {
                 self.explicit_rvalue_borrows
@@ -14276,7 +14360,7 @@ impl<'a> Checker<'a> {
             ty: ref_base_ty,
             span: borrow_span,
         };
-        (base_ref_local, base_borrow, base_ref_use)
+        (base_ref_local, base_borrow, base_ref_use, from_temp)
     }
 
     /// `base?[key]` for a base and a key that are already unwrapped.
@@ -14288,19 +14372,19 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Result<(TypedExpr, Type), Diagnostic> {
         let base_ty = self.inference.resolve(&base.ty);
-        let (base_ref_local, base_borrow, base_ref_use) =
+        let (base_ref_local, base_borrow, base_ref_use, from_temp) =
             self.optional_index_base_borrow(base, &base_ty, span);
         let (body, out_ty) =
             self.optional_index_concrete_pair(maybe_uid, base_ref_use, base_ty, key, span, "?@[")?;
         Ok((
-            TypedExpr {
-                kind: TypedExprKind::Block {
-                    bindings: vec![(base_ref_local, base_borrow)],
-                    result: Box::new(body),
-                },
-                ty: out_ty.clone(),
+            self.wrap_optional_index_base(
+                base_ref_local,
+                base_borrow,
+                body,
+                &out_ty,
                 span,
-            },
+                from_temp,
+            ),
             out_ty,
         ))
     }
@@ -14452,7 +14536,7 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Result<(TypedExpr, Type), Diagnostic> {
         let base_ty = self.inference.resolve(&base.ty);
-        let (base_ref_local, base_borrow, base_ref_use) =
+        let (base_ref_local, base_borrow, base_ref_use, from_temp) =
             self.optional_index_base_borrow(base, &base_ty, span);
         let map_key_ty = self.optional_map_key_type(&base_ty);
         let key_hint = map_key_ty
@@ -14517,14 +14601,14 @@ impl<'a> Checker<'a> {
         };
 
         Ok((
-            TypedExpr {
-                kind: TypedExprKind::Block {
-                    bindings: vec![(base_ref_local, base_borrow)],
-                    result: Box::new(body),
-                },
-                ty: out_ty.clone(),
+            self.wrap_optional_index_base(
+                base_ref_local,
+                base_borrow,
+                body,
+                &out_ty,
                 span,
-            },
+                from_temp,
+            ),
             out_ty,
         ))
     }

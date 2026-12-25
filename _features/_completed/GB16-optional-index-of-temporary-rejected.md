@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A55・A56・A54 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルで作った無作為な式のプログラムで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりに受理する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 配列・固定長配列・`Vec`・リストの一時値への `?[k]` と `k?@[…]`。型検査での変換の誤りなので、すべての経路とターゲットに共通 |
@@ -79,12 +79,23 @@ match ref base with | $opt.base -> { let $opt.idx = key; if 範囲内 then Some 
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`-O0`・`-O3`・`-O0 --backend fast` で `4` を出力する。`?[1]` を `?[9]` に変えると `-1` を出力する。
-- [ ] 「同じ原因のほかの形」の 13 個の式がすべて受理され、`k = 1` で 2 番目の要素の `Some` を、`k = 9` で `None` を返す。
-- [ ] `def words :: i64 -> [string] = \n -> [$"{n}", "x"]` の `(words 3)?[k]` と、`(Map.insert 1i64 5i64 (Map.empty()))?[k]` が、`E1013` のままである。
-- [ ] 今も受理される `NUMS?[k]`（上の定数）、`all?[k]`（変数）、`(Some (numbers 3))?[k]` が、`k = 1` で `Some 6`・`Some 4`・`Some 4` を、`k = 9` で `None` を返す（`all` は `numbers 3` を束縛した変数、`numbers n` は `[n, n + 1, n + 2]`）。
-- [ ] `cargo nextest run --locked --test suite_types index_class::` が通る。
+- [x] `Main.tz` が、`-O0`・`-O3`・`-O0 --backend fast` で `4` を出力する。`?[1]` を `?[9]` に変えると `-1` を出力する。
+- [x] 「同じ原因のほかの形」の 13 個の式がすべて受理され、`k = 1` で 2 番目の要素の `Some` を、`k = 9` で `None` を返す。
+- [x] `def words :: i64 -> [string] = \n -> [$"{n}", "x"]` の `(words 3)?[k]` と、`(Map.insert 1i64 5i64 (Map.empty()))?[k]` が、`E1013` のままである。
+- [x] 今も受理される `NUMS?[k]`（上の定数）、`all?[k]`（変数）、`(Some (numbers 3))?[k]` が、`k = 1` で `Some 6`・`Some 4`・`Some 4` を、`k = 9` で `None` を返す（`all` は `numbers 3` を束縛した変数、`numbers n` は `[n, n + 1, n + 2]`）。
+- [x] `cargo nextest run --locked --test suite_types index_class::` が通る。
 
 ## 対象外
 
 - 要素が `Copy` でない一時値の検索を、同じ文の中で使う形（`match (words 3)?[k] with | Some v -> v.length | …`）の受理。結果の `Maybe<ref T>` が一時値の借用を持つので、今と同じく拒否する。
+
+## 実装と検証（2026-12-25）
+
+- 実装した変更:
+  - `src/check/checker_expr.rs`: `optional_index_starts_at_temp`（`Field`・`BorrowOperand`・`ReferenceOperand`・`Dereference`・`Rc.get`／`Arc.get`・`Borrow(_, false)` をたどり、`through_deref` を経ない非場所・非定数を判定）と `wrap_optional_index_base` を追加。一時値から始まる場合は `TypedExprKind::Block` の代わりに、隠し対象 `$opt.match.` から `base_ref_local` を腕の束縛として受け取る単一腕 `TypedExprKind::Match` で包み（`eval_match` が `subject` の loan を消去しても `base_ref_local` が借用を保持する）、`optional_index_typed_pair` と `optional_index_with_base` の両方から共通利用する。
+  - `tests/index_class.rs`: `gb16_optional_index_of_temporary_values` を追加（`Main.tz` の `-O0`・`-O3`・`-O0 --backend fast` で `4` / `-1`、13 個の一時値形式と定数・変数・`Maybe` 対照の `k = 1` / `k = 9` を `-O0`・`-O3` で実行確認、非 `Copy` 配列と `Map` の `E1013` 維持）。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_types index_class:: --profile ci`: `27 passed, 611 skipped`
+- 文書の更新: 不要（既存の言語仕様どおりの動作への修正）。
