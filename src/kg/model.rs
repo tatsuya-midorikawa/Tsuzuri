@@ -129,6 +129,8 @@ pub struct ModuleInfo {
     pub key: String,
     pub origin: String,
     pub source: usize,
+    /// SHA-256 of declarations not reachable via `calls` edges (`""` when none; GC82).
+    pub declarations: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -651,11 +653,29 @@ impl KgModel {
         let mut modules: Vec<ModuleInfo> = capture
             .modules
             .iter()
-            .map(|module| ModuleInfo {
-                id: module.id.clone(),
-                key: module.key.clone(),
-                origin: module.origin.clone(),
-                source: module.source,
+            .map(|module| {
+                let declarations =
+                    if module.declarations.is_empty() && module.declaration_spans.is_empty() {
+                        String::new()
+                    } else {
+                        let mut hash = crate::cache::Sha256::new();
+                        hash.field("tz-kg-decls", &module.declarations);
+                        let text = inputs.get(module.source).map(|input| input.text);
+                        for &(start, end) in &module.declaration_spans {
+                            match text.and_then(|source| source.get(start..end)) {
+                                Some(slice) => hash.field("slice", slice.as_bytes()),
+                                None => hash.field("missing", b""),
+                            }
+                        }
+                        super::input::hex(&hash.finalize())
+                    };
+                ModuleInfo {
+                    id: module.id.clone(),
+                    key: module.key.clone(),
+                    origin: module.origin.clone(),
+                    source: module.source,
+                    declarations,
+                }
             })
             .collect();
         modules.sort_by(|a, b| a.id.cmp(&b.id));

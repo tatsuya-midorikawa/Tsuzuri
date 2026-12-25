@@ -50,6 +50,35 @@ pub fn source_hash(project: &Project) -> [u8; 32] {
     hash.finalize()
 }
 
+/// The SHA-256 of every manifest in `project.manifests` (package name, relative path, and text),
+/// independent of source file changes (GC82).
+pub fn manifests_hash(project: &Project) -> [u8; 32] {
+    let mut manifests: Vec<(&str, String, &[u8])> = project
+        .manifests
+        .iter()
+        .map(|source| {
+            (
+                source
+                    .package
+                    .as_ref()
+                    .map_or("", |package| package.name.as_str()),
+                source.relative_path.to_string_lossy().replace('\\', "/"),
+                source.text.as_bytes(),
+            )
+        })
+        .collect();
+    manifests
+        .sort_by(|a, b| (a.0.as_bytes(), a.1.as_bytes()).cmp(&(b.0.as_bytes(), b.1.as_bytes())));
+    let mut hash = Sha256::new();
+    hash.field("tz-kg-manifests", &KG_FORMAT.to_le_bytes());
+    for (package, path, text) in manifests {
+        hash.field("package", package.as_bytes());
+        hash.field("path", path.as_bytes());
+        hash.field("manifest", text);
+    }
+    hash.finalize()
+}
+
 /// Computes `source_hash` as `project` would have produced it for `profile`, filtering
 /// `project.sources` and `project.inactive` through each package's `[sources]` rules (GA43).
 pub fn source_hash_for_profile(

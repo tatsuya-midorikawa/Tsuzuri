@@ -1348,6 +1348,7 @@ fn publish_reuses_unchanged_files_by_hardlink_and_preserves_open_readers() {
             version: Some("0.1.0".into()),
             complete: true,
             source_hash: tsuzuri::kg::input::digest(main_fact.as_bytes()),
+            manifests: None,
             target: None,
             counts: vec![("modules".into(), 2), ("nodes".into(), 4)],
             modules: vec![
@@ -1357,6 +1358,7 @@ fn publish_reuses_unchanged_files_by_hardlink_and_preserves_open_readers() {
                     origin: "project".into(),
                     path: "Main.tz".into(),
                     source: "00".into(),
+                    declarations: Some(String::new()),
                 },
                 ModuleEntry {
                     name: "Sdk::A".into(),
@@ -1364,6 +1366,7 @@ fn publish_reuses_unchanged_files_by_hardlink_and_preserves_open_readers() {
                     origin: "dependency:sdk".into(),
                     path: "../sdk/A.tz".into(),
                     source: "11".into(),
+                    declarations: Some(String::new()),
                 },
             ],
             files: digests,
@@ -1685,6 +1688,7 @@ fn concurrent_publish_stress_preserves_valid_graph() {
             version: None,
             complete: true,
             source_hash: format!("{rev:064x}"),
+            manifests: None,
             target: None,
             counts: vec![
                 ("modules".into(), 1),
@@ -1698,6 +1702,7 @@ fn concurrent_publish_stress_preserves_valid_graph() {
                 origin: "project".into(),
                 path: "Main.tz".into(),
                 source: format!("{rev:064x}"),
+                declarations: Some(String::new()),
             }],
             files: digests,
         };
@@ -1921,6 +1926,7 @@ fn pb35_in_place_publish_refuses_symlinked_facts_directory_and_falls_back_cleanl
             version: None,
             complete: true,
             source_hash: kg::input::digest(body.as_bytes()),
+            manifests: None,
             target: None,
             counts: Vec::new(),
             modules: Vec::new(),

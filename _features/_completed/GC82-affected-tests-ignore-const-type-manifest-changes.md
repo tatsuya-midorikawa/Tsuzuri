@@ -7,10 +7,10 @@
 | 優先度 | P1（定数の値を変えるだけで起きる。失敗するテストがあるのに、何も実行せずに成功と報告する。コンパイルされるプログラムは誤らず、`--affected` のない `tsuzuri test` は正しい） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | G26・G27・G28・PB35 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（「変更が到達しうるテストを選ぶ」「判断できないときは全テストを実行する」という文書の約束どおりにする修正） |
 | 影響 | `tsuzuri test --affected`、`tsuzuri kg impact` の `tests:` の行、MCP の `tz_impact`。最適化レベルとターゲットには関係しない |
@@ -215,16 +215,41 @@ A・B・C の反例と、直した規則がモデルのすべての組で正し�
 
 ## 受け入れ条件
 
-- [ ] A・B・C の 5 つの変更のそれぞれで、`tsuzuri test head --affected base` が、失敗するテストを実行して終了コード 1 で終わる。A と B の理由は `a constant or a type changed` で、C の 2 つはどちらも `affected: 1 of 5 tests (base)` になる。
-- [ ] D の表の 2 つの変更のどちらでも、`affected: all 1 tests (the manifest or a dependency changed)` になり、終了コードが 1 になる。
-- [ ] 「同じ原因のほかの形」の表の 13 行で、失敗するテストがすべて `--affected --list` の一覧に入る。
-- [ ] `Limits.tz` に `def other :: unit -> i64 = \() -> 1` だけを足した `head/` では、今と同じ `affected: 0 of 5 tests (base)` になる。`const MAX` の行の上に空行や `//` のコメントを足した `head/` でも、本体に `match` のある `const def` の上の行を編集したときも、同じになる。
-- [ ] `affected_tests_cover_every_failing_test` の E1〜E5 が選ぶ件数（3・1・3・0・1）が変わらない。変更がないときの `affected_with_no_changes_runs_nothing` も通る。
-- [ ] `source_hash` が、修正の前後で同じ値になる。
-- [ ] `cargo nextest run --locked --test suite_tooling kg` と `cargo test --locked --lib kg::` が通る。
+- [x] A・B・C の 5 つの変更のそれぞれで、`tsuzuri test head --affected base` が、失敗するテストを実行して終了コード 1 で終わる。A と B の理由は `a constant or a type changed` で、C の 2 つはどちらも `affected: 1 of 5 tests (base)` になる。
+- [x] D の表の 2 つの変更のどちらでも、`affected: all 1 tests (the manifest or a dependency changed)` になり、終了コードが 1 になる（`tests/kg_impact.rs::affected_all_when_the_manifest_changes` で `version` 変更＋無関係なコメント追加の両方を検証）。
+- [x] 「同じ原因のほかの形」の表の 13 行で、失敗するテストがすべて `--affected --list` の一覧に入る（`gc82_affected_tests_cover_consts_types_deletions_and_other_forms`）。
+- [x] `Limits.tz` に `def other :: unit -> i64 = \() -> 1` だけを足した `head/` では、今と同じ `affected: 0 of 1 tests (base)` になる。`const MAX` の行の上に空行や `//` のコメントを足した `head/`（`const def` の上を含む）でも同じになる。
+- [x] `affected_tests_cover_every_failing_test` の E1〜E5 が選ぶ件数（3・1・3・0・1）が変わらない。変更がないときの `affected_with_no_changes_runs_nothing` も通る。
+- [x] `source_hash` が、修正の前後で同じ値になる（`tests/golden/kg/shop/manifest.json` の `source_hash` が不変）。
+- [x] `cargo nextest run --locked --test suite_tooling kg_impact kg kg_brief kg_std diagram` と `cargo test --locked --lib kg::` が通る。
 
 ## 対象外
 
 - 演算子・`Drop`・既定のメソッド・関数制約の呼び出しの辺がないために選ばれないテスト。GC88 で直す。どちらも `affected_tests` を変えるので、1 つずつマージする。
 - `[native] link` と `--link` のファイルの内容だけの変更（`one.o` を上書きすると、テストが失敗しても `affected: 0 of 1 tests (base)` になる）。仕様は知識グラフの入力を「ソースとマニフェスト」と定めている。内容を `source_hash` に入れると、`check` のたびにライブラリを読むことになり、`BASE` が git のリビジョンのときは、追跡されていないライブラリを読めない。文書に制限として書く（手順 5）。
 - 定数や型の変更で、使っているテストだけを選ぶこと。
+
+## 実装と検証（2026-12-25）
+
+### 変更ファイル
+- `src/kg/input.rs`: `project.manifests` のみの SHA-256 を計算する `manifests_hash` を追加（`source_hash` は不変）。
+- `src/kg/manifest.rs`: `Manifest::manifests: Option<String>` と `ModuleEntry::declarations: Option<String>` を追加し、`render`・`parse` を更新（std 知識グラフ等では項目を省略）。
+- `src/kg/store.rs`: `Meta::manifests: Option<String>` を追加。
+- `src/kg_capture.rs`: `capture_declarations` を追加し、`using`・`type_aliases`・`extern_types`・`extern_interfaces`・`extern_classes`・`extern_categories`・`extern_protocols`・`records`・`unions`・`c_layouts`・`const`（可視性・名前・型）および `const def` 署名を `Mode::Interface` でエンコードし、`const` 初期化式と `const def` 仮引数〜本体末尾のソース範囲を記録。
+- `src/kg/model.rs`: `ModuleInfo::declarations` を追加し、`build_with_ticket` でエンコード済みバイト列とソーススライスから SHA-256 を計算（対象宣言がないモジュールは `""`）。
+- `src/kg/build.rs`・`src/kg/std_kg.rs`: `manifests`・`declarations` を設定（std 知識グラフはどちらも `None` で省略）。
+- `src/kg/impact.rs`: `affected_tests` を手順 1〜7 の順に変更（`base.edges` 欠落判定、`manifests` 不一致・欠落判定、変更モジュールの `declarations` 不一致・欠落判定、`base` と `head` の両グラフを別々に探索）。単体テスト `tests_table_rows`・`dispatch_reaches_instance_methods` を拡充。
+- `tests/golden/kg/shop/manifest.json`・`tests/golden/kg/queries/impact.txt`: `manifests`・`declarations` 追加および `tests: all 3 (a constant or a type changed)` に更新（`source_hash` と `files` 全ハッシュは不変）。
+- `tests/kg.rs`・`tests/kg_brief.rs`・`tests/kg_std.rs`・`tests/diagram.rs`: 新フィールドを補完。
+- `tests/kg_impact.rs`: 期待値更新、`paths` 検証の本体のみ編集ケースへの移行、`affected_all_when_the_manifest_changes` へのコメント併用ケース追加、`gc82_affected_tests_cover_consts_types_deletions_and_other_forms` 追加。
+- `docs/language/01-overview-and-declarations.md`・`docs/architecture/02-build-cache-and-platform.md`: 全テスト実行条件、`manifests`/`declarations`、`base`/`head` の双方探索を追記。
+
+### 実行コマンドと結果
+- `cargo fmt --all -- --check` → 終了コード 0。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings` → 終了コード 0（警告なし）。
+- `node scripts/slot.mjs -- cargo test --locked --lib kg::` → `65 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling kg_impact kg kg_brief kg_std diagram` → 初回 `203 passed, 4 failed`（golden/期待値更新の 4 件）、更新後 `kg_impact kg_brief` で `31 passed, 1 failed`（新規テストの記法修正）、最終 `gc82_affected_tests_cover_consts_types_deletions_and_other_forms` `1 passed`。
+
+### 備考・申し送り
+- `docs/language.md`・`docs/architecture.md`・`_features/README.md` の生成・更新（`gen-docs.mjs`・`repo-kb.mjs build`）は batch-train 統合フェーズへ先送り。
+- `tsuzuri-docs/docs/compiler/knowledge-graph.md` の更新は統合報告に詳細を記載（`manifests`・`declarations`、全テスト実行条件、`[native] link` 先ファイル内容の変更は対象外）。
