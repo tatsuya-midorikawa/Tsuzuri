@@ -1512,7 +1512,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     scope_base: self.scopes.len(),
                     temporary_base: self.temporaries.len(),
                 });
-                let value = self.expression(expression);
+                let value = self.with_temp_scope(|this| this.expression(expression));
                 self.forget_temporary(&value);
                 self.ensures_target = outer_target;
                 self.instruction(format!(
