@@ -1,0 +1,34 @@
+record Stats { sum: i64, queue: Vec<i64>, flag: i64, label: string }
+
+def mk :: unit -> Stats = \() -> Stats { sum: 0, queue: Vec.of_array [5, 7], flag: 0, label: "abc" }
+
+def pop :: ref mut Vec<i64> -> i64 = \q ->
+    match Vec.pop_mut q with
+    | Maybe.Some v -> v
+    | Maybe.None -> 0
+
+def len :: own string -> i64 = \s -> s.length
+
+def borrow_sibling :: unit -> i64 = \() ->
+    let mut s = mk ()
+    s.sum += pop (ref mut s.queue)
+    s.sum
+
+def assign_sibling :: unit -> i64 = \() ->
+    let mut s = mk ()
+    s.sum += { s.flag = 5; 1 }
+    s.sum + s.flag
+
+def move_sibling :: unit -> i64 = \() ->
+    let mut s = mk ()
+    s.sum += len s.label
+    s.sum
+
+def main :: unit -> i32 = \() ->
+    do! IO.puts (str (borrow_sibling ()))
+    do! IO.puts (str (assign_sibling ()))
+    do! IO.puts (str (move_sibling ()))
+    0
+
+// rule: OWN-033
+// expect: stdout "7\n6\n3\n"

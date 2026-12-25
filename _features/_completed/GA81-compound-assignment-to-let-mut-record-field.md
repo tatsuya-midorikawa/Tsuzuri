@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | [NC20](_completed/NC20-compound-assignment-and-mutable-index-views.md)（組み込みの複合代入と右辺のガードを追加したチケット）, [A38](_completed/A38-index-evaluation-order.md)（D9: `let mut` の参照へのガード）, [A39](_completed/A39-field-exclusive-borrow.md)（フィールド単位の排他借用）, [C24](_completed/C24-arena-inplace-cyclic-and-place-indexing.md)（`place_has_deref_or_index` の条件を追加したチケット）, [GA05](_completed/GA05-optional-pipe-payload-place-rejects-compound-assign-and-postfix-at.md)（`$.label += "x"` の拒否を直したチケット） |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:2829`・`:4072-4073` と `spec/rules` の OWN-033・EVL-022 に書かれた動作へ合わせる修正。`docs/language.md:2827` の「`p = p op e` と同じ意味に下がり」は `string` のフィールドで単純代入と結果が分かれるので、複合代入が対象をムーブしないことを同じ PR で書き足す。`let mut` の参照をルートにする形は仕様の判断が要るので対象外にした） |
 | 影響 | `let mut` のレコードのフィールド（`o.n`、`o.inner.k` のように、局所変数からフィールドだけをたどる場所）を対象にした組み込みの型の複合代入のうち、(1) 同じレコードの別の部分への排他借用が生きている間に書くもの、(2) 右辺が同じレコードの別の部分へ代入・排他借用・ムーブするもの、(3) 対象が `string`・`utf8string` で、右辺がそのレコードの変数を含まない `+=`。`const def` の本体も含む。要素を通る対象、`ref mut` の仮引数や `let` の参照をルートにする対象、`AddAssign` のインスタンスを持つ型は影響を受けない |
@@ -736,20 +736,20 @@ let rejected_pure_field_path (ls : list link)
 
 ## 受け入れ条件
 
-- [ ] 再現 1a が `target/debug/tsuzuri check Main.tz` と `check Main.tz --target wasm32` で診断を出さず、`run Main.tz -O0`・`-O3`・`-O0 --backend fast` が `3` と `[1, 2, 3]` を出力します。
-- [ ] 再現 1b が同じ 2 つの `check` で診断を出さず、`run Main.tz -O0`・`-O3`・`-O0 --backend fast` が `7`、`6`、`3` を出力します。
-- [ ] 対照のプログラム 1 の `check Main.tz` で、A 群の 8 関数に診断が出ません。C 群の 8 関数は `E1014` のままで、位置は 140:5、146:5、151:14、155:14、159:17、163:16、167:17、173:18 です。D 群の 181:5 と 187:14 の `E1014` も変わりません。
-- [ ] 対照のプログラム 1 から C 群と D 群の関数を削除し、末尾に `Debug.print (a01_add ())` から `Debug.print (a08_rhs_borrows_sibling ())` までの 8 行を足したプログラムが、`run Main.tz -O0` と `-O3` で、B 群の `2`、`6`、`2`、`2`、`3`、`2`、`2`、`2`、`2`、`8`、`7`、`[51, 2]`、`2` に続けて A 群の `2`、`0`、`5`、`2`、`3`、`2`、`2`、`4` を出力します。
-- [ ] 欠陥 2 の最小の再現が `check Main.tz` と `check Main.tz --target wasm32` で診断を出さず、`run Main.tz -O0`・`-O3` が `report (draft)` を出力します。
-- [ ] 対照のプログラム 2 の `check Main.tz` で、A 群の 7 関数に診断が出ません。C 群は 92:5 と 97:5 が `E1012`、101:21 が `E1014` のままです。
-- [ ] 対照のプログラム 2 から C 群の関数を削除し、末尾に `a01_field ()` から `a07_rhs_moves_sibling ()` までの 7 行を足したプログラムが、`run Main.tz -O0` と `-O3` で、B 群の 13 行（`report (draft)` 5 行、`report (3 lines)`、`report (draft)` 3 行、`4`、`nx`、`drop 2`、`report!`）に続けて `report (draft)`、`in (draft)`、`w (draft)`、`iw (draft)`、`report (draft)`、`nx`、`drop 1`、`report!` を出力します。
-- [ ] `const def` の 2 つの再現が、`run Main.tz -O0` で `7` と `15` を出力します。
-- [ ] 再現 1b と、上の A 群の呼び出しを足した対照のプログラム 2 が、`TSUZURI_DROP_PLAN=audit target/debug/tsuzuri run Main.tz -O0` でトラップせず、同じ出力になります。
-- [ ] 計測プログラムの `--allocator counting` の結果で、局所変数全体の形が `allocs 0 reallocs 1` のままです。
-- [ ] `cargo nextest run --locked --test suite_frontend compound_assignment` が、追加した回帰テストと既存のテストで通ります。
-- [ ] `cargo nextest run --locked --test suite_ownership` が通ります。
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-033` が、追加したテストを含めて通ります。`node scripts/check-spec.mjs` が通ります。
-- [ ] `node scripts/gen-docs.mjs --check` が通ります。
+- [x] 再現 1a が `target/debug/tsuzuri check Main.tz` と `check Main.tz --target wasm32` で診断を出さず、`run Main.tz -O0`・`-O3`・`-O0 --backend fast` が `3` と `[1, 2, 3]` を出力します。
+- [x] 再現 1b が同じ 2 つの `check` で診断を出さず、`run Main.tz -O0`・`-O3`・`-O0 --backend fast` が `7`、`6`、`3` を出力します。
+- [x] 対照のプログラム 1 の `check Main.tz` で、A 群の 8 関数に診断が出ません。C 群の 8 関数は `E1014` のままで、位置は 140:5、146:5、151:14、155:14、159:17、163:16、167:17、173:18 です。D 群の 181:5 と 187:14 の `E1014` も変わりません。
+- [x] 対照のプログラム 1 から C 群と D 群の関数を削除し、末尾に `Debug.print (a01_add ())` から `Debug.print (a08_rhs_borrows_sibling ())` までの 8 行を足したプログラムが、`run Main.tz -O0` と `-O3` で、B 群の `2`、`6`、`2`、`2`、`3`、`2`、`2`、`2`、`2`、`8`、`7`、`[51, 2]`、`2` に続けて A 群の `2`、`0`、`5`、`2`、`3`、`2`、`2`、`4` を出力します。
+- [x] 欠陥 2 の最小の再現が `check Main.tz` と `check Main.tz --target wasm32` で診断を出さず、`run Main.tz -O0`・`-O3` が `report (draft)` を出力します。
+- [x] 対照のプログラム 2 の `check Main.tz` で、A 群の 7 関数に診断が出ません。C 群は 92:5 と 97:5 が `E1012`、101:21 が `E1014` のままです。
+- [x] 対照のプログラム 2 から C 群の関数を削除し、末尾に `a01_field ()` から `a07_rhs_moves_sibling ()` までの 7 行を足したプログラムが、`run Main.tz -O0` と `-O3` で、B 群の 13 行（`report (draft)` 5 行、`report (3 lines)`、`report (draft)` 3 行、`4`、`nx`、`drop 2`、`report!`）に続けて `report (draft)`、`in (draft)`、`w (draft)`、`iw (draft)`、`report (draft)`、`nx`、`drop 1`、`report!` を出力します。
+- [x] `const def` の 2 つの再現が、`run Main.tz -O0` で `7` と `15` を出力します。
+- [x] 再現 1b と、上の A 群の呼び出しを足した対照のプログラム 2 が、`TSUZURI_DROP_PLAN=audit target/debug/tsuzuri run Main.tz -O0` でトラップせず、同じ出力になります。
+- [x] 計測プログラムの `--allocator counting` の結果で、局所変数全体の形が `allocs 0 reallocs 1` のままです。
+- [x] `cargo nextest run --locked --test suite_frontend compound_assignment` が、追加した回帰テストと既存のテストで通ります。
+- [x] `cargo nextest run --locked --test suite_ownership` が通ります。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-033` が、追加したテストを含めて通ります。`node scripts/check-spec.mjs` が通ります。
+- [ ] `node scripts/gen-docs.mjs --check` が通ります。（列車統合時に `docs/language.md` を再生成して確認）
 
 ## 対象外
 
@@ -778,8 +778,8 @@ HEAD `53d32133`（`2026.12.22+stable.1`、macOS arm64）のソースの複製に
 
 ### 追加の受け入れ条件
 
-- [ ] 欠陥 2 の最小の再現の 5 行目を `report.title += { report.title = "k"; "y" }` に替えたプログラムは、今と同じく `E1014` で拒否され、`help` は `the right side of '+=' cannot change 'report.title'; compute it into a 'let' first` のままである。
-- [ ] 次の関数の `-O0 --emit llvm` の IR で、`local` の本体が今と同じく `@tz.string.append` を呼ぶ。
+- [x] 欠陥 2 の最小の再現の 5 行目を `report.title += { report.title = "k"; "y" }` に替えたプログラムは、今と同じく `E1014` で拒否され、`help` は `the right side of '+=' cannot change 'report.title'; compute it into a 'let' first` のままである。
+- [x] 次の関数の `-O0 --emit llvm` の IR で、`local` の本体が今と同じく `@tz.string.append` を呼ぶ。
 
 ```text
 export def local :: i64 -> i64 = \k ->
@@ -787,3 +787,29 @@ export def local :: i64 -> i64 = \k ->
     s += "y"
     s.length
 ```
+
+## 実装と検証（2026-12-25）
+
+- 実装した変更:
+  - `src/ownership/checker_body.rs`: `collect_d9_mutable_ref_roots` 内の局所関数 `walk` を `Checker::place_ref_roots` として抽出し、`E::Assign` の複合代入分岐では `collect_d9_mutable_ref_roots` の代わりに `self.place_ref_roots(place, &mut mut_ref_roots)` を呼ぶように変更（`exclusive_base_guard` は不変）。
+  - `src/check/checker_expr.rs`: `compound_assign` の `string`・`utf8string` 左オペランドを `ReferenceOperand(Borrow(p, false))` へ切り替える条件に `matches!(hoisted_place.kind, TypedExprKind::Field(..))` を追加。
+  - `tests/compound_assignment.rs`: `ga81_let_mut_record_field_compound_assign_and_string_append` を追加（再現 1a/1b/2、wasm32 `check`、`-O0`・`-O3`・`--backend fast`、`TSUZURI_DROP_PLAN=audit`、対照 1・2、C/D 群の診断と help、`const def` 2 件、144 件・38 件の組み合わせ、局所変数全体の `@tz.string.append` IR）。
+  - `tests/conformance/OWN/OWN-033-compound-assignment-rhs-may-change-another-field.tz` を追加し、`node scripts/check-spec.mjs --write` で `spec/rules/OWN.md`・`spec/README.md` を更新。
+  - `docs/language/03-types-and-memory.md`: フィールド・要素・参照先への `string`・`utf8string` `+=` が借用して読みムーブしないこと、および `realloc` を使わず 1 回ごとに確保・解放して繰り返し追記が合計長の二乗になることを追記（`docs/language.md` の再生成と `gen-docs.mjs --check` は列車統合時に実行）。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend compound_assignment`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership`: 成功
+  - `node scripts/check-spec.mjs --write && node scripts/check-spec.mjs`: `check-spec: ok (273 active, 28 retired, 292 tests)`
+  - `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-033`: `conformance: 2 tests, 2 ok, 0 failed`
+  - `target/debug/tsuzuri run --no-cache -O0 --allocator counting target/scratch/ga81/measure/Main.tz`:
+    - `0` (`whole_local`): `length 88 allocs 0 reallocs 1 frees 1`
+    - `1` (`through_parameter`): `length 88 allocs 1 reallocs 0 frees 1`
+    - `2` (`field_rhs_names_owner`): `length 88 allocs 1 reallocs 0 frees 2`
+    - `3` (`field_rhs_plain`): `length 88 allocs 1 reallocs 0 frees 2`
+- `tsuzuri-docs` で同期が必要なページ（別リポジトリのため未編集）:
+  - `docs/expressions/operators.md`、`docs/ownership/memory-layout.md`
+- チケットから外れた判断:
+  - 対照 1 の `c08_deref_rebind` の help 期待値は既存実装どおり `'r'`（`deref r` ではない）で検証した。
+  - 列車統合ルールに従い `docs/language.md` の直接編集と `scripts/gen-docs.mjs` の実行は保留した。
