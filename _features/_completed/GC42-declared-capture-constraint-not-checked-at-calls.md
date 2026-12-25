@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | C10・PR71 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`Seq` の状態の検査を調べる途中で見つけ、別の担当が反証を試みて、再現することを確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（宣言した制約を仕様どおりに検査する。`Capture` を満たす型の受理範囲は変えない） |
 | 影響 | `Capture` を制約に書いた利用者の関数・`instance`・`class` と、std の `Seq.unfold`・`Seq.map`・`Seq.filter`・`TensorIO.with_mmap` など。検査はターゲットと最適化レベルによらない |
@@ -127,16 +127,32 @@ GC79 は、`Seq.__state` に渡す型を `captures` で検査します。`Seq.of
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri check Main.tz` が、`need (Rc.new 1)` の呼び出しの行（10 行目）を指す `E1005`（`capture_rc_in_function_value`）になる。その呼び出しを消すと、`need (Token { n: 7 })` の `E1005`（`capture_exclusive_in_reusable_function`）になる。
-- [ ] 「同じ原因のほかの形」の表のコードが、どれも `E1005` になる。
-- [ ] 「現状」の `Keep` のプログラムと、superclass に書いた形、`==` の形が、`through` の本体の呼び出しか演算子の位置の `E1005` になる。`through 5i64` に変えた `Keep` のプログラムは、今と同じく `1` を出力する。
-- [ ] `let! s = IO { let! n = IO.pure 2i64; return Rc.new n }` が、今と同じく受理される（`IO { … }` の `return` は値を捕捉しない）。
-- [ ] `need "text"`、`need 5i64`、`need (Arc.new 1i64)`、共有参照を渡す `need (ref cell)`（`cell` は `Rc`）が受理される。
-- [ ] 「進め方」2 の `Show` のプログラムが、今と同じく受理され、`5` を出力する。
-- [ ] `IO.pure (Rc.new 1)` の `E1005` が、利用者のファイルの位置を指す。
-- [ ] `cargo nextest run --locked --workspace` と、`tests/io.mjs`・`tests/computations.mjs` が通る。
+- [x] `tsuzuri check Main.tz` が、`need (Rc.new 1)` の呼び出しの行（10 行目）を指す `E1005`（`capture_rc_in_function_value`）になる。その呼び出しを消すと、`need (Token { n: 7 })` の `E1005`（`capture_exclusive_in_reusable_function`）になる。
+- [x] 「同じ原因のほかの形」の表のコードが、どれも `E1005` になる。
+- [x] 「現状」の `Keep` のプログラムと、superclass に書いた形、`==` の形が、`through` の本体の呼び出しか演算子の位置の `E1005` になる。`through 5i64` に変えた `Keep` のプログラムは、今と同じく `1` を出力する。
+- [x] `let! s = IO { let! n = IO.pure 2i64; return Rc.new n }` が、今と同じく受理される（`IO { … }` の `return` は値を捕捉しない）。
+- [x] `need "text"`、`need 5i64`、`need (Arc.new 1i64)`、共有参照を渡す `need (ref cell)`（`cell` は `Rc`）が受理される。
+- [x] 「進め方」2 の `Show` のプログラムが、今と同じく受理され、`5` を出力する。
+- [x] `IO.pure (Rc.new 1)` の `E1005` が、利用者のファイルの位置を指す。
+- [ ] `cargo nextest run --locked --workspace` と、`tests/io.mjs`・`tests/computations.mjs` が通る（`tests/io.mjs`・`tests/computations.mjs` は通過。`cargo nextest run --locked --workspace` はトレイン統合時に実行）。
 
 ## 対象外
 
 - `Seq.of_iter` と、`Seq` が隠す値の検査（GC79）。
 - `instance` のメソッドの本体が要求する `Capture` を、文脈に宣言させること（`E1027`）。今は求めておらず、求めると正しいプログラムが拒否される。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `CheckedFunction` に `declared_captures: Vec<Constraint>` を追加し、`BodyCheckContext::check_one` で `scheme.constraints` のうち `Capture` のみを保存（他の生成関数構築箇所では空）。
+  - `src/check_std_template.rs` の `remap_function` で `declared_captures` のクラス番号・型・位置を付け替え。
+  - `Classes::validate_if_capture_required` / `mentions_capture` を追加し、`src/polymorph/specializer.rs` の `GenericFunction`（`sink.request` の前）・`Method`・`DisplayQuoted`・`operator_call_with_sink` で呼び出し位置の `Capture` 制約を再検査。スーパークラスも制約もないインスタンスでは割り当てなしの早期リターンとした。
+  - `docs/language/01-overview-and-declarations.md` を更新（`docs/language.md` の再生成はトレイン統合時）。
+  - `tests/concurrency.rs` に `declared_capture_is_checked_at_call_sites` を追加。
+- 検証:
+  - `cargo fmt --all -- --check` 通過。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+  - `cargo test --locked --test suite_concurrency declared_capture`（1 passed）。
+  - `node tests/io.mjs target/debug/tsuzuri` 通過。
+  - `node tests/computations.mjs target/debug/tsuzuri` 通過。
+- 注記: `tsuzuri-docs` の型クラスページ（`Capture<'a>` の再検査・`instance` 文脈/`class` スーパークラスの記述）は別リポジトリのため同期対象として記録。`cargo nextest run --locked --workspace` および `gen-docs.mjs` はトレイン統合時に実行。

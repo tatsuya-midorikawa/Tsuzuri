@@ -401,6 +401,171 @@ fn send_is_checked_at_the_types_a_generic_function_is_used_at() {
     emits(&pack("Square { side: 3 }"));
 }
 
+#[test]
+fn declared_capture_is_checked_at_call_sites() {
+    let line_of =
+        |source: &str, start: usize| source[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+    let need = "def need :: Capture<'a> => own 'a -> i64 = \\_ -> 1\n";
+    let token = "record Token { n: i64 }\ninstance Drop<Token> {\n    fn drop self = ()\n}\n";
+
+    // Rc and Drop values are rejected at the call site with the expected diagnostic kinds.
+    let rc_src =
+        format!("{need}def main :: unit -> i32 = \\() ->\n    let _ = need (Rc.new 1i64)\n    0\n");
+    let rc_err = analyze(&rc_src).expect_err("need (Rc.new 1) must fail");
+    assert_eq!(rc_err.code, "E1005");
+    assert_eq!(rc_err.kind, Some("capture_rc_in_function_value"));
+    assert_eq!(line_of(&rc_src, rc_err.span.start), 3, "{rc_err:?}");
+
+    let drop_src = format!(
+        "{token}{need}def main :: unit -> i32 = \\() ->\n    let _ = need (Token {{ n: 7 }})\n    0\n"
+    );
+    let drop_err = analyze(&drop_src).expect_err("need (Token) must fail");
+    assert_eq!(drop_err.code, "E1005");
+    assert_eq!(
+        drop_err.kind,
+        Some("capture_exclusive_in_reusable_function")
+    );
+    assert_eq!(line_of(&drop_src, drop_err.span.start), 7, "{drop_err:?}");
+
+    // Other non-Capture shapes: exclusive ref, Mutex, Atomic, Owned.Function, function value,
+    // pipeline, wrapper generic function, tuple holding Rc, Seq, and nested Capture<Box<'a>>.
+    for body in [
+        format!("{need}let mut n = 0i64\nneed (ref mut n)"),
+        format!("{need}need (Mutex.create 1i64)"),
+        format!("{need}need (Atomic.create 1i64)"),
+        format!("{need}need (Owned.function (\\() -> 1i64))"),
+        format!("{need}let f: Rc<i64> -> i64 = need\nf (Rc.new 1i64)"),
+        format!("{need}Rc.new 1i64 |> need"),
+        format!("{need}def outer :: own 'a -> i64 = \\x -> need x\nouter (Rc.new 1i64)"),
+        format!("{need}def outer :: own 'a -> i64 = \\x -> need (x, Rc.new 1i64)\nouter 1i64"),
+        "let _: Seq<i64> = Seq.unfold (\\_ -> Maybe.None) (Rc.new 1i64, 3i64)\n0".into(),
+        "let _ = Seq.map (\\x -> x) (Seq.once (Rc.new 1i64))\n0".into(),
+        "let _ = Seq.filter (\\_ -> true) (Seq.once (Rc.new 1i64))\n0".into(),
+        "record Box<'a> { value: 'a }\ndef need_box :: Capture<Box<'a>> => own 'a -> i64 = \\_ -> 1\nneed_box (Rc.new 1i64)".into(),
+    ] {
+        rejects(&body, "E1005");
+    }
+
+    // Valid Capture arguments remain accepted, including shared ref to Rc and IO block return.
+    for body in [
+        format!("{need}need \"text\""),
+        format!("{need}need 5i64"),
+        format!("{need}need (Arc.new 1i64)"),
+        format!("{need}let cell = Rc.new 1i64\nneed (ref cell)"),
+        "let _ = IO {\n    let! n = IO.pure 2i64\n    return Rc.new n\n}\n0".into(),
+    ] {
+        emits(&body);
+    }
+
+    // IO.pure (Rc.new 1) blames the user's call site rather than std/IO.tc.
+    let io_src = "def main :: unit -> i32 = \\() ->\n    let _ = IO {\n        let! _s = IO.pure (Rc.new 1i64)\n        return ()\n    }\n    0\n";
+    let io_err = analyze_modules(&[("Main.tz", io_src)]).expect_err("IO.pure Rc must fail");
+    assert_eq!(io_err.code, "E1005");
+    assert_eq!(io_err.kind, Some("capture_rc_in_function_value"));
+    assert_eq!(line_of(io_src, io_err.span.start), 3, "{io_err:?}");
+    assert!(
+        io_src[io_err.span.start..].starts_with("IO.pure"),
+        "{io_err:?}"
+    );
+
+    // Instance context Capture, superclass Capture, and Eq instance context Capture through a generic.
+    let keep_class = "class Keep<'a> {\n    def keep :: own 'a -> i64\n}\n";
+    let keep_inst = "record Box<'a> { value: 'a }\ninstance Capture<'a> => Keep.Keep<Box<'a>> {\n    fn keep _self = 1\n}\ndef through :: own 'a -> i64 = \\x -> Keep.Keep.keep (Box { value: x })\n";
+    let keep_main = format!(
+        "{keep_inst}def main :: unit -> i32 = \\() ->\n    do! IO.puts $\"{{through (Rc.new 1i64)}}\"\n    0\n"
+    );
+    let err = analyze_modules(&[("Keep.tt", keep_class), ("Main.tz", &keep_main)])
+        .expect_err("Keep instance Capture must fail for Rc");
+    assert_eq!(err.code, "E1005");
+    assert_eq!(line_of(&keep_main, err.span.start), 5, "{err:?}");
+
+    analyze_modules(&[
+        ("Keep.tt", keep_class),
+        (
+            "Main.tz",
+            &format!(
+                "{keep_inst}def main :: unit -> i32 = \\() ->\n    do! IO.puts $\"{{through 5i64}}\"\n    0\n"
+            ),
+        ),
+    ])
+    .expect("Keep instance Capture must accept i64");
+
+    let super_class = "class Capture<'a> => Keep<'a> {\n    def keep :: own 'a -> i64\n}\n";
+    let super_main = "record Box<'a> { value: 'a }\ninstance Keep.Keep<Box<'a>> {\n    fn keep _self = 1\n}\ndef through :: own 'a -> i64 = \\x -> Keep.Keep.keep (Box { value: x })\ndef main :: unit -> i32 = \\() ->\n    let _ = through (Rc.new 1i64)\n    0\n";
+    let super_err = analyze_modules(&[("Keep.tt", super_class), ("Main.tz", super_main)])
+        .expect_err("Keep superclass Capture must fail for Rc");
+    assert_eq!(super_err.code, "E1005");
+    assert_eq!(
+        line_of(super_main, super_err.span.start),
+        5,
+        "{super_err:?}"
+    );
+
+    let eq_src = "record Box<'a> { value: 'a }\ninstance Capture<'a> => Eq<Box<'a>> {\n    fn eq _a _b = true\n    fn ne _a _b = false\n}\ndef through :: own 'a -> own 'a -> bool = \\x y -> (Box { value: x }) == (Box { value: y })\ndef main :: unit -> i32 = \\() ->\n    let _ = through (Rc.new 1i64) (Rc.new 2i64)\n    0\n";
+    let eq_err =
+        analyze_modules(&[("Main.tz", eq_src)]).expect_err("Eq instance Capture must fail for Rc");
+    assert_eq!(eq_err.code, "E1005");
+    assert_eq!(eq_err.kind, Some("capture_rc_in_function_value"));
+    assert_eq!(line_of(eq_src, eq_err.span.start), 6, "{eq_err:?}");
+
+    // Indirect declared constraints with no method call in the body (instance context and superclass).
+    let need_keep = "record Box<'a> { value: 'a }\ninstance Capture<'a> => Keep.Keep<Box<'a>> {\n    fn keep _self = 1\n}\ndef need :: Keep.Keep<Box<'a>> => own 'a -> i64 = \\_ -> 1\n";
+    let need_keep_bad = format!(
+        "{need_keep}def main :: unit -> i32 = \\() ->\n    let _ = need (Rc.new 1i64)\n    0\n"
+    );
+    let need_keep_err = analyze_modules(&[("Keep.tt", keep_class), ("Main.tz", &need_keep_bad)])
+        .expect_err("declared Keep<Box<'a>> Capture must fail for Rc");
+    assert_eq!(need_keep_err.code, "E1005");
+    assert_eq!(need_keep_err.kind, Some("capture_rc_in_function_value"));
+    assert_eq!(
+        line_of(&need_keep_bad, need_keep_err.span.start),
+        7,
+        "{need_keep_err:?}"
+    );
+
+    analyze_modules(&[
+        ("Keep.tt", keep_class),
+        (
+            "Main.tz",
+            &format!(
+                "{need_keep}def main :: unit -> i32 = \\() ->\n    let _ = need 1i64\n    0\n"
+            ),
+        ),
+    ])
+    .expect("declared Keep<Box<'a>> Capture must accept i64");
+
+    let need_super = "record Box<'a> { value: 'a }\ninstance Keep.Keep<Box<'a>> {\n    fn keep _self = 1\n}\ndef need_super :: Keep.Keep<Box<'a>> => own 'a -> i64 = \\_ -> 1\n";
+    let need_super_bad = format!(
+        "{need_super}def main :: unit -> i32 = \\() ->\n    let _ = need_super (Rc.new 1i64)\n    0\n"
+    );
+    let need_super_err = analyze_modules(&[("Keep.tt", super_class), ("Main.tz", &need_super_bad)])
+        .expect_err("declared superclass Keep<Box<'a>> Capture must fail for Rc");
+    assert_eq!(need_super_err.code, "E1005");
+    assert_eq!(need_super_err.kind, Some("capture_rc_in_function_value"));
+    assert_eq!(
+        line_of(&need_super_bad, need_super_err.span.start),
+        7,
+        "{need_super_err:?}"
+    );
+
+    analyze_modules(&[
+        ("Keep.tt", super_class),
+        (
+            "Main.tz",
+            &format!(
+                "{need_super}def main :: unit -> i32 = \\() ->\n    let _ = need_super 1i64\n    0\n"
+            ),
+        ),
+    ])
+    .expect("declared superclass Keep<Box<'a>> Capture must accept i64");
+
+    // Show instance without Capture constraint remains accepted (regression guard against can_capture returning false on type vars).
+    let show_class = "class Show<'a> {\n    def show :: ref 'a -> IO<unit>\n}\n";
+    let show_main = "record Box<'a> { value: 'a }\ninstance (Display<'a>, Copy<'a>) => Show.Show<Box<'a>> {\n    fn show self = IO.puts self.value\n}\ndef main :: unit -> i32 = \\() ->\n    do! Show.Show.show (ref (Box { value: 5i64 }))\n    0\n";
+    analyze_modules(&[("Show.tt", show_class), ("Main.tz", show_main)])
+        .expect("Show instance must stay accepted");
+}
+
 const CELL: &str = "class Cell<'f: * -> *> {\n    def wrap :: 'a -> 'f<'a>\n}\n";
 const RC_HOLDER: &str = "record Holder<'a> { counted: Rc<'a> }\ninstance Cell.Cell<Holder> {\n    fn wrap x = Holder { counted: Rc.new x }\n}\n";
 const PLAIN_HOLDER: &str = "record Holder<'a> { value: 'a }\ninstance Cell.Cell<Holder> {\n    fn wrap x = Holder { value: x }\n}\n";

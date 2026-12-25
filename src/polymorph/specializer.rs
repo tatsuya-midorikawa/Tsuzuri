@@ -1366,6 +1366,7 @@ impl Specializer<'_> {
             span,
             type_parameters: Vec::new(),
             constraints: Vec::new(),
+            declared_captures: Vec::new(),
             members: Vec::new(),
             capture_count: 0,
             is_once: false,
@@ -1559,6 +1560,7 @@ impl Specializer<'_> {
             span,
             type_parameters: Vec::new(),
             constraints: Vec::new(),
+            declared_captures: Vec::new(),
             members: Vec::new(),
             capture_count: 0,
             is_once: false,
@@ -1820,6 +1822,7 @@ impl Specializer<'_> {
             span,
             type_parameters: Vec::new(),
             constraints: Vec::new(),
+            declared_captures: Vec::new(),
             members: Vec::new(),
             capture_count: 0,
             is_once: false,
@@ -1894,6 +1897,7 @@ impl Specializer<'_> {
             span,
             type_parameters: Vec::new(),
             constraints: Vec::new(),
+            declared_captures: Vec::new(),
             members: Vec::new(),
             capture_count: 0,
             is_once: false,
@@ -3494,6 +3498,23 @@ fn lower_node_with_sink(
             Some(Function(FunctionRef::User(spec_id)))
         }
         GenericFunction(id, types) => {
+            let template = &sink.templates()[*id];
+            if !template.declared_captures.is_empty() {
+                let substitutions: BTreeMap<_, _> = template
+                    .type_parameters
+                    .iter()
+                    .cloned()
+                    .zip(types.iter().cloned())
+                    .collect();
+                for constraint in &template.declared_captures {
+                    sink.classes().validate_if_capture_required(
+                        constraint.class,
+                        &substitute(&constraint.ty, &substitutions),
+                        expression.span,
+                        sink.types(),
+                    )?;
+                }
+            }
             let spec_id = sink.request(*id, types.clone(), expression.span)?;
             sink.record_callee(spec_id);
             Some(Function(FunctionRef::User(spec_id)))
@@ -3513,6 +3534,12 @@ fn lower_node_with_sink(
                 sink.classes()
                     .resolved_method(*class, *method, ty, sink.types())
             {
+                sink.classes().validate_if_capture_required(
+                    *class,
+                    ty,
+                    expression.span,
+                    sink.types(),
+                )?;
                 let arguments = if sink.classes().declarations[*class].arity > 0 {
                     let target = &sink.templates()[function];
                     let mut inference = Inference::default();
@@ -3575,6 +3602,12 @@ fn lower_node_with_sink(
                 sink.classes()
                     .resolved_method(class, 0, &instance.types[0], sink.types())
             {
+                sink.classes().validate_if_capture_required(
+                    class,
+                    &instance.types[0],
+                    expression.span,
+                    sink.types(),
+                )?;
                 sink.request(function, arguments, expression.span)?
             } else {
                 sink.intrinsic_function(class, 0, &instance.types[0], expression.span)?
@@ -3828,6 +3861,8 @@ fn operator_call_with_sink(
                     span,
                 )
             })?;
+        sink.classes()
+            .validate_if_capture_required(class, ty, span, sink.types())?;
         sink.request(function, types, span)?
     };
     sink.record_callee(id);
