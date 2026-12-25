@@ -1021,3 +1021,239 @@ def main :: unit -> i32 = \() ->
         "record Ops { run: pure (i64 -> i64) }\npure def square :: i64 -> i64 = \\x -> x * x\npure def field :: i64 -> i64 = \\n -> { let ops = Ops { run: square }; n |> ops.run }\n",
     );
 }
+
+#[test]
+fn interpolation_and_structural_operations_check_element_instances() {
+    let ticket_header = r#"def take :: ref Atomic<i64> -> i64 = \counter -> Atomic.fetch_add counter 1i64
+record Ticket {r} { counter: ref {r} Atomic<i64> }
+instance Display<Ticket> {
+    fn display ticket = str (take ticket.counter)
+}
+instance Hash<Ticket> {
+    fn hash ticket = Hash.hash (ref (take ticket.counter))
+}
+"#;
+    rejected(
+        &format!(
+            "{ticket_header}pure def text :: ref Ticket -> string = \\ticket -> $\"{{ticket}}\"\n"
+        ),
+        "uses shared mutable state ('Atomic.fetch_add') (through",
+    );
+    rejected(
+        &format!(
+            "{ticket_header}pure def digest :: ref (Ticket * i64) -> i64u = \\pair -> Hash.hash pair\n"
+        ),
+        "uses shared mutable state ('Atomic.fetch_add') (through",
+    );
+
+    let probe_header = r#"def bump :: i64 -> i64 = \n ->
+    let c = Atomic.create n
+    Atomic.fetch_add (ref c) 1i64
+
+record Probe { id: i64 }
+instance Eq<Probe> {
+    fn eq a b = bump a.id == b.id
+    fn ne a b = bump a.id != b.id
+}
+instance Ord<Probe> {
+    fn lt a b = bump a.id < b.id
+    fn le a b = bump a.id <= b.id
+    fn gt a b = bump a.id > b.id
+    fn ge a b = bump a.id >= b.id
+}
+instance Hash<Probe> {
+    fn hash a = Hash.hash (ref (bump a.id))
+}
+instance Display<Probe> {
+    fn display a = str (bump a.id)
+}
+instance Format<Probe> {
+    fn format a _spec = str (bump a.id)
+}
+record Wrap { items: [Probe], pair: (Probe * i64) } deriving (Eq, Hash, Display)
+class ShowIt<'a> {
+    pure def show_it :: ref 'a -> string
+}
+"#;
+    for (snippet, needle) in [
+        (
+            "pure def f :: ref Probe -> string = \\x -> $\"{x}\"\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref Probe -> utf8string = \\x -> u8$\"{x}\"\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref Probe -> string = \\x -> $\"{x:>5}\"\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref (Probe * i64) -> string = \\x -> $\"{x}\"\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [Probe] -> string = \\x -> $\"{x}\"\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [|Probe|] -> string = \\x -> $\"{x}\"\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref Maybe<Probe> -> string = \\x -> $\"{x}\"\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref (Probe | i64) -> string = \\x -> $\"{x}\"\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref (Probe * i64) -> ref (Probe * i64) -> bool = \\a b -> a == b\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref (Probe * i64) -> ref (Probe * i64) -> bool = \\a b -> a != b\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref (Probe * i64) -> ref (Probe * i64) -> bool = \\a b -> a < b\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref (Probe * i64) -> ref (Probe * i64) -> bool = \\a b -> a >= b\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [Probe] -> ref [Probe] -> bool = \\a b -> Eq.eq a b\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [|Probe|] -> ref [|Probe|] -> bool = \\a b -> a == b\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [(Probe * i64)] -> ref [(Probe * i64)] -> bool = \\a b -> a < b\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref (Probe * i64) -> i64u = \\x -> Hash.hash x\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [Probe] -> i64u = \\x -> Hash.hash x\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [|Probe|] -> i64u = \\x -> Hash.hash x\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref (Probe * i64) -> string = \\x -> Display.display x\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [Probe] -> string = \\x -> Display.display x\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [|Probe|] -> string = \\x -> Display.display x\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref Wrap -> ref Wrap -> bool = \\a b -> a == b\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref Wrap -> string = \\x -> Display.display x\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref Wrap -> i64u = \\x -> Hash.hash x\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [Probe] -> ref [Probe] -> bool = \\a b -> Array.equal a b\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref (Probe * i64) -> ref [(Probe * i64)] -> bool = \\k xs -> Array.containsr k xs\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [(Probe * i64)] -> [(Probe * i64)] = \\xs -> Array.sort (deref xs)\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: own (Probe * i64) -> own Map<(Probe * i64), i64> -> Map<(Probe * i64), i64> = \\k m -> Map.insert k 1 m\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: own (Probe * i64) -> own HashMap<(Probe * i64), i64> -> HashMap<(Probe * i64), i64> = \\k m -> HashMap.insert k 1 m\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def show :: Display<'a> => ref 'a -> string = \\x -> $\"{x}\"\npure def f :: ref Probe -> string = \\x -> show x\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref Probe -> string = \\x -> { let g = \\y -> $\"{y}\"; g x }\n",
+            "Atomic.create",
+        ),
+        (
+            "def make :: unit -> pure (ref Probe -> string) = \\() -> \\x -> $\"{x}\"\n",
+            "Atomic.create",
+        ),
+        (
+            "instance ShowIt<Probe> { fn show_it x = $\"{x}\" }\n",
+            "Atomic.create",
+        ),
+        (
+            "pure def f :: ref [Probe] -> [string] = \\xs -> Parallel.map_ref (\\x -> $\"{deref x}\") xs\n",
+            "Atomic.create",
+        ),
+    ] {
+        rejected(&format!("{probe_header}{snippet}"), needle);
+    }
+
+    // Pure instances and built-in types remain accepted.
+    accepted(
+        r#"record PureProbe { id: i64 }
+instance Eq<PureProbe> {
+    fn eq a b = a.id == b.id
+    fn ne a b = a.id != b.id
+}
+instance Ord<PureProbe> {
+    fn lt a b = a.id < b.id
+    fn le a b = a.id <= b.id
+    fn gt a b = a.id > b.id
+    fn ge a b = a.id >= b.id
+}
+instance Hash<PureProbe> { fn hash a = Hash.hash (ref a.id) }
+instance Display<PureProbe> { fn display a = str a.id }
+instance Format<PureProbe> { fn format a _spec = str a.id }
+record PureWrap { items: [PureProbe], pair: (PureProbe * i64) } deriving (Eq, Hash, Display)
+pure def show_all :: ref PureProbe -> ref PureWrap -> ref [(PureProbe * i64)] -> string = \p w xs ->
+    let v = deref p
+    let _u8 = u8$"{v}"
+    let _ = $"{v}" + $"{v:>5}" + $"{(v, 1)}" + $"{[v]}" + $"{[|v|]}" + $"{Maybe.Some v}"
+    let ok: Result<i64, string> = Result.Ok 1i64
+    let au: (i64 | string) = 1i64
+    let _ = (v, 1) == (v, 2) && (v, 1) < (v, 2) && [v] == [v] && [|v|] == [|v|] && w == w
+    let _ = Hash.hash (ref (v, 1)) + Hash.hash (ref [v]) + Hash.hash (ref [|v|]) + Hash.hash w
+    let _ = Display.display (ref (v, 1)) + Display.display (ref [v]) + Display.display (ref [|v|]) + Display.display w
+    let _ = Array.equal xs xs
+    let big = BigInt.of_i64 3
+    let dec: d128 = 4.0d128
+    $"{(1i64, 2.5, "s", u8"u", big, dec, [1i64], Maybe.Some 1i64, ok, au)} {(1i64 == 2i64)} {(1i64 < 2i64)} {Hash.hash (ref (1i64, "s"))}"
+pure def build_io :: unit -> IO<unit> = \() -> IO.map (\value -> { Debug.print (ref value); () }) (IO.pure 1)
+pure def build_io_bound :: unit -> IO<unit> = \() ->
+    let mapper = IO.map (\value -> { Debug.print (ref value); () })
+    IO.pure 1 |> mapper
+def square :: i64 -> i64 = \x -> x * x
+pure def repeated_alias_arms :: i64 -> i64 = \n ->
+    let f = square
+    n |> (match n with | 0 -> f | _ -> f)
+"#,
+    );
+}

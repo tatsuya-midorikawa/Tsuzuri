@@ -511,3 +511,28 @@ def audit_row :: i64 -> i64 = \row ->
         "must be pure: it prints debug output",
     );
 }
+
+#[test]
+fn domain_rejects_impure_interpolation_display() {
+    let source = r#"record Row { number: i64 }
+
+def audit :: i64 -> i64 = \row ->
+    let cells = Array.init 512 (\i -> i * row)
+    tzroutine {
+        assert (cells.length == 512)
+    }
+    cells[row + 512]
+
+instance Display<Row> {
+    fn display row = str (audit row.number)
+}
+
+def bad :: unit -> Result<string, Domain.Failure> = \() ->
+    Domain.run (\() -> $"{Row { number: 3 }}")
+"#;
+    rejects(
+        source,
+        "domain_body_not_pure",
+        "must be pure: it starts or waits for a tzroutine",
+    );
+}
