@@ -1360,6 +1360,60 @@ fn declared_scalar_sort(ty: &TypeExpr) -> Option<ExpectedConstSort> {
     }
 }
 
+fn has_i64_operand(
+    expr: &Expr,
+    module: &str,
+    const_by_id: &BTreeMap<usize, (String, ConstDecl)>,
+    names: &Names,
+    depth: usize,
+) -> bool {
+    if depth > MAX_NESTING {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Block { bindings, result } if bindings.is_empty() => {
+            has_i64_operand(result, module, const_by_id, names, depth + 1)
+        }
+        ExprKind::Integer(_, suffix) => suffix.as_deref() == Some("i64"),
+        ExprKind::Unary(UnaryOp::Negate | UnaryOp::Plus | UnaryOp::BitNot, inner) => {
+            has_i64_operand(inner, module, const_by_id, names, depth + 1)
+        }
+        ExprKind::Binary(
+            BinaryOp::Add
+            | BinaryOp::Subtract
+            | BinaryOp::Multiply
+            | BinaryOp::Divide
+            | BinaryOp::Remainder
+            | BinaryOp::BitAnd
+            | BinaryOp::BitOr
+            | BinaryOp::BitXor
+            | BinaryOp::ShiftLeft
+            | BinaryOp::ShiftRight
+            | BinaryOp::ShiftRightUnsigned
+            | BinaryOp::Power,
+            left,
+            right,
+        ) => {
+            has_i64_operand(left, module, const_by_id, names, depth + 1)
+                || has_i64_operand(right, module, const_by_id, names, depth + 1)
+        }
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            has_i64_operand(then_branch, module, const_by_id, names, depth + 1)
+                || has_i64_operand(else_branch, module, const_by_id, names, depth + 1)
+        }
+        _ => expr_qualified_name(expr)
+            .and_then(|(qname, span)| names.const_scalar(module, &qname, span))
+            .and_then(|(dep_id, _)| const_by_id.get(&dep_id))
+            .is_some_and(|(_, dep_decl)| {
+                declared_scalar_sort(&dep_decl.ty) == Some(ExpectedConstSort::I64)
+            }),
+    }
+}
+
 fn fast_eval_expr(
     expr: &Expr,
     expected: Option<ExpectedConstSort>,
@@ -1485,6 +1539,11 @@ fn fast_eval_expr(
             | BinaryOp::LessEqual
             | BinaryOp::Greater
             | BinaryOp::GreaterEqual => {
+                if !has_i64_operand(left, module, const_by_id, names, depth + 1)
+                    && !has_i64_operand(right, module, const_by_id, names, depth + 1)
+                {
+                    return Ok(FastEvalOutcome::Defer);
+                }
                 let lv = fast_eval_expr(left, None, module, const_by_id, names, active, depth + 1)?;
                 let rv =
                     fast_eval_expr(right, None, module, const_by_id, names, active, depth + 1)?;
@@ -1498,21 +1557,6 @@ fn fast_eval_expr(
                         Ok(FastEvalOutcome::Val(ConstScalarValue::Bool(
                             concrete_bool(&ty).unwrap(),
                         )))
-                    }
-                    (
-                        FastEvalOutcome::Val(ConstScalarValue::Bool(l)),
-                        FastEvalOutcome::Val(ConstScalarValue::Bool(r)),
-                    ) => {
-                        let res = match op {
-                            BinaryOp::Equal => l == r,
-                            BinaryOp::NotEqual => l != r,
-                            BinaryOp::Less => !l & r,
-                            BinaryOp::LessEqual => l <= r,
-                            BinaryOp::Greater => l & !r,
-                            BinaryOp::GreaterEqual => l >= r,
-                            _ => unreachable!(),
-                        };
-                        Ok(FastEvalOutcome::Val(ConstScalarValue::Bool(res)))
                     }
                     _ => Ok(FastEvalOutcome::Defer),
                 }
