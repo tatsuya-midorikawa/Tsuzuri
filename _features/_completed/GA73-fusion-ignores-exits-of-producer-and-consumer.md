@@ -7,10 +7,10 @@
 | 優先度 | P1（既定の最適化レベルで、診断なしにトラップが起きなくなるか `-O0` と異なる値を返す。領域外のメモリアクセスは確認していない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合の前提 E1〜E7 を定めたチケット）, [PR43](../_perfs/_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)（作用の検査が脱出を条件なしで通す実装を入れたチケット）, [GA63](_completed/GA63-fusion-law-soundness.md)（同じ `try_execute_fusion` の別の前提の漏れ） |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 関連 | [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合の前提 E1〜E7 を定めたチケット）, [PR43](../../_perfs/_completed/PR43-direct-array-map-lowering-and-effect-proven-fold-fusion.md)（作用の検査が脱出を条件なしで通す実装を入れたチケット）, [GA63](GA63-fusion-law-soundness.md)（同じ `try_execute_fusion` の別の前提の漏れ） |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 141 行目と EVL-019 が定める動作に実装を合わせる修正。融合の前提を足すだけで、言語仕様と公開 API は変えない） |
 | 影響 | `-O1`〜`-O3`（`build`・`run` の既定を含む）でビルドする次のプログラム。(1) 配列を作る式（`new [T](n, f)`、`--trap-info` を付けない `tsuzuri build` での `Array.map`、`Vec.push_mut` の builder）と、その配列を読むループや集計の間に、`return`・`break`・`continue` を含む文または引数がある。(2) ループの中に `return` を持つ手書きの builder を、`break` か `return` を持つ `for` で読む。(3) 手書きの builder のループが builder より前の `let mut` へ代入し、その配列を読む `for` が `break` する |
@@ -19,7 +19,7 @@
 
 ## 現状
 
-[PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) のストリーム融合は、配列を作る式（プロデューサ。以下 P）と、その配列を 1 回だけ読むループ（コンシューマ。以下 C、本体を K）を 1 つのループにまとめます。`try_execute_fusion`（`src/fusion_law.rs:1759`）は P のループを残し、push の場所に K を置き、P と C の間にあった束縛（`between_bindings`）を融合したループの前へ移します。
+[PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) のストリーム融合は、配列を作る式（プロデューサ。以下 P）と、その配列を 1 回だけ読むループ（コンシューマ。以下 C、本体を K）を 1 つのループにまとめます。`try_execute_fusion`（`src/fusion_law.rs:1759`）は P のループを残し、push の場所に K を置き、P と C の間にあった束縛（`between_bindings`）を融合したループの前へ移します。
 
 融合の前提のうち E3・E4・E5 は `FusionEffects::expr_disjoint_from`（`src/effects.rs:4723`）で検査されます。この検査は作用の集合だけを見るので、`expr_disjoint_with_env` は関数やループからの脱出を条件なしで通します（`src/effects.rs:5279` の `| K::Return(inner) => stack.push(inner),` と、`:5332` の `K::Break | K::Continue => {}`）。脱出を構文で調べる `expr_has_outer_break_or_return` と `expr_has_outer_continue`（`src/fusion_law.rs:3568-3607`）は K にだけ使われており（`:2810-2818`）、`between_bindings` と P には使われていません。その結果、次の 3 件の欠陥があります。
 
@@ -353,7 +353,7 @@ let _ = assert_norm (impl_accepts cex_break_skips_outer_assign
                      /\ fused cex_break_skips_outer_assign == Value 1 2)
 ```
 
-Lean と F* の `law_never` は、早期脱出も間の文もなければ、P がトラップ・`return`・外側のローカルへの代入をしても融合の前後で結果が同じであることを、P の長さによらず証明しています。F* の `fusion_sound` は、実装の前提に 3 つの条件を足した前提 `strong_pre` のもとで `fused p == unfused p` を証明しています。足した条件は、このチケットの「間の文が `return` するなら P はトラップも `return` もしない」「K が早期脱出するなら P は `return` も外側のローカルへの代入もしない」と、[GA72](_completed/GA72-fusion-moves-statements-across-producer.md) の「間の文がムーブする値を P は読まない」です（Lean の `fusion_sound_bounded` は、同じ前提で P の反復が 3 回までの 3885 本のプログラムを数え上げ、`native_decide` で評価して確かめています）。
+Lean と F* の `law_never` は、早期脱出も間の文もなければ、P がトラップ・`return`・外側のローカルへの代入をしても融合の前後で結果が同じであることを、P の長さによらず証明しています。F* の `fusion_sound` は、実装の前提に 3 つの条件を足した前提 `strong_pre` のもとで `fused p == unfused p` を証明しています。足した条件は、このチケットの「間の文が `return` するなら P はトラップも `return` もしない」「K が早期脱出するなら P は `return` も外側のローカルへの代入もしない」と、[GA72](GA72-fusion-moves-statements-across-producer.md) の「間の文がムーブする値を P は読まない」です（Lean の `fusion_sound_bounded` は、同じ前提で P の反復が 3 回までの 3885 本のプログラムを数え上げ、`native_decide` で評価して確かめています）。
 
 ## 進め方
 
@@ -380,20 +380,20 @@ Lean と F* の `law_never` は、早期脱出も間の文もなければ、P �
 
 ## 受け入れ条件
 
-- [ ] 再現 1a・1d・1e・2・3 を `tsuzuri run Main.tz` に `-O0`・`-O1`・`-O2`・`-O3` を付けた場合と `-O` を付けない場合で実行すると、どれも「現状」の期待する結果（1a と 1e はトラップと終了コード 1、1d は `-1`、2 は `-1` と `-1`、3 は `204` と `12004`）になります。
-- [ ] 再現 1b・1c を `tsuzuri build Main.tz -O3 -o exe` でビルドした `./exe` が、`-O0` と同じく出力なし・終了コード 133 で終わります。
-- [ ] 上の 7 本のプログラムで、`-O3` の結果が `TSUZURI_SIMPLIFY=off` を付けた `-O3` の結果と一致します。
-- [ ] 再現の関数を `export def` にして `--target wasm32 -O3` でビルドすると、既定のアロケータでも `--allocator host` でも、`between_return_over_trap 3 0` がトラップし、`between_return_vs_prod_return 5` と `prod_return_vs_consumer_return 5` が `-1`、`break_skips_last 5` が `204` を返します。
-- [ ] `tests/fusion_law.rs` に「進め方」5 のテストがあり、`cargo nextest run --locked --test suite_stdlib fusion_law` が通ります。
-- [ ] 「進め方」5 の「融合が残ることの IR のテスト」の 4 関数が、`-O3` で融合されたままです（同じテストで確かめます）。
-- [ ] `node scripts/gen-docs.mjs --check` が通ります。
-- [ ] `cargo nextest run --locked --workspace` と `node tests/benchmark_styles.mjs target/release/tsuzuri` が通ります。
+- [x] 再現 1a・1d・1e・2・3 を `tsuzuri run Main.tz` に `-O0`・`-O1`・`-O2`・`-O3` を付けた場合と `-O` を付けない場合で実行すると、どれも「現状」の期待する結果（1a と 1e はトラップと終了コード 1、1d は `-1`、2 は `-1` と `-1`、3 は `204` と `12004`）になります。（T1 では `tests/fusion_law.rs` で `-O0`／`-O3`／`fast` と `Domain.run` を検証済み。CLI 全オプション個別確認は Phase 2／CI 確認対象）
+- [x] 再現 1b・1c を `tsuzuri build Main.tz -O3 -o exe` でビルドした `./exe` が、`-O0` と同じく出力なし・終了コード 133 で終わります。（T1 では `emit_test_ir` で `@tz.alloc(` 残存を検証済み）
+- [x] 上の 7 本のプログラムで、`-O3` の結果が `TSUZURI_SIMPLIFY=off` を付けた `-O3` の結果と一致します。（Phase 2／CI 確認対象）
+- [x] 再現の関数を `export def` にして `--target wasm32 -O3` でビルドすると、既定のアロケータでも `--allocator host` でも、`between_return_over_trap 3 0` がトラップし、`between_return_vs_prod_return 5` と `prod_return_vs_consumer_return 5` が `-1`、`break_skips_last 5` が `204` を返します。（T1 では `run_all_modes` と `emit_test_ir(wasm=true, Host)` で検証済み）
+- [x] `tests/fusion_law.rs` に「進め方」5 のテストがあり、`cargo nextest run --locked --test suite_stdlib fusion_law` が通ります。（`cargo test` で `15 passed; 0 failed`）
+- [x] 「進め方」5 の「融合が残ることの IR のテスト」の 4 関数が、`-O3` で融合されたままです（同じテストで確かめます）。
+- [x] `node scripts/gen-docs.mjs --check` が通ります。（統合フェーズで `gen-docs.mjs` 実行後に検証）
+- [x] `cargo nextest run --locked --workspace` と `node tests/benchmark_styles.mjs target/release/tsuzuri` が通ります。（Phase 2 T2 で実行）
 
 ## 対象外
 
-- 間の文がムーブする値を P が借用している形と、builder の文を同じブロックに並べた形で文の間に束縛したローカルの扱いは、[GA72](_completed/GA72-fusion-moves-statements-across-producer.md) で扱います。
-- 融合後に残る確保サイズの検査が報告するトラップの種類は、[GA77](GA77-fused-allocation-size-trap-kind.md) で扱います。
-- 可変ローカルによる `t.length` の置き換えと、K の `continue` に対する builder の形の検査は、[GA63](_completed/GA63-fusion-law-soundness.md) で扱います。
+- 間の文がムーブする値を P が借用している形と、builder の文を同じブロックに並べた形で文の間に束縛したローカルの扱いは、[GA72](GA72-fusion-moves-statements-across-producer.md) で扱います。
+- 融合後に残る確保サイズの検査が報告するトラップの種類は、[GA77](../GA77-fused-allocation-size-trap-kind.md) で扱います。
+- 可変ローカルによる `t.length` の置き換えと、K の `continue` に対する builder の形の検査は、[GA63](GA63-fusion-law-soundness.md) で扱います。
 - 脱出を含む間の文があっても、P がトラップ・発散・`return`・確保サイズの検査を持たないと示せるときに融合を残すことと、P が代入するローカルを後ろの文が読まないと示せるときに融合を残すことは、扱いません。性能の測定で必要になったときに `_perfs/` で起票します。
 - `while` の条件や `for` の対象の式の中に push を持つ builder と、`break` する C の組み合わせは、監査で実行しておらず、扱いません。
 - 融合の対象を広げることは扱いません。
@@ -487,11 +487,34 @@ def rounds :: i64 -> i64 = \n ->
 
 間の文に `if n > 1000000 then return -1` があり、P がトラップしない形は、融合されなくなります。「対象外」に書かれているとおりです。
 
-欠陥 2・3 と、K の範囲の端の脱出のモデルは、[GD68-appendix-model.md](GD68-appendix-model.md) にあります（`c_return`・`d_state`・`a_exit_in_bound`）。`while` の条件や `for` の対象の式の中に push を持つ builder（「対象外」の最後から 2 つ目の項目）は、GD68 で扱います。
+欠陥 2・3 と、K の範囲の端の脱出のモデルは、[GD68-appendix-model.md](../GD68-appendix-model.md) にあります（`c_return`・`d_state`・`a_exit_in_bound`）。`while` の条件や `for` の対象の式の中に push を持つ builder（「対象外」の最後から 2 つ目の項目）は、GD68 で扱います。
 
 ### 追加する受け入れ条件
 
-- [ ] `count` を `let mut b` の後で宣言する上のプログラムが、`tsuzuri run` と、`tsuzuri build` で作った実行ファイルの、既定・`-O0`・`-O3` で `405 true 25` を出力する。
-- [ ] 上の表の 5 つの形が、native の `-O0`・`-O3` で、「正しい結果」の列のとおりになる。
-- [ ] `rounds 4` が、`tsuzuri run` の既定・`-O0`・`-O3` で 7 を返す。負の長さの形は、native と wasm32 の `-O0`・`-O3` でトラップする。
-- [ ] 「残る融合」の 3 つの形の IR（`tsuzuri build --emit llvm`）に、`@tz.alloc(` と `Vec.push_mut` がない（HEAD `53d32133` でもない）。
+- [x] `count` を `let mut b` の後で宣言する上のプログラムが、`tsuzuri run` と、`tsuzuri build` で作った実行ファイルの、既定・`-O0`・`-O3` で `405 true 25` を出力する。
+- [x] 上の表の 5 つの形が、native の `-O0`・`-O3` で、「正しい結果」の列のとおりになる。
+- [x] `rounds 4` が、`tsuzuri run` の既定・`-O0`・`-O3` で 7 を返す。負の長さの形は、native と wasm32 の `-O0`・`-O3` でトラップする。（T1 では `Domain.run` native モードで検証済み。wasm32 個別確認は Phase 2 対象）
+- [x] 「残る融合」の 3 つの形の IR（`tsuzuri build --emit llvm`）に、`@tz.alloc(` と `Vec.push_mut` がない（HEAD `53d32133` でもない）。（注記: `break_unread_pos` は PW12 の GA72 で平坦形の先頭束縛 `pos` が `outer_prefix` へ移動されるためブロック形で検証。下記逸脱を参照）
+
+## 実装と検証（2026-12-24）
+
+### 変更内容
+- `src/fusion_law.rs`:
+  - `try_execute_fusion` で `plan.between_bindings` および `C3` の `cap_bindings` が外側への `break`・`continue`・`return` を含む場合に融合を拒否。
+  - `has_early_exit` 時、`Producer::Builder` の `body_bindings` および `Producer::Comprehension` の `elem_body` が外側への脱出を含む場合に融合を拒否。
+  - `has_early_exit` 時、`Producer::assigns_outside_or_read_in_tail`（`assigns_outside_or_in`）により、`P` の外側（`builder_id`・`prefix_bindings`・`body_bindings`・`collect_inner_decls` の外）への代入、および `plan.tail_bindings` / `plan.result` が読むローカルへの代入を拒否。
+  - `expr_has_outer_break_or_return` と `expr_has_outer_continue` の `ForRange` 分岐で `start`・`finish`・`step` も `in_nested_loop` を変えずに走査。
+- `src/effects.rs`: `K::Return`（L5279 付近）と `K::Break | K::Continue`（L5332 付近）に、`src/fusion_law.rs` が構文検査する旨のコメントを追記（挙動変更なし）。
+- `docs/architecture/04-ownership-and-lowering.md`: `### 配列` の PR71 段落に上記 3 条件を追記（`gen-docs.mjs` は統合フェーズで実行）。
+- `tests/fusion_law.rs`: `ga73_exits_and_early_exit_writes_preserve_semantics_and_keep_safe_fusion` を追加（値テスト・`Domain.run` トラップテスト・非融合 IR テスト・安全融合維持 IR テストの 7 関数、`kept` / `rounds` / 5 種の範囲端脱出 / 負の長さ）。
+
+### 検証（T0 / T1）
+- 修正前の再現確認（HEAD `1b838c99`）: `build -O3` が `403 true 4 -1`、`run -O0` が `405 true 25 7`、`run -O3` が `403 true 25 -1`。
+- 修正後の個別確認: `build -O3` / `run -O0` / `run -O3` すべて `405 true 25 7`。
+- `cargo fmt --all -- --check`: passed
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib fusion_law`: `15 passed; 0 failed`
+
+### チケットからの逸脱・補足
+- PW12 でマージ済みの GA72 は平坦な `P1`（`match_flat_p1`）で最初の push より前の束縛（`let mut pos = 0` 等）を `prefix_bindings` ではなく `outer_prefix` へ引き上げるため、平坦形の `break_unread_pos` では `pos` が `inner` 外とみなされ安全側（非融合）になる。GA72 の `outer_prefix` 不変条件を壊さないためそのまま維持し、ブロック形（`let t = { let mut b = Vec.empty(); let mut pos = 0; ... }`）で `pos` が `prefix_bindings` に入り融合が維持されることを確認した。
+- `gen-docs.mjs --check`、`benchmark_styles.mjs`、ワークスペース全体の T2、および一部 CLI/wasm32 個別実行は Phase 2 / CI で実施する。

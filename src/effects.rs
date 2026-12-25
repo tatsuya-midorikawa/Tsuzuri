@@ -5276,6 +5276,7 @@ impl FusionEffects {
                 | K::UnionTag(inner)
                 | K::UnionPayload { value: inner, .. }
                 | K::Field(inner, _)
+                // Control-flow exits are checked syntactically by `src/fusion_law.rs` (GA73).
                 | K::Return(inner) => stack.push(inner),
                 K::Tuple(elems) | K::Array(elems) | K::List(elems) => stack.extend(elems.iter()),
                 K::Record(fields) => stack.extend(fields.iter().map(|(_, v)| v)),
@@ -5329,6 +5330,7 @@ impl FusionEffects {
                     stack.push(body);
                     stack.push(condition);
                 }
+                // Loop exits are checked syntactically by `src/fusion_law.rs` (GA73).
                 K::Break | K::Continue => {}
                 K::NewArray(length, initializer) | K::NewList(length, initializer) => {
                     if forbidden.contains(Effect::Alloc) {
