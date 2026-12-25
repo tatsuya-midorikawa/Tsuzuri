@@ -621,3 +621,70 @@ export def gb87_in_record :: i64 -> i64 = \n ->
     let ops = Gb87Ops { scale: \x -> x * n + m }
     let action = gb87_first (ref ops.scale) 0
     (deref action) 10
+
+def ga93_scale :: (i64 -> i64) -> ref [i64] -> [i64] = \f xs -> Array.map f xs
+def ga93_total_inner :: (i64 -> i64) -> ref [i64] -> i64 = \f xs -> ga93_scale f xs |> Array.sum
+export def ga93_total :: i64 -> i64 = \k -> ga93_total_inner (\x -> x * k) (ref [1i64, 2, 3])
+
+def ga93_traced :: ref Arc<Atomic<i64>> -> ref (i64 -> i64) -> i64 -> ref (i64 -> i64) = \log_ref action id ->
+    let _ = ga70_noisy log_ref id id
+    action
+def ga93_outer :: ref Arc<Atomic<i64>> -> (i64 -> i64) -> i64 -> i64 = \log_ref f n ->
+    let action = ga93_traced log_ref f 1
+    let low = (deref action) n
+    low * 1000 + (deref action) (n * 10)
+export def ga93_two_levels :: i64 -> i64 -> i64 = \x k ->
+    let log = Arc.new (Atomic.create 0)
+    ga93_outer (ref log) (\y -> y * k + x) 10
+
+def ga93_later :: ref Arc<Atomic<i64>> -> (i64 -> i64) -> i64 -> (i64 -> i64) = \log_ref f k ->
+    let j = ga70_noisy log_ref (k * 2) (k * 2)
+    \x -> f x + j
+def ga93_lambda_outer :: ref Arc<Atomic<i64>> -> (i64 -> i64) -> i64 -> i64 = \log_ref f n ->
+    let g = ga93_later log_ref f 3
+    g n * 1000 + g (n + 1)
+export def ga93_lambda_two :: i64 -> i64 -> i64 = \x k ->
+    let log = Arc.new (Atomic.create 0)
+    ga93_lambda_outer (ref log) (\y -> y * k + x) 1
+
+def ga93_add_to :: (i64 -> i64) -> i64 -> i64 -> i64 = \f s x -> s + f x
+def ga93_keep_partial :: ref Arc<Atomic<i64>> -> (i64 -> i64) -> i64 -> (i64 -> i64) = \log_ref f k ->
+    let _ = ga70_noisy log_ref k k
+    ga93_add_to f k
+def ga93_partial_outer :: ref Arc<Atomic<i64>> -> (i64 -> i64) -> i64 -> i64 = \log_ref f n ->
+    let g = ga93_keep_partial log_ref f 3
+    g n * 1000 + g (n + 1)
+export def ga93_partial_two :: i64 -> i64 -> i64 = \x k ->
+    let log = Arc.new (Atomic.create 0)
+    ga93_partial_outer (ref log) (\y -> y * k + x) 1
+
+export def ga93_by_variable :: i64 -> i64 -> i64 = \x k ->
+    let log = Arc.new (Atomic.create 0)
+    let scale = \y -> y * k + x
+    let borrowed = ref scale
+    let action = ga93_traced (ref log) borrowed 1
+    let low = (deref action) 10
+    low * 1000 + (deref action) 100
+
+def rec ga93_run_down :: (i64 -> i64) -> own i64 -> own i64 -> i64 = \f n s -> if n == 0 then s else ga93_run_down f (n - 1) (s + f n)
+@inline(never)
+def ga93_keep :: (i64 -> i64) -> i64 -> i64 = \f n -> f n + 1
+def ga93_step :: (i64 -> i64) -> i64 -> i64 -> i64 = \f s x -> s + f x
+def ga93_double :: i64 -> i64 = \x -> x * 2
+
+def ga93_rec_inner :: (i64 -> i64) -> i64 -> i64 = \f n -> ga93_run_down f n 0
+def ga93_rec_outer :: (i64 -> i64) -> i64 -> i64 = \f n -> ga93_rec_inner f n
+export def ga93_by_recursion :: i64 -> i64 = \k -> ga93_rec_outer (\x -> x * k) 3
+
+def ga93_keep_inner :: (i64 -> i64) -> i64 -> i64 = \f n -> ga93_keep f n
+def ga93_keep_outer :: (i64 -> i64) -> i64 -> i64 = \f n -> ga93_keep_inner f n
+export def ga93_by_never_inlined :: i64 -> i64 = \k -> ga93_keep_outer (\x -> x * k) 3
+
+def ga93_fold_inner :: (i64 -> i64) -> ref [i64] -> i64 = \f xs -> Array.fold (ga93_step f) 0 xs
+def ga93_fold_outer :: (i64 -> i64) -> ref [i64] -> i64 = \f xs -> xs |> ga93_fold_inner f
+export def ga93_by_partial :: i64 -> i64 = \k -> ga93_fold_outer (\x -> x * k) (ref [1i64, 2, 3])
+
+def ga93_init_inner :: (i64 -> i64) -> i64 -> i64 = \f n -> Array.init n f |> Array.sum
+def ga93_init_middle :: (i64 -> i64) -> i64 -> i64 = \f n -> ga93_init_inner f n
+def ga93_init_outer :: ref (i64 -> i64) -> i64 -> i64 = \f n -> ga93_init_middle f n
+export def ga93_by_three :: i64 -> i64 = \n -> ga93_init_outer ga93_double n
