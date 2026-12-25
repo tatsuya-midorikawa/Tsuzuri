@@ -7,9 +7,9 @@
 | 優先度 | P1（仕様が許すコールバックを 1 つ宣言するだけで、呼ばなくてもヘッダーの生成が終了コード 101 で止まり、同じモジュールのほかの `export def` の宣言も得られない。`check` と `--emit object` は成功する） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | W26・W22・W21・W36・E12 |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（コールバックに書ける型を列挙してヘッダーを生成して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が受理すると決めている宣言のヘッダーを出せるようにし、仕様の古い 2 文を同じ章の新しい規則に合わせる） |

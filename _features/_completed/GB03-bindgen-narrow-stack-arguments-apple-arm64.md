@@ -7,9 +7,9 @@
 | 優先度 | P1（警告なしに、C の関数とコールバックが誤った値を受け取る。起きるのは、整数の引数が 8 個を超え、その先に 32 ビット未満の引数が 2 つ続く宣言だけ） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | E11・E12・M07・M02 |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（値渡しの ABI を Clang と比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Apple Clang 21.0.0。「進め方」1 と 2 の修正は、`W2002` の本文の変更を除いて、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が約束しているとおりに `// skipped` と `W2002` を出す修正。`extern def` の意味は変えない） |

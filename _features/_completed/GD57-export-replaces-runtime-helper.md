@@ -7,9 +7,9 @@
 | 優先度 | P1（`check` は通り、`-O0` では利用者の関数がランタイムの関数の代わりに呼ばれて、間違った値を出力するか、不正なアドレスに書く。既定の設定では clang の内部のメッセージで失敗し、原因が公開名だと分からない。当たる名前は 229 個で、`math_tan`・`math_sin`・`fix_parse` のような普通の名前を含む） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | E05・PR04・D17・PM05・PB05・PB48 |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（公開 ABI の名前と `src/runtime/` の定義を突き合わせて見つけ、別の担当が最初から再現して確かめた。229 個の名前は、起票のときに 1 つずつビルドして数えた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64 と wasm32。「進め方」1・2・4・5 の D1 の既定案の修正は、ソースの複製に当てて試した。`.ll` は、生成スクリプトを使わずに文字列の置き換えで直した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。ランタイムの関数の名前を `tsuzuri_` に変え、利用者の公開名を制限しない |

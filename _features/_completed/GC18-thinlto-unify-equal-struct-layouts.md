@@ -7,9 +7,9 @@
 | 優先度 | P1（レコードか文字列の固定長配列を関数に渡すだけの安全なコードが、wasm32 の既定の設定で、引数の値によらず `unreachable` で終わる。誤った値は返さない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | PB07・PB13・PB37・PB43・PB49 |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（生成したプログラムを native と wasm32 で実行した結果の差から見つけ、Lean 4 のモデルで条件を確かめた。別の担当が、自分で書いたプログラムで最初から再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様と PB13 が約束する動作に戻す修正で、言語の意味も文書の約束も変えない） |

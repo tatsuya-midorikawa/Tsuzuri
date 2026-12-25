@@ -7,9 +7,9 @@
 | 優先度 | P1（オプションを付けない実行ファイルと共有ライブラリの組み合わせで、`File.read_all` を 1 回呼ぶだけで異常終了する。`--trap-mode return` のライブラリ 2 つでは、トラップで解放されるはずのメモリが残る） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | E13・E14・W05・F13・PM15 |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルとの照合のために共有ライブラリ 2 つを実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`docs/language/06-numerics-recursion-abi.md` が書いているとおり、共有ライブラリに自分の状態を持たせる修正） |

@@ -7,9 +7,9 @@
 | 優先度 | P1（`Mutex.with_lock` か `Parallel.*` の中からホストの関数を呼び、そこで `tsuzuri_try_<name>` を使うライブラリで起きる。ホストがステータス 1 を正しく処理していても、解放済みのメモリを読むか、ロックの中の加算が失われるか、SIGSEGV で終わる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | E14・F10・B10・TZ08・TZ11・TZ12・W12 |
-| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 親 | [PW16](../../_perfs/_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（`docs/language/02-io-trap-debug-test.md` が書いているとおりに動かす修正。`docs/language/05-control-and-expressions.md` の 2 文は、その文と食い違っているので直す） |

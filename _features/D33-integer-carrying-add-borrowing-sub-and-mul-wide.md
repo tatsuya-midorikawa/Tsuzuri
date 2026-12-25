@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | – |
 | 後続 | [PW29](../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
-| 関連 | [D04](_completed/D04-integer-intrinsics.md)・[D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md)・[A23](_completed/A23-integer-overflow-intent.md)・[GA75](GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)・[GA87](GA87-checked-lcm-i128-fast-backend-e2002.md) |
+| 関連 | [D04](_completed/D04-integer-intrinsics.md)・[D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md)・[A23](_completed/A23-integer-overflow-intent.md)・[GA75](_completed/GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)・[GA87](GA87-checked-lcm-i128-fast-backend-e2002.md) |
 | 親 | [PW29](../_perfs/PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 状態 | todo |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と AArch64 機械語比較から起票） |
