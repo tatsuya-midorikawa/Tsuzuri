@@ -1682,6 +1682,106 @@ fn an_operator_or_a_structural_operation_applies_the_stores_of_the_instance() {
     assert!(error.message.contains("temporary"), "{}", error.message);
     analyze_with_edition(temporary, Edition::E2026)
         .unwrap_or_else(|error| panic!("{temporary}\n{}: {}", error.code, error.message));
+
+    // GB02: an operator or structural comparison stores into an operand's own cell via `argument_part`.
+    let tag_defs = "\
+record Tag { name: string, seen: Mutex<[(unit -> i64)]> }
+def tag :: own string -> Tag = \\name -> Tag { name: name, seen: Mutex.create [\\() -> 0] }
+def last :: ref Tag -> i64 = \\t -> Mutex.with_lock (ref t.seen) (\\slot -> slot[0] ())
+def keep :: ref Tag -> ref Tag -> unit = \\a b ->
+    Mutex.with_lock (ref a.seen) (\\slot -> Array.write 0 (\\() -> b.name[0] as i64) slot)
+instance Eq<Tag> {
+    fn eq a b = { keep a b; a.name == b.name }
+    fn ne a b = { keep a b; a.name != b.name }
+}
+instance Ord<Tag> {
+    fn lt a b = { keep a b; a.name < b.name }
+    fn le a b = { keep a b; a.name <= b.name }
+    fn gt a b = { keep a b; a.name > b.name }
+    fn ge a b = { keep a b; a.name >= b.name }
+}
+instance Add<Tag> { fn add a b = { keep a b; tag $\"{a.name}{b.name}\" } }
+";
+    for (body, code) in [
+        (
+            "let a = tag (String.repeat 40 (ref \"a\"))\nlet same = { let b = tag (String.repeat 40 (ref \"b\")); a == b }\nlast (ref a) + (if same then 1 else 0)",
+            "E1013",
+        ),
+        (
+            "let a = tag (String.repeat 40 (ref \"a\"))\nlet _ = a == tag (String.repeat 40 (ref \"b\"))\nlast (ref a)",
+            "E1013",
+        ),
+        (
+            "let a = tag (String.repeat 40 (ref \"a\"))\nlet mut b = tag (String.repeat 40 (ref \"b\"))\nlet _ = a == b\nb = tag (String.repeat 40 (ref \"c\"))\nlast (ref a)",
+            "E1014",
+        ),
+        (
+            "let a = (tag (String.repeat 40 (ref \"a\")), 1)\nlet _ = { let b = (tag (String.repeat 40 (ref \"b\")), 1); a == b }\nlet (left, _) = a\nlast (ref left)",
+            "E1013",
+        ),
+        (
+            "def smaller :: Ord<'a> => own 'a -> own 'a -> 'a = \\x y -> if x < y then x else y\nlet a = smaller (tag (String.repeat 40 (ref \"a\"))) (tag (String.repeat 40 (ref \"b\")))\nlast (ref a)",
+            "E1014",
+        ),
+        (
+            "let a = tag (String.repeat 40 (ref \"a\"))\nlet both = { let b = tag (String.repeat 40 (ref \"b\")); a + b }\nlast (ref a) + 0 * both.name.length",
+            "E1013",
+        ),
+        (
+            "def consume :: own Tag -> i64 = \\t -> t.name.length\nlet a = tag (String.repeat 40 (ref \"a\"))\nlet _ = a == a\nlet _m = consume a\n0",
+            "E1014",
+        ),
+        (
+            "def consume :: own Tag -> i64 = \\t -> t.name.length\nlet a = tag (String.repeat 40 (ref \"a\"))\nlet b = tag (String.repeat 40 (ref \"b\"))\nlet _ = a == b\nlet _m = consume b\nlast (ref a)",
+            "E1014",
+        ),
+    ] {
+        let src = format!("{tag_defs}{body}");
+        let err = analyze_with_edition(&src, Edition::E2027)
+            .expect_err(&src)
+            .into_data();
+        assert_eq!(err.code, code, "{src}\n{err:?}");
+    }
+    for body in [
+        "let b = tag (String.repeat 40 (ref \"b\"))\nlet a = tag (String.repeat 40 (ref \"a\"))\nlet same = a == b\nlast (ref a) + (if same then 1000 else 0)",
+        "let a = (tag (String.repeat 40 (ref \"a\")), 1)\nlet b = (tag (String.repeat 40 (ref \"b\")), 1)\nlet same = a == b\nlet (left, _) = a\nlast (ref left) + (if same then 1000 else 0)",
+        "let a = (tag (String.repeat 40 (ref \"a\")), 1)\nlet b = (tag (String.repeat 40 (ref \"b\")), 1)\nlet same = Eq.eq (ref a) (ref b)\nlet (left, _) = a\nlast (ref left) + (if same then 1000 else 0)",
+        "let b = [tag (String.repeat 40 (ref \"b\"))]\nlet same = { let a = [tag (String.repeat 40 (ref \"a\"))]; a == b }\nb[0].name.length + (if same then 1000 else 0)",
+        "let b = [tag (String.repeat 40 (ref \"b\"))]\nlet same = { let a = [tag (String.repeat 40 (ref \"a\"))]; Eq.eq (ref a) (ref b) }\nb[0].name.length + (if same then 1000 else 0)",
+    ] {
+        let src = format!("{tag_defs}{body}");
+        emits_in_both(&src);
+    }
+    let note_src = "\
+record Note { name: string, seen: Mutex<[(unit -> i64)]> }
+def note :: own string -> Note = \\name -> Note { name: name, seen: Mutex.create [\\() -> 0] }
+instance Eq<Note> {
+    fn eq a b = {
+        let first = b.name[0] as i64;
+        Mutex.with_lock (ref a.seen) (\\slot -> Array.write 0 (\\() -> first) slot);
+        a.name == b.name
+    }
+    fn ne a b = !(Eq.eq a b)
+}
+instance Add<Note> {
+    fn add a b = {
+        let first = b.name[0] as i64;
+        Mutex.with_lock (ref a.seen) (\\slot -> Array.write 0 (\\() -> first) slot);
+        note $\"{a.name}{b.name}\"
+    }
+}
+export def copied :: i64 -> i64 = \\n ->
+    let a = note (String.repeat n (ref \"a\"))
+    let _ = { let b = note (String.repeat n (ref \"b\")); a == b }
+    let _ = a == note (String.repeat n (ref \"c\"))
+    Mutex.with_lock (ref a.seen) (\\slot -> slot[0] ())
+export def added :: i64 -> i64 = \\n ->
+    let a = note (String.repeat n (ref \"a\"))
+    let both = a + note (String.repeat n (ref \"b\"))
+    Mutex.with_lock (ref a.seen) (\\slot -> slot[0] ()) + both.name.length
+copied 40 + added 40
+";
+    emits_in_both(note_src);
 }
 
 /// A31, review round 1 (finding 7): the callback of `List.foldr` gets its own result back as the
