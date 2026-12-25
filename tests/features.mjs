@@ -4124,6 +4124,12 @@ const suites = {
       ["ga93_by_never_inlined", [2n], 7n],
       ["ga93_by_partial", [2n], 12n],
       ["ga93_by_three", [3n], 6n],
+      ["ga94_a", [6n], 36.0],
+      ["ga94_b", [5n], 184n],
+      ["ga94_labels", [5n], 6n],
+      ["ga94_nested", [9n], 3602n],
+      ["ga94_inside", [6n], 14.5],
+      ["ga94_after", [6n], 36.0],
     ],
     traps: [
       ["trap_second_arg", []],

@@ -688,3 +688,51 @@ def ga93_init_inner :: (i64 -> i64) -> i64 -> i64 = \f n -> Array.init n f |> Ar
 def ga93_init_middle :: (i64 -> i64) -> i64 -> i64 = \f n -> ga93_init_inner f n
 def ga93_init_outer :: ref (i64 -> i64) -> i64 -> i64 = \f n -> ga93_init_middle f n
 export def ga93_by_three :: i64 -> i64 = \n -> ga93_init_outer ga93_double n
+
+def ga94_find :: i64 -> Maybe<i64> = \id -> if id % 3 == 0 then None else Some (id * 15)
+def ga94_price :: i64 -> Maybe<f64> = \id -> if id % 3 == 0 then None else Some (id as f64 * 1.5)
+
+export def ga94_a :: i64 -> f64 = \n ->
+    let mut sum = 0.0
+    for id in 1 ..= n do
+        let cost = { let Some p = ga94_price id else { continue }; p * 2.0 }
+        sum = sum + cost
+    sum
+
+export def ga94_b :: i64 -> i64 = \n ->
+    let mut sum = 0
+    for id in 1 ..= n do
+        let add = { let Some p = ga94_find id else { continue; "never" }; \z -> z + p }
+        sum = sum + add 1
+    sum
+
+export def ga94_labels :: i64 -> i64 = \n ->
+    let mut text = ""
+    for id in 1 ..= n do
+        let label = { let Some p = ga94_find id else { break }; $"<{p}" }
+        text = text + label
+    text.length
+
+export def ga94_nested :: i64 -> i64 = \n ->
+    let mut sum = 0i64
+    let mut skipped = 0i64
+    for id in 1 ..= n do
+        let cost = { let Some p = ga94_find id else { skipped = skipped + 1; if id > 5 then break else continue }; p * 2 }
+        sum = sum + cost
+    sum * 10 + skipped
+
+export def ga94_inside :: i64 -> f64 = \n ->
+    let mut sum = 0.0
+    for id in 1 ..= n do
+        let cost = match { let Some p = ga94_price id else { continue }; if p > 3.0 then Some p else None } with
+            | Some v -> v
+            | None -> 0.5
+        sum = sum + cost
+    sum
+
+export def ga94_after :: i64 -> f64 = \n ->
+    let mut sum = 0.0
+    for id in 1 ..= n do
+        let cost = { let Some p = ga94_price id else { continue; "never" }; p * 2.0 }
+        sum = sum + cost
+    sum
