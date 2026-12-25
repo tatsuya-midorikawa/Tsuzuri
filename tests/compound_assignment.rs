@@ -1642,3 +1642,674 @@ WebAssembly.instantiate(bytes, {
         "E1014",
     );
 }
+
+#[test]
+fn ga81_let_mut_record_field_compound_assign_and_string_append() {
+    let run_cli = |args: &[&str], extra_env: Option<(&str, &str)>| -> std::process::Output {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"));
+        cmd.args(args);
+        if let Some((k, v)) = extra_env {
+            cmd.env(k, v);
+        }
+        cmd.output().unwrap()
+    };
+
+    let base = std::env::temp_dir().join(format!("tsuzuri-ga81-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let write_case = |name: &str, src: &str| {
+        let dir = base.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Main.tz");
+        std::fs::write(&file, src).unwrap();
+        (dir, file)
+    };
+
+    // Repro 1a: live exclusive slice borrow on sibling field.
+    let (_d1a, r1a) = write_case(
+        "r1a",
+        r#"record Buffer { data: [i64], count: i64 }
+
+def fill :: unit -> unit = \() ->
+    let mut b = Buffer { data: [0, 0, 0], count: 0 }
+    let window = ref mut b.data[0..]
+    for i in 0 ..< 3 do
+        Array.write i (i + 1) window
+        b.count += 1
+    Debug.print b.count
+    Debug.print b.data
+
+fill ()
+"#,
+    );
+    // Repro 1b: RHS borrows, assigns, or moves a sibling field.
+    let (_d1b, r1b) = write_case(
+        "r1b",
+        r#"record Stats { sum: i64, queue: Vec<i64>, flag: i64, label: string }
+
+def mk :: unit -> Stats = \() -> Stats { sum: 0, queue: Vec.of_array [5, 7], flag: 0, label: "abc" }
+
+def pop :: ref mut Vec<i64> -> i64 = \q ->
+    match Vec.pop_mut q with
+    | Maybe.Some v -> v
+    | Maybe.None -> 0
+
+def len :: own string -> i64 = \s -> s.length
+
+def borrow_sibling :: unit -> i64 = \() ->
+    let mut s = mk ()
+    s.sum += pop (ref mut s.queue)
+    s.sum
+
+def assign_sibling :: unit -> i64 = \() ->
+    let mut s = mk ()
+    s.sum += { s.flag = 5; 1 }
+    s.sum + s.flag
+
+def move_sibling :: unit -> i64 = \() ->
+    let mut s = mk ()
+    s.sum += len s.label
+    s.sum
+
+Debug.print (borrow_sibling ())
+Debug.print (assign_sibling ())
+Debug.print (move_sibling ())
+"#,
+    );
+    // Repro 2: string field `+=`.
+    let (_d2, r2) = write_case(
+        "r2",
+        r#"record Report { title: string, lines: i64 }
+
+def build :: unit -> unit = \() ->
+    let mut report = Report { title: "report", lines: 0 }
+    report.title += " (draft)"
+    Debug.print report.title
+
+build ()
+"#,
+    );
+    for (file, expected_stderr) in [
+        (&r1a, "3\n[1, 2, 3]\n"),
+        (&r1b, "7\n6\n3\n"),
+        (&r2, "report (draft)\n"),
+    ] {
+        let path = file.to_str().unwrap();
+        let chk = run_cli(&["check", path], None);
+        assert!(
+            chk.status.success(),
+            "check {path}:\n{}",
+            String::from_utf8_lossy(&chk.stderr)
+        );
+        let chk_wasm = run_cli(&["check", path, "--target", "wasm32"], None);
+        assert!(
+            chk_wasm.status.success(),
+            "check wasm32 {path}:\n{}",
+            String::from_utf8_lossy(&chk_wasm.stderr)
+        );
+        for args in [
+            vec!["run", "--no-cache", "-O0", path],
+            vec!["run", "--no-cache", "-O3", path],
+            vec!["run", "--no-cache", "-O0", "--backend", "fast", path],
+        ] {
+            let out = run_cli(&args, None);
+            assert!(
+                out.status.success(),
+                "{args:?}:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+                expected_stderr,
+                "{args:?}"
+            );
+        }
+    }
+    let audit1b = run_cli(
+        &["run", "--no-cache", "-O0", r1b.to_str().unwrap()],
+        Some(("TSUZURI_DROP_PLAN", "audit")),
+    );
+    assert!(
+        audit1b.status.success(),
+        "audit r1b:\n{}",
+        String::from_utf8_lossy(&audit1b.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&audit1b.stderr).replace("\r\n", "\n"),
+        "7\n6\n3\n"
+    );
+
+    // Control program 1: A/B/D runtime and C/D diagnostics.
+    let c1_defs = r#"record Money { cents: i64 }
+instance AddAssign<Money, Money> { fn add_assign rhs target = target.cents += rhs.cents }
+record Inner { k: i64 }
+record Owner { a: [i64], n: i64, flag: i64, f: f64, nums: [i64], money: Money, inner: Inner, label: string }
+def mk :: unit -> Owner = \() -> Owner { a: [1, 2], n: 1, flag: 1, f: 1.5, nums: [1, 2], money: Money { cents: 1 }, inner: Inner { k: 1 }, label: "abc" }
+def touch :: ref mut [i64] -> unit = \r -> Array.write 0 9 r
+def look :: ref [i64] -> i64 = \r -> r[0]
+def bump :: ref mut i64 -> unit = \p -> deref p = deref p + 1
+def inc :: ref mut i64 -> i64 = \p -> { deref p = deref p + 1; 1 }
+def take :: own Owner -> i64 = \o -> o.flag
+def poke :: ref mut Owner -> i64 = \o -> { o.flag = 9; 1 }
+def a01_add :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    o.n += 1
+    touch r
+    o.n
+def a02_sub :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    o.n -= 1
+    touch r
+    o.n
+def a03_bit_or :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    o.flag |= 4
+    touch r
+    o.flag
+def a04_shift :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    o.flag <<<= 1
+    touch r
+    o.flag
+def a05_float :: unit -> f64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    o.f *= 2.0
+    touch r
+    o.f
+def a06_nested_field :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    o.inner.k += 1
+    touch r
+    o.inner.k
+def a07_slice_of_sibling :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a[0..]
+    o.n += 1
+    Array.write 0 9 r
+    o.n
+def a08_rhs_borrows_sibling :: unit -> i64 = \() ->
+    let mut o = mk ()
+    o.n += inc (ref mut o.flag)
+    o.n + o.flag
+def b01_plain :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    o.n = o.n + 1
+    touch r
+    o.n
+def b02_user_instance :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    o.money += Money { cents: 5 }
+    touch r
+    o.money.cents
+def b03_element :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    o.nums[0] += 1
+    touch r
+    o.nums[0]
+def b04_parameter :: ref mut Owner -> i64 = \o ->
+    let r = ref mut o.a
+    o.n += 1
+    touch r
+    o.n
+def b05_shared_sibling :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref o.a
+    o.n += 1
+    look r + o.n
+def b06_after_last_use :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    touch r
+    o.n += 1
+    o.n
+def b07_borrow_of_target :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let r = ref mut o.a
+    bump (ref mut o.n)
+    touch r
+    o.n
+def b08_let_reference :: unit -> i64 = \() ->
+    let mut owner = mk ()
+    let s = ref mut owner
+    let r = ref mut s.a
+    s.n += 1
+    touch r
+    s.n
+def b09_let_mut_reference_plain :: unit -> i64 = \() ->
+    let mut owner = mk ()
+    let mut s = ref mut owner
+    let r = ref mut s.a
+    s.n = s.n + 1
+    touch r
+    s.n
+def b10_parameter_rhs_assigns_sibling :: ref mut Owner -> i64 = \o ->
+    o.n += { o.flag = 5; 1 }
+    o.n + o.flag
+def b11_element_rhs_assigns_sibling :: unit -> i64 = \() ->
+    let mut o = mk ()
+    o.nums[0] += { o.flag = 5; 1 }
+    o.nums[0] + o.flag
+def b12_rebind_index :: unit -> [i64] = \() ->
+    let mut xs = [1, 2]
+    let mut qs = [3, 4]
+    let mut r = ref mut xs
+    (deref r)[0] += { r = ref mut qs; 50 }
+    xs
+def b13_rebind_field :: unit -> i64 = \() ->
+    let mut o = mk ()
+    let mut other = mk ()
+    let mut r = ref mut o
+    r.n += { r = ref mut other; 1 }
+    o.n
+let mut t = mk ()
+Debug.print (b01_plain ())
+Debug.print (b02_user_instance ())
+Debug.print (b03_element ())
+Debug.print (b04_parameter (ref mut t))
+Debug.print (b05_shared_sibling ())
+Debug.print (b06_after_last_use ())
+Debug.print (b07_borrow_of_target ())
+Debug.print (b08_let_reference ())
+Debug.print (b09_let_mut_reference_plain ())
+Debug.print (b10_parameter_rhs_assigns_sibling (ref mut t))
+Debug.print (b11_element_rhs_assigns_sibling ())
+Debug.print (b12_rebind_index ())
+Debug.print (b13_rebind_field ())
+Debug.print (a01_add ())
+Debug.print (a02_sub ())
+Debug.print (a03_bit_or ())
+Debug.print (a04_shift ())
+Debug.print (a05_float ())
+Debug.print (a06_nested_field ())
+Debug.print (a07_slice_of_sibling ())
+Debug.print (a08_rhs_borrows_sibling ())
+"#;
+    let (_dc1, c1_file) = write_case("c1", c1_defs);
+    for opt in ["-O0", "-O3"] {
+        let out = run_cli(&["run", "--no-cache", opt, c1_file.to_str().unwrap()], None);
+        assert!(
+            out.status.success(),
+            "c1 {opt}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+            "2\n6\n2\n2\n3\n2\n2\n2\n2\n8\n7\n[51, 2]\n2\n2\n0\n5\n2\n3\n2\n2\n4\n",
+            "c1 {opt}"
+        );
+    }
+
+    let c1_hdr = "record Inner { k: i64 }\nrecord Owner { a: [i64], n: i64, flag: i64, inner: Inner, label: string }\ndef mk :: unit -> Owner = \\() -> Owner { a: [1, 2], n: 1, flag: 1, inner: Inner { k: 1 }, label: \"abc\" }\ndef touch :: ref mut [i64] -> unit = \\r -> Array.write 0 9 r\ndef bump :: ref mut i64 -> unit = \\p -> deref p = deref p + 1\ndef inc :: ref mut i64 -> i64 = \\p -> { deref p = deref p + 1; 1 }\ndef take :: own Owner -> i64 = \\o -> o.flag\ndef poke :: ref mut Owner -> i64 = \\o -> { o.flag = 9; 1 }\n";
+    for (body, expected_help) in [
+        (
+            "let mut o = mk ()\nlet r = ref mut o.n\no.n += 1\nbump r\no.n",
+            None,
+        ),
+        (
+            "let mut o = mk ()\nlet r = ref mut o\no.n += 1\nbump (ref mut r.n)\no.n",
+            None,
+        ),
+        (
+            "let mut o = mk ()\no.n += { o.n = 5; 1 }\no.n",
+            Some("the right side of '+=' cannot change 'o.n'; compute it into a 'let' first"),
+        ),
+        (
+            "let mut o = mk ()\no.n += { o = mk (); 1 }\no.n",
+            Some("the right side of '+=' cannot change 'o.n'; compute it into a 'let' first"),
+        ),
+        (
+            "let mut o = mk ()\no.n += take o\n0",
+            Some("the right side of '+=' cannot change 'o.n'; compute it into a 'let' first"),
+        ),
+        (
+            "let mut o = mk ()\no.n += inc (ref mut o.n)\no.n",
+            Some("the right side of '+=' cannot change 'o.n'; compute it into a 'let' first"),
+        ),
+        (
+            "let mut o = mk ()\no.n += poke (ref mut o)\no.n",
+            Some("the right side of '+=' cannot change 'o.n'; compute it into a 'let' first"),
+        ),
+        (
+            "let mut a = 1\nlet mut b = 2\nlet mut r = ref mut a\nderef r += { r = ref mut b; 1 }\na + b",
+            Some("the right side of '+=' cannot change 'r'; compute it into a 'let' first"),
+        ),
+        // D group (`let mut` reference root, out of scope, remains E1014).
+        (
+            "let mut owner = mk ()\nlet mut s = ref mut owner\nlet r = ref mut s.a\ns.n += 1\ntouch r\ns.n",
+            None,
+        ),
+        (
+            "let mut owner = mk ()\nlet mut s = ref mut owner\ns.n += { s.flag = 5; 1 }\ns.n + s.flag",
+            Some("the right side of '+=' cannot change 's.n'; compute it into a 'let' first"),
+        ),
+    ] {
+        let src = format!("{c1_hdr}{body}\n");
+        let diag = rejects_in(&src, Edition::E2028, "E1014").into_data();
+        if let Some(help) = expected_help {
+            assert_eq!(diag.help.as_deref(), Some(help), "{body}");
+        }
+    }
+
+    // Control program 2: string/utf8string A/B runtime, audit, and C rejections.
+    let c2_defs = r#"record Inner { s: string, w: utf8string }
+record Report { title: string, lines: i64, inner: Inner, wide: utf8string, note: string }
+record Named { name: string, id: i64 }
+instance Drop<Named> { fn drop value = Debug.print $"drop {value.id}" }
+def mk :: unit -> Report = \() -> Report { title: "report", lines: 3, inner: Inner { s: "in", w: u8"iw" }, wide: u8"w", note: "!" }
+def a01_field :: unit -> unit = \() ->
+    let mut report = mk ()
+    report.title += " (draft)"
+    Debug.print report.title
+def a02_nested_field :: unit -> unit = \() ->
+    let mut report = mk ()
+    report.inner.s += " (draft)"
+    Debug.print report.inner.s
+def a03_utf8_field :: unit -> unit = \() ->
+    let mut report = mk ()
+    report.wide += u8" (draft)"
+    Debug.print report.wide
+def a04_nested_utf8_field :: unit -> unit = \() ->
+    let mut report = mk ()
+    report.inner.w += u8" (draft)"
+    Debug.print report.inner.w
+def a05_rhs_other_local :: unit -> unit = \() ->
+    let mut report = mk ()
+    let suffix = " (draft)"
+    report.title += suffix
+    Debug.print report.title
+def a06_drop_record :: unit -> unit = \() ->
+    let mut named = Named { name: "n", id: 1 }
+    named.name += "x"
+    Debug.print named.name
+def a07_rhs_moves_sibling :: unit -> unit = \() ->
+    let mut report = mk ()
+    report.title += report.note
+    Debug.print report.title
+def b01_whole_local :: unit -> unit = \() ->
+    let mut title = "report"
+    title += " (draft)"
+    Debug.print title
+def b02_element :: unit -> unit = \() ->
+    let mut titles = ["report"]
+    titles[0] += " (draft)"
+    Debug.print titles[0]
+def b03_element_field :: unit -> unit = \() ->
+    let mut reports = [mk ()]
+    reports[0].title += " (draft)"
+    Debug.print reports[0].title
+def b04_parameter :: ref mut Report -> unit = \report ->
+    report.title += " (draft)"
+    Debug.print report.title
+def b05_reference :: unit -> unit = \() ->
+    let mut report = mk ()
+    let p = ref mut report
+    p.title += " (draft)"
+    Debug.print report.title
+def b06_rhs_reads_owner :: unit -> unit = \() ->
+    let mut report = mk ()
+    report.title += $" ({report.lines} lines)"
+    Debug.print report.title
+def b07_rhs_names_owner :: unit -> unit = \() ->
+    let mut report = mk ()
+    report.title += { let _ = report.lines; " (draft)" }
+    Debug.print report.title
+def b08_plain_borrowed_operand :: unit -> unit = \() ->
+    let mut report = mk ()
+    report.title = (ref report.title) + " (draft)"
+    Debug.print report.title
+def b09_record_update :: unit -> unit = \() ->
+    let mut report = mk ()
+    report = { report with title = report.title + " (draft)" }
+    Debug.print report.title
+def b10_int_field :: unit -> unit = \() ->
+    let mut report = mk ()
+    report.lines += 1
+    Debug.print report.lines
+def b11_drop_record_rhs_names_owner :: unit -> unit = \() ->
+    let mut named = Named { name: "n", id: 2 }
+    named.name += { let _ = named.id; "x" }
+    Debug.print named.name
+def b12_plain_moves_sibling :: unit -> unit = \() ->
+    let mut report = mk ()
+    report.title = (ref report.title) + report.note
+    Debug.print report.title
+let mut r = mk ()
+b01_whole_local ()
+b02_element ()
+b03_element_field ()
+b04_parameter (ref mut r)
+b05_reference ()
+b06_rhs_reads_owner ()
+b07_rhs_names_owner ()
+b08_plain_borrowed_operand ()
+b09_record_update ()
+b10_int_field ()
+b11_drop_record_rhs_names_owner ()
+b12_plain_moves_sibling ()
+a01_field ()
+a02_nested_field ()
+a03_utf8_field ()
+a04_nested_utf8_field ()
+a05_rhs_other_local ()
+a06_drop_record ()
+a07_rhs_moves_sibling ()
+"#;
+    let c2_expected = "report (draft)\nreport (draft)\nreport (draft)\nreport (draft)\nreport (draft)\nreport (3 lines)\nreport (draft)\nreport (draft)\nreport (draft)\n4\nnx\ndrop 2\nreport!\nreport (draft)\nin (draft)\nw (draft)\niw (draft)\nreport (draft)\nnx\ndrop 1\nreport!\n";
+    let (_dc2, c2_file) = write_case("c2", c2_defs);
+    for (args, env) in [
+        (
+            vec!["run", "--no-cache", "-O0", c2_file.to_str().unwrap()],
+            None,
+        ),
+        (
+            vec!["run", "--no-cache", "-O3", c2_file.to_str().unwrap()],
+            None,
+        ),
+        (
+            vec!["run", "--no-cache", "-O0", c2_file.to_str().unwrap()],
+            Some(("TSUZURI_DROP_PLAN", "audit")),
+        ),
+    ] {
+        let out = run_cli(&args, env);
+        assert!(
+            out.status.success(),
+            "c2 {args:?} {env:?}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+            c2_expected,
+            "c2 {args:?} {env:?}"
+        );
+    }
+
+    let c2_hdr = "record Report { title: string, lines: i64 }\ndef mk :: unit -> Report = \\() -> Report { title: \"report\", lines: 3 }\ndef see :: ref string -> unit = \\_x -> ()\n";
+    rejects_in(
+        &format!(
+            "{c2_hdr}let mut report = mk ()\nreport.title = report.title + \" (draft)\"\nreport.title.length\n"
+        ),
+        Edition::E2028,
+        "E1012",
+    );
+    rejects_in(
+        &format!(
+            "{c2_hdr}let mut report = mk ()\nlet t = report.title\nreport.title += \" (draft)\"\nsee (ref t)\n"
+        ),
+        Edition::E2028,
+        "E1012",
+    );
+    let self_str_diag = rejects_in(
+        &format!(
+            "{c2_hdr}let mut report = mk ()\nreport.title += report.title\nreport.title.length\n"
+        ),
+        Edition::E2028,
+        "E1014",
+    )
+    .into_data();
+    assert_eq!(
+        self_str_diag.help.as_deref(),
+        Some("the right side of '+=' cannot change 'report.title'; compute it into a 'let' first")
+    );
+    let assign_str_diag = rejects_in(
+        &format!("{c2_hdr}let mut report = mk ()\nreport.title += {{ report.title = \"k\"; \"y\" }}\nreport.title.length\n"),
+        Edition::E2028,
+        "E1014",
+    )
+    .into_data();
+    assert_eq!(
+        assign_str_diag.help.as_deref(),
+        Some("the right side of '+=' cannot change 'report.title'; compute it into a 'let' first")
+    );
+
+    // const def bodies.
+    let (_d_const, const_file) = write_case(
+        "const_defs",
+        r#"record Stats { sum: i64, flag: i64 }
+const def total :: i64 -> i64 = \n ->
+    let mut s = Stats { sum: n, flag: 0 }
+    s.sum += { s.flag = 5; 1 }
+    s.sum + s.flag
+record Report { title: string, lines: i64 }
+const def field :: i64 -> i64 = \n ->
+    let mut report = Report { title: "report", lines: n }
+    report.title += " (draft)"
+    report.title.length + n
+const C1: i64 = total 1
+const C2: i64 = field 1
+Debug.print C1
+Debug.print C2
+"#,
+    );
+    let const_out = run_cli(
+        &["run", "--no-cache", "-O0", const_file.to_str().unwrap()],
+        None,
+    );
+    assert!(
+        const_out.status.success(),
+        "const_defs:\n{}",
+        String::from_utf8_lossy(&const_out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&const_out.stderr).replace("\r\n", "\n"),
+        "7\n15\n"
+    );
+
+    // 144-case matrix for defect 1: only the 48 cases borrowing the target itself fail with E1014.
+    let mat1_hdr = "record Inner { k: i64 }\nrecord Cell { k: i64 }\nrecord Owner { a: [i64], n: i64, inner: Inner, nums: [i64], cells: [Cell] }\ndef mk :: unit -> Owner = \\() -> Owner { a: [1, 2], n: 1, inner: Inner { k: 1 }, nums: [1, 2], cells: [Cell { k: 1 }] }\ndef use_i :: ref i64 -> i64 = \\x -> deref x\ndef use_im :: ref mut i64 -> i64 = \\x -> deref x\ndef use_a :: ref [i64] -> i64 = \\x -> x[0]\ndef use_am :: ref mut [i64] -> i64 = \\x -> x[0]\ndef use_s :: ref mut [i64..] -> i64 = \\x -> x[0]\n";
+    let mut rejected1 = 0usize;
+    let mut total1 = 0usize;
+    for root in ["local", "param", "let_ref"] {
+        for target in ["o.n", "o.inner.k", "o.nums[0]", "o.cells[0].k"] {
+            for (borrow, use_borrow, conflicts_target) in [
+                ("", "0", false),
+                ("let r = ref o.a", "use_a r", false),
+                ("let r = ref mut o.a", "use_am r", false),
+                ("let r = ref mut o.a[0..]", "use_s r", false),
+                (&format!("let r = ref mut {target}"), "use_im r", true),
+                (&format!("let r = ref {target}"), "use_i r", true),
+            ] {
+                for compound in [true, false] {
+                    total1 += 1;
+                    let update = if compound {
+                        format!("{target} += 1")
+                    } else {
+                        format!("{target} = {target} + 1")
+                    };
+                    let src = match root {
+                        "local" => format!(
+                            "{mat1_hdr}def run_case :: unit -> i64 = \\() ->\n    let mut o = mk ()\n    {borrow}\n    {update}\n    {target} + {use_borrow}\nrun_case ()\n"
+                        ),
+                        "param" => format!(
+                            "{mat1_hdr}def f :: ref mut Owner -> i64 = \\o ->\n    {borrow}\n    {update}\n    {target} + {use_borrow}\ndef run_case :: unit -> i64 = \\() ->\n    let mut owner = mk ()\n    f (ref mut owner)\nrun_case ()\n"
+                        ),
+                        _ => format!(
+                            "{mat1_hdr}def run_case :: unit -> i64 = \\() ->\n    let mut owner = mk ()\n    let o = ref mut owner\n    {borrow}\n    {update}\n    {target} + {use_borrow}\nrun_case ()\n"
+                        ),
+                    };
+                    let res = analyze_with_edition(&src, Edition::E2028);
+                    if conflicts_target {
+                        let err = res.expect_err(&src);
+                        assert_eq!(err.code, "E1014", "{src}\n{err:?}");
+                        rejected1 += 1;
+                    } else {
+                        assert!(
+                            res.is_ok(),
+                            "{root} / {target} / {borrow} / {compound}: {:?}",
+                            res.err()
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!((total1, rejected1), (144, 48));
+
+    // 38-case matrix for defect 2: all 38 cases succeed.
+    let mat2_hdr = "record Inner { s: string, w: utf8string }\nrecord Cell { s: string }\nrecord Owner { a: string, w: utf8string, inner: Inner, names: [string], cells: [Cell], n: i64 }\ndef mk :: unit -> Owner = \\() -> Owner { a: \"a\", w: u8\"w\", inner: Inner { s: \"s\", w: u8\"w\" }, names: [\"a\"], cells: [Cell { s: \"s\" }], n: 1 }\n";
+    let mut total2 = 0usize;
+    for root in ["local", "param", "let_ref"] {
+        for (target, is_utf8) in [
+            ("o.a", false),
+            ("o.w", true),
+            ("o.inner.s", false),
+            ("o.inner.w", true),
+            ("o.names[0]", false),
+            ("o.cells[0].s", false),
+        ] {
+            for rhs_reads_owner in [false, true] {
+                total2 += 1;
+                let rhs = match (is_utf8, rhs_reads_owner) {
+                    (false, false) => "\"x\"",
+                    (true, false) => "u8\"x\"",
+                    (false, true) => "{ let _ = o.n; \"x\" }",
+                    (true, true) => "{ let _ = o.n; u8\"x\" }",
+                };
+                let src = match root {
+                    "local" => format!(
+                        "{mat2_hdr}def run_case :: unit -> i64 = \\() ->\n    let mut o = mk ()\n    {target} += {rhs}\n    {target}.length\nrun_case ()\n"
+                    ),
+                    "param" => format!(
+                        "{mat2_hdr}def f :: ref mut Owner -> i64 = \\o ->\n    {target} += {rhs}\n    {target}.length\ndef run_case :: unit -> i64 = \\() ->\n    let mut owner = mk ()\n    f (ref mut owner)\nrun_case ()\n"
+                    ),
+                    _ => format!(
+                        "{mat2_hdr}def run_case :: unit -> i64 = \\() ->\n    let mut owner = mk ()\n    let o = ref mut owner\n    {target} += {rhs}\n    {target}.length\nrun_case ()\n"
+                    ),
+                };
+                let res = analyze_with_edition(&src, Edition::E2028);
+                assert!(
+                    res.is_ok(),
+                    "{root} / {target} / {rhs_reads_owner}: {:?}",
+                    res.err()
+                );
+            }
+        }
+    }
+    for (init, rhs) in [("\"a\"", "\"x\""), ("u8\"w\"", "u8\"x\"")] {
+        total2 += 1;
+        let src = format!("let mut s = {init}\ns += {rhs}\ns.length\n");
+        assert!(analyze_with_edition(&src, Edition::E2028).is_ok(), "{src}");
+    }
+    assert_eq!(total2, 38);
+
+    // Whole-local string append still calls @tz.string.append at -O0.
+    let local_ir = emits_in(
+        "export def local :: i64 -> i64 = \\k ->\n    let mut s = String.repeat k \"x\"\n    s += \"y\"\n    s.length\n",
+        Edition::E2028,
+    );
+    assert!(
+        local_ir[0].contains("@tz.string.append"),
+        "expected @tz.string.append in native IR:\n{}",
+        local_ir[0]
+    );
+
+    let _ = std::fs::remove_dir_all(&base);
+}

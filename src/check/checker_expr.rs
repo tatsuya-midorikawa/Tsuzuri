@@ -5812,6 +5812,7 @@ impl<'a> Checker<'a> {
             && matches!(hoisted_place.ty, Type::String | Type::Utf8String)
             && let TypedExprKind::Binary(BinaryOp::Add, ref mut lhs, ref rhs) = combined.kind
             && (Self::place_has_deref_or_index(&hoisted_place)
+                || matches!(hoisted_place.kind, TypedExprKind::Field(..))
                 || Self::place_root_local(&hoisted_place)
                     .is_some_and(|root| Self::expr_mentions_local(rhs, root)))
         {

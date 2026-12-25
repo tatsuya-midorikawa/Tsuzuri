@@ -10569,23 +10569,28 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
     }
 
+    pub(in crate::ownership) fn place_ref_roots(
+        &self,
+        expr: &TypedExpr,
+        out: &mut BTreeSet<usize>,
+    ) {
+        match &expr.kind {
+            E::Field(inner, _) => self.place_ref_roots(inner, out),
+            E::Dereference(inner) => {
+                self.collect_mutable_chain_locals(inner, out);
+                self.place_ref_roots(inner, out);
+            }
+            _ => {}
+        }
+    }
+
     pub(in crate::ownership) fn collect_d9_mutable_ref_roots(
         &self,
         base_arg: &TypedExpr,
         out: &mut BTreeSet<usize>,
     ) {
-        fn walk(checker: &Checker<'_, '_>, expr: &TypedExpr, out: &mut BTreeSet<usize>) {
-            match &expr.kind {
-                E::Field(inner, _) => walk(checker, inner, out),
-                E::Dereference(inner) => {
-                    checker.collect_mutable_chain_locals(inner, out);
-                    walk(checker, inner, out);
-                }
-                _ => {}
-            }
-        }
         if let E::Borrow(raw_target, true) = &base_arg.kind {
-            walk(self, raw_target, out);
+            self.place_ref_roots(raw_target, out);
         } else {
             self.collect_mutable_chain_locals(base_arg, out);
         }
@@ -11898,7 +11903,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                             guard.loans.insert(lid);
                         }
                         let mut mut_ref_roots = BTreeSet::new();
-                        self.collect_d9_mutable_ref_roots(place, &mut mut_ref_roots);
+                        self.place_ref_roots(place, &mut mut_ref_roots);
                         for root in mut_ref_roots {
                             let rplace = Place {
                                 root,
