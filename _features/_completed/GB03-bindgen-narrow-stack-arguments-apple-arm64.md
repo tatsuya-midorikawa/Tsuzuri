@@ -7,10 +7,10 @@
 | 優先度 | P1（警告なしに、C の関数とコールバックが誤った値を受け取る。起きるのは、整数の引数が 8 個を超え、その先に 32 ビット未満の引数が 2 つ続く宣言だけ） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | E11・E12・M07・M02 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（値渡しの ABI を Clang と比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Apple Clang 21.0.0。「進め方」1 と 2 の修正は、`W2002` の本文の変更を除いて、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が約束しているとおりに `// skipped` と `W2002` を出す修正。`extern def` の意味は変えない） |
 | 影響 | macOS arm64 で `tsuzuri bindgen`（`--objc` を含む）が生成した宣言。すべての最適化レベルと、`--backend fast`・`llvm`。Linux と Windows の arm64、x86-64 は、スタックの引数が 8 バイトずつ並ぶので起きない（Linux と Windows では実行していない） |
@@ -104,19 +104,31 @@ style 100, each_pixel 12001
 
 macOS の arm64 で確かめます。
 
-- [ ] `tsuzuri bindgen draw.h -o Draw.tz` が、`style` と `each_pixel` に `W2002` を 1 つずつ出し、`Draw.tz` に `extern` の行はなく、`// skipped style: …` と `// skipped each_pixel: …` がある。`style` の `W2002` の本文に「declare it by hand」がない。
-- [ ] `tsuzuri bindgen --objc --framework CoreFoundation --api list.txt -o .`（`list.txt` は `CFUUIDCreateWithBytes` の 1 行）が、`W2002` を出し、`CFUUIDCreateWithBytes` の宣言を生成しない。
-- [ ] 次の 4 つの関数の宣言は今と同じように生成され、Tsuzuri から呼んだ結果が C から呼んだ結果と一致する。
+- [x] `tsuzuri bindgen draw.h -o Draw.tz` が、`style` と `each_pixel` に `W2002` を 1 つずつ出し、`Draw.tz` に `extern` の行はなく、`// skipped style: …` と `// skipped each_pixel: …` がある。`style` の `W2002` の本文に「declare it by hand」がない。
+- [x] `tsuzuri bindgen --objc --framework CoreFoundation --api list.txt -o .`（`list.txt` は `CFUUIDCreateWithBytes` の 1 行）が、`W2002` を出し、`CFUUIDCreateWithBytes` の宣言を生成しない。
+- [x] 次の 4 つの関数の宣言は今と同じように生成され、Tsuzuri から呼んだ結果が C から呼んだ結果と一致する（`tests/bindgen.mjs` で `81 1234 909 -1655` を検証）。
+- [x] ターゲットが Linux のときの `bindgen` の出力は変わらない（`tests/bindgen.rs::gb03_skips_narrow_stack_pairs_only_on_apple_arm64`）。
+- [x] `cargo test --locked --test suite_ffi bindgen`（85 passed）、`node tests/bindgen.mjs target/debug/tsuzuri`、`node tests/bindgen_objc.mjs target/debug/tsuzuri` が通る。
 
-```c
-long last(long a, long b, long c, long d, long e, long f, long g, long h, _Bool i);
-long then_int(long a, long b, long c, long d, long e, long f, long g, long h, _Bool i, int j, unsigned char k);
-long eight(unsigned char a, unsigned char b, unsigned char c, unsigned char d, unsigned char e, unsigned char f, unsigned char g, unsigned char h, int i);
-long apart(long a, long b, long c, long d, long e, long f, long g, long h, signed char i, long j, short k, float l);
-```
+## 実装と検証（2026-12-25）
 
-- [ ] ターゲットが Linux のときの `bindgen` の出力は変わらない（`tests/bindgen.rs`）。
-- [ ] `cargo nextest run --locked --test suite_ffi bindgen`、`node tests/bindgen.mjs target/debug/tsuzuri`、`node tests/bindgen_objc.mjs target/debug/tsuzuri` が通る。
+### 変更内容
+- `src/bindgen.rs`: 共通ヘルパー `AbiParam`・`is_apple_arm64`・`narrow_stack_pair`・`c_abi_param` を追加。`Emitter` に `apple_arm64` を保持し、`function_line` では生パラメータ配列から判定して `parameter N is a bool or 8-/16-bit integer packed on the stack on Apple arm64` を返し、`callback` では該当する関数ポインタパラメータを `None` にする。
+- `src/bindgen_objc.rs`: `Renderer::function` で `objc_narrow_stack_pair` を呼び、`Base::Struct` は HFA（同一浮動小数点 1〜4 要素なら浮動小数点レジスタ消費）および LP64 レイアウト（16 バイト以下は 1〜2 汎用レジスタ、超過は間接 1 レジスタ）を判定して `crate::bindgen::narrow_stack_pair` を共用。
+- `src/bindgen_driver.rs`: C と Objective-C の `W2002` で理由に `"packed on the stack"` を含む場合は `"declare it by hand"` を省き、`"wrap it in a C function with a supported signature"` のみを案内。
+- `docs/language/01-overview-and-declarations.md`: C および Objective-C のヘッダー生成のスキップ条件一覧に本制約を追記（`docs/language.md` の再生成は統合フェーズへ保留）。
+- `tests/bindgen.rs`, `tests/bindgen_objc.rs`, `tests/bindgen.mjs`: `gb03_skips_narrow_stack_pairs_only_on_apple_arm64`（Apple arm64 vs Linux x86-64、`across_float` 境界含む）、`gb03_skips_narrow_stack_pairs_in_c_functions`、および C リンク実行検証（`last`・`then_int`・`eight`・`apart`）と `style` の `W2002` 文面検査を追加。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ffi bindgen`: `85 passed; 0 failed`。
+- `node tests/bindgen.mjs target/debug/tsuzuri`: 全項目通過（GB03 `81 1234 909 -1655` 含む）。
+- `node tests/bindgen_objc.mjs target/debug/tsuzuri`: `Fixture.h`・`AppKit list` 通過。
+- `CoreFoundation` 実 SDK 確認: `CFUUIDCreateWithBytes` が `W2002`（`parameter 10 is a bool or 8-/16-bit integer packed on the stack on Apple arm64; wrap it in a C function with a supported signature`）でスキップされた。
+
+### チケットからの差異・備考
+- `tsuzuri-docs`（`docs/compiler/native-interop.md`）の同期と `docs/language.md` の再生成、およびワークスペース T2 は統合フェーズへ保留。
 
 ## 対象外
 

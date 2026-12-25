@@ -2330,3 +2330,144 @@ fn invalid_nonnull_annotations_are_rejected() {
         );
     }
 }
+
+#[test]
+fn gb03_skips_narrow_stack_pairs_only_on_apple_arm64() {
+    let run_target = |target: &str, nodes: Vec<Value>| -> Generated {
+        let mut nodes = nodes;
+        for node in &mut nodes {
+            node["loc"]["file"] = json!(PATH);
+        }
+        let info = HeaderInfo {
+            path: PATH,
+            file_name: "main.h",
+            sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            clang_version: "clang version 21.0.0",
+            target,
+        };
+        generate_with(&unit(nodes), &info, &Extras::default()).expect("valid AST")
+    };
+    let nodes = || {
+        vec![
+            function(
+                "style",
+                "long (long, int, int, int, int, int, int, int, _Bool, _Bool, _Bool)",
+                &[
+                    "long", "int", "int", "int", "int", "int", "int", "int", "_Bool", "_Bool",
+                    "_Bool",
+                ],
+            ),
+            function(
+                "each_pixel",
+                "long (long (*)(long, long, long, long, long, long, long, long, unsigned char, unsigned char))",
+                &[
+                    "long (*)(long, long, long, long, long, long, long, long, unsigned char, unsigned char)",
+                ],
+            ),
+            function(
+                "last",
+                "long (long, long, long, long, long, long, long, long, _Bool)",
+                &[
+                    "long", "long", "long", "long", "long", "long", "long", "long", "_Bool",
+                ],
+            ),
+            function(
+                "then_int",
+                "long (long, long, long, long, long, long, long, long, _Bool, int, unsigned char)",
+                &[
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "_Bool",
+                    "int",
+                    "unsigned char",
+                ],
+            ),
+            function(
+                "eight",
+                "long (unsigned char, unsigned char, unsigned char, unsigned char, unsigned char, unsigned char, unsigned char, unsigned char, int)",
+                &[
+                    "unsigned char",
+                    "unsigned char",
+                    "unsigned char",
+                    "unsigned char",
+                    "unsigned char",
+                    "unsigned char",
+                    "unsigned char",
+                    "unsigned char",
+                    "int",
+                ],
+            ),
+            function(
+                "apart",
+                "long (long, long, long, long, long, long, long, long, signed char, long, short, float)",
+                &[
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "signed char",
+                    "long",
+                    "short",
+                    "float",
+                ],
+            ),
+            function(
+                "across_float",
+                "long (long, long, long, long, long, long, long, long, signed char, float, short)",
+                &[
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "long",
+                    "signed char",
+                    "float",
+                    "short",
+                ],
+            ),
+        ]
+    };
+
+    let arm64 = run_target("arm64-apple-darwin27.0.0", nodes());
+    let skipped: Vec<&str> = arm64.skipped.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(skipped, vec!["style", "each_pixel", "across_float"]);
+    assert!(
+        arm64.skipped[0].reason.contains("packed on the stack")
+            && arm64.skipped[0].reason.contains("parameter 10"),
+        "{:?}",
+        arm64.skipped[0]
+    );
+    assert!(
+        arm64.skipped[1].reason.contains("packed on the stack")
+            && arm64.skipped[1].reason.contains("parameter 10"),
+        "{:?}",
+        arm64.skipped[1]
+    );
+    for kept in ["last", "then_int", "eight", "apart"] {
+        assert!(
+            arm64.text.contains(&format!("def {kept} ::")),
+            "expected {kept}:\n{}",
+            arm64.text
+        );
+    }
+
+    let linux = run_target("x86_64-unknown-linux-gnu", nodes());
+    assert!(
+        linux.skipped.is_empty(),
+        "Linux must keep all declarations: {:?}",
+        linux.skipped
+    );
+}

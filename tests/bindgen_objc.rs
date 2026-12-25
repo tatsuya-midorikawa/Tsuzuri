@@ -2130,3 +2130,59 @@ fn protects_hand_written_files() {
     assert!(stderr.contains("E2000"), "{stderr}");
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn gb03_skips_narrow_stack_pairs_in_c_functions() {
+    let fw_header = "/SDK/System/Library/Frameworks/Tiny.framework/Headers/Tiny.h";
+    let mut nodes = vec![
+        function(
+            "MakeUuid",
+            "void (unsigned char, unsigned char, unsigned char, unsigned char, unsigned char, unsigned char, unsigned char, unsigned char, unsigned char, unsigned char)",
+            &[
+                "unsigned char",
+                "unsigned char",
+                "unsigned char",
+                "unsigned char",
+                "unsigned char",
+                "unsigned char",
+                "unsigned char",
+                "unsigned char",
+                "unsigned char",
+                "unsigned char",
+            ],
+        ),
+        function(
+            "KeepOne",
+            "long (long, long, long, long, long, long, long, long, unsigned char, int, unsigned char)",
+            &[
+                "long",
+                "long",
+                "long",
+                "long",
+                "long",
+                "long",
+                "long",
+                "long",
+                "unsigned char",
+                "int",
+                "unsigned char",
+            ],
+        ),
+    ];
+    for node in &mut nodes {
+        node["loc"] = at(Some(fw_header), 0, 8);
+    }
+    let model = build(&nodes);
+    let generated = generate_with(&model, "MakeUuid\nKeepOne\n", &BTreeMap::new());
+    assert_eq!(generated.skipped.len(), 1, "{:?}", generated.skipped);
+    assert_eq!(generated.skipped[0].name, "MakeUuid");
+    assert!(
+        generated.skipped[0].reason.contains("packed on the stack")
+            && generated.skipped[0].reason.contains("parameter 10"),
+        "{:?}",
+        generated.skipped[0]
+    );
+    let tiny = &generated.files["Tiny.tz"];
+    assert!(tiny.contains("// skipped MakeUuid:"), "{tiny}");
+    assert!(tiny.contains("def keep_one ::"), "{tiny}");
+}
