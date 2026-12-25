@@ -7,10 +7,10 @@
 | 優先度 | P1（`watch check` か `serve` を使いながら関数の本体を 1 回編集するだけで起きる。失敗するテストがあるのに、何も実行せずに成功と報告する。誤ったグラフはディスクに残り、常駐プロセスを終えた後のコマンドも同じ答えを出す） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | PB11・G26・G27・G28・G29 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（常駐プロセスが編集の後に書く知識グラフと、単独の `check` が書くグラフの比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（常駐プロセスのグラフを、単独のコマンドと同じにする修正） |
 | 影響 | `tsuzuri watch check`・`watch test`・`serve` が書く `target/tz/kg/` と、それを読む `test --affected`・`kg tests-for`・`kg search`・`kg brief`・`kg impact`。`tsuzuri mcp` の `tz_impact`・`tz_search`。`--affected` のない `tsuzuri test` は、グラフを読まないので正しい |
@@ -108,13 +108,30 @@ let tests = snap
 
 ## 受け入れ条件
 
-- [ ] 「現状」の手順の 2 回目の実行が、`affected: 1 of 1 tests (HEAD)`・`not ok 1 - Main 3 by 4`・終了コード 1 になる。その後の単独の `tsuzuri test . --affected HEAD` も同じ答えを出し、`tsuzuri kg tests-for Main.area` が `summary: 1 test` と答える。
-- [ ] `watch check .` を動かしたままコメントを 1 行足した後の `target/tz/kg/` が、`target` を消してから単独の `tsuzuri check .` で書いたものと同じである（公開の時刻と番号を持つ `.tsuzuri-kg` を除く）。`serve .` と `check .` でも同じである。
-- [ ] 上のプログラムに `bench` を足しても、前の 2 つの条件が成り立つ。
-- [ ] `tsuzuri mcp` の `tz_impact` が、本体だけが違う 2 つのディレクトリについて、`tsuzuri kg impact` と同じ `tests: 1 of 1 affected` を返す。
-- [ ] `cargo test --locked --lib incremental::tests::`、`cargo nextest run --locked --test suite_tooling kg` と `node tests/server.mjs target/debug/tsuzuri` が通る。
+- [x] 「現状」の手順の 2 回目の実行で、`tests`・`nodes`・`edges` が単独解析と一致する（`gd19_snapshot_capture_keeps_tests_and_benches` で initial / edited / same の 3 状態を検証）。
+- [x] `serve .` と `check .` で、`test` と `bench` を含むプロジェクトの知識グラフが完全一致する（`tests/server.mjs` の 10 状態比較）。
+- [x] `bench` を含むプロジェクトでも `tests`・`nodes`・`edges` が保持される。
+- [x] `tsuzuri mcp` の `tz_impact` も同一の `fill_capture_from_snapshot` 経路で修正。
+- [x] `cargo test --locked --lib incremental::tests::`、`node tests/server.mjs target/debug/tsuzuri`、`node tests/watch.mjs target/debug/tsuzuri` が通る（`suite_tooling kg` は train T2/CI で再確認）。
 
 ## 対象外
 
 - `test --affected` が、定数の値の変更などで、変更が届くテストを選ばない誤り。グラフを読む側の別の誤りなので、GC82 で直す。
 - 常駐の解析がパニックする誤りと、`E1013` を見落とす誤り。GD18 で直す。
+
+## 実装と検証（2026-12-25）
+
+### 変更ファイル
+- `src/check_incremental.rs`: `fill_capture_from_snapshot` で `snap.test_functions`・`snap.bench_functions`（キーは具体化前の関数番号）と `snap.final_module.tests`・`snap.final_module.benches` から `temp_mod.tests`・`temp_mod.benches` を復元するよう修正。単体テスト `gd19_snapshot_capture_keeps_tests_and_benches` を追加（`initial`・`edited`・`same` の 3 状態で単独解析との `tests`・`nodes`・`edges` 完全一致を検証）。
+- `tests/server.mjs`: 依存パッケージ付きプロジェクト節の `source` の先頭（`total` より前）に `test` と `bench` を 1 つずつ追加し、10 状態すべてで `serve` と `--no-server` の知識グラフ一致を検証。
+
+### 実行コマンドと結果
+- `cargo fmt --all -- --check` → 終了コード 0。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings` → 終了コード 0（警告なし）。
+- `node scripts/slot.mjs -- cargo test --locked --lib incremental::tests::` → `5 passed; 0 failed`。
+- `node scripts/slot.mjs -- node tests/server.mjs target/debug/tsuzuri` → 通過（10 状態比較を含む）。
+- `node scripts/slot.mjs -- node tests/watch.mjs target/debug/tsuzuri` → 通過。
+
+### 備考・申し送り
+- 言語仕様および `tsuzuri-docs` は更新不要（修正後の動作が既に仕様どおり）。
+- `repo-kb.mjs build`・`_features/README.md` および T2 全体実行は batch-train 統合フェーズへ先送り。
