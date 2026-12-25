@@ -5923,6 +5923,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         pointing,
                         level,
                         keeps,
+                        reach,
                     } = argument;
                     let Value {
                         loans,
@@ -5947,6 +5948,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         }),
                         level: *level,
                         keeps: *keeps,
+                        reach: reach.loans.iter().copied().collect(),
                         flags: u16::from(*local)
                             | u16::from(*external) << 1
                             | u16::from(*temporary) << 2
@@ -6077,7 +6079,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                 }
             }
             let dropping = std::mem::replace(&mut self.dropping, dropping_part);
-            if source.local && (target.external || target.keeps.is_some_and(|k| k < source.level)) {
+            if source.local
+                && (target.external
+                    || target.keeps.is_some_and(|k| k < source.level)
+                    || (from != to && self.has_targets(&target.reach)))
+            {
                 self.defer(self.callee_borrow_stored(Some(named), span, true, source.overwritten));
             }
             // The borrow of a lock's contents, stored where it outlives the callback.
@@ -6157,7 +6163,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                     .into_iter()
                     .map(|piece| (piece.clone(), piece))
                     .collect(),
-                None => vec![(whole_value, self.argument_part(target, Part::Value))],
+                None => {
+                    let mut reached = self.argument_part(target, Part::Value);
+                    reached.hold(target.reach.loans.iter().copied());
+                    vec![(whole_value, reached)]
+                }
             };
             let mut applied: Vec<(Value, Value)> = Vec::with_capacity(pieces.len());
             for (mut stored, reached) in pieces {
@@ -6206,7 +6216,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                 applied.push((stored, reached));
             }
             if part == Part::Value && source.dying {
-                let reached = self.argument_part(target, Part::Value);
+                let mut reached = self.argument_part(target, Part::Value);
+                reached.hold(target.reach.loans.iter().copied());
                 let exported =
                     Self::value_type(target).is_some_and(|ty| self.has_exported_targets(&ty));
                 if self.has_targets(&reached) || target.environment || exported {
@@ -6286,6 +6297,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             let mut sources = Vec::with_capacity(call.arguments.len());
             for source in &call.arguments {
                 let mut value = Value::default();
+                let mut reach = Value::default();
                 let mut local = source.local;
                 let mut overwritten = source.overwritten;
                 let mut external = false;
@@ -6356,8 +6368,27 @@ impl<'a, 'run> Checker<'a, 'run> {
                         {
                             keeps = Some(keeps.map_or(k, |current| current.min(k)));
                         }
+                        if source
+                            .ty
+                            .as_ref()
+                            .is_none_or(|ty| may_reach_store(ty, &self.module.types()))
+                        {
+                            reach.hold(argument.reach.loans.iter().copied());
+                        }
                     } else {
                         pointing = false;
+                    }
+                }
+                if source
+                    .ty
+                    .as_ref()
+                    .is_none_or(|ty| may_reach_store(ty, &self.module.types()))
+                {
+                    for &index in &source.reaches {
+                        if let Some(argument) = arguments.get(index) {
+                            reach.hold(self.argument_part(argument, Part::Value).loans);
+                            reach.hold(argument.reach.loans.iter().copied());
+                        }
                     }
                 }
                 // A parameter that the callee passes on unchanged is the caller's argument.
@@ -6402,6 +6433,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                     pointing: pointing && !temporary && !dying,
                     level,
                     keeps,
+                    reach,
                 });
             }
             let callee = callee.clone();
@@ -6475,6 +6507,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                     pointing: own.is_some(),
                     level: callee.level,
                     keeps: callee.keeps,
+                    reach: if own.is_some() {
+                        Value::default()
+                    } else {
+                        callee.reach.clone()
+                    },
                     value: own.unwrap_or_else(|| value.clone()),
                     approximate: false,
                     local: callee.local,
@@ -6671,14 +6708,15 @@ impl<'a, 'run> Checker<'a, 'run> {
                     })
                     .collect::<Vec<Source>>()
                     .into_iter()
-                    .zip(arguments)
-                    .map(|(mut source, argument)| {
+                    .zip(arguments.iter().zip(&passed))
+                    .map(|(mut source, (argument, passed))| {
                         source.hides = self.argument_hides(argument);
                         source.target = self.argument_target(argument);
                         source.ty = Self::value_type(argument);
                         source.passed = self.passed_parameter(argument);
                         source.pointing &= self.argument_points(argument);
                         source.keeps = self.keeps_local(argument);
+                        source.reaches = self.reaches_of(passed);
                         source
                     })
                     .collect(),
@@ -6709,6 +6747,62 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
         }
         self.apply_opaque(Some(callee), arguments, span, true, named);
+    }
+
+    /// GD21: parameter indices reachable from `value`'s store-target loans by following local
+    /// owners in the same order as `apply_store_within` (without adding direct parameter loans,
+    /// which `source_of` already records in `Source::parameters`).
+    fn reaches_of(&mut self, value: &Value) -> BTreeSet<usize> {
+        let mut reaches = BTreeSet::new();
+        if value.loans.is_empty() {
+            return reaches;
+        }
+        let loans: Vec<usize> = value.loans.iter().copied().collect();
+        let mut pending = Vec::new();
+        for loan in loans {
+            let root = self.loans[loan].place.root;
+            if is_static_root(root) || self.parameter_roots.contains_key(&root) {
+                continue;
+            }
+            if self.store_target(loan) {
+                pending.push(loan);
+            }
+        }
+        let mut seen = BTreeSet::new();
+        while let Some(loan) = pending.pop() {
+            if !seen.insert(loan) {
+                continue;
+            }
+            let root = self.loans[loan].place.root;
+            if is_static_root(root) {
+                continue;
+            }
+            if let Some(&index) = self.parameter_roots.get(&root) {
+                reaches.insert(index);
+                continue;
+            }
+            let own_cell = self.owned_parameter(root).is_some_and(|ty| {
+                let fields = self.loans[loan].place.fields.clone();
+                self.place_is_cell(&ty, &fields)
+            });
+            let Some((_, owner)) = self.state.locals.get(&root) else {
+                continue;
+            };
+            let held: Vec<usize> = owner.loans.iter().copied().collect();
+            for next in held {
+                let next_root = self.loans[next].place.root;
+                if own_cell && next_root == usize::MAX - root {
+                    continue;
+                }
+                if next_root == root {
+                    continue;
+                }
+                if self.store_target(next) {
+                    pending.push(next);
+                }
+            }
+        }
+        reaches
     }
 
     /// GD23: whether a write through `argument` may reach a local variable of this body.
@@ -7095,6 +7189,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             if referent.is_none() {
                 reached.hold(self.argument_part(argument, Part::Value).loans);
             }
+            reached.hold(argument.reach.loans.iter().copied());
         }
         // The function value's own loans are where its environment reaches, when its code, or
         // the code of the function that it gives after some of the arguments, may store there.
@@ -7102,6 +7197,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         let mut environment = Value::default();
         if let Some(callee) = callee.filter(|_| sink) {
             environment.hold(self.argument_part(callee, Part::Value).loans);
+            environment.hold(callee.reach.loans.iter().copied());
         }
         // A loan of a local value of the body that a callee's facts substitute here may go
         // wherever the code reaches: an argument from outside that body, or the environment of
@@ -7136,12 +7232,20 @@ impl<'a, 'run> Checker<'a, 'run> {
             let outer_arg = arguments
                 .iter()
                 .any(|operand| operand.keeps.is_some_and(|k| k < local_level));
+            let has_callee = callee.is_some();
+            let other_reach = operands().enumerate().any(|(i, a)| {
+                a.local
+                    && operands().enumerate().any(|(j, b)| {
+                        i != j && (j != 0 || !has_callee || sink) && self.has_targets(&b.reach)
+                    })
+            });
             if callee.is_some_and(|callee| {
                 sink && (self.has_targets(&callee.value)
                     || callee.keeps.is_some_and(|k| k < local_level))
             }) || hidden
                 || outside.iter().any(|value| self.has_targets(value))
                 || outer_arg
+                || other_reach
             {
                 let overwritten = operands()
                     .filter(|operand| operand.local)
@@ -7172,6 +7276,8 @@ impl<'a, 'run> Checker<'a, 'run> {
             }) || hidden
                 || outside
                 || outer_arg
+                || self.has_targets(&reached)
+                || self.has_targets(&environment)
             {
                 self.defer(Self::locked_borrow_kept(span));
             }
