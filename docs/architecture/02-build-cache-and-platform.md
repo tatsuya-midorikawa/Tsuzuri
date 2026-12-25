@@ -403,6 +403,7 @@ IO の `let!` や `do!` の後に通常の式が続くトップレベルコー�
 ビルダー名の無い本体（`$entry` と、結果の型が決まらず `direct_context` もビルダーも決まらない素の `$implicit`）に束縛が無いとき、`do` と書いていない最後の式の文は、`Checker::last_value` が本体の値にします（W38 が `$entry`、W43 がラムダ・ブロックなどの素の `$implicit`）。最後の式は新しい推論変数（`Checker::last_value_hints` のヒント）を期待する型にして検査し、
 型が `unit`・`Type::Error`・数値リテラルでない未定の型なら、従来と同じ「`_: unit` の束縛と `()`」の形にします（受理していたプログラムの型付きツリーと IR を保つため）。
 `direct_context` は、未解決のヒントを期待する入れ子の暗黙の本体（最後の `match` のアームなど）を、`unit` を期待していたときと同じく直接実行にします。
+一方、値を使わない途中の文（波括弧ブロック内や `;` 終端）の値位置に `$implicit` の計算がある場合は、`last_value_hints` とは別の `Checker::discarded_do_hints` に推論変数を積みます（GD81）。`check_discarded_do` は境界切替前にウォーターマーク付きで最初の束縛の右辺のビルダーを試行し、std の `IO`（または制御文内の束縛のみ）なら `unit` を期待して `direct_root` で直接実行し、それ以外のビルダーは期待型なしで通常どおり値を構築してからヒントと単一化します。
 結果が `unit` の操作を持つビルダーがあるときは、`keep_unit_context` がヒントを `unit` に解き、その本体は従来どおりそのビルダーが組み立てます。
 最後の式の値の位置（`if` のブランチ、`match`・`select`・`try` のアーム、ブロックの結果、計算の本体の最後の文）にある本体が `do expr` と書いた文で終わるときは、`value_ends_in_do` が構文から判定し、`last_value` はヒントを使わずに最後の式を `unit` で検査します（従来と同じ `unit` の文。`do` のオペランドの検査を保ちます）。
 また、ビルダーが決まらず `forced` が無い本体で、残余の文に制御文の内部を含めて束縛・ビルダー操作が一切無い場合（`is_plain_direct_block`、W46）は、`Checker::implicit_root` が `direct_root` へフォールバックして通常のブロックとして検査します（`body_ends_in_do` が真なら `unit` を期待型とし、`check_implicit` でもループ深度 `normal_loop_depth` を保持します）。

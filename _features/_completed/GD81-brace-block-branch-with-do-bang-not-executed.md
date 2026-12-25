@@ -7,10 +7,10 @@
 | 優先度 | P1（C スタイルの波括弧で書いた普通の関数で、入出力と `return` が診断なしに失われるため。メモリ安全性には影響しない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 関連 | [G33](_completed/G33-spec-rule-ids-conformance.md)（SYN-003 と適合性テストを作った）, [W02](_completed/W02-break-in-do-function.md)（その場で実行する本体で `break`・`continue` の対象を外側のループにした）, [W31](_completed/W31-top-level-loop-before-do.md)（最初の束縛の型でトップレベルの制御文の扱いを決めた）, [W38](_completed/W38-top-level-plain-do-misplaced-e1003.md)・[W43](_completed/W43-plain-do-in-lambda-returns-unit.md)（`last_value_hints` を加えた）, [W46](_completed/W46-bare-do-body-ending-in-control-statement.md)（束縛のない本体を通常のブロックとして実行した）, [GD38](GD38-implicit-computation-body-builder-selection.md)（同じ `check_implicit` を変える。期待する型のビルダーが 1 つに決まる本体を扱う）, [GD35](GD35-semicolon-discard-rejected-in-do-body.md)（`do!` のある本体の `式;` を、このチケットが扱う注釈のない束縛に変える。このチケットを先に直す。「進め方」1 を参照） |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 関連 | [G33](G33-spec-rule-ids-conformance.md)（SYN-003 と適合性テストを作った）, [W02](W02-break-in-do-function.md)（その場で実行する本体で `break`・`continue` の対象を外側のループにした）, [W31](W31-top-level-loop-before-do.md)（最初の束縛の型でトップレベルの制御文の扱いを決めた）, [W38](W38-top-level-plain-do-misplaced-e1003.md)・[W43](W43-plain-do-in-lambda-returns-unit.md)（`last_value_hints` を加えた）, [W46](W46-bare-do-body-ending-in-control-statement.md)（束縛のない本体を通常のブロックとして実行した）, [GD38](GD38-implicit-computation-body-builder-selection.md)（同じ `check_implicit` を変える。期待する型のビルダーが 1 つに決まる本体を扱う）, [GD35](../GD35-semicolon-discard-rejected-in-do-body.md)（`do!` のある本体の `式;` を、このチケットが扱う注釈のない束縛に変える。このチケットを先に直す。「進め方」1 を参照） |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。`;` で終わる文でも、改行で終わる文と同じく、ブランチの `IO` の束縛をその場で実行する（案 A。「文書が定めること」を参照）。`IO` の値を捨てる今の動作を残し、`do!` を持つブランチの値を捨てる文を診断で報告する案 B は採らない |
 | 影響 | 波括弧ブロック（関数・ラムダ式の本体、ブランチ、ループの本体、`tzroutine { }`）の最後ではない位置か、`;` で終わる位置（インデントブロックとトップレベルを含む）に、ブランチの中で `IO` の `let!`・`do!`・`match!` を使う `if`・`if let`・`match`・`select`・入れ子のブロックを書き、同じブロックの文の位置に `let!`・`do!` などがないプログラム |
@@ -154,7 +154,7 @@ let cex_in_loop () : Lemma (braces [Loop 2 prog] == Some [] /\ spec_l [Loop 2 pr
 この手順は、コードを読んで立てた計画で、実装して確かめたものではありません。改行で終わる文と `;` で終わる文を、同じ判定で扱います。型検査だけを変え、ほかの文の型付きの木と IR は変えないので（手順 2）、今正しく動くプログラムの実行時の費用は増えません。
 
 1. **値を使わない文を `block_bindings`（`src/check/checker_expr.rs:1150`）で見分けます。** 条件は、名前が `_`、`provenance` が `Generated`、`pattern` と `annotation` がどちらもないことです。「欠陥 1」の表の注釈のない 3 か所は、すべてこの形です。利用者が書いた `let _ = 式` の `_` は `Provenance::User` なので（`src/parser.rs:709-715`）、対象になりません。
-   - [GD35](GD35-semicolon-discard-rejected-in-do-body.md) の「進め方」1 は、`do!` のある本体の `式;` を同じ形の束縛に変えます。今の `{ do! IO.puts "s"; (AB); 5 }` は、`(AB)` に `unit` の注釈が付くので `s`・`x`・`5` を出します。GD35 だけを先に直すと、コードを読むかぎり、この `(AB)` も実行されなくなります。そのため、このチケットを先に直します（GD35 の「依存」に書いています）。GD35 を直すときは、同じ束縛を検査する `implicit_prefix`（`src/computation.rs:2377-2438`）でも、ここの判定を使います。
+   - [GD35](../GD35-semicolon-discard-rejected-in-do-body.md) の「進め方」1 は、`do!` のある本体の `式;` を同じ形の束縛に変えます。今の `{ do! IO.puts "s"; (AB); 5 }` は、`(AB)` に `unit` の注釈が付くので `s`・`x`・`5` を出します。GD35 だけを先に直すと、コードを読むかぎり、この `(AB)` も実行されなくなります。そのため、このチケットを先に直します（GD35 の「依存」に書いています）。GD35 を直すときは、同じ束縛を検査する `implicit_prefix`（`src/computation.rs:2377-2438`）でも、ここの判定を使います。
 2. **そのうち、値の位置に `$implicit` の計算がある文だけを、ヒントを期待する型にして検査します。** 値の位置は、`value_ends_in_do`（`src/computation.rs:1860-1881`）が調べる位置（`if`・`if let` のブランチ、`match`・`select`・`try` のアーム、ブロックの結果、`@checked` と丸括弧の中）と同じです。ヒントは新しい推論変数で、`last_value_hints`（`src/check.rs:13212`）と別のフィールドに積みます。ほかの文は、今と同じく期待する型なしで検査し、型付きの木と IR を変えません。
    - 構文解析で `unit` の注釈を付けるだけの修正は採りません。下の `keep` の `1 + 2;` や、`Maybe` の計算を捨てる文が `E1003` になります。
    - `last_value_hints` をそのまま使う修正も採りません。`direct_context` は、このヒントを見るとビルダーの型を調べずにその場で実行するため、`Maybe` の `let!` を持つブランチが `E1003` になります。無修飾の `do` があるトップレベルのコードの最後に `match` を置き、最初のアームに `{ let! x = m; return x }`（`m` は `Maybe<i64>`）を書くと、今もこの `E1003`（と、`return` の `E1023`）になります。
@@ -204,25 +204,49 @@ let cex_in_loop () : Lemma (braces [Loop 2 prog] == Some [] /\ spec_l [Loop 2 pr
 
 ## 受け入れ条件
 
-- [ ] 「欠陥 1」の再現プログラムが、標準出力に `positive`・`braces 5`・`positive`・`indented 5`・`0` を出し、標準エラー出力が空で、終了コード 0 で終わる（native の `-O0`・`-O3`・`-O0 --backend fast`）。
-- [ ] 「実行されない形と、拒否される形」の 2 つの表のすべての本体が、期待する結果になる（native と wasm32 の `-O0`・`-O3`）。
-- [ ] `select` のアーム、ラムダ式の本体、`tzroutine { }` の本体、`Arena.cyclic` の末尾の `式;`、トップレベルの `AB;` で、ブランチの `do!` が 1 回だけ実行される。
-- [ ] 手順 4 の `keep` と、その下の 3 つの形の標準出力・標準エラー出力・終了コードが、修正前と同じである。
-- [ ] `{ do! IO.puts "s"; (AB); 5 }` が、今と同じく `s`・`x`・`5` を標準出力に出す。
-- [ ] 手順 4 の 2 つの `E1003` が、書いたとおりの文で報告される。
-- [ ] `cargo nextest run --locked --test suite_frontend computations`、`cargo nextest run --locked --test suite_stdlib std_name_ledger`、`cargo nextest run --locked --test suite_ownership arena` が通る。
-- [ ] `node tests/computations.mjs target/debug/tsuzuri` が通る。
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule SYN-003,CTL-032,CTL-033,CTL-034,CTL-035,CTL-036,CTL-037`、`node scripts/check-spec.mjs --require-markers`、`node scripts/gen-docs.mjs --check` が通る。
-- [ ] `tsuzuri-docs` の変えたページで `scripts/check-docs.mjs` が通る。
+- [x] 「欠陥 1」の再現プログラムが、標準出力に `positive`・`braces 5`・`positive`・`indented 5`・`0` を出し、標準エラー出力が空で、終了コード 0 で終わる（native の `-O0`・`-O3`・`-O0 --backend fast`）。
+- [x] 「実行されない形と、拒否される形」の 2 つの表のすべての本体が、期待する結果になる（native と wasm32 の `-O0`・`-O3`）。
+- [x] `select` のアーム、ラムダ式の本体、`tzroutine { }` の本体、`Arena.cyclic` の末尾の `式;`、トップレベルの `AB;` で、ブランチの `do!` が 1 回だけ実行される。
+- [x] 手順 4 の `keep` と、その下の 3 つの形の標準出力・標準エラー出力・終了コードが、修正前と同じである。
+- [x] `{ do! IO.puts "s"; (AB); 5 }` が、今と同じく `s`・`x`・`5` を標準出力に出す。
+- [x] 手順 4 の 2 つの `E1003` が、書いたとおりの文で報告される。
+- [x] `cargo nextest run --locked --test suite_frontend computations`、`cargo nextest run --locked --test suite_stdlib std_name_ledger`、`cargo nextest run --locked --test suite_ownership arena` が通る。
+- [x] `node tests/computations.mjs target/debug/tsuzuri` が通る。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule SYN-003,CTL-032,CTL-033,CTL-034,CTL-035,CTL-036,CTL-037`、`node scripts/check-spec.mjs --require-markers`、`node scripts/gen-docs.mjs --check` が通る。
+- [ ] `tsuzuri-docs` の変えたページで `scripts/check-docs.mjs` が通る（別リポジトリのため統合後に更新）。
+
+## 実装と検証（2026-12-25）
+
+- 変更ファイル:
+  - `src/check.rs`: `Checker` に `last_value_hints` とは別の `discarded_do_hints: Vec<Type>` を追加。
+  - `src/check/checker_expr.rs`: `Checker::new` で初期化し、`block_bindings` で注釈なしの生成 `_` 文かつ `computation::value_has_implicit_computation(&b.value)` が真の文に新しい推論ヒントを渡して検査。
+  - `src/computation.rs`: `value_has_implicit_computation`（`value_ends_in_do` と同じ値位置を走査して `$implicit` を検出）、`is_discarded_do_hint`、`#[inline(never)] check_discarded_do`（境界切替前にウォーターマーク付きで最初の束縛の右辺ビルダーを試行し、std の `IO` または制御文内の束縛のみなら `unit` を期待して `direct_root` で直接実行、それ以外は期待型なしで構築してからヒントと単一化）を追加。
+  - `tests/std_name_ledger.rs`: `src/computation.rs` の `check_discarded_do` の `IO` 判定エントリを登録。
+  - `tests/computations.rs`: `gd81_discarded_brace_block_branches_run_io_binds_directly` を追加（両表・`Step.tc`・2 つの `E1003`・`select`/`Arena.cyclic`/`tzroutine`/ラムダ/トップレベル）。
+  - `tests/computations.mjs`: 再現プログラムと `keep` の `-O0`・`-O3` 実行検証を追加。
+  - `tests/conformance/SYN/SYN-003-brace-statement-runs-do-bang.tz`・`spec/rules/SYN.md`・`spec/README.md`: SYN-003 適合テストを追加・登録。
+  - 文書章ファイル: `docs/language/04-computation-and-concurrency.md`、`docs/architecture/02-build-cache-and-platform.md`。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: ok
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: ok
+  - `node scripts/check-spec.mjs --write` / `node scripts/check-spec.mjs --require-markers`: `ok (273 active, 28 retired, 288 tests)`
+  - `cargo test --locked --test suite_frontend -- computations`: `45 passed; 0 failed`（初回 44/45、`gd81` のテスト内の構文と wasm テストランナーの `IO.puts` 制約を修正後 1/1 passed）
+  - `cargo test --locked --test suite_stdlib -- std_name_ledger`: `6 passed; 0 failed`
+  - `cargo test --locked --test suite_ownership -- arena`: `27 passed; 0 failed`
+  - `node tests/computations.mjs target/debug/tsuzuri`: `-O0`・`-O3` 各 71 件、GD81 再現・`keep` ok
+  - `node scripts/conformance.mjs target/debug/tsuzuri --rule SYN-003,CTL-032,CTL-033,CTL-034,CTL-035,CTL-036,CTL-037`: `11 tests, 11 ok, 0 failed`
+- 逸脱・補足:
+  - `value_ends_in_do` は無修飾の `do` のみを対象とし `do!` を検出しないため、同じ値位置を走査して `$implicit` を検出する `value_has_implicit_computation` を別途定義。
+  - `tsuzuri-docs`（別リポジトリ）の更新対象: `docs/expressions/computation-expressions.md`（`ビルダー名の省略形`）、`docs/syntax/lexical-structure.md`（`ブロック途中の unit 型強制と値の破棄`）。
 
 ## 対象外
 
 - 波括弧ブロックの改行で終わる `unit` でない式（`n + 1`、`IO.puts "x"`）を、インデントブロックと同じ `E1003` にすること。今受理しているプログラムを拒否する変更なので、別に決めます。
 - `let _ = if ... { do! ... } else { ... }` のように、利用者が値を束縛する形。CTL-035 のとおり、`IO` の値のままにします。
 - 結果が `unit` の操作を持つビルダーがあるプロジェクトで、インデントブロックの改行で終わる `AB` が `E1018` になること（`docs/language.md:3432` が、`unit` のアームの本体をそのビルダーが組み立てると定めています）。
-- 最初の束縛より前に分配束縛の `let` がある本体の `E1018`: [GD91](GD91-implicit-builder-inference-destructuring-let-and-literals.md)。
-- 捕捉した `let mut` への代入で出る `E1014` の note の誤り: [GA86](GA86-e1014-note-for-captured-let-mut.md)。
+- 最初の束縛より前に分配束縛の `let` がある本体の `E1018`: [GD91](../GD91-implicit-builder-inference-destructuring-let-and-literals.md)。
+- 捕捉した `let mut` への代入で出る `E1014` の note の誤り: [GA86](../GA86-e1014-note-for-captured-let-mut.md)。
 - `IO<T>` や `Maybe<T>` を返す関数のように、期待する型のビルダーが 1 つに決まる本体で、束縛が制御文の中にだけあるときの読み方と、`match!` の後ろの文の展開: [GD38](GD38-implicit-computation-body-builder-selection.md)。GD38 は、期待する型が `unit` の位置とトップレベルのコードを変えず、期待する型のない文は扱わないので、「欠陥 1」は GD38 の後も残ります。
-- `do!` のある本体で、`unit` でない値を捨てる `x + 10;` が `E1003` になること: [GD35](GD35-semicolon-discard-rejected-in-do-body.md)。
-- ビルダーの計算の `while let`: [GD25](GD25-while-let-in-builder-recurses-instead-of-while.md)。
-- `let _ = e` と `e;` が所有値を解放する時点: [GB91](GB91-drop-order-spec-and-implementation-mismatches.md)。
+- `do!` のある本体で、`unit` でない値を捨てる `x + 10;` が `E1003` になること: [GD35](../GD35-semicolon-discard-rejected-in-do-body.md)。
+- ビルダーの計算の `while let`: [GD25](../GD25-while-let-in-builder-recurses-instead-of-while.md)。
+- `let _ = e` と `e;` が所有値を解放する時点: [GB91](../GB91-drop-order-spec-and-implementation-mismatches.md)。

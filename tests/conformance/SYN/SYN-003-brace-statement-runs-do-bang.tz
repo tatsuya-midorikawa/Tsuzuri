@@ -1,0 +1,23 @@
+def braces :: i64 -> i64 = \p -> {
+    if p > 0 {
+        do! IO.puts "positive"
+    } else {
+        do! IO.puts "not positive"
+    }
+    5
+}
+
+def indented :: i64 -> i64 = \p ->
+    if p > 0 {
+        do! IO.puts "positive"
+    } else {
+        do! IO.puts "not positive"
+    }
+    5
+
+do! IO.puts ("braces " + str (braces 1))
+do! IO.puts ("indented " + str (indented 1))
+0
+
+// rule: SYN-003
+// expect: stdout "positive\nbraces 5\npositive\nindented 5\n0\n"

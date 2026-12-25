@@ -96,6 +96,7 @@ impl<'a> Checker<'a> {
             return_scope: ReturnScope::OutsideFunction,
             computation_depth: 0,
             last_value_hints: Vec::new(),
+            discarded_do_hints: Vec::new(),
             undecided_borrows: Vec::new(),
             deferred_heap_adapters: Vec::new(),
             undecided_compound_targets: Vec::new(),
@@ -1179,6 +1180,13 @@ impl<'a> Checker<'a> {
                     }) if name == "unit"
                 )
         };
+        let is_discarded_do_stmt = |b: &Binding| {
+            b.name.text == "_"
+                && b.name.provenance == Provenance::Generated
+                && b.pattern.is_none()
+                && b.annotation.is_none()
+                && computation::value_has_implicit_computation(&b.value)
+        };
         let mut checked = Vec::new();
         let mut index = 0;
         while index < bindings.len() {
@@ -1201,7 +1209,16 @@ impl<'a> Checker<'a> {
                 })
                 .flatten();
             let from = self.recovered.len();
-            let checked_value = self.expression(&binding.value, annotation.as_ref());
+            let discarded_hint = (annotation.is_none() && is_discarded_do_stmt(binding))
+                .then(|| self.inference.fresh());
+            let checked_value = if let Some(hint) = &discarded_hint {
+                self.discarded_do_hints.push(hint.clone());
+                let res = self.expression(&binding.value, Some(hint));
+                self.discarded_do_hints.pop();
+                res
+            } else {
+                self.expression(&binding.value, annotation.as_ref())
+            };
             if let Some(outer_return) = saved_return {
                 self.return_scope = outer_return;
             }

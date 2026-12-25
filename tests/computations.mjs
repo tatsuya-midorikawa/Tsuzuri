@@ -885,6 +885,56 @@ int main(void) {
     }
     console.log("Computations: 1e8-level union tail recursion runs in constant stack at -O2 and -O3");
   }
+  {
+    const gd81Dir = join(temporary, "gd81");
+    mkdirSync(gd81Dir);
+    writeFileSync(join(gd81Dir, "Main.tz"), `
+def braces :: i64 -> i64 = \\p -> {
+    if p > 0 {
+        do! IO.puts "positive"
+    } else {
+        do! IO.puts "not positive"
+    }
+    5
+}
+def indented :: i64 -> i64 = \\p ->
+    if p > 0 {
+        do! IO.puts "positive"
+    } else {
+        do! IO.puts "not positive"
+    }
+    5
+do! IO.puts ("braces " + str (braces 1))
+do! IO.puts ("indented " + str (indented 1))
+0
+`);
+    for (const opt of ["-O0", "-O3"]) {
+      const res = cli(["run", opt, gd81Dir]);
+      assert.equal(res.stdout, "positive\nbraces 5\npositive\nindented 5\n0\n", `gd81 ${opt}`);
+      assert.equal(res.stderr, "", `gd81 stderr ${opt}`);
+    }
+    const gd81KeepDir = join(temporary, "gd81-keep");
+    mkdirSync(gd81KeepDir);
+    writeFileSync(join(gd81KeepDir, "Main.tz"), `
+def make :: i64 -> [i64] = \\n -> new [i64](n, \\i -> i)
+def keep :: Maybe<i64> -> i64 = \\m -> {
+    1 + 2;
+    make 3;
+    IO.puts "not run";
+    IO { do! IO.puts "not run"; };
+    let _ = if true { do! IO.puts "not run"; } else { do! IO.puts "not run"; };
+    if true { Debug.print "maybe"; let! x = m; Debug.print x; return x } else { return 0 };
+    5
+}
+Debug.print (keep (Maybe.Some 7))
+`);
+    for (const opt of ["-O0", "-O3"]) {
+      const res = cli(["run", opt, gd81KeepDir]);
+      assert.equal(res.stdout, "", `gd81 keep stdout ${opt}`);
+      assert.equal(res.stderr, "maybe\n7\n5\n", `gd81 keep stderr ${opt}`);
+    }
+    console.log("Computations: GD81 discarded brace-block IO binds passed at -O0 and -O3");
+  }
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }
