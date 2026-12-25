@@ -1291,3 +1291,245 @@ def finish :: own Cursor -> unit = \\c -> c.doc.prices = []
         "expected exactly 1 E1014, got:\n{stderr}"
     );
 }
+
+#[test]
+fn gd23_lender_parameter_rejects_outer_local_storage() {
+    let main_tz = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def put :: ref i64 -> ref mut [ref i64..] -> unit = \\price out -> Array.write 0 price out
+
+def open_page :: ref mut [ref i64..] -> (ref i64 -> ref mut [ref i64..] -> unit) -> unit = \\out use ->
+    let page = numbers 10
+    use (ref page[0]) out
+
+def first :: (ref mut [ref i64..] -> (ref i64 -> ref mut [ref i64..] -> unit) -> unit) -> i64 = \\each ->
+    let zero = 0i64
+    let mut seen = [ref zero]
+    each (ref mut seen[0..]) put
+    let other = numbers 900
+    deref seen[0] + 0 * other[0]
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{first open_page}\"
+    0
+";
+    let main_lambda = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def put :: ref i64 -> ref mut [ref i64..] -> unit = \\price out -> Array.write 0 price out
+
+def first :: (ref mut [ref i64..] -> (ref i64 -> ref mut [ref i64..] -> unit) -> unit) -> i64 = \\each ->
+    let zero = 0i64
+    let mut seen = [ref zero]
+    each (ref mut seen[0..]) put
+    let other = numbers 900
+    deref seen[0] + 0 * other[0]
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{first (\\out use -> { let page = numbers 10; use (ref page[0]) out })}\"
+    0
+";
+    let collect_each_page = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def each_page :: (ref i64 -> unit) -> i64 -> unit = \\use first -> { let page = numbers first; use (ref page[0]) }
+
+def collect :: ((ref i64 -> unit) -> i64 -> unit) -> i64 = \\each ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    each (\\price -> keep rseen price) 10
+    let other = numbers 900
+    Mutex.with_lock rseen (\\slot -> slot[0] ()) + 0 * other[0]
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{collect each_page}\"
+    0
+";
+    let collect_same = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def same :: own (ref i64 -> unit) -> (ref i64 -> unit) = \\f -> f
+
+def each_page :: (ref i64 -> unit) -> i64 -> unit = \\use first -> { let page = numbers first; use (ref page[0]) }
+
+def collect :: ((ref i64 -> unit) -> i64 -> unit) -> i64 = \\each ->
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    each (same (\\price -> keep rseen price)) 10
+    let other = numbers 900
+    Mutex.with_lock rseen (\\slot -> slot[0] ()) + 0 * other[0]
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{collect each_page}\"
+    0
+";
+    let collect_locked = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def locked :: ref Mutex<[i64]> -> (ref mut [i64] -> unit) -> unit = \\prices use -> Mutex.with_lock prices use
+
+def collect :: (ref Mutex<[i64]> -> (ref mut [i64] -> unit) -> unit) -> i64 = \\edit ->
+    let prices = Mutex.create (numbers 10)
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    edit (ref prices) (\\all -> keep rseen (ref all[0]))
+    edit (ref prices) (\\all -> deref all = [])
+    let other = numbers 900
+    Mutex.with_lock rseen (\\slot -> slot[0] ()) + 0 * other[0]
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{collect locked}\"
+    0
+";
+    let collect_lend_first = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def lend_first :: ref mut [i64] -> (ref i64 -> unit) -> unit = \\all use -> { use (ref all[0]); deref all = [] }
+
+def collect :: (ref mut [i64] -> (ref i64 -> unit) -> unit) -> i64 = \\lend ->
+    let mut prices = numbers 10
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    lend (ref mut prices) (\\price -> keep rseen price)
+    let other = numbers 900
+    Mutex.with_lock rseen (\\slot -> slot[0] ()) + 0 * other[0]
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{collect lend_first}\"
+    0
+";
+    for (source, at, expected_kind) in [
+        (main_tz, (17, 20), "store_local_borrow_through_reference"),
+        (
+            main_lambda,
+            (13, 20),
+            "store_local_borrow_through_reference",
+        ),
+        (
+            collect_each_page,
+            (18, 20),
+            "store_local_borrow_through_reference",
+        ),
+        (
+            collect_same,
+            (20, 20),
+            "store_local_borrow_through_reference",
+        ),
+        (
+            collect_locked,
+            (20, 20),
+            "store_local_borrow_through_reference",
+        ),
+        (
+            collect_lend_first,
+            (19, 20),
+            "store_local_borrow_through_reference",
+        ),
+    ] {
+        for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+            let error = analyze_with_edition(source, edition).expect_err(source);
+            assert_eq!(
+                (error.code, error.kind),
+                ("E1013", Some(expected_kind)),
+                "edition {edition}\n{source}\n{}",
+                error.message
+            );
+            assert_eq!(
+                position(source, error.span.start),
+                at,
+                "edition {edition}\n{source}\n{}",
+                error.message
+            );
+        }
+    }
+    let ok_caller = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def put :: ref i64 -> ref mut [ref i64..] -> unit = \\price out -> Array.write 0 price out
+def lend :: ref i64 -> ref mut [ref i64..] -> (ref i64 -> ref mut [ref i64..] -> unit) -> unit = \\price out use -> use price out
+def first :: (ref i64 -> ref mut [ref i64..] -> (ref i64 -> ref mut [ref i64..] -> unit) -> unit) -> i64 = \\each ->
+    let page = numbers 10
+    let zero = 0i64
+    let mut seen = [ref zero]
+    each (ref page[0]) (ref mut seen[0..]) put
+    let other = numbers 900
+    deref seen[0] + 0 * other[0]
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{first lend}\"
+    0
+";
+    let ok_same_body = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def put :: ref i64 -> ref mut [ref i64..] -> unit = \\price out -> Array.write 0 price out
+def fill :: (ref i64 -> ref mut [ref i64..] -> unit) -> i64 = \\use ->
+    let page = numbers 10
+    let zero = 0i64
+    let mut mine = [ref zero]
+    use (ref page[0]) (ref mut mine[0..])
+    deref mine[0]
+def go :: ((ref i64 -> ref mut [ref i64..] -> unit) -> i64) -> i64 = \\f -> f put
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{go fill}\"
+    0
+";
+    let ok_total = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def each_page :: (ref i64 -> unit) -> i64 -> unit = \\use first -> { let page = numbers first; use (ref page[0]) }
+def total :: ((ref i64 -> unit) -> i64 -> unit) -> i64 = \\each ->
+    let sum = Mutex.create [0i64]
+    let rsum = ref sum
+    each (\\price -> Mutex.with_lock rsum (\\slot -> Array.write 0 (slot[0] + deref price) slot)) 10
+    Mutex.with_lock rsum (\\slot -> slot[0])
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{total each_page}\"
+    0
+";
+    let ok_total_same = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def same :: own (ref i64 -> unit) -> (ref i64 -> unit) = \\f -> f
+def each_page :: (ref i64 -> unit) -> i64 -> unit = \\use first -> { let page = numbers first; use (ref page[0]) }
+def total :: ((ref i64 -> unit) -> i64 -> unit) -> i64 = \\each ->
+    let sum = Mutex.create [0i64]
+    let rsum = ref sum
+    each (same (\\price -> Mutex.with_lock rsum (\\slot -> Array.write 0 (slot[0] + deref price) slot))) 10
+    Mutex.with_lock rsum (\\slot -> slot[0])
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $\"{total each_page}\"
+    0
+";
+    for source in [ok_caller, ok_same_body, ok_total, ok_total_same] {
+        for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+            let module = analyze_with_edition(source, edition).unwrap_or_else(|error| {
+                panic!(
+                    "edition {edition}\n{source}\n{}: {}",
+                    error.code, error.message
+                )
+            });
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+            );
+        }
+    }
+}

@@ -5921,6 +5921,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                         part,
                         approximate,
                         pointing,
+                        level,
+                        keeps,
                     } = argument;
                     let Value {
                         loans,
@@ -5943,6 +5945,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                         part: part.as_ref().map(|(expr, fields)| {
                             (std::ptr::from_ref(*expr) as usize, fields.clone())
                         }),
+                        level: *level,
+                        keeps: *keeps,
                         flags: u16::from(*local)
                             | u16::from(*external) << 1
                             | u16::from(*temporary) << 2
@@ -6073,7 +6077,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 }
             }
             let dropping = std::mem::replace(&mut self.dropping, dropping_part);
-            if source.local && target.external {
+            if source.local && (target.external || target.keeps.is_some_and(|k| k < source.level)) {
                 self.defer(self.callee_borrow_stored(Some(named), span, true, source.overwritten));
             }
             // The borrow of a lock's contents, stored where it outlives the callback.
@@ -6287,6 +6291,12 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let mut external = false;
                 let mut dying = source.dying;
                 let mut locked = source.locked;
+                let mut level = if source.local || source.overwritten || source.locked {
+                    depth + 1
+                } else {
+                    0
+                };
+                let mut keeps = source.keeps.then_some(depth + 1);
                 // The value passed is at the level of a temporary's contents when the callee
                 // passed a temporary, or passed on the value of an argument that is one.
                 let mut temporary = source.temporary;
@@ -6337,6 +6347,15 @@ impl<'a, 'run> Checker<'a, 'run> {
                         temporary |= argument.temporary && part == Part::Value;
                         dying |= argument.dying && part == Part::Value;
                         locked |= argument.locked && part == Part::Value;
+                        level = level.max(argument.level);
+                        if let Some(k) = argument.keeps
+                            && source
+                                .ty
+                                .as_ref()
+                                .is_none_or(|ty| may_reach_store(ty, &self.module.types()))
+                        {
+                            keeps = Some(keeps.map_or(k, |current| current.min(k)));
+                        }
                     } else {
                         pointing = false;
                     }
@@ -6381,6 +6400,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                     part,
                     approximate: false,
                     pointing: pointing && !temporary && !dying,
+                    level,
+                    keeps,
                 });
             }
             let callee = callee.clone();
@@ -6452,6 +6473,8 @@ impl<'a, 'run> Checker<'a, 'run> {
                 .map(|(expression, own)| Arg {
                     expression: Some(expression),
                     pointing: own.is_some(),
+                    level: callee.level,
+                    keeps: callee.keeps,
                     value: own.unwrap_or_else(|| value.clone()),
                     approximate: false,
                     local: callee.local,
@@ -6655,6 +6678,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         source.ty = Self::value_type(argument);
                         source.passed = self.passed_parameter(argument);
                         source.pointing &= self.argument_points(argument);
+                        source.keeps = self.keeps_local(argument);
                         source
                     })
                     .collect(),
@@ -6685,6 +6709,87 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
         }
         self.apply_opaque(Some(callee), arguments, span, true, named);
+    }
+
+    /// GD23: whether a write through `argument` may reach a local variable of this body.
+    fn keeps_local(&mut self, argument: &Arg<'_>) -> bool {
+        if let Some(expression) = argument.expression {
+            let mut ty = &expression.ty;
+            while let Type::Reference(inner, _) = ty {
+                ty = inner;
+            }
+            if matches!(ty, Type::Function(..) | Type::Dyn(_))
+                || ty.is_owned_function(&self.module.types())
+            {
+                return self.keeps_function(expression, 0);
+            }
+        }
+        let value = self.expand_views(&self.argument_part(argument, Part::Value));
+        let loans: Vec<usize> = value.loans.iter().copied().collect();
+        loans.into_iter().any(|loan| {
+            let root = self.loans[loan].place.root;
+            !self.parameter_roots.contains_key(&root)
+                && !is_static_root(root)
+                && self.store_target(loan)
+        })
+    }
+
+    /// GD23: whether a function-valued expression may write an argument into a captured local of
+    /// this body or pass it to another function value (unseen values, including full calls such as
+    /// `same (\...)`, return `true`; strictly partial applications check the callee's facts).
+    fn keeps_function(&self, expression: &TypedExpr, depth: usize) -> bool {
+        if depth > STORE_SUBSTITUTION_DEPTH {
+            return true;
+        }
+        let expression = match &expression.kind {
+            E::BorrowOperand(inner) | E::Borrow(inner, false) => inner.as_ref(),
+            _ => expression,
+        };
+        let stores_into = |id: usize, bound: usize| match self.facts.stores.get(id) {
+            None => false,
+            Some(stores) => {
+                stores.top
+                    || stores
+                        .stores
+                        .iter()
+                        .any(|&(from, _, to)| from >= bound && to < bound)
+                    || stores.hidden.iter().any(|&(from, _)| from >= bound)
+                    || stores.calls.iter().any(|call| {
+                        call.arguments
+                            .iter()
+                            .any(|s| s.keeps || s.parameters.iter().any(|&(p, _)| p >= bound))
+                    })
+            }
+        };
+        match &expression.kind {
+            E::Closure(id, captures) => stores_into(*id, captures.len()),
+            E::Function(crate::check::FunctionRef::User(id)) | E::GenericFunction(id, _) => {
+                let _ = id;
+                false
+            }
+            E::Call(function, partial)
+                if direct_callee(function).is_some_and(|id| {
+                    partial.len() < self.module.functions[id].parameters.len()
+                }) =>
+            {
+                stores_into(
+                    direct_callee(function).expect("checked above"),
+                    partial.len(),
+                )
+            }
+            E::Local(id) => {
+                if let Some(shown) = self.known.get(id) {
+                    shown
+                        .iter()
+                        .any(|expr| self.keeps_function(expr, depth + 1))
+                } else if let Some(&value) = self.bound.get(id) {
+                    self.keeps_function(value, depth + 1)
+                } else {
+                    !self.parameter_roots.contains_key(&(usize::MAX - *id))
+                }
+            }
+            _ => true,
+        }
     }
 
     /// A31: a write that may reach `place` (an access through a parameter that writes, or the move
@@ -7013,6 +7118,11 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
         let operands = || callee.into_iter().chain(arguments);
         if !local_only && operands().any(|operand| operand.local) {
+            let local_level = operands()
+                .filter(|operand| operand.local)
+                .map(|operand| operand.level)
+                .max()
+                .unwrap_or(0);
             // The places that the code may store the local loan into: what an argument from
             // outside the callee's body reaches, and, in a module where a function value may store
             // into what its environment reaches, what the function value's own loans reach. A
@@ -7023,9 +7133,15 @@ impl<'a, 'run> Checker<'a, 'run> {
                 .filter(|operand| operand.external)
                 .map(|operand| operand.value.clone())
                 .collect();
-            if callee.is_some_and(|callee| sink && self.has_targets(&callee.value))
-                || hidden
+            let outer_arg = arguments
+                .iter()
+                .any(|operand| operand.keeps.is_some_and(|k| k < local_level));
+            if callee.is_some_and(|callee| {
+                sink && (self.has_targets(&callee.value)
+                    || callee.keeps.is_some_and(|k| k < local_level))
+            }) || hidden
                 || outside.iter().any(|value| self.has_targets(value))
+                || outer_arg
             {
                 let overwritten = operands()
                     .filter(|operand| operand.local)
@@ -7038,12 +7154,24 @@ impl<'a, 'run> Checker<'a, 'run> {
         // outlive the call. A function value that the contents hold and that runs here gets its
         // own environment, which is what the contents hold, not the borrow of them.
         if !local_only && arguments.iter().any(|argument| argument.locked) {
+            let locked_level = arguments
+                .iter()
+                .filter(|argument| argument.locked)
+                .map(|argument| argument.level)
+                .max()
+                .unwrap_or(0);
             let outside = operands()
                 .filter(|operand| operand.external || operand.locked)
                 .any(|operand| self.has_targets(&operand.value));
-            if callee.is_some_and(|callee| sink && self.has_targets(&callee.value))
-                || hidden
+            let outer_arg = arguments
+                .iter()
+                .any(|operand| operand.keeps.is_some_and(|k| k < locked_level));
+            if callee.is_some_and(|callee| {
+                sink && (self.has_targets(&callee.value)
+                    || callee.keeps.is_some_and(|k| k < locked_level))
+            }) || hidden
                 || outside
+                || outer_arg
             {
                 self.defer(Self::locked_borrow_kept(span));
             }

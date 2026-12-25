@@ -2087,6 +2087,10 @@ struct Source {
     /// or a part of one at `paths` or `element_paths` that is not `coarse`: the caller's value for
     /// it points so when its arguments for those parameters do (`Arg::pointing`).
     pointing: bool,
+    /// GD23: whether a write through this argument may reach a local variable of the body (a
+    /// mutable reference or cell local, a closure whose facts write into its environment or pass
+    /// an argument to another function value, or an unseen function value).
+    keeps: bool,
 }
 
 /// A31: a call of the function-valued parameter `callee` of a body with `arguments`; with a
@@ -2675,6 +2679,8 @@ struct StoreArgKey {
     ty: Option<Type>,
     origin: usize,
     part: Option<(usize, Vec<usize>)>,
+    level: usize,
+    keeps: Option<usize>,
     flags: u16,
 }
 
@@ -2759,6 +2765,12 @@ struct Arg<'e> {
     /// loans that it holds itself (`Checker::argument_points`): a value that a callee's facts made
     /// of such arguments (`Source::pointing`), or the value that `Checker::bound_value` found.
     pointing: bool,
+    /// GD23: depth of the innermost body owning a local, overwritten, or locked borrow in this
+    /// argument (0 for the checked body, 1 for its callee, 2 for a nested callee, ...).
+    level: usize,
+    /// GD23: depth of the outermost body whose local variable a write through this argument may
+    /// reach (`None` when it cannot reach any substituted callee's local variable).
+    keeps: Option<usize>,
 }
 
 impl<'e> Arg<'e> {
@@ -2786,6 +2798,8 @@ impl<'e> Arg<'e> {
             part: None,
             approximate: false,
             pointing: false,
+            level: 0,
+            keeps: None,
         }
     }
 }
