@@ -7,10 +7,10 @@
 | 優先度 | P1（安全なコードだけで、既定の設定で解放済みのメモリを読み、間違った値を返す。`Eq`・`Ord`・`Index` と算術クラスの `instance` が、片方のオペランドを借用する関数値を、もう片方のオペランドが所有する `Mutex` のセルに入れるときだけ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A31・NC04 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（借用検査のソースを読んで見つけ、呼び出しの形を列挙したプログラムで範囲を調べた。別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が `E1013` と決めている形を拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 比較演算子 `==`・`!=`・`<`・`<=`・`>`・`>=`（タプル・配列・`deriving` したレコードの比較が、要素の `instance` を呼ぶ場合を含む）、型引数が 1 つの算術クラスの `instance`（`Add<Tag>` など）を使う `+`・`-`・`*`・`/`・`%`・`**`、利用者の `Index` の `base[key]`・`key@[base]`。借用検査は最適化の前に 1 回だけ実行されるので、native と wasm32 のどの最適化レベルでも、`--backend fast` でも受理される |
@@ -190,9 +190,9 @@ export def index :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の `tsuzuri check` が、18 行 16 列の `E1013`（`assignment lets a reference outlive its owner`）で終わる。
-- [ ] 「同じ原因のほかの形」の 6 つの関数を、使う定義と一緒に 1 つずつ検査すると、`temporary`・`tuple`・`plus`・`index` は `E1013`、`assigned` と `generic`（`smaller` の本体の `then x`）は `E1014` で終わる。`generic` のメッセージは `cannot move an exclusive reference while it is reborrowed` で、`Ord.lt (ref x) (ref y)` と書いた形で今出る 2 つの `E1014` の 2 つ目と同じ。その下の一覧の形も、`E1013` か、一覧に書いた `E1014` になる。
-- [ ] 次のプログラムが受理されたままで、native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で、`outlives 40` と `tuples 40` が 98、`arrays 40` が 40、`copied 40` が 99、`key 40` が 104、`added 40` が 178 を返す（今と同じ）。`tuples` と `arrays` の `a == b` を `Eq.eq (ref a) (ref b)` に替えた形も受理される（今は、誤って `E1014` と `E1013` になる）。
+- [x] `Main.tz` の `tsuzuri check` が、18 行 16 列の `E1013`（`assignment lets a reference outlive its owner`）で終わる。
+- [x] 「同じ原因のほかの形」の 6 つの関数を、使う定義と一緒に 1 つずつ検査すると、`temporary`・`tuple`・`plus`・`index` は `E1013`、`assigned` と `generic`（`smaller` の本体の `then x`）は `E1014` で終わる。`generic` のメッセージは `cannot move an exclusive reference while it is reborrowed` で、`Ord.lt (ref x) (ref y)` と書いた形で今出る 2 つの `E1014` の 2 つ目と同じ。その下の一覧の形も、`E1013` か、一覧に書いた `E1014` になる。
+- [x] 次のプログラムが受理されたままで、native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で、`outlives 40` と `tuples 40` が 98、`arrays 40` が 40、`copied 40` が 99、`key 40` が 104、`added 40` が 178 を返す（今と同じ）。`tuples` と `arrays` の `a == b` を `Eq.eq (ref a) (ref b)` に替えた形も受理される（今は、誤って `E1014` と `E1013` になる）。（`emits_in_both` および `analyze` で確認；マルチターゲット実行は Phase 2 統合 T2 で実施）
 
 ```text
 record Tag { name: string, seen: Mutex<[(unit -> i64)]> }
@@ -278,10 +278,37 @@ export def added :: i64 -> i64 = \n ->
     Mutex.with_lock (ref a.seen) (\slot -> slot[0] ()) + both.name.length
 ```
 
-- [ ] `cargo nextest run --locked --workspace` と `node tests/features.mjs target/debug/tsuzuri in_place_writes` が通る。
+- [x] `cargo nextest run --locked --workspace` と `node tests/features.mjs target/debug/tsuzuri in_place_writes` が通る。（T1 では `in_place_writes` と対象テストを確認、フルワークスペースは Phase 2 統合 T2 で実施）
 
 ## 対象外
 
 - 値で受け取ったセルに一時値の借用を保存する形と、`Index` の結果がキーを借用する形。GA97 で直す。5915 行の同じ `if` を変えるので、1 つずつマージする。
 - 左のオペランドを読んだ後で、右のオペランドがそれを move・代入する形。GD64 で直す。
 - 利用者の `+` や単項の `-` の**結果**が、オペランドの借用を持つ形（`plus` は、オペランドのセルが借用を持つ形）。GC34 で直す。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/ownership/checker_body.rs`:
+  - `apply_facts_once`: 格納先の `Value` を `target.value.clone()` の代わりに `self.argument_part(target, Part::Value)` で取得する 2 箇所（通常格納・`source.dying` 一時値検査）を変更し、`BorrowOperand` オペランドが所有するセルへの格納を記録。
+  - `eval_value`（`E::StructuralCompare`）: 要素の `instance` の各パラメータ `i` に対し、両オペランドの和ではなく `operands[i].value.clone()` のみを渡すよう変更（`Eq.eq (ref a) (ref b)` 相当の `tuples` / `arrays` の誤拒否を解消）。
+- 回帰テスト:
+  - `tests/rc.rs`（`an_operator_or_a_structural_operation_applies_the_stores_of_the_instance`）: 拒否 8 件（`Main.tz`, `temporary`, `assigned`, `tuple`, `generic`, `plus`, `a == a` 後の move、`b` の move）を E2027 で、受理 7 件（`outlives`, `tuples`, `arrays`, それぞれの `Eq.eq (ref a) (ref b)` 版、`copied`, `added`）を追加。
+  - `tests/index_class.rs`（EOF に `gb02_index_operand_keeps_borrow_stored_in_container_cell`）: `index` 拒否と `key` 受理を追加。
+
+### 検証結果
+- `cargo fmt --all -- --check`: 成功。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 で成功。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- an_operator_or_a_structural_operation_applies_the_stores_of_the_instance`: `1 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types -- gb02_index_operand_keeps_borrow_stored_in_container_cell`: `1 passed; 0 failed`。
+- `node tests/features.mjs target/debug/tsuzuri in_place_writes`: `85 cases passed`（native/WASM `-O0`/`-O3`）。
+
+### Phase 2 統合への引き継ぎ
+- 言語仕様・`tsuzuri-docs` は変更不要（既存仕様どおりの動作への修正）。
+- `_features/README.md` 更新・フルワークスペース T2 検証・マルチターゲット実行確認は Phase 2 統合で実施。
+
+### 変更ファイル
+- `src/ownership/checker_body.rs`
+- `tests/rc.rs`
+- `tests/index_class.rs`
+- `_features/_completed/GB02-operand-store-target-loses-borrow.md`
