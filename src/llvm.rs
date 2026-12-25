@@ -1228,6 +1228,8 @@ mod list;
 mod mainthread;
 #[path = "llvm_math.rs"]
 mod math;
+#[path = "llvm_narrow_shift.rs"]
+pub(crate) mod narrow_shift;
 #[path = "llvm_overflow.rs"]
 mod overflow_emit;
 #[path = "llvm_parallel.rs"]

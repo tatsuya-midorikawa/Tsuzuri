@@ -3525,4 +3525,38 @@ mod tests {
             assert!(selector_args(platform, true).is_empty());
         }
     }
+
+    #[test]
+    fn simd_thinlto_cache_disables_and_retains_marker_on_cleanup_failure() {
+        let dir = TemporaryDirectory::new(&std::env::temp_dir()).unwrap();
+        let marker = dir.path.join(".narrow-shift.checking");
+        fs::write(&marker, b"").unwrap();
+        // A non-empty directory named `llvmcache-*` makes `fs::remove_file` fail even as root.
+        let stuck = dir.path.join("llvmcache-stuck");
+        fs::create_dir(&stuck).unwrap();
+        fs::write(stuck.join("keep"), b"x").unwrap();
+
+        assert!(prepare_simd_thinlto_cache(&dir.path).is_none());
+        assert!(marker.exists());
+
+        let mut marker_opt = Some(marker.clone());
+        cleanup_simd_thinlto_cache(&dir.path, &BTreeSet::new(), &mut marker_opt);
+        assert!(marker_opt.is_some());
+        assert!(marker.exists());
+
+        // Missing directory fails enumeration cleanly without claiming an empty cache.
+        assert!(llvmcache_entries(&dir.path.join("missing")).is_err());
+
+        // Once the stuck entry is removed, stale cleanup succeeds and clears the marker.
+        fs::remove_dir_all(&stuck).unwrap();
+        let prepared = prepare_simd_thinlto_cache(&dir.path);
+        assert!(prepared.is_some());
+        let (lock, before, active_marker) = prepared.unwrap();
+        assert!(before.is_empty());
+        let mut active = Some(active_marker);
+        cleanup_simd_thinlto_cache(&dir.path, &before, &mut active);
+        drop(lock);
+        assert!(active.is_none());
+        assert!(!marker.exists());
+    }
 }

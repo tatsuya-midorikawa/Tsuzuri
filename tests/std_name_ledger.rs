@@ -457,7 +457,7 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/driver.rs",
-        function: "build_complete_keyed",
+        function: "build_complete_keyed_inner",
         kinds: "K1",
         names: &["Alloc"],
         class: Class::Kept(CONFIG),

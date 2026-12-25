@@ -1989,6 +1989,16 @@ pub(crate) fn thinlto_cache_dir_for(profile: Option<(&str, &[u8])>) -> Option<Pa
     real_path(&dir).ok()
 }
 
+/// Separate ThinLTO cache namespace for WebAssembly `simd128` builds (GD84 D-77) so only units
+/// verified free of affected narrow-lane shifts live in this directory.
+pub(crate) fn thinlto_simd128_cache_dir_for(profile: Option<(&str, &[u8])>) -> Option<PathBuf> {
+    let root = default_root()?;
+    BuildCache::open(&root).ok()?;
+    let dir = thinlto_subdir(&root, profile).join("simd128");
+    fs::create_dir_all(&dir).ok()?;
+    real_path(&dir).ok()
+}
+
 fn thinlto_subdir(root: &Path, profile: Option<(&str, &[u8])>) -> PathBuf {
     match profile {
         None => root.join("thinlto"),

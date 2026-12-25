@@ -537,6 +537,14 @@ impl FunctionEmitter<'_, '_> {
         } else {
             right.to_owned()
         };
+        if self.globals.wasm_simd128
+            && vector.kind != SimdKind::Mask
+            && matches!(vector.bits, 8 | 16)
+            && opcode == "lshr"
+            && !matches!(*right_ty, Type::Integer(..))
+        {
+            return super::narrow_shift::emit_lshr(self, vector, left, &right);
+        }
         self.value(format!("{opcode} {ty} {left}, {right}"))
     }
 

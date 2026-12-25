@@ -1005,4 +1005,298 @@ fn swizzle_lanes16_all seed =
     ]
     Int.wrapping_add total (swizzle_lanes16_chunk (ref table_bytes) (ref critical32))
 
+// GD84 (D-77): Path 1 (explicit 8-/16-bit lane-varying logical right shifts) and Path 2
+// (auto-vectorized scalar shifts, non-negative `ashr`, power-of-two division, and rotates).
+
+export def narrow_shift_i8ux16 :: own i64 -> own i64 -> i64
+fn narrow_shift_i8ux16 value count =
+    let x: i8ux16 = Simd.splat (value as ubyte)
+    let c = Simd.replace (Simd.splat 0ubyte) 1 (count as ubyte)
+    let r = x >>> c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_shift_i8ux32 :: own i64 -> own i64 -> i64
+fn narrow_shift_i8ux32 value count =
+    let x: i8ux32 = Simd.splat (value as ubyte)
+    let c = Simd.replace (Simd.splat 0ubyte) 1 (count as ubyte)
+    let r = x >>> c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_shift_i16ux8 :: own i64 -> own i64 -> i64
+fn narrow_shift_i16ux8 value count =
+    let x: i16ux8 = Simd.splat (value as i16u)
+    let c = Simd.replace (Simd.splat 0i16u) 1 (count as i16u)
+    let r = x >>> c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_shift_i16ux16 :: own i64 -> own i64 -> i64
+fn narrow_shift_i16ux16 value count =
+    let x: i16ux16 = Simd.splat (value as i16u)
+    let c = Simd.replace (Simd.splat 0i16u) 1 (count as i16u)
+    let r = x >>> c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_ushr_i8x16 :: own i64 -> own i64 -> i64
+fn narrow_ushr_i8x16 value count =
+    let x: i8x16 = Simd.splat (value as i8)
+    let c = Simd.replace (Simd.splat 0i8) 1 (count as i8)
+    let r = Bits.ushr x c
+    (((Simd.extract r 1) as ubyte) as i64) * 1000 + (((Simd.extract r 0) as ubyte) as i64)
+
+export def narrow_ushr_i16x8 :: own i64 -> own i64 -> i64
+fn narrow_ushr_i16x8 value count =
+    let x: i16x8 = Simd.splat (value as i16)
+    let c = Simd.replace (Simd.splat 0i16) 1 (count as i16)
+    let r = Bits.ushr x c
+    (((Simd.extract r 1) as i16u) as i64) * 1000 + (((Simd.extract r 0) as i16u) as i64)
+
+export def narrow_shift_assign_i8ux16 :: own i64 -> own i64 -> i64
+fn narrow_shift_assign_i8ux16 value count =
+    let mut r: i8ux16 = Simd.splat (value as ubyte)
+    let c = Simd.replace (Simd.splat 0ubyte) 1 (count as ubyte)
+    r >>>= c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_mul_shift_i8ux16 :: own i64 -> own i64 -> i64
+fn narrow_mul_shift_i8ux16 value count =
+    let x: i8ux16 = Simd.splat (value as ubyte)
+    let c = Simd.replace (Simd.splat 0ubyte) 1 (count as ubyte)
+    let r = (x * x) >>> c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_mul_shift_i8ux32 :: own i64 -> own i64 -> i64
+fn narrow_mul_shift_i8ux32 value count =
+    let x: i8ux32 = Simd.splat (value as ubyte)
+    let c = Simd.replace (Simd.splat 0ubyte) 1 (count as ubyte)
+    let r = (x * x) >>> c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_mul_shift_i16ux8 :: own i64 -> own i64 -> i64
+fn narrow_mul_shift_i16ux8 value count =
+    let x: i16ux8 = Simd.splat (value as i16u)
+    let c = Simd.replace (Simd.splat 0i16u) 1 (count as i16u)
+    let r = (x * x) >>> c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_scalar_and_splat :: own i64 -> own i64 -> i64
+fn narrow_scalar_and_splat value count =
+    let x: i8ux16 = Simd.splat (value as ubyte)
+    let r1 = x >>> count
+    let r2 = x >>> (Simd.splat (count as ubyte))
+    ((Simd.extract r1 1) as i64) * 1000 + ((Simd.extract r2 0) as i64)
+
+export def narrow_shl_i8ux16 :: own i64 -> own i64 -> i64
+fn narrow_shl_i8ux16 value count =
+    let x: i8ux16 = Simd.splat (value as ubyte)
+    let c = Simd.replace (Simd.splat 0ubyte) 1 (count as ubyte)
+    let r = x <<< c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_ashr_i8x16 :: own i64 -> own i64 -> i64
+fn narrow_ashr_i8x16 value count =
+    let x: i8x16 = Simd.splat (value as i8)
+    let c = Simd.replace (Simd.splat 0i8) 1 (count as i8)
+    let r = x >>> c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_lshr_i32ux4 :: own i64 -> own i64 -> i64
+fn narrow_lshr_i32ux4 value count =
+    let x: i32ux4 = Simd.splat (value as i32u)
+    let c = Simd.replace (Simd.splat 0i32u) 1 (count as i32u)
+    let r = x >>> c
+    ((Simd.extract r 1) as i64) * 1000 + ((Simd.extract r 0) as i64)
+
+export def narrow_mask_shr :: own i64 -> i64
+fn narrow_mask_shr value =
+    let a: i8ux16 = Simd.splat (value as ubyte)
+    let b = Simd.replace a 1 ((value + 1) as ubyte)
+    let m: mask8x16 = Simd.eq a b
+    let r = m >>> m
+    assert (Simd.to_bitmask r == Simd.to_bitmask m)
+    (Simd.to_bitmask r) as i64
+
+export def narrow_loop_i8u :: own i64 -> own i64 -> i64
+fn narrow_loop_i8u value count =
+    let xs = Array.init 64 (\i -> ((value + i) as ubyte) >>> ((count + i) as ubyte))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_i16u :: own i64 -> own i64 -> i64
+fn narrow_loop_i16u value count =
+    let xs = Array.init 64 (\i -> ((value + i) as i16u) >>> ((count + i) as i16u))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_ushr_i8 :: own i64 -> own i64 -> i64
+fn narrow_loop_ushr_i8 value count =
+    let xs = Array.init 64 (\i -> Bits.ushr ((value + i) as i8) ((count + i) as i8))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_via_i32u :: own i64 -> own i64 -> i64
+fn narrow_loop_via_i32u value count =
+    let xs = Array.init 64 (\i -> ((((value + i) as ubyte) as i32u) >>> (((count + i) &&& 7) as i32u)) as ubyte)
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_nonneg_ashr :: own i64 -> own i64 -> i64
+fn narrow_loop_nonneg_ashr value count =
+    let xs = Array.init 64 (\i -> if ((value + i) as i8) >= 0i8 then ((value + i) as i8) >>> ((count + i) as i8) else 0i8)
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_div_pow2 :: own i64 -> own i64 -> i64
+fn narrow_loop_div_pow2 value count =
+    let xs = Array.init 64 (\i -> ((value + i) as ubyte) / (1ubyte <<< ((count + i) as ubyte)))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_rotr_i8u :: own i64 -> own i64 -> i64
+fn narrow_loop_rotr_i8u value count =
+    let xs = Array.init 64 (\i -> Int.rotate_right ((value + i) as ubyte) (count + i))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_rotl_i8u :: own i64 -> own i64 -> i64
+fn narrow_loop_rotl_i8u value count =
+    let xs = Array.init 64 (\i -> Int.rotate_left ((value + i) as ubyte) (count + i))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_rotr_i16u :: own i64 -> own i64 -> i64
+fn narrow_loop_rotr_i16u value count =
+    let xs = Array.init 64 (\i -> Int.rotate_right ((value + i) as i16u) (count + i))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_rotl_i16u :: own i64 -> own i64 -> i64
+fn narrow_loop_rotl_i16u value count =
+    let xs = Array.init 64 (\i -> Int.rotate_left ((value + i) as i16u) (count + i))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_ashr_i8 :: own i64 -> own i64 -> i64
+fn narrow_loop_ashr_i8 value count =
+    let xs = Array.init 64 (\i -> ((value + i) as i8) >>> ((count + i) as i8))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_shl_i8u :: own i64 -> own i64 -> i64
+fn narrow_loop_shl_i8u value count =
+    let xs = Array.init 64 (\i -> ((value + i) as ubyte) <<< ((count + i) as ubyte))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_uniform_i8u :: own i64 -> own i64 -> i64
+fn narrow_loop_uniform_i8u value count =
+    let xs = Array.init 64 (\i -> ((value + i) as ubyte) >>> (count as ubyte))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+export def narrow_loop_i32u :: own i64 -> own i64 -> i64
+fn narrow_loop_i32u value count =
+    let xs = Array.init 64 (\i -> ((value + i) as i32u) >>> ((count + i) as i32u))
+    let mut sum = 0
+    for x in xs do sum = sum + (x as i64)
+    sum
+
+// All-lane verification for explicit narrow-lane logical right shifts (low half, high half,
+// second 128-bit chunk, and final lane) with distinct values and shift counts.
+export def narrow_all_lanes_i8ux16 :: own i64 -> own i64 -> i64
+fn narrow_all_lanes_i8ux16 value count =
+    let xs = Array.init 16 (\k -> (value + k * 19) as ubyte)
+    let cs = Array.init 16 (\k -> (count + k) as ubyte)
+    let x: i8ux16 = Simd.load (ref xs) 0
+    let c: i8ux16 = Simd.load (ref cs) 0
+    let r = (x * x) >>> c
+    let mut out = Array.init 16 (\_ -> 0ubyte)
+    Simd.store (ref mut out) 0 r
+    let mut acc = 0i64
+    for k in 0 ..< 16 do
+        acc = Int.wrapping_add (Int.wrapping_mul acc 131) (out[k] as i64)
+    acc
+
+export def narrow_all_lanes_i8ux32 :: own i64 -> own i64 -> i64
+fn narrow_all_lanes_i8ux32 value count =
+    let xs = Array.init 32 (\k -> (value + k * 19) as ubyte)
+    let cs = Array.init 32 (\k -> (count + k) as ubyte)
+    let x: i8ux32 = Simd.load (ref xs) 0
+    let c: i8ux32 = Simd.load (ref cs) 0
+    let r = (x * x) >>> c
+    let mut out = Array.init 32 (\_ -> 0ubyte)
+    Simd.store (ref mut out) 0 r
+    let mut acc = 0i64
+    for k in 0 ..< 32 do
+        acc = Int.wrapping_add (Int.wrapping_mul acc 131) (out[k] as i64)
+    acc
+
+export def narrow_all_lanes_i16ux8 :: own i64 -> own i64 -> i64
+fn narrow_all_lanes_i16ux8 value count =
+    let xs = Array.init 8 (\k -> (value + k * 257) as i16u)
+    let cs = Array.init 8 (\k -> (count + k) as i16u)
+    let x: i16ux8 = Simd.load (ref xs) 0
+    let c: i16ux8 = Simd.load (ref cs) 0
+    let r = (x * x) >>> c
+    let mut out = Array.init 8 (\_ -> 0i16u)
+    Simd.store (ref mut out) 0 r
+    let mut acc = 0i64
+    for k in 0 ..< 8 do
+        acc = Int.wrapping_add (Int.wrapping_mul acc 131) (out[k] as i64)
+    acc
+
+export def narrow_all_lanes_i16ux16 :: own i64 -> own i64 -> i64
+fn narrow_all_lanes_i16ux16 value count =
+    let xs = Array.init 16 (\k -> (value + k * 257) as i16u)
+    let cs = Array.init 16 (\k -> (count + k) as i16u)
+    let x: i16ux16 = Simd.load (ref xs) 0
+    let c: i16ux16 = Simd.load (ref cs) 0
+    let r = (x * x) >>> c
+    let mut out = Array.init 16 (\_ -> 0i16u)
+    Simd.store (ref mut out) 0 r
+    let mut acc = 0i64
+    for k in 0 ..< 16 do
+        acc = Int.wrapping_add (Int.wrapping_mul acc 131) (out[k] as i64)
+    acc
+
+export def narrow_all_lanes_ushr_i8x16 :: own i64 -> own i64 -> i64
+fn narrow_all_lanes_ushr_i8x16 value count =
+    let xs = Array.init 16 (\k -> (value + k * 19) as i8)
+    let cs = Array.init 16 (\k -> (count + k) as i8)
+    let x: i8x16 = Simd.load (ref xs) 0
+    let c: i8x16 = Simd.load (ref cs) 0
+    let r = Bits.ushr (x * x) c
+    let mut out = Array.init 16 (\_ -> 0i8)
+    Simd.store (ref mut out) 0 r
+    let mut acc = 0i64
+    for k in 0 ..< 16 do
+        acc = Int.wrapping_add (Int.wrapping_mul acc 131) ((out[k] as ubyte) as i64)
+    acc
+
+export def narrow_all_lanes_ushr_i16x8 :: own i64 -> own i64 -> i64
+fn narrow_all_lanes_ushr_i16x8 value count =
+    let xs = Array.init 8 (\k -> (value + k * 257) as i16)
+    let cs = Array.init 8 (\k -> (count + k) as i16)
+    let x: i16x8 = Simd.load (ref xs) 0
+    let c: i16x8 = Simd.load (ref cs) 0
+    let r = Bits.ushr (x * x) c
+    let mut out = Array.init 8 (\_ -> 0i16)
+    Simd.store (ref mut out) 0 r
+    let mut acc = 0i64
+    for k in 0 ..< 8 do
+        acc = Int.wrapping_add (Int.wrapping_mul acc 131) ((out[k] as i16u) as i64)
+    acc
+
 
