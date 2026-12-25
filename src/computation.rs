@@ -1880,6 +1880,44 @@ fn value_ends_in_do(expression: &Expr) -> bool {
     }
 }
 
+/// GD81: whether any value position of `expression` (same positions as `value_ends_in_do`) holds
+/// an implicit computation (`$implicit`).
+pub(super) fn value_has_implicit_computation(expression: &Expr) -> bool {
+    match &expression.kind {
+        ExprKind::Computation(builder, _) => builder.text == "$implicit",
+        ExprKind::ComputationBoundary(inner) | ExprKind::Checked(inner) => {
+            value_has_implicit_computation(inner)
+        }
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            value_has_implicit_computation(then_branch)
+                || value_has_implicit_computation(else_branch)
+        }
+        ExprKind::IfLet(branches) => {
+            value_has_implicit_computation(&branches.then_branch)
+                || value_has_implicit_computation(&branches.else_branch)
+        }
+        ExprKind::Match { arms, .. } => arms
+            .iter()
+            .any(|arm| value_has_implicit_computation(&arm.body)),
+        ExprKind::Select(arms) => arms
+            .iter()
+            .any(|arm| value_has_implicit_computation(&arm.body)),
+        ExprKind::Try(attempt) => {
+            value_has_implicit_computation(&attempt.body)
+                || attempt
+                    .arms
+                    .iter()
+                    .any(|arm| value_has_implicit_computation(&arm.body))
+        }
+        ExprKind::Block { result, .. } => value_has_implicit_computation(result),
+        _ => false,
+    }
+}
+
 /// `value_ends_in_do` for the last statement of a computation body.
 fn body_ends_in_do(body: &ComputationBlock) -> bool {
     body.statements.last().is_some_and(|last| match &last.kind {
@@ -2719,6 +2757,14 @@ fn check_implicit_inner(
         checker.implicit_sequence(builder, body, expected)
     } else {
         let forced = builder.text.strip_prefix("$implicit.root.");
+        if forced.is_none()
+            && let Some(expected_ty) = expected
+            && checker.is_discarded_do_hint(expected_ty)
+            && let Some(result) = checker.check_discarded_do(builder, body, expected_ty)
+        {
+            checker.computation_depth -= 4;
+            return result;
+        }
         if forced.is_none() && matches!(checker.return_scope, ReturnScope::Target(_)) {
             let has_unique_builder =
                 expected.is_some_and(|ty| checker.implicit_candidates(ty, true).len() == 1);
@@ -2875,6 +2921,144 @@ impl Checker<'_> {
             Type::Infer(_) => self.is_last_value_hint(&expected),
             _ => self.implicit_candidates(&expected, true).is_empty(),
         }
+    }
+
+    /// Whether `expected` matches an active discarded-statement `$implicit` hint (GD81).
+    fn is_discarded_do_hint(&self, expected: &Type) -> bool {
+        let resolved = self.inference.resolve(expected);
+        !matches!(resolved, Type::Error)
+            && self
+                .discarded_do_hints
+                .iter()
+                .any(|hint| self.inference.resolve(hint) == resolved)
+    }
+
+    /// GD81: decides whether a branch of a discarded statement runs its binds directly (`std::IO`
+    /// or control-statement-only binds) or builds a value (`Maybe`/`Result`/custom builder).
+    #[inline(never)]
+    fn check_discarded_do(
+        &mut self,
+        builder: &Ident,
+        body: &ComputationBlock,
+        expected: &Type,
+    ) -> Option<Result<TypedExpr, Diagnostic>> {
+        if is_plain_direct_block(body) {
+            let result =
+                check_implicit_inner(self, builder, body, None, false, false).and_then(|typed| {
+                    self.same(&typed.ty, expected, body.span)?;
+                    Ok(typed)
+                });
+            return Some(result);
+        }
+        enum Probe {
+            Builder(String),
+            ControlOnly,
+            Unknown,
+        }
+        let mark = self.begin_watermark();
+        self.recovering = false;
+        self.scopes.push(BTreeMap::new());
+        let mut probe = Probe::ControlOnly;
+        let mut index = 0;
+        while let Some(statement) = body.statements.get(index) {
+            let group = recursive_group(&body.statements[index..]);
+            if !group.is_empty() {
+                if self.let_rec_group(&group).is_err() {
+                    probe = Probe::Unknown;
+                    break;
+                }
+                index += group.len();
+                continue;
+            }
+            match &statement.kind {
+                ComputationStatementKind::Let(binding, false) if binding.pattern.is_none() => {
+                    let ann = match binding
+                        .annotation
+                        .as_ref()
+                        .map(|ty| self.annotation(ty))
+                        .transpose()
+                    {
+                        Ok(ann) => ann,
+                        Err(_) => {
+                            probe = Probe::Unknown;
+                            break;
+                        }
+                    };
+                    let Ok(value) = self.expression(&binding.value, ann.as_ref()) else {
+                        probe = Probe::Unknown;
+                        break;
+                    };
+                    self.bind(&binding.name, value.ty, binding.mutable);
+                    index += 1;
+                }
+                ComputationStatementKind::Expression(_)
+                | ComputationStatementKind::If(..)
+                | ComputationStatementKind::IfLet(..)
+                | ComputationStatementKind::For(..)
+                | ComputationStatementKind::While(..)
+                | ComputationStatementKind::WhileLet(..) => {
+                    index += 1;
+                }
+                ComputationStatementKind::Let(binding, true) => {
+                    probe = self
+                        .expression(&binding.value, None)
+                        .and_then(|v| self.implicit_source_builder(&v.ty, None, binding.value.span))
+                        .map_or(Probe::Unknown, Probe::Builder);
+                    break;
+                }
+                ComputationStatementKind::LetAnd(group) => {
+                    probe = self
+                        .expression(&group[0].value, None)
+                        .and_then(|v| {
+                            self.implicit_source_builder(&v.ty, None, group[0].value.span)
+                        })
+                        .map_or(Probe::Unknown, Probe::Builder);
+                    break;
+                }
+                ComputationStatementKind::Do(value)
+                | ComputationStatementKind::Operation("ReturnFrom" | "YieldFrom", value) => {
+                    probe = self
+                        .expression(value, None)
+                        .and_then(|v| self.implicit_source_builder(&v.ty, None, value.span))
+                        .map_or(Probe::Unknown, Probe::Builder);
+                    break;
+                }
+                ComputationStatementKind::Match(value, _) => {
+                    probe = self
+                        .expression(value, None)
+                        .and_then(|v| self.implicit_source_builder(&v.ty, None, value.span))
+                        .map_or(Probe::Unknown, Probe::Builder);
+                    break;
+                }
+                _ => {
+                    probe = Probe::Unknown;
+                    break;
+                }
+            }
+        }
+        self.scopes.pop();
+        self.rollback_watermark(mark);
+        let run_direct = matches!(probe, Probe::ControlOnly)
+            || matches!(
+                probe,
+                Probe::Builder(ref name) if name == "IO" && self.names.origin("IO") == ModuleOrigin::Std
+            );
+        if run_direct {
+            self.scopes.push(BTreeMap::new());
+            let direct = self.direct_root(Vec::new(), body, Some(&Type::Unit));
+            self.scopes.pop();
+            let result = direct.and_then(|typed| {
+                self.same(expected, &Type::Unit, body.span)?;
+                Ok(typed)
+            });
+            return Some(result);
+        }
+        let result =
+            check_implicit_inner(self, builder, body, None, false, false).and_then(|typed| {
+                self.same(&typed.ty, expected, body.span)?;
+                Ok(typed)
+            });
+        Some(result)
     }
 
     /// Whether the resolved type `expected` is the open hint of a last expression that

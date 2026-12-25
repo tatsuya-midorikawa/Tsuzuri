@@ -380,6 +380,13 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/computation.rs",
+        function: "check_discarded_do",
+        kinds: "K4",
+        names: &["IO"],
+        class: Class::Kept(SYNTAX),
+    },
+    Entry {
+        file: "src/computation.rs",
         function: "check_implicit_inner",
         kinds: "K4",
         names: &["IO"],

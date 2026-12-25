@@ -2093,8 +2093,9 @@ test "owned captures in Maybe.Bind and Maybe CE drop immediately on return" =
             assert_eq!(report.results.len(), 1);
             assert!(
                 report.results[0].failure.is_none(),
-                "{target:?} -O{optimization}: {:?}",
-                report.results[0].failure
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
             );
         }
     }
@@ -2404,8 +2405,9 @@ test "an IO value that is run at once keeps its order" =
             assert_eq!(report.results.len(), 1);
             assert!(
                 report.results[0].failure.is_none(),
-                "{target:?} -O{optimization}: {:?}",
-                report.results[0].failure
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
             );
         }
     }
@@ -2455,8 +2457,9 @@ test "gd38 a" =
             .unwrap();
             assert!(
                 report.results[0].failure.is_none(),
-                "{target:?} -O{optimization}: {:?}",
-                report.results[0].failure
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
             );
         }
     }
@@ -2550,8 +2553,9 @@ test "gd38 b" =
             .unwrap();
             assert!(
                 report.results[0].failure.is_none(),
-                "{target:?} -O{optimization}: {:?}",
-                report.results[0].failure
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
             );
         }
     }
@@ -2798,8 +2802,9 @@ test "gd38 c" =
             .unwrap();
             assert!(
                 report.results[0].failure.is_none(),
-                "{target:?} -O{optimization}: {:?}",
-                report.results[0].failure
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
             );
         }
     }
@@ -3120,4 +3125,208 @@ test "gd38 nested block scope" =
         format!("def f :: i64 -> Maybe<i64> -> Maybe<i64> = \\n m ->\n{nested_maybe}\n");
     let _ = analyze_modules(&[("Main.tz", &deep_maybe)])
         .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+}
+
+#[test]
+fn gd81_discarded_brace_block_branches_run_io_binds_directly() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // Repro, both tables (missing effects & wrongly rejected), return/break/mut, and Step 4 `keep`.
+    let main_src = r#"
+def make :: i64 -> [i64] = \n -> new [i64](n, \i -> i)
+def check_braces :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    if p > 0 {
+        do! IO.pure ()
+        let _ = Atomic.fetch_add log 1
+    } else {
+        do! IO.pure ()
+        let _ = Atomic.fetch_add log 10
+    }
+    5
+}
+def check_indented :: i64 -> ref Atomic<i64> -> i64 = \p log ->
+    if p > 0 {
+        do! IO.pure ()
+        let _ = Atomic.fetch_add log 1
+    } else {
+        do! IO.pure ()
+        let _ = Atomic.fetch_add log 10
+    }
+    5
+def early_branch :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    if p > 0 { do! IO.pure (); let _ = Atomic.fetch_add log 1; return 1; } else { do! IO.pure (); return 2; };
+    5
+}
+def let_bang_branch :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    if p > 0 { let! n = IO.pure 3; let _ = Atomic.fetch_add log n; } else { do! IO.pure (); };
+    5
+}
+def if_let_branch :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    if let Maybe.Some _ = Maybe.Some p { do! IO.pure (); let _ = Atomic.fetch_add log 1; } else { do! IO.pure (); };
+    5
+}
+def match_branch :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    match p with | 1 -> { do! IO.pure (); let _ = Atomic.fetch_add log 1; } | _ -> { do! IO.pure (); };
+    5
+}
+def nested_block :: ref Atomic<i64> -> i64 = \log -> {
+    { do! IO.pure (); let _ = Atomic.fetch_add log 1; };
+    5
+}
+def in_for :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    for _i in 0 ..< 2 do {
+        if p > 0 { do! IO.pure (); let _ = Atomic.fetch_add log 1; } else { do! IO.pure (); };
+    };
+    5
+}
+def if_no_else :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    if p > 0 { do! IO.pure (); let _ = Atomic.fetch_add log 1; };
+    5
+}
+def if_else_plain :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    if p > 0 { do! IO.pure (); let _ = Atomic.fetch_add log 1; } else { let _ = Atomic.fetch_add log 10; };
+    5
+}
+def mut_in_branches :: i64 -> i64 = \p -> {
+    let mut n = 0;
+    if p > 0 { do! IO.pure (); n = 1; } else { do! IO.pure (); n = 2; };
+    n
+}
+def break_in_branch :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    for _i in 0 ..< 3 do {
+        if p > 0 { do! IO.pure (); let _ = Atomic.fetch_add log 1; break; } else { do! IO.pure (); };
+    };
+    5
+}
+def loop_before_bind :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    if p > 0 { for _i in 0 ..< 2 do { let _ = Atomic.fetch_add log 1; }; do! IO.pure (); } else { do! IO.pure (); };
+    5
+}
+def after_do_bang :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    do! IO.pure ();
+    (if p > 0 { do! IO.pure (); let _ = Atomic.fetch_add log 1; } else { do! IO.pure (); });
+    5
+}
+def keep_maybe :: Maybe<i64> -> ref Atomic<i64> -> i64 = \m log -> {
+    1 + 2;
+    make 3;
+    IO.pure ();
+    IO { do! IO.pure (); };
+    let _ = if true { do! IO.pure (); } else { do! IO.pure (); };
+    if true { let _ = Atomic.fetch_add log 1; let! x = m; let _ = Atomic.fetch_add log x; return x } else { return 0 };
+    { do Debug.print "a"; 42 };
+    5
+}
+test "gd81" =
+    let log = Atomic.create 0i64
+    assert (check_braces 1 (ref log) == 5 && Atomic.load (ref log) == 1)
+    assert (check_indented 1 (ref log) == 5 && Atomic.load (ref log) == 2)
+    assert (early_branch 1 (ref log) == 1 && Atomic.load (ref log) == 3)
+    assert (let_bang_branch 1 (ref log) == 5 && Atomic.load (ref log) == 6)
+    assert (if_let_branch 1 (ref log) == 5 && Atomic.load (ref log) == 7)
+    assert (match_branch 1 (ref log) == 5 && Atomic.load (ref log) == 8)
+    assert (nested_block (ref log) == 5 && Atomic.load (ref log) == 9)
+    assert (in_for 1 (ref log) == 5 && Atomic.load (ref log) == 11)
+    assert (if_no_else 1 (ref log) == 5 && Atomic.load (ref log) == 12)
+    assert (if_else_plain 1 (ref log) == 5 && Atomic.load (ref log) == 13)
+    assert (mut_in_branches 1 == 1 && mut_in_branches 0 == 2)
+    assert (break_in_branch 1 (ref log) == 5 && Atomic.load (ref log) == 14)
+    assert (loop_before_bind 1 (ref log) == 5 && Atomic.load (ref log) == 16)
+    assert (after_do_bang 1 (ref log) == 5 && Atomic.load (ref log) == 17)
+    let mlog = Atomic.create 0i64
+    assert (keep_maybe (Maybe.Some 7) (ref mlog) == 5 && Atomic.load (ref mlog) == 8)
+"#;
+    let module = analyze_modules(&[("Main.tz", main_src)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(
+        module.warnings.iter().any(|w| w.code == "W1003"),
+        "{:?}",
+        module.warnings
+    );
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+
+    // Step 4 with `Step.tc`: custom unit builder still handles `i64` binds, while `IO` binds stay direct.
+    let step_tc = r#"
+def Bind :: i64 -> own (i64 -> unit) -> unit = \v f -> f v
+def Zero :: unit = ()
+"#;
+    let step_main = r#"
+def f :: i64 -> ref Atomic<i64> -> i64 = \p log -> {
+    if p > 0 { let! v = 41i64; let _ = Atomic.fetch_add log v; } else { let! v = 42i64; let _ = Atomic.fetch_add log v; };
+    if p > 0 { do! IO.pure (); let _ = Atomic.fetch_add log 100; } else { do! IO.pure (); let _ = Atomic.fetch_add log 200; };
+    5
+}
+test "gd81 step" =
+    let log = Atomic.create 0i64
+    assert (f 1 (ref log) == 5 && Atomic.load (ref log) == 141)
+"#;
+    let step_mod = analyze_modules(&[("Step.tc", step_tc), ("Main.tz", step_main)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let step_report = run_tests(&step_mod, &TestOptions::default()).unwrap();
+    assert!(step_report.results[0].failure.is_none());
+
+    // Step 4 rejections (now consistent with indented blocks).
+    for (bad, expected_msg) in [
+        (
+            "def f :: i64 -> i64 = \\p -> { if p > 0 { do! IO.puts \"x\"; } else { IO.puts \"y\" }; 5 }\n",
+            "expected unit, found IO<unit>",
+        ),
+        (
+            "def f :: i64 -> i64 = \\p -> { if p > 0 { do! IO.puts \"x\"; return \"s\"; }; 5 }\n",
+            "expected i64, found string",
+        ),
+    ] {
+        let err = analyze_modules(&[("Main.tz", bad)]).expect_err(bad);
+        assert_eq!(err.code, "E1003", "{bad}: {}", err.message);
+        assert!(err.message.contains(expected_msg), "{bad}: {}", err.message);
+    }
+
+    // `select`, lambda, `tzroutine`, `Arena.cyclic`, and top-level `AB;`.
+    let extra = r#"
+record Node { peer: Arena.Handle<Node> }
+def lam :: i64 -> i64 = \p ->
+    let f = \q -> { if q > 0 { do! IO.puts "x"; } else { do! IO.puts "y"; }; 5 }
+    f p
+def arena_ok :: i64 -> unit = \p -> {
+    let mut g: Arena<Node> = Arena.empty();
+    Arena.cyclic g {
+        let a = Node { peer: b };
+        let b = Node { peer: a };
+        if p > 0 { do! IO.puts "x"; } else { do! IO.puts "y"; };
+    }
+}
+def rt :: i64 -> unit = \p ->
+    let h = tzroutine {
+        if p > 0 { do! IO.puts "x"; } else { do! IO.puts "y"; };
+        ()
+    }
+    let _ = h
+def sel :: i64 -> i64 = \p -> {
+    let ch: Channel<i64> = Channel.make 1;
+    select
+    | send 1i64 to ch -> { if p > 0 { do! IO.puts "x"; } else { do! IO.puts "y"; }; 5 }
+    | default -> 0
+}
+if true { do! IO.puts "top"; } else { do! IO.puts "no"; };
+0
+"#;
+    analyze_modules(&[("Main.tz", extra)]).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
 }

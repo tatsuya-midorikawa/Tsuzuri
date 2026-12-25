@@ -13237,6 +13237,8 @@ struct Checker<'a> {
     /// W38, W43: the expected types of the last expressions that `last_value` is checking. An implicit
     /// body that takes one of them runs directly, as it does for the `unit` it stood for before.
     last_value_hints: Vec<Type>,
+    /// GD81: open hints for discarded statement expressions whose value positions hold `$implicit`.
+    discarded_do_hints: Vec<Type>,
     /// Operands of keyword `ref` whose type was still unknown; `finish` rejects any that became references.
     undecided_borrows: Vec<(Type, Span)>,
     /// GA47: read-callback adapters whose referent was still open when checked; `finish` enforces

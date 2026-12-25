@@ -6,7 +6,7 @@ The rules of this area, one sentence each, with the document that states them an
 | --- | --- | --- | --- | --- |
 | SYN-001 | Top-level statements MUST be separable by a newline or by `;`. | [language.md § アプリケーションのエントリーポイント](../../docs/language.md#アプリケーションのエントリーポイント) | SYN-001-top-level-statements-must | active |
 | SYN-002 | Inside a brace block, a `let` binding and the expression that follows it on the same line MUST be separated by `;` (E0002). | [language.md § アプリケーションのエントリーポイント](../../docs/language.md#アプリケーションのエントリーポイント) | SYN-002-statements-inside-brace-block | active |
-| SYN-003 | A brace block and an indented block MUST be equivalent. | [language.md § ソースと宣言](../../docs/language.md#ソースと宣言) | SYN-003-brace-block-and-indented, SYN-003-brace-first-body | active |
+| SYN-003 | A brace block and an indented block MUST be equivalent. | [language.md § ソースと宣言](../../docs/language.md#ソースと宣言) | SYN-003-brace-block-and-indented, SYN-003-brace-first-body, SYN-003-brace-statement-runs-do-bang | active |
 | SYN-004 | A line that starts with `\|>` MUST continue the previous line. | [language.md § アプリケーションのエントリーポイント](../../docs/language.md#アプリケーションのエントリーポイント) | SYN-004-line-that-starts-with | active |
 | SYN-005 | At the top level, a line that starts with `(` after a completed `let` or expression MUST start a new expression, not continue the previous line. | [language.md § アプリケーションのエントリーポイント](../../docs/language.md#アプリケーションのエントリーポイント) | SYN-005-line-that-starts-with | active |
 | SYN-006 | The operand of `deref` MUST be a single term; `deref f x` MUST be rejected (E0002). | [language.md § 呼び出し引数の暗黙の借用](../../docs/language.md#呼び出し引数の暗黙の借用) | SYN-006-operand-of-deref-must | active |
