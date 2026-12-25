@@ -95,6 +95,7 @@ impl Checker<'_> {
         let outer_loop_depth = std::mem::take(&mut self.normal_loop_depth);
         let outer_return =
             std::mem::replace(&mut self.return_scope, ReturnScope::Target(result.clone()));
+        self.at_function_body = true;
         let body = self.expression(body, Some(&result));
         self.return_scope = outer_return;
         self.normal_loop_depth = outer_loop_depth;

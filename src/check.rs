@@ -10107,6 +10107,7 @@ impl<'a> BodyCheckContext<'a> {
                 checker.return_scope = ReturnScope::Target(signature.result.clone());
                 let from = checker.recovered.len();
                 let mut body = if function.contracts.is_empty() {
+                    checker.at_function_body = true;
                     checker.expression(&function.body, Some(&signature.result))
                 } else {
                     checker
@@ -13333,6 +13334,12 @@ struct Checker<'a> {
     /// G69: AST-exact sibling statement spans for non-final function-valued block statements that
     /// failed `expected unit`.
     multiline_candidates: Vec<crate::hints::MultilineCallCandidate>,
+    /// GD38: true only for the immediate expression of a function or lambda body (D1).
+    pub(super) at_function_body: bool,
+    /// GD38: suppresses re-entering `try_implicit_control_expr` for one span during its plain-block trial.
+    pub(super) suppress_implicit_control_at: Option<Span>,
+    /// GD38: memoized failed implicit computation trials (survives watermark rollback).
+    pub(super) failed_implicit_trials: BTreeSet<computation::ImplicitTrialKey>,
 }
 
 #[path = "check/checker_expr.rs"]

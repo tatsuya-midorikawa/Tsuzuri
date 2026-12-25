@@ -146,6 +146,9 @@ impl<'a> Checker<'a> {
             soft_hint_class: None,
             in_mut_place_spine: false,
             multiline_candidates: Vec::new(),
+            at_function_body: false,
+            suppress_implicit_control_at: None,
+            failed_implicit_trials: BTreeSet::new(),
         }
     }
 
@@ -621,6 +624,8 @@ impl<'a> Checker<'a> {
         expression: &Expr,
         expected: Option<&Type>,
     ) -> Result<TypedExpr, Diagnostic> {
+        let at_function_body = std::mem::take(&mut self.at_function_body);
+        let suppress_control = self.suppress_implicit_control_at.take();
         if let Some(old) = self.old_value(expression, expected) {
             return old;
         }
@@ -652,7 +657,7 @@ impl<'a> Checker<'a> {
                 self.injected_expression(expression, expected.expect("checked"))
             }
             ExprKind::Computation(ref builder, ref body) => {
-                computation::check_implicit(self, builder, body, expected)
+                computation::check_implicit(self, builder, body, expected, at_function_body)
             }
             ExprKind::ComputationBoundary(ref body) => {
                 let outer = std::mem::take(&mut self.normal_loop_depth);
@@ -663,6 +668,16 @@ impl<'a> Checker<'a> {
                 self.return_scope = outer_return;
                 self.normal_loop_depth = outer;
                 result
+            }
+            _ if suppress_control != Some(expression.span)
+                && let Some(trial) = computation::try_implicit_control_expr(
+                    self,
+                    expression,
+                    expected,
+                    at_function_body,
+                ) =>
+            {
+                trial
             }
             ExprKind::While { .. }
             | ExprKind::WhileLet(..)

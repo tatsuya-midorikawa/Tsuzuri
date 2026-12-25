@@ -380,6 +380,13 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/computation.rs",
+        function: "check_implicit_inner",
+        kinds: "K4",
+        names: &["IO"],
+        class: Class::Kept(SYNTAX),
+    },
+    Entry {
+        file: "src/computation.rs",
         function: "lower",
         kinds: "K4",
         names: &["IO"],
@@ -388,6 +395,13 @@ const LEDGER: &[Entry] = &[
     Entry {
         file: "src/computation.rs",
         function: "lower_in_module",
+        kinds: "K4",
+        names: &["IO"],
+        class: Class::Kept(SYNTAX),
+    },
+    Entry {
+        file: "src/computation.rs",
+        function: "try_implicit_control_expr",
         kinds: "K4",
         names: &["IO"],
         class: Class::Kept(SYNTAX),

@@ -1238,16 +1238,14 @@ fn entry_value_after_bare_do_statements() {
     let nested_unit = "do Debug.print \"outer\"\n{ do Debug.print \"in\" }\n";
     accepts(nested_unit);
     assert_eq!(entry_type(nested_unit), "unit");
-    // An arm whose expected type is a builder's type builds that computation, as it does without
-    // the bare `do` before the `match`: its last ordinary expression must be unit. So only the
-    // order in which the body with the bare `do` comes first gives the `IO` value.
+    // GD38 / D1: an arm with only bare `do` statements and no binds is tried as a plain block
+    // first even when its expected type is a builder's type, so both arm orders give `IO<unit>`.
     let block_first = "do Debug.print \"outer\"\nmatch false with\n| false -> {\n    do Debug.print \"arm\";\n    IO.puts \"b\"\n}\n| true -> IO.puts \"a\"\n";
     accepts(block_first);
     assert_eq!(entry_type(block_first), "IO<unit>");
-    rejects(
-        "do Debug.print \"outer\"\nmatch true with\n| true -> IO.puts \"a\"\n| false -> {\n    do Debug.print \"arm\";\n    IO.puts \"b\"\n}\n",
-        "E1003",
-    );
+    let block_second = "do Debug.print \"outer\"\nmatch true with\n| true -> IO.puts \"a\"\n| false -> {\n    do Debug.print \"arm\";\n    IO.puts \"b\"\n}\n";
+    accepts(block_second);
+    assert_eq!(entry_type(block_second), "IO<unit>");
 }
 
 #[test]
@@ -2411,4 +2409,657 @@ test "an IO value that is run at once keeps its order" =
             );
         }
     }
+}
+
+#[test]
+fn gd38_implicit_body_builder_selection_and_return_from() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    // A: non-std builder `match!` followed by trailing statement keeps `Combine` outside `Bind`.
+    let each_tc = r#"
+def Bind :: own [i64] -> own (i64 -> [i64]) -> [i64] = \items next -> Array.collect next (ref items)
+def Yield :: own i64 -> [i64] = \n -> [n]
+def Combine :: own [i64] -> own [i64] -> [i64] = \first rest -> Array.append (ref first) (ref rest)
+"#;
+    let a_main = r#"
+def named :: own [i64] -> [i64] = \prices ->
+    Each {
+        match! prices with
+        | 0 -> yield (-1)
+        | price -> yield price
+        yield 500
+    }
+def bare :: own [i64] -> [i64] = \prices ->
+    match! prices with
+    | 0 -> yield (-1)
+    | price -> yield price
+    yield 500
+test "gd38 a" =
+    assert (named [120, 0] == [120, -1, 500])
+    assert (bare [120, 0] == [120, -1, 500])
+    assert (named [] == [500])
+    assert (bare [] == [500])
+"#;
+    let a_mod = analyze_modules(&[("Each.tc", each_tc), ("Main.tz", a_main)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &a_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+
+    // B: bare `do` in builder-typed bodies runs as a plain block across all 9 positions & 3 types,
+    // including early return and `Maybe<Maybe<i64>>` (giving `None`, not `Some None`).
+    let b_main = r#"
+def half :: i64 -> Maybe<i64> = \n ->
+    do assert (n >= 0)
+    if n % 2 == 0 then Some (n / 2) else None
+def wrap_early :: i64 -> Maybe<Maybe<i64>> = \n ->
+    do assert (n >= 0)
+    return None
+def early_maybe :: i64 -> Maybe<i64> = \n ->
+    do assert (n >= 0)
+    if n == 0 then return Some 0
+    Some (n * 2)
+def res_expr :: i64 -> Result<i64, string> = \n ->
+    do assert (n >= 0)
+    Ok n
+def res_if :: bool -> Result<i64, string> = \c ->
+    do assert true
+    if c then Ok 1 else Error "no"
+def res_if_let :: Maybe<i64> -> Result<i64, string> = \m ->
+    do assert true
+    if let Some v = m then Ok v else Error "no"
+def res_match :: Maybe<i64> -> Result<i64, string> = \m ->
+    do assert true
+    match m with | Some v -> Ok v | None -> Error "no"
+def res_after_for :: i64 -> Result<i64, string> = \n ->
+    do assert true
+    let mut s = 0
+    for i in 1 ..= n do s = s + i
+    Ok s
+def io_expr :: i64 -> IO<i64> = \n ->
+    do assert (n >= 0)
+    IO.pure n
+def io_branch :: bool -> IO<i64> = \c ->
+    if c then
+        do assert true
+        IO.pure 1
+    else
+        IO.pure 2
+def io_arm :: Maybe<i64> -> IO<i64> = \m ->
+    match m with
+    | Some v ->
+        do assert true
+        IO.pure v
+    | None -> IO.pure 0
+def io_typed_block :: i64 -> IO<i64> = \n ->
+    let x: IO<i64> = {
+        do assert true
+        IO.pure n
+    }
+    x
+def io_typed_lambda :: i64 -> IO<i64> = \n ->
+    let f: i64 -> IO<i64> = \k ->
+        do assert true
+        IO.pure k
+    f n
+test "gd38 b" =
+    assert (Maybe.or (-1) (half 6) == 3)
+    assert (Maybe.or (-1) (half 7) == -1)
+    assert (Maybe.is_none (wrap_early 1))
+    assert (Maybe.or (-1) (early_maybe 0) == 0)
+    assert (Maybe.or (-1) (early_maybe 3) == 6)
+    assert (Result.get (res_expr 5) == 5)
+    assert (Result.get (res_if true) == 1)
+    assert (Result.get (res_if_let (Some 4)) == 4)
+    assert (Result.get (res_match (Some 9)) == 9)
+    assert (Result.get (res_after_for 3) == 6)
+    let! v1 = io_expr 7
+    let! v2 = io_branch true
+    let! v3 = io_arm (Some 8)
+    let! v4 = io_typed_block 11
+    let! v5 = io_typed_lambda 12
+    assert (v1 + v2 + v3 + v4 + v5 == 39)
+"#;
+    let b_mod = analyze_modules(&[("Main.tz", b_main)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &b_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+
+    // B with `Timed.tc`: function/lambda bodies returning `unit` stay plain blocks (D1).
+    let timed_tc = r#"
+def Delay :: own (unit -> unit) -> (unit -> unit) = \body -> body
+def Run :: own (unit -> unit) -> unit = \body ->
+    Debug.print "[timer started]"
+    body ()
+    Debug.print "[timer stopped]"
+def Zero :: unit = ()
+def Combine :: own unit -> own (unit -> unit) -> unit = \_first rest -> rest ()
+"#;
+    let timed_main = r#"
+def greet :: ref Atomic<i64> -> string -> unit = \log name ->
+    do Atomic.store log 1
+    if name == "Ann" then
+        let _ = Atomic.fetch_add log 10
+        ()
+test "gd38 timed" =
+    let log = Atomic.create 0i64
+    greet (ref log) "Ann"
+    assert (Atomic.load (ref log) == 11)
+"#;
+    let timed_mod = analyze_modules(&[("Timed.tc", timed_tc), ("Main.tz", timed_main)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let timed_ir = llvm::emit(&timed_mod, llvm::Entry::Library).unwrap();
+    let greet_body = timed_ir
+        .split("\n\n")
+        .find(|b| {
+            b.starts_with("define ") && b.lines().next().unwrap().contains("@tz.fn.Main.greet(")
+        })
+        .unwrap();
+    assert!(!greet_body.contains("Timed.Run"), "{greet_body}");
+
+    let each_full_tc = r#"
+def Bind :: own [i64] -> own (i64 -> [i64]) -> [i64] = \items next -> Array.collect next (ref items)
+def Return :: own i64 -> [i64] = \n -> [n]
+def Yield :: own i64 -> [i64] = \n -> [n]
+def Zero :: [i64] = []
+def For :: own [i64] -> own (i64 -> [i64]) -> [i64] = \items body -> Array.collect body (ref items)
+def Combine :: own [i64] -> own [i64] -> [i64] = \first rest -> Array.append (ref first) (ref rest)
+"#;
+    let each_sum_main = r#"
+def sum :: own [i64] -> own [i64] -> [i64] = \xs m ->
+    let mut total = 0i64
+    for x in xs do
+        total = total + x
+    if total > 3 then
+        let! k = m
+        return k + total
+    else
+        let! k = m
+        return k
+test "gd38 each sum" =
+    assert (sum [1, 2, 3] [4] == [10])
+"#;
+    let each_sum_mod = analyze_modules(&[("Each.tc", each_full_tc), ("Main.tz", each_sum_main)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let report = run_tests(&each_sum_mod, &TestOptions::default()).unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    // C: control statements containing binds in IO / Maybe bodies.
+    let list_src = "def list :: own [i64] -> IO<unit> = \\numbers ->\n    for n in numbers do\n        do! IO.puts n\n    IO.puts \"done\"\n";
+    let list_err = analyze_modules(&[("Main.tz", list_src)])
+        .expect_err("trailing IO.puts after control-only do! must fail");
+    assert_eq!(list_err.code, "E1003");
+    let list_line = list_src[..list_err.span.start]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count()
+        + 1;
+    assert_eq!(list_line, 4, "{}", list_err.message);
+    for bad in [
+        "def m :: i64 -> IO<unit> = \\n ->\n    match n with\n    | 0 -> do! IO.puts \"zero\"\n    | _ -> ()\n    IO.puts \"done\"\n",
+        "def f :: bool -> IO<unit> = \\ok ->\n    if ok then do! IO.puts \"a\"\n    IO.puts \"c\"\n",
+        "def br :: unit -> IO<unit> = \\() ->\n    do! IO.pure ()\n    while true do\n        break\n",
+    ] {
+        let code = if bad.contains("break") {
+            "E1023"
+        } else {
+            "E1003"
+        };
+        rejects(bad, code);
+    }
+    let warn_mod = analyze_modules(&[(
+        "Main.tz",
+        "def unreachable_line :: i64 -> i64 = \\n ->\n    if n > 5 then\n        return 1\n        Debug.print \"never\"\n    if n > 3 then\n        do! IO.puts \"large\"\n    n\n",
+    )])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(
+        warn_mod.warnings.iter().any(|w| w.code == "W1003"),
+        "{:?}",
+        warn_mod.warnings
+    );
+    let c_main = r#"
+def list_ok :: own [i64] -> IO<unit> = \numbers ->
+    for n in numbers do
+        do! IO.pure ()
+    do! IO.pure ()
+def loop_only :: own [i64] -> IO<unit> = \numbers ->
+    for _n in numbers do
+        do! IO.pure ()
+def if_only :: bool -> IO<unit> = \ok ->
+    if ok then
+        do! IO.pure ()
+def if_braced :: bool -> IO<unit> = \ok -> { if ok then do! IO.pure () }
+def if_else_unit :: bool -> IO<unit> = \ok ->
+    if ok then do! IO.pure () else ()
+def match_unit :: i64 -> IO<unit> = \n ->
+    match n with
+    | 0 -> do! IO.pure ()
+    | _ -> ()
+def maybe_branch :: i64 -> Maybe<i64> -> Maybe<i64> = \n m ->
+    if n < 0 then return 0
+    else
+        let! x = m
+        return x + n
+def count_lazy :: ref Atomic<i64> -> bool -> IO<i64> = \count ok ->
+    let k = Atomic.fetch_add count 1 + 1
+    if ok then
+        do! IO.pure ()
+        return k
+    else
+        do! IO.pure ()
+        return 0
+def count_lazy_loop :: ref Atomic<i64> -> bool -> IO<i64> = \count ok ->
+    let mut k = 0i64
+    for _i in 1 ..= 2 do
+        k = Atomic.fetch_add count 1 + 1
+    if ok then
+        do! IO.pure ()
+        return k
+    else
+        return 0
+def add :: i64 -> Maybe<i64> -> Maybe<i64> = \n m ->
+    if n > 0 then
+        let! x = m
+        return x + n
+    else
+        None
+def greet_ok :: bool -> IO<unit> = \ok ->
+    if ok then
+        do! IO.pure ()
+    else
+        IO.pure ()
+def find :: ref [i64] -> i64 -> Maybe<i64> = \xs n ->
+    for x in xs do
+        if x == n then
+            do! IO.pure ()
+            return Some x
+    None
+def only_do :: unit -> IO<unit> = \() ->
+    do Debug.print "x"
+def log_std :: Maybe<i64> -> own string -> Maybe<i64> = \m label ->
+    match! m with
+    | 0 -> Debug.print $"zero {label}"
+    | _ -> ()
+    Debug.print label
+    return 1
+def sum_maybe :: own [i64] -> Maybe<i64> -> Maybe<i64> = \xs m ->
+    let mut total = 0i64
+    for x in xs do total = total + x
+    if total > 3 then
+        let! k = m
+        return k + total
+    else
+        let! k = m
+        return k
+def wrap_maybe :: i64 -> Maybe<i64> -> Maybe<Maybe<i64>> = \n m ->
+    if n > 0 then
+        let! x = m
+        return Some x
+    else
+        return None
+def count_direct :: i32 -> i32 = \limit ->
+    let mut n = 0
+    for i = 1 to 3 do
+        n = n + i
+    if n > limit then
+        do! IO.pure ()
+    n + 10;
+    n
+test "gd38 c" =
+    assert (count_direct 3 == 6)
+    do! list_ok [1, 2]
+    do! loop_only [1, 2]
+    do! if_only true
+    do! if_braced true
+    do! if_else_unit true
+    do! match_unit 0
+    assert (Maybe.or (-1) (maybe_branch (-1) None) == 0)
+    assert (Maybe.or (-1) (maybe_branch 2 (Some 5)) == 7)
+    let counter = Atomic.create 0i64
+    let action = count_lazy (ref counter) true
+    assert (Atomic.load (ref counter) == 0)
+    let! t1 = action
+    let! t2 = action
+    assert (t1 == 1 && t2 == 2)
+    let c2 = Atomic.create 0i64
+    let a2 = count_lazy_loop (ref c2) true
+    assert (Atomic.load (ref c2) == 0)
+    let! l1 = a2
+    let! l2 = a2
+    assert (l1 == 2 && l2 == 4)
+    assert (Maybe.or (-1) (add 3 (Some 4)) == 7)
+    do! greet_ok true
+    assert (Maybe.or (-1) (find (ref [1, 2, 3]) 2) == 2)
+    assert (Maybe.or (-1) (sum_maybe [1, 2, 3] (Some 4)) == 10)
+    assert (Maybe.is_none (wrap_maybe 0 (Some 1)))
+    assert (Maybe.or (-1) (log_std (Some 0) "a") == 1)
+"#;
+    let c_mod = analyze_modules(&[("Main.tz", c_main)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &c_mod,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+
+    // D: builder without `Bind` (only `BindReturn` / `Bind2` / `Return`).
+    for plan_tc in [
+        r#"
+record Plan<'a> { value: 'a, hours: i64 }
+def Bind2 :: own Plan<'a> -> own Plan<'b> -> own ('a -> 'b -> 'c) -> Plan<'c> = \a b f ->
+    Plan { value: f a.value b.value, hours: Int.max a.hours b.hours }
+def BindReturn :: own Plan<'a> -> own ('a -> 'b) -> Plan<'b> = \a f ->
+    Plan { value: f a.value, hours: a.hours }
+def Return :: own 'a -> Plan<'a> = \x -> Plan { value: x, hours: 0 }
+def step :: i64 -> i64 -> Plan<i64> = \hours value -> Plan { value: value, hours: hours }
+"#,
+        r#"
+record Plan<'a> { value: 'a, hours: i64 }
+def Bind2 :: own Plan<'a> -> own Plan<'b> -> own ('a -> 'b -> 'c) -> Plan<'c> = \a b f ->
+    Plan { value: f a.value b.value, hours: Int.max a.hours b.hours }
+def BindReturn :: own Plan<'a> -> own ('a -> 'b) -> Plan<'b> = \a f ->
+    Plan { value: f a.value, hours: a.hours }
+def step :: i64 -> i64 -> Plan<i64> = \hours value -> Plan { value: value, hours: hours }
+"#,
+    ] {
+        let d_main = r#"
+def both :: i64 -> Plan<i64> = \n ->
+    let! a = Plan.step 3 n
+    and! b = Plan.step 5 (n * 10)
+    return a + b
+def single :: i64 -> Plan<i64> = \n ->
+    let! a = Plan.step 3 n
+    return a + 1
+test "gd38 d" =
+    let p = both 4
+    let q = single 4
+    assert (p.value == 44 && p.hours == 5 && q.value == 5 && q.hours == 3)
+"#;
+        let d_mod = analyze_modules(&[("Plan.tc", plan_tc), ("Main.tz", d_main)])
+            .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        let report = run_tests(&d_mod, &TestOptions::default()).unwrap();
+        assert!(
+            report.results[0].failure.is_none(),
+            "{:?}",
+            report.results[0].failure
+        );
+    }
+    let d_err = analyze_modules(&[
+        (
+            "Plan.tc",
+            "record Plan<'a> { value: 'a, hours: i64 }\ndef BindReturn :: own Plan<'a> -> own ('a -> 'b) -> Plan<'b> = \\a f -> Plan { value: f a.value, hours: a.hours }\ndef step :: i64 -> i64 -> Plan<i64> = \\h v -> Plan { value: v, hours: h }\n",
+        ),
+        (
+            "Main.tz",
+            "def two :: i64 -> Plan<i64> = \\n ->\n    let! a = Plan.step 1 n\n    let! b = Plan.step 2 a\n    return b\n",
+        ),
+    ])
+    .expect_err("two let! without Bind must fail");
+    assert_eq!(d_err.code, "E1018");
+    assert!(
+        d_err.message.contains("does not define 'Bind'"),
+        "{}",
+        d_err.message
+    );
+
+    // D-cont: `return!` prefers the current builder's `ReturnFrom` when it matches the value and
+    // closed expected result type, and falls back to `Bind` / `Return` otherwise.
+    let bag_tc = r#"
+record Bag { items: [i64] }
+def Yield :: i64 -> Bag = \v -> Bag { items: [v] }
+def ReturnFrom :: own [i64] -> Bag = \vs -> Bag { items: vs }
+def Combine :: own Bag -> own Bag -> Bag = \a b -> Bag { items: Array.append a.items b.items }
+"#;
+    let bag_main = r#"
+def bare :: unit -> Bag = \() ->
+    yield 1
+    return! [2, 3]
+def branch :: bool -> Bag = \c ->
+    if c then return! [2, 3] else yield 1
+test "gd38 return_from" =
+    assert ((bare ()).items.length == 3)
+    assert ((branch true).items.length == 2)
+    assert ((branch false).items.length == 1)
+"#;
+    let bag_mod = analyze_modules(&[("Bag.tc", bag_tc), ("Main.tz", bag_main)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let bag_bind_tc = r#"
+record Bag { items: [i64] }
+def Bind :: i64 -> own (i64 -> Bag) -> Bag = \v f -> f v
+def Yield :: i64 -> Bag = \v -> Bag { items: [v] }
+def ReturnFrom :: own [i64] -> Bag = \vs -> Bag { items: vs }
+def Combine :: own Bag -> own Bag -> Bag = \a b -> Bag { items: Array.append a.items b.items }
+"#;
+    let bag_bind_main = r#"
+def bare :: unit -> Bag = \() ->
+    let! a = 5i64
+    yield a
+    return! [2, 3]
+test "gd38 return_from bind" =
+    assert ((bare ()).items.length == 3)
+"#;
+    let bag_bind_mod = analyze_modules(&[("Bag.tc", bag_bind_tc), ("Main.tz", bag_bind_main)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &bag_bind_mod,
+            &TestOptions {
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            report.results[0].failure.is_none(),
+            "-O{optimization}: {:?}",
+            report.results[0].failure
+        );
+    }
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &bag_mod,
+            &TestOptions {
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            report.results[0].failure.is_none(),
+            "-O{optimization}: {:?}",
+            report.results[0].failure
+        );
+    }
+
+    let bag_bad = analyze_modules(&[
+        ("Bag.tc", bag_tc),
+        (
+            "Main.tz",
+            "def bare :: unit -> Bag = \\() ->\n    return! true\n",
+        ),
+    ])
+    .expect_err("mismatched return! must fail");
+    assert_eq!(bag_bad.code, "E1003");
+    let bag_missing = analyze_modules(&[
+        (
+            "Bag.tc",
+            "record Bag { items: [i64] }\ndef Yield :: i64 -> Bag = \\v -> Bag { items: [v] }\n",
+        ),
+        (
+            "Main.tz",
+            "def bare :: unit -> Bag = \\() ->\n    return! [2, 3]\n",
+        ),
+    ])
+    .expect_err("missing ReturnFrom must fail");
+    assert_eq!(bag_missing.code, "E1018");
+    assert!(
+        bag_missing.message.contains("does not define 'ReturnFrom'"),
+        "{}",
+        bag_missing.message
+    );
+
+    let wrap_tc = r#"
+record Wrap<'a> { value: Maybe<'a> }
+def Bind :: own Wrap<'a> -> own ('a -> Wrap<'b>) -> Wrap<'b> = \w f ->
+    match w.value with | Some v -> f v | None -> Wrap { value: None }
+def Return :: own 'a -> Wrap<'a> = \x -> Wrap { value: Some x }
+def ReturnFrom :: own Maybe<'a> -> Wrap<'a> = \m -> Wrap { value: m }
+"#;
+    let par_tc = r#"
+record Par { tag: i64 }
+def Return :: i64 -> Par = \v -> Par { tag: v }
+def ReturnFrom :: own Maybe<i64> -> Par = \m -> Par { tag: Maybe.or (-1) m + 100 }
+"#;
+    let tag_tc = r#"
+record Tag { kind: i64 }
+def Return :: own [i64] -> Tag = \vs -> Tag { kind: vs.length }
+def ReturnFrom :: own [i64] -> Tag = \vs -> Tag { kind: vs.length + 10 }
+"#;
+    let arr_tc = r#"
+def Bind :: own [i64] -> own (i64 -> [i64]) -> [i64] = \xs f -> Array.collect f (ref xs)
+def Return :: i64 -> [i64] = \x -> [x]
+"#;
+    let box_tc = r#"
+record Box<'a> { value: 'a }
+def Bind :: own Box<'a> -> own ('a -> Box<'b>) -> Box<'b> = \b f -> f b.value
+def Return :: own 'a -> Box<'a> = \x -> Box { value: x }
+def ReturnFrom :: own 'a -> Box<'a> = \x -> Box { value: x }
+"#;
+    let rf_main = r#"
+def box_closed :: unit -> Box<Maybe<i64>> = \() ->
+    return! Some 1i64
+def tag_bare :: unit -> Tag = \() ->
+    return! [2, 3]
+def par_bare :: unit -> Par = \() ->
+    return! Maybe.Some 42i64
+def wrap_closed :: unit -> Wrap<Maybe<i64>> = \() ->
+    return! Some 1i64
+def wrap_open :: unit -> Wrap<Maybe<i64>> = \() ->
+    let f = \() ->
+        let! x = Wrap { value: Some 1i64 }
+        return! Some (x + 1)
+    f ()
+def io_nested :: unit -> IO<Maybe<i64>> = \() ->
+    do! IO.pure ()
+    return! Some 1i64
+def maybe_rf :: Maybe<i64> -> Maybe<i64> = \m ->
+    let! x = m
+    return! Some (x + 1)
+test "gd38 return_from priority" =
+    assert (Maybe.or 0 (box_closed ()).value == 1)
+    assert ((tag_bare ()).kind == 12)
+    assert ((par_bare ()).tag == 142)
+    assert (Maybe.is_some (wrap_closed ()).value)
+    assert (Maybe.is_some (wrap_open ()).value)
+    let! io_v = io_nested ()
+    assert (Maybe.or 0 io_v == 1)
+    assert (Maybe.or 0 (maybe_rf (Some 1)) == 2)
+"#;
+    let rf_mod = analyze_modules(&[
+        ("Box.tc", box_tc),
+        ("Wrap.tc", wrap_tc),
+        ("Par.tc", par_tc),
+        ("Tag.tc", tag_tc),
+        ("Arr.tc", arr_tc),
+        ("Main.tz", rf_main),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for optimization in [0, 3] {
+        let report = run_tests(
+            &rf_mod,
+            &TestOptions {
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            report.results[0].failure.is_none(),
+            "-O{optimization}: {:?}",
+            report.results[0].failure
+        );
+    }
+
+    // Memoization check: 20-deep nested bodies finish well under 1 second.
+    let mut nested_io = String::from("    do Debug.print \"x\"\n    Debug.print \"y\"");
+    for _ in 0..20 {
+        nested_io = format!(
+            "    do Debug.print \"x\"\n    let _v: IO<unit> = {{\n{nested_io}\n    }}\n    Debug.print \"y\""
+        );
+    }
+    let deep_io = format!("def f :: unit -> unit = \\() ->\n{nested_io}\n");
+    let start = std::time::Instant::now();
+    let _ = analyze_modules(&[("Main.tz", &deep_io)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(
+        start.elapsed().as_secs_f64() < 1.0,
+        "deep nested IO check took {:?}",
+        start.elapsed()
+    );
+
+    let mut nested_maybe = format!("{}m", "    ".repeat(21));
+    for i in (0..20).rev() {
+        let indent = "    ".repeat(i + 1);
+        nested_maybe = format!(
+            "{indent}let f{i}: i64 -> Maybe<i64> = \\k ->\n{indent}    if k > 0 then\n{indent}        let! x = m\n{indent}        return x\n{indent}    else\n{nested_maybe}\n{indent}f{i} n"
+        );
+    }
+    let deep_maybe =
+        format!("def f :: i64 -> Maybe<i64> -> Maybe<i64> = \\n m ->\n{nested_maybe}\n");
+    let start = std::time::Instant::now();
+    let _ = analyze_modules(&[("Main.tz", &deep_maybe)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(
+        start.elapsed().as_secs_f64() < 1.0,
+        "deep nested Maybe check took {:?}",
+        start.elapsed()
+    );
 }

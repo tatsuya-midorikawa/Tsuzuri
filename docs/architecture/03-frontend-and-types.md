@@ -247,6 +247,7 @@ LLVM のループ展開（unroll）ヒント `llvm.loop.unroll.enable` は、LLV
 巨大な AST 構築ヘルパーは再帰的な型検査処理から分離されており、暗黙の展開に対しても既存のネスト深度 128 の上限が厳格に適用されます。
 なお、シグネチャを持たない `fn main` は他の通常関数と同様に `E0002` エラーとなり、診断メッセージにおいて 2 つの正規なエントリーシグネチャが案内されます。
 検証は `tests/computations.rs`、`tests/computations.mjs`、および `tests/io.mjs` により、型整合性、曖昧性検出、短絡評価、コールド実行、所有値の安全な解放、ならびにネイティブおよび WASM の `-O0`／`-O3` で行われています。
+GD38 では、(A) 非標準ビルダーの暗黙本体における `match!` の後ろの文を `match_binding` で `Bind` の外側の `Combine` に置き、(B) 束縛のない無修飾 `do` 本体を一意ビルダーがある期待型でも先に通常ブロックとして試み（`at_function_body` で非関数の `unit` 位置を区別）、(C) 制御文（`MatchOrigin::LambdaDestructuring` を除く）内にのみ束縛があり後ろに文のある `return` を持たない本体を `try_implicit_control_expr` と `check_implicit_inner` でビルダー種別ごとの順に試し、`Checker::failed_implicit_trials`（watermark rollback 対象外）で失敗をメモ化して指数時間化を防ぎ、(D) `Bind` 候補がないときの `BindReturn`／`Bind2`／`MergeSources` 照合および閉じた期待結果型での `ReturnFrom` 優先照合を追加しています。
 
 ### 多相性
 

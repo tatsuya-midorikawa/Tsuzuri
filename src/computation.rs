@@ -1931,31 +1931,724 @@ fn is_plain_direct_block(body: &ComputationBlock) -> bool {
         })
 }
 
-fn has_only_plain_returns(body: &ComputationBlock) -> bool {
-    fn plain_or_return(body: &ComputationBlock) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ImplicitTrialKind {
+    PlainBlock,
+    IoDirect,
+    WholeComputation,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct ImplicitTrialKey {
+    source: Option<usize>,
+    start: usize,
+    end: usize,
+    expected: Type,
+    loop_depth: usize,
+    return_kind: u8,
+    return_target: Option<Type>,
+    kind: ImplicitTrialKind,
+}
+
+fn implicit_trial_key(
+    checker: &Checker<'_>,
+    span: Span,
+    expected: &Type,
+    kind: ImplicitTrialKind,
+) -> ImplicitTrialKey {
+    let (return_kind, return_target) = match &checker.return_scope {
+        ReturnScope::OutsideFunction => (0, None),
+        ReturnScope::ComputationBoundary => (1, None),
+        ReturnScope::TryFinally => (2, None),
+        ReturnScope::Target(ty) => (3, Some(checker.inference.resolve(ty))),
+    };
+    ImplicitTrialKey {
+        source: span.source,
+        start: span.start,
+        end: span.end,
+        expected: checker.inference.resolve(expected),
+        loop_depth: checker.normal_loop_depth,
+        return_kind,
+        return_target,
+        kind,
+    }
+}
+
+fn is_statement_binding(binding: &Binding) -> bool {
+    binding.name.text == "_"
+        && binding.name.provenance == Provenance::Generated
+        && binding.pattern.is_none()
+        && !binding.mutable
+        && !binding.using
+        && binding.else_branch.is_none()
+        && binding
+            .annotation
+            .as_ref()
+            .is_none_or(|ty| matches!(&ty.kind, TypeExprKind::Named(name) if name == "unit"))
+}
+
+fn body_has_top_level_bind(body: &ComputationBlock) -> bool {
+    body.statements.iter().any(|statement| {
+        matches!(
+            statement.kind,
+            ComputationStatementKind::Let(_, true)
+                | ComputationStatementKind::LetAnd(_)
+                | ComputationStatementKind::Do(_)
+                | ComputationStatementKind::Match(..)
+                | ComputationStatementKind::Operation("ReturnFrom" | "Yield" | "YieldFrom", _)
+        )
+    })
+}
+
+fn body_has_control_bind(body: &ComputationBlock) -> bool {
+    fn nested_has_bind(body: &ComputationBlock) -> bool {
+        body.statements
+            .iter()
+            .any(|statement| match &statement.kind {
+                ComputationStatementKind::Let(_, true)
+                | ComputationStatementKind::LetAnd(_)
+                | ComputationStatementKind::Do(_)
+                | ComputationStatementKind::Match(..)
+                | ComputationStatementKind::Operation("ReturnFrom" | "Yield" | "YieldFrom", _) => {
+                    true
+                }
+                ComputationStatementKind::If(_, yes, no) => {
+                    nested_has_bind(yes) || no.as_ref().is_some_and(nested_has_bind)
+                }
+                ComputationStatementKind::IfLet(if_let) => {
+                    nested_has_bind(&if_let.then_branch)
+                        || if_let.else_branch.as_ref().is_some_and(nested_has_bind)
+                }
+                ComputationStatementKind::For(_, _, inner)
+                | ComputationStatementKind::While(_, inner) => nested_has_bind(inner),
+                ComputationStatementKind::WhileLet(while_let) => nested_has_bind(&while_let.body),
+                ComputationStatementKind::Expression(expr) => expr_has_control_bind(expr),
+                ComputationStatementKind::Let(_, false)
+                | ComputationStatementKind::Operation(..) => false,
+            })
+    }
+    body.statements
+        .iter()
+        .any(|statement| match &statement.kind {
+            ComputationStatementKind::If(_, yes, no) => {
+                nested_has_bind(yes) || no.as_ref().is_some_and(nested_has_bind)
+            }
+            ComputationStatementKind::IfLet(if_let) => {
+                nested_has_bind(&if_let.then_branch)
+                    || if_let.else_branch.as_ref().is_some_and(nested_has_bind)
+            }
+            ComputationStatementKind::For(_, _, inner)
+            | ComputationStatementKind::While(_, inner) => nested_has_bind(inner),
+            ComputationStatementKind::WhileLet(while_let) => nested_has_bind(&while_let.body),
+            ComputationStatementKind::Expression(expr) => expr_has_control_bind(expr),
+            _ => false,
+        })
+}
+
+fn body_has_return_before_statement(body: &ComputationBlock) -> bool {
+    fn contains_return_expr(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Return(_) => true,
+            ExprKind::Computation(builder, inner) if builder.text == "$implicit" => {
+                inner.statements.iter().any(stmt_contains_return)
+            }
+            ExprKind::Block { bindings, result } => {
+                bindings
+                    .iter()
+                    .any(|b| is_statement_binding(b) && contains_return_expr(&b.value))
+                    || contains_return_expr(result)
+            }
+            ExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => contains_return_expr(then_branch) || contains_return_expr(else_branch),
+            ExprKind::IfLet(if_let) => {
+                contains_return_expr(&if_let.then_branch)
+                    || contains_return_expr(&if_let.else_branch)
+            }
+            ExprKind::For { body, .. } | ExprKind::While { body, .. } => contains_return_expr(body),
+            ExprKind::WhileLet(while_let) => contains_return_expr(&while_let.body),
+            ExprKind::Match { arms, origin, .. } if *origin != MatchOrigin::LambdaDestructuring => {
+                arms.iter().any(|arm| contains_return_expr(&arm.body))
+            }
+            _ => false,
+        }
+    }
+    fn stmt_contains_return(statement: &ComputationStatement) -> bool {
+        match &statement.kind {
+            ComputationStatementKind::Operation("Return", _) => true,
+            ComputationStatementKind::If(_, yes, no) => {
+                yes.statements.iter().any(stmt_contains_return)
+                    || no
+                        .as_ref()
+                        .is_some_and(|b| b.statements.iter().any(stmt_contains_return))
+            }
+            ComputationStatementKind::IfLet(if_let) => {
+                if_let
+                    .then_branch
+                    .statements
+                    .iter()
+                    .any(stmt_contains_return)
+                    || if_let
+                        .else_branch
+                        .as_ref()
+                        .is_some_and(|b| b.statements.iter().any(stmt_contains_return))
+            }
+            ComputationStatementKind::For(_, _, inner)
+            | ComputationStatementKind::While(_, inner) => {
+                inner.statements.iter().any(stmt_contains_return)
+            }
+            ComputationStatementKind::WhileLet(while_let) => {
+                while_let.body.statements.iter().any(stmt_contains_return)
+            }
+            ComputationStatementKind::Expression(expr) => contains_return_expr(expr),
+            _ => false,
+        }
+    }
+    for (index, statement) in body.statements.iter().enumerate() {
+        let has_following = index + 1 < body.statements.len();
+        if has_following && stmt_contains_return(statement) {
+            return true;
+        }
+        match &statement.kind {
+            ComputationStatementKind::If(_, yes, no) => {
+                if body_has_return_before_statement(yes)
+                    || no.as_ref().is_some_and(body_has_return_before_statement)
+                {
+                    return true;
+                }
+            }
+            ComputationStatementKind::IfLet(if_let) => {
+                if body_has_return_before_statement(&if_let.then_branch)
+                    || if_let
+                        .else_branch
+                        .as_ref()
+                        .is_some_and(body_has_return_before_statement)
+                {
+                    return true;
+                }
+            }
+            ComputationStatementKind::For(_, _, inner)
+            | ComputationStatementKind::While(_, inner) => {
+                if body_has_return_before_statement(inner) {
+                    return true;
+                }
+            }
+            ComputationStatementKind::WhileLet(while_let) => {
+                if body_has_return_before_statement(&while_let.body) {
+                    return true;
+                }
+            }
+            ComputationStatementKind::Expression(expr)
+                if expr_has_return_before_statement(expr) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn expr_contains_return(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Return(_) => true,
+        ExprKind::Computation(builder, body) if builder.text == "$implicit" => {
+            body.statements.iter().any(|stmt| match &stmt.kind {
+                ComputationStatementKind::Operation("Return", _) => true,
+                ComputationStatementKind::If(_, yes, no) => {
+                    yes.statements.iter().any(|s| match &s.kind {
+                        ComputationStatementKind::Operation("Return", _) => true,
+                        ComputationStatementKind::Expression(e) => expr_contains_return(e),
+                        _ => false,
+                    }) || no.as_ref().is_some_and(|b| {
+                        b.statements.iter().any(|s| match &s.kind {
+                            ComputationStatementKind::Operation("Return", _) => true,
+                            ComputationStatementKind::Expression(e) => expr_contains_return(e),
+                            _ => false,
+                        })
+                    })
+                }
+                ComputationStatementKind::Expression(e) => expr_contains_return(e),
+                _ => false,
+            })
+        }
+        ExprKind::Block { bindings, result } => {
+            bindings
+                .iter()
+                .any(|b| is_statement_binding(b) && expr_contains_return(&b.value))
+                || expr_contains_return(result)
+        }
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => expr_contains_return(then_branch) || expr_contains_return(else_branch),
+        ExprKind::IfLet(if_let) => {
+            expr_contains_return(&if_let.then_branch) || expr_contains_return(&if_let.else_branch)
+        }
+        ExprKind::For { body, .. } | ExprKind::While { body, .. } => expr_contains_return(body),
+        ExprKind::WhileLet(while_let) => expr_contains_return(&while_let.body),
+        ExprKind::Match { arms, origin, .. } if *origin != MatchOrigin::LambdaDestructuring => {
+            arms.iter().any(|arm| expr_contains_return(&arm.body))
+        }
+        _ => false,
+    }
+}
+
+fn expr_has_return_before_statement(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Return(None) => true,
+        ExprKind::Block { bindings, result } => {
+            bindings
+                .iter()
+                .any(|b| is_statement_binding(b) && expr_contains_return(&b.value))
+                || expr_has_return_before_statement(result)
+        }
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            expr_has_return_before_statement(then_branch)
+                || expr_has_return_before_statement(else_branch)
+        }
+        ExprKind::IfLet(if_let) => {
+            expr_has_return_before_statement(&if_let.then_branch)
+                || expr_has_return_before_statement(&if_let.else_branch)
+        }
+        ExprKind::For { body, .. } | ExprKind::While { body, .. } => {
+            expr_has_return_before_statement(body)
+        }
+        ExprKind::WhileLet(while_let) => expr_has_return_before_statement(&while_let.body),
+        ExprKind::Match { arms, origin, .. } if *origin != MatchOrigin::LambdaDestructuring => arms
+            .iter()
+            .any(|arm| expr_has_return_before_statement(&arm.body)),
+        ExprKind::Computation(builder, body) if builder.text == "$implicit" => {
+            body_has_return_before_statement(body)
+        }
+        _ => false,
+    }
+}
+
+fn expr_has_control_bind(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Computation(builder, body) if builder.text == "$implicit" => {
+            !is_plain_direct_block(body)
+        }
+        ExprKind::Block { bindings, result } => {
+            bindings
+                .iter()
+                .any(|b| is_statement_binding(b) && expr_has_control_bind(&b.value))
+                || expr_has_control_bind(result)
+        }
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => expr_has_control_bind(then_branch) || expr_has_control_bind(else_branch),
+        ExprKind::IfLet(if_let) => {
+            expr_has_control_bind(&if_let.then_branch) || expr_has_control_bind(&if_let.else_branch)
+        }
+        ExprKind::For { body, .. } | ExprKind::While { body, .. } => expr_has_control_bind(body),
+        ExprKind::WhileLet(while_let) => expr_has_control_bind(&while_let.body),
+        ExprKind::Match { arms, origin, .. } if *origin != MatchOrigin::LambdaDestructuring => {
+            arms.iter().any(|arm| expr_has_control_bind(&arm.body))
+        }
+        _ => false,
+    }
+}
+
+fn expr_has_non_value_control_bind(expr: &Expr, in_value_pos: bool) -> bool {
+    match &expr.kind {
+        ExprKind::Computation(builder, body) if builder.text == "$implicit" => {
+            !in_value_pos && !is_plain_direct_block(body)
+        }
+        ExprKind::Block { bindings, result } => {
+            bindings
+                .iter()
+                .any(|b| is_statement_binding(b) && expr_has_control_bind(&b.value))
+                || expr_has_non_value_control_bind(result, in_value_pos)
+        }
+        ExprKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            expr_has_non_value_control_bind(then_branch, in_value_pos)
+                || expr_has_non_value_control_bind(else_branch, in_value_pos)
+        }
+        ExprKind::IfLet(if_let) => {
+            expr_has_non_value_control_bind(&if_let.then_branch, in_value_pos)
+                || expr_has_non_value_control_bind(&if_let.else_branch, in_value_pos)
+        }
+        ExprKind::For { body, .. } | ExprKind::While { body, .. } => expr_has_control_bind(body),
+        ExprKind::WhileLet(while_let) => expr_has_control_bind(&while_let.body),
+        ExprKind::Match { arms, origin, .. } if *origin != MatchOrigin::LambdaDestructuring => arms
+            .iter()
+            .any(|arm| expr_has_non_value_control_bind(&arm.body, in_value_pos)),
+        _ => false,
+    }
+}
+
+fn push_expr_as_statements(
+    expr: &Expr,
+    out: &mut Vec<ComputationStatement>,
+    is_final: bool,
+) -> Option<()> {
+    match &expr.kind {
+        ExprKind::Computation(builder, body) if builder.text == "$implicit" => {
+            out.extend(body.statements.iter().cloned());
+        }
+        ExprKind::Block { bindings, result } => {
+            for binding in bindings {
+                if is_statement_binding(binding) {
+                    push_expr_as_statements(&binding.value, out, false)?;
+                } else {
+                    out.push(ComputationStatement {
+                        kind: ComputationStatementKind::Let(binding.clone(), false),
+                        span: binding.name.span,
+                        do_keyword: false,
+                    });
+                }
+            }
+            push_expr_as_statements(result, out, is_final)?;
+        }
+        ExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let yes = expr_to_computation_block(then_branch)?;
+            let no = if matches!(else_branch.kind, ExprKind::Unit) {
+                None
+            } else {
+                Some(expr_to_computation_block(else_branch)?)
+            };
+            out.push(ComputationStatement {
+                kind: ComputationStatementKind::If((**condition).clone(), yes, no),
+                span: expr.span,
+                do_keyword: false,
+            });
+        }
+        ExprKind::IfLet(if_let) => {
+            let then_branch = expr_to_computation_block(&if_let.then_branch)?;
+            let else_branch = if if_let.has_else {
+                Some(expr_to_computation_block(&if_let.else_branch)?)
+            } else {
+                None
+            };
+            out.push(ComputationStatement {
+                kind: ComputationStatementKind::IfLet(Box::new(ComputationIfLet {
+                    pattern: Box::new(if_let.pattern.clone()),
+                    value: if_let.value.clone(),
+                    guard: if_let.guard.clone(),
+                    then_branch,
+                    else_branch,
+                })),
+                span: expr.span,
+                do_keyword: false,
+            });
+        }
+        ExprKind::For {
+            pattern,
+            source,
+            body,
+        } => {
+            out.push(ComputationStatement {
+                kind: ComputationStatementKind::For(
+                    pattern.clone(),
+                    (**source).clone(),
+                    expr_to_computation_block(body)?,
+                ),
+                span: expr.span,
+                do_keyword: false,
+            });
+        }
+        ExprKind::While { condition, body } => {
+            out.push(ComputationStatement {
+                kind: ComputationStatementKind::While(
+                    (**condition).clone(),
+                    expr_to_computation_block(body)?,
+                ),
+                span: expr.span,
+                do_keyword: false,
+            });
+        }
+        ExprKind::WhileLet(while_let) => {
+            out.push(ComputationStatement {
+                kind: ComputationStatementKind::WhileLet(Box::new(ComputationWhileLet {
+                    pattern: Box::new(while_let.pattern.clone()),
+                    value: while_let.value.clone(),
+                    guard: while_let.guard.clone(),
+                    body: expr_to_computation_block(&while_let.body)?,
+                })),
+                span: expr.span,
+                do_keyword: false,
+            });
+        }
+        ExprKind::Return(Some(value)) => {
+            out.push(ComputationStatement {
+                kind: ComputationStatementKind::Operation("Return", (**value).clone()),
+                span: expr.span,
+                do_keyword: false,
+            });
+        }
+        ExprKind::Return(None) => return None,
+        ExprKind::Unit if !is_final => {}
+        _ => {
+            out.push(ComputationStatement {
+                kind: ComputationStatementKind::Expression(expr.clone()),
+                span: expr.span,
+                do_keyword: false,
+            });
+        }
+    }
+    Some(())
+}
+
+fn expr_to_computation_block(expr: &Expr) -> Option<ComputationBlock> {
+    let mut statements = Vec::new();
+    push_expr_as_statements(expr, &mut statements, true)?;
+    Some(ComputationBlock {
+        statements,
+        span: expr.span,
+        depth: expr.depth + 1,
+    })
+}
+
+fn try_io_direct(
+    checker: &mut Checker<'_>,
+    body: &ComputationBlock,
+    expected: Option<&Type>,
+    resolved: &Type,
+) -> Option<Result<TypedExpr, Diagnostic>> {
+    let key = implicit_trial_key(checker, body.span, resolved, ImplicitTrialKind::IoDirect);
+    if checker.failed_implicit_trials.contains(&key) {
+        return None;
+    }
+    let mark = checker.begin_watermark();
+    checker.recovering = false;
+    let outer_loop = std::mem::take(&mut checker.normal_loop_depth);
+    let outer_return =
+        std::mem::replace(&mut checker.return_scope, ReturnScope::ComputationBoundary);
+    let trial =
+        io_direct_thunk(body.span, body).and_then(|thunk| checker.expression(&thunk, expected));
+    checker.return_scope = outer_return;
+    checker.normal_loop_depth = outer_loop;
+    match trial {
+        Ok(typed) => {
+            checker.recovering = mark.recovering;
+            checker.commit_watermark(mark);
+            Some(Ok(typed))
+        }
+        Err(_) => {
+            checker.rollback_watermark(mark);
+            checker.failed_implicit_trials.insert(key);
+            None
+        }
+    }
+}
+
+pub(super) fn try_implicit_control_expr(
+    checker: &mut Checker<'_>,
+    expression: &Expr,
+    expected: Option<&Type>,
+    _at_function_body: bool,
+) -> Option<Result<TypedExpr, Diagnostic>> {
+    let expected = expected?;
+    let is_control = matches!(
+        expression.kind,
+        ExprKind::Block { .. }
+            | ExprKind::If { .. }
+            | ExprKind::IfLet(..)
+            | ExprKind::For { .. }
+            | ExprKind::While { .. }
+            | ExprKind::WhileLet(..)
+    ) || matches!(
+        expression.kind,
+        ExprKind::Match { origin, .. } if origin != MatchOrigin::LambdaDestructuring
+    );
+    if !is_control {
+        return None;
+    }
+    let resolved = checker.inference.resolve(expected);
+    if matches!(resolved, Type::Unit | Type::Error | Type::Infer(_)) {
+        return None;
+    }
+    if !expr_has_control_bind(expression) || expr_has_return_before_statement(expression) {
+        return None;
+    }
+    let candidates = checker.implicit_candidates(&resolved, true);
+    let [builder] = candidates.as_slice() else {
+        return None;
+    };
+    let builder = builder.clone();
+    let comp = expr_to_computation_block(expression)?;
+    let is_std_io = builder == "IO" && checker.names.origin("IO") == ModuleOrigin::Std;
+    let is_std_or_eager = checker.names.origin(&builder) == ModuleOrigin::Std
+        || !checker
+            .names
+            .builders
+            .get(&builder)
+            .is_some_and(|methods| methods.contains("Delay"));
+    if is_std_io {
+        if let Some(ok) = try_io_direct(checker, &comp, Some(expected), &resolved) {
+            return Some(ok);
+        }
+        let whole_key = implicit_trial_key(
+            checker,
+            expression.span,
+            &resolved,
+            ImplicitTrialKind::WholeComputation,
+        );
+        if !checker.failed_implicit_trials.contains(&whole_key) {
+            let mark = checker.begin_watermark();
+            checker.recovering = false;
+            let trial = check_implicit_inner(
+                checker,
+                &ident("$implicit", expression.span),
+                &comp,
+                Some(expected),
+                false,
+                false,
+            );
+            match trial {
+                Ok(typed) => {
+                    checker.recovering = mark.recovering;
+                    checker.commit_watermark(mark);
+                    return Some(Ok(typed));
+                }
+                Err(error) => {
+                    checker.rollback_watermark(mark);
+                    checker.failed_implicit_trials.insert(whole_key);
+                    if expr_has_non_value_control_bind(expression, true) {
+                        return Some(Err(error));
+                    }
+                    return None;
+                }
+            }
+        }
+        None
+    } else if is_std_or_eager {
+        let plain_key = implicit_trial_key(
+            checker,
+            expression.span,
+            &resolved,
+            ImplicitTrialKind::PlainBlock,
+        );
+        if checker.failed_implicit_trials.contains(&plain_key) {
+            return None;
+        }
+        let mark = checker.begin_watermark();
+        checker.recovering = false;
+        checker.suppress_implicit_control_at = Some(expression.span);
+        let plain = checker.expression(expression, Some(expected));
+        match plain {
+            Ok(typed) => {
+                checker.recovering = mark.recovering;
+                checker.commit_watermark(mark);
+                Some(Ok(typed))
+            }
+            Err(plain_error) => {
+                checker.rollback_watermark(mark);
+                checker.failed_implicit_trials.insert(plain_key);
+                let whole_key = implicit_trial_key(
+                    checker,
+                    expression.span,
+                    &resolved,
+                    ImplicitTrialKind::WholeComputation,
+                );
+                if !checker.failed_implicit_trials.contains(&whole_key) {
+                    let mark = checker.begin_watermark();
+                    checker.recovering = false;
+                    let trial = check_implicit_inner(
+                        checker,
+                        &ident("$implicit", expression.span),
+                        &comp,
+                        Some(expected),
+                        false,
+                        false,
+                    );
+                    match trial {
+                        Ok(typed) => {
+                            checker.recovering = mark.recovering;
+                            checker.commit_watermark(mark);
+                            return Some(Ok(typed));
+                        }
+                        Err(_) => {
+                            checker.rollback_watermark(mark);
+                            checker.failed_implicit_trials.insert(whole_key);
+                        }
+                    }
+                }
+                Some(Err(plain_error))
+            }
+        }
+    } else {
+        let whole_key = implicit_trial_key(
+            checker,
+            expression.span,
+            &resolved,
+            ImplicitTrialKind::WholeComputation,
+        );
+        if !checker.failed_implicit_trials.contains(&whole_key) {
+            let mark = checker.begin_watermark();
+            checker.recovering = false;
+            let trial = check_implicit_inner(
+                checker,
+                &ident("$implicit", expression.span),
+                &comp,
+                Some(expected),
+                false,
+                false,
+            );
+            match trial {
+                Ok(typed) => {
+                    checker.recovering = mark.recovering;
+                    checker.commit_watermark(mark);
+                    return Some(Ok(typed));
+                }
+                Err(_) => {
+                    checker.rollback_watermark(mark);
+                    checker.failed_implicit_trials.insert(whole_key);
+                }
+            }
+        }
+        None
+    }
+}
+
+fn has_only_plain_returns(body: &ComputationBlock, allow_do: bool) -> bool {
+    fn plain_or_return(body: &ComputationBlock, allow_do: bool) -> bool {
         body.statements.iter().all(|statement| {
-            !statement.do_keyword
+            (allow_do || !statement.do_keyword)
                 && match &statement.kind {
                     ComputationStatementKind::Let(_, false)
                     | ComputationStatementKind::Expression(_)
                     | ComputationStatementKind::Operation("Return", _) => true,
                     ComputationStatementKind::If(_, yes, no) => {
-                        plain_or_return(yes) && no.as_ref().is_none_or(plain_or_return)
+                        plain_or_return(yes, allow_do)
+                            && no.as_ref().is_none_or(|b| plain_or_return(b, allow_do))
                     }
                     ComputationStatementKind::IfLet(if_let) => {
-                        plain_or_return(&if_let.then_branch)
-                            && if_let.else_branch.as_ref().is_none_or(plain_or_return)
+                        plain_or_return(&if_let.then_branch, allow_do)
+                            && if_let
+                                .else_branch
+                                .as_ref()
+                                .is_none_or(|b| plain_or_return(b, allow_do))
                     }
                     ComputationStatementKind::For(_, _, body)
-                    | ComputationStatementKind::While(_, body) => plain_or_return(body),
+                    | ComputationStatementKind::While(_, body) => plain_or_return(body, allow_do),
                     ComputationStatementKind::WhileLet(while_let) => {
-                        plain_or_return(&while_let.body)
+                        plain_or_return(&while_let.body, allow_do)
                     }
                     _ => false,
                 }
         })
     }
-    !is_plain_direct_block(body) && plain_or_return(body)
+    !is_plain_direct_block(body) && plain_or_return(body, allow_do)
 }
 
 type StagedComputation = (Vec<(Local, TypedExpr)>, Expr);
@@ -1965,6 +2658,18 @@ pub(super) fn check_implicit(
     builder: &Ident,
     body: &ComputationBlock,
     expected: Option<&Type>,
+    at_function_body: bool,
+) -> Result<TypedExpr, Diagnostic> {
+    check_implicit_inner(checker, builder, body, expected, at_function_body, true)
+}
+
+fn check_implicit_inner(
+    checker: &mut Checker<'_>,
+    builder: &Ident,
+    body: &ComputationBlock,
+    expected: Option<&Type>,
+    at_function_body: bool,
+    allow_control_fallback: bool,
 ) -> Result<TypedExpr, Diagnostic> {
     bounded_depth(checker.computation_depth + body.depth + 4, body.span)?;
     checker.computation_depth += 4;
@@ -1972,31 +2677,98 @@ pub(super) fn check_implicit(
         checker.implicit_sequence(builder, body, expected)
     } else {
         let forced = builder.text.strip_prefix("$implicit.root.");
-        if forced.is_none()
-            && has_only_plain_returns(body)
-            && matches!(checker.return_scope, ReturnScope::Target(_))
-        {
+        if forced.is_none() && matches!(checker.return_scope, ReturnScope::Target(_)) {
             let has_unique_builder =
                 expected.is_some_and(|ty| checker.implicit_candidates(ty, true).len() == 1);
-            if !has_unique_builder {
-                checker.scopes.push(BTreeMap::new());
-                let direct = checker.direct_root(Vec::new(), body, expected);
-                checker.scopes.pop();
-                checker.computation_depth -= 4;
-                return direct;
+            if has_only_plain_returns(body, has_unique_builder) {
+                if !has_unique_builder {
+                    checker.scopes.push(BTreeMap::new());
+                    let direct = checker.direct_root(Vec::new(), body, expected);
+                    checker.scopes.pop();
+                    checker.computation_depth -= 4;
+                    return direct;
+                }
+                let resolved = checker.inference.resolve(expected.unwrap());
+                let key = implicit_trial_key(
+                    checker,
+                    body.span,
+                    &resolved,
+                    ImplicitTrialKind::PlainBlock,
+                );
+                if !checker.failed_implicit_trials.contains(&key) {
+                    let mark = checker.begin_watermark();
+                    checker.recovering = false;
+                    checker.scopes.push(BTreeMap::new());
+                    let trial = checker.plain_direct_root(Vec::new(), body, body.span, expected);
+                    checker.scopes.pop();
+                    if let Ok(typed) = trial {
+                        checker.recovering = mark.recovering;
+                        checker.commit_watermark(mark);
+                        checker.computation_depth -= 4;
+                        return Ok(typed);
+                    }
+                    checker.rollback_watermark(mark);
+                    checker.failed_implicit_trials.insert(key);
+                }
             }
-            let mark = checker.begin_watermark();
-            checker.recovering = false;
-            checker.scopes.push(BTreeMap::new());
-            let trial = checker.direct_root(Vec::new(), body, expected);
-            checker.scopes.pop();
-            if let Ok(typed) = trial {
-                checker.recovering = mark.recovering;
-                checker.commit_watermark(mark);
-                checker.computation_depth -= 4;
-                return Ok(typed);
+        }
+        // GD38 B: try a plain bare-`do` body directly first even when a unique builder exists
+        // (except at non-function `unit` positions, preserving D1 / `Trace.tc`).
+        if forced.is_none()
+            && is_plain_direct_block(body)
+            && let Some(expected_ty) = expected
+        {
+            let resolved = checker.inference.resolve(expected_ty);
+            let is_unit_like = resolved == Type::Unit
+                || (checker.is_last_value_hint(&resolved)
+                    && !checker.implicit_candidates(&Type::Unit, true).is_empty());
+            if !(is_unit_like && !at_function_body)
+                && checker.implicit_candidates(&resolved, true).len() == 1
+            {
+                let key = implicit_trial_key(
+                    checker,
+                    body.span,
+                    &resolved,
+                    ImplicitTrialKind::PlainBlock,
+                );
+                if !checker.failed_implicit_trials.contains(&key) {
+                    let mark = checker.begin_watermark();
+                    checker.recovering = false;
+                    checker.scopes.push(BTreeMap::new());
+                    let trial = checker.plain_direct_root(Vec::new(), body, body.span, expected);
+                    checker.scopes.pop();
+                    if let Ok(typed) = trial {
+                        checker.recovering = mark.recovering;
+                        checker.commit_watermark(mark);
+                        checker.computation_depth -= 4;
+                        return Ok(typed);
+                    }
+                    checker.rollback_watermark(mark);
+                    checker.failed_implicit_trials.insert(key);
+                }
             }
-            checker.rollback_watermark(mark);
+        }
+        // GD38 C: braced `$implicit` block whose binds appear only inside control statements.
+        if allow_control_fallback
+            && forced.is_none()
+            && !is_plain_direct_block(body)
+            && !body_has_top_level_bind(body)
+            && body_has_control_bind(body)
+            && !body_has_return_before_statement(body)
+            && let Some(expected_ty) = expected
+        {
+            let resolved = checker.inference.resolve(expected_ty);
+            if !matches!(resolved, Type::Unit | Type::Error | Type::Infer(_)) {
+                let candidates = checker.implicit_candidates(&resolved, true);
+                if let [target_builder] = candidates.as_slice()
+                    && target_builder == "IO"
+                    && checker.names.origin("IO") == ModuleOrigin::Std
+                    && let Some(ok) = try_io_direct(checker, body, expected, &resolved)
+                {
+                    checker.computation_depth -= 4;
+                    return ok;
+                }
+            }
         }
         checker
             .keep_unit_context(forced, expected, body.span)
@@ -2093,7 +2865,12 @@ impl Checker<'_> {
         Ok(())
     }
 
-    fn implicit_candidates(&self, ty: &Type, result: bool) -> Vec<String> {
+    fn implicit_candidates_for(
+        &self,
+        ty: &Type,
+        operations: &[&str],
+        result: bool,
+    ) -> (Vec<String>, Vec<String>) {
         let mut candidates = Vec::new();
         let mut fallback = Vec::new();
         for (builder, methods) in &self.names.builders {
@@ -2102,14 +2879,13 @@ impl Checker<'_> {
             {
                 continue;
             }
-            let operation = if result {
-                ["Run", "Delay", "Return", "Yield", "Zero"]
-                    .into_iter()
-                    .find(|method| methods.contains(*method))
-            } else {
-                methods.contains("Bind").then_some("Bind")
+            let Some(operation) = operations
+                .iter()
+                .copied()
+                .find(|method| methods.contains(*method))
+            else {
+                continue;
             };
-            let Some(operation) = operation else { continue };
             let Some(function) = self.names.functions.get(&format!("{builder}.{operation}")) else {
                 continue;
             };
@@ -2142,11 +2918,79 @@ impl Checker<'_> {
                 }
             }
         }
-        if candidates.is_empty() && !result {
-            fallback
-        } else {
-            candidates
+        (candidates, fallback)
+    }
+
+    fn implicit_candidates(&self, ty: &Type, result: bool) -> Vec<String> {
+        if result {
+            let (candidates, _) = self.implicit_candidates_for(
+                ty,
+                &[
+                    "Run",
+                    "Delay",
+                    "Return",
+                    "Yield",
+                    "Zero",
+                    "BindReturn",
+                    "Bind2",
+                ],
+                true,
+            );
+            return candidates;
         }
+        let (candidates, fallback) = self.implicit_candidates_for(ty, &["Bind"], false);
+        if !candidates.is_empty() {
+            return candidates;
+        }
+        if !fallback.is_empty() {
+            return fallback;
+        }
+        let (alt_candidates, alt_fallback) =
+            self.implicit_candidates_for(ty, &["BindReturn", "Bind2", "MergeSources"], false);
+        if !alt_candidates.is_empty() {
+            alt_candidates
+        } else {
+            alt_fallback
+        }
+    }
+
+    fn matches_own_return_from(&self, builder: &str, value_ty: &Type, expected: &Type) -> bool {
+        if self.inference.is_open(expected) {
+            return false;
+        }
+        let Some(methods) = self.names.builders.get(builder) else {
+            return false;
+        };
+        if !methods.contains("ReturnFrom") {
+            return false;
+        }
+        let Some(function) = self.names.functions.get(&format!("{builder}.ReturnFrom")) else {
+            return false;
+        };
+        let scheme = &self.signatures[function.id];
+        if scheme.is_poisoned() {
+            return false;
+        }
+        let Some(param_template) = scheme.signature.parameters.first() else {
+            return false;
+        };
+        if matches!(param_template, Type::Variable(_)) {
+            return false;
+        }
+        let mut inference = self.inference.clone();
+        let substitutions = scheme
+            .variables
+            .iter()
+            .map(|name| (name.clone(), inference.fresh()))
+            .collect();
+        let param = polymorph::substitute(param_template, &substitutions);
+        let result = polymorph::substitute(&scheme.signature.result, &substitutions);
+        inference
+            .unify(value_ty, &param, &self.types, Span::default())
+            .is_ok()
+            && inference
+                .unify(expected, &result, &self.types, Span::default())
+                .is_ok()
     }
 
     fn implicit_source_builder(
@@ -2660,8 +3504,14 @@ impl Checker<'_> {
         }
         if let ComputationStatementKind::Operation("ReturnFrom", source) = &first.kind {
             let value = self.expression(source, None)?;
-            let source_builder =
-                self.implicit_source_builder(&value.ty, Some(builder), source.span)?;
+            let own_return_from = expected
+                .is_some_and(|expected| self.matches_own_return_from(builder, &value.ty, expected));
+            let source_builder = if own_return_from {
+                builder.to_owned()
+            } else {
+                self.implicit_source_builder(&value.ty, Some(builder), source.span)
+                    .unwrap_or_else(|_| builder.to_owned())
+            };
             self.scopes.push(BTreeMap::new());
             let name = ident("$implicit.returned", source.span);
             let local = self.bind(&name, value.ty.clone(), false);
@@ -2756,29 +3606,43 @@ impl Checker<'_> {
         let mut tail = body.clone();
         tail.statements.remove(0);
         let result = if source_builder == lowering.builder.text {
-            let fused = lowering.methods.contains("BindReturn")
-                && matches!(first.kind, ComputationStatementKind::Let(_, true))
-                && matches!(
-                    tail.statements.as_slice(),
-                    [ComputationStatement {
-                        kind: ComputationStatementKind::Operation("Return", _),
-                        ..
-                    }]
-                );
-            let rest = if fused {
-                let ComputationStatementKind::Operation(_, value) = &tail.statements[0].kind else {
+            if matches!(first.kind, ComputationStatementKind::Match(..))
+                && !tail.statements.is_empty()
+                && self.names.origin(&source_builder) != ModuleOrigin::Std
+            {
+                let ComputationStatementKind::Match(_, arms) = &first.kind else {
                     unreachable!()
                 };
-                value.clone()
+                let matched = lowering.match_binding(&binding.value, arms, first.span)?;
+                let rest =
+                    lowering.delay(implicit_body(&lowering.builder.text, tail)?, first.span)?;
+                lowering.call("Combine", vec![matched, rest], first.span)?
             } else {
-                lowering.implicit_tail(first, tail)?
-            };
-            let continuation = lowering.continuation(&binding, rest, first.span)?;
-            lowering.call(
-                if fused { "BindReturn" } else { "Bind" },
-                vec![binding.value.clone(), continuation],
-                first.span,
-            )?
+                let fused = lowering.methods.contains("BindReturn")
+                    && matches!(first.kind, ComputationStatementKind::Let(_, true))
+                    && matches!(
+                        tail.statements.as_slice(),
+                        [ComputationStatement {
+                            kind: ComputationStatementKind::Operation("Return", _),
+                            ..
+                        }]
+                    );
+                let rest = if fused {
+                    let ComputationStatementKind::Operation(_, value) = &tail.statements[0].kind
+                    else {
+                        unreachable!()
+                    };
+                    value.clone()
+                } else {
+                    lowering.implicit_tail(first, tail)?
+                };
+                let continuation = lowering.continuation(&binding, rest, first.span)?;
+                lowering.call(
+                    if fused { "BindReturn" } else { "Bind" },
+                    vec![binding.value.clone(), continuation],
+                    first.span,
+                )?
+            }
         } else if lowering.methods.contains("Using") {
             let callback = ident("$implicit.next", first.span);
             let payload = ident("$implicit.payload", first.span);
