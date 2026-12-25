@@ -7,10 +7,10 @@
 | 優先度 | P1（既定の設定で、安全なコードが SIGSEGV かトラップで終わるか、誤った値を返す。ただし、起きるのは、`ref (A -> B)` を受け取り、同じ参照を返す関数に限る） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | PR70・GA70（同じ `inline_call` を変えるので、1 つずつマージする） |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。簡約器のほかの 3 つの修正も当てた状態で、`cargo test` の `llvm::simplify::`・`simplify::`・`fusion_law::` と、`tests/features.mjs` の `simplify` は通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 型付き AST の簡約（PR70）が動く `-O1`〜`-O3`（既定を含む）の `run`・`build`。native と wasm32 の両方。`-O0`・`-Os` と `--backend fast` は正しい |
@@ -151,11 +151,37 @@ export def in_record :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` は、`tsuzuri run` と `tsuzuri build` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で、`call 1` と `run 75705` を表示し、終了コード 0 で終わる。
-- [ ] 「同じ原因のほかの形」の 7 つの関数は、native と wasm32 の `-O0`・`-O3` でコメントの値を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。`TSUZURI_ASAN=1` を付けて実行しても、何も報告されない。
-- [ ] 引数の関数を呼ぶだけの本体の書き換えが残る。修正の前からある `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` の出力は 1 バイトも変わらず、`cargo test --locked --lib llvm::simplify::` と `cargo nextest run --locked --test suite_codegen simplify::` が通る。
+- [x] `Main.tz` は、`tsuzuri run` と `tsuzuri build` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast` で、`call 1` と `run 75705` を表示し、終了コード 0 で終わる。
+- [x] 「同じ原因のほかの形」の 7 つの関数は、native と wasm32 の `-O0`・`-O3` でコメントの値を返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。`TSUZURI_ASAN=1` を付けて実行しても、何も報告されない。
+- [x] 引数の関数を呼ぶだけの本体の書き換えが残る。修正の前からある `tests/fixtures/simplify/Main.tz` の `-O3 --emit llvm` の出力は 1 バイトも変わらず、`cargo test --locked --lib llvm::simplify::` と `cargo nextest run --locked --test suite_codegen simplify::` が通る。（T1 では `cargo test` で `llvm::simplify::` 13/13・`suite_codegen simplify::` 13/13 を確認。ワークスペース全体の T2 は Phase 2 で実行）
 
 ## 対象外
 
 - 一時値の借用で渡した関数（`(deref (first (ref (\x -> x * n + m)) 0)) 10`）が、使う前に解放されること（GA70 の追加の調査結果）。元の変数がないので、手順 1 では直らない。
 - 引数で受け取った関数を別の関数へ渡すと、クロージャの値が参照として使われ、`E2002` になること（GA93）。このチケットを先にマージする。
+
+## 実装と検証（2026-12-24）
+
+### 変更内容
+- `src/llvm_simplify.rs`（`inline_call`）:
+  - `kind1_entries` に元の引数式（`Option<TypedExpr>`）を追加（`known.bound` 由来は `None`）。
+  - 引数が `TypedExprKind::Block` の場合は、`hoisted` に移されなかった束縛ローカルを結果式が参照していないことを `skipped` 集合で確認したうえで、最内層の `result` 式を記録。
+  - `known.borrowed` が真で元の引数式が `Local(_)` または `Borrow(place, false)`（`place.is_place()`）であれば、一時変数 `$fn` のコピーを作らず元の引数式をそのまま `pre_slots[slot_idx]` に束縛。
+- `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`（`simplify`）: `gb87_returned`, `gb87_piped`, `gb87_picked`, `gb87_in_union`, `gb87_single`, `gb87_again`, `gb87_in_record` の 7 ケースを追加。
+- 文書章の更新は不要（仕様どおりの動作への復帰）。
+
+### 検証（T0 / T1）
+- 修正前の再現確認: `target/debug/tsuzuri run`（既定 `-O3`）が `call 1` 後に `E2005`（SIGTRAP、exit 1）、`-O0` が `call 1` / `run 75705`（exit 0）。
+- 修正後の個別確認:
+  - `tests/fixtures/simplify/Main.tz`（GB87 テスト追加前）の `-O3 --emit llvm`: `diff -u` で 0 バイト差分（完全一致）。
+  - `Main.tz` の `run`（既定・`-O0`・`-O1`・`-O2`・`-O3`・`--backend fast`）および `build -O3` 実行ファイル: すべて `call 1` / `run 75705`（exit 0）。
+- `cargo fmt --all -- --check`: passed
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+- `node scripts/slot.mjs -- cargo test --locked --lib llvm::simplify::`: `13 passed; 0 failed`
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen simplify::`: `13 passed; 0 failed`
+- `node tests/features.mjs target/debug/tsuzuri simplify`: `simplify: native/WASM at O0/O3 passed`, `features: 72 cases passed`
+- `TSUZURI_ASAN=1 node tests/features.mjs target/debug/tsuzuri simplify`: `simplify: native/WASM at O0/O3 passed`, `features: 72 cases passed`
+
+### チケットからの逸脱・補足
+- `extract_known_with_block` が純粋ブロック（`all_pure && !mentions_block_local`）で `hoisted` を空にして返す場合に未束縛の `Local` を残さないよう、`skipped` ローカル集合を差し引いて検証するガードを入れた。
+- ワークスペース全体の T2 は統合 Phase 2 / CI で実施する。

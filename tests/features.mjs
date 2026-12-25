@@ -4108,6 +4108,13 @@ const suites = {
       ["gb85_subject", [1n], 12n],
       ["gb85_loop", [1n], 12n],
       ["gb85_fused", [5n], 1020n],
+      ["gb87_returned", [5n], 56n],
+      ["gb87_piped", [5n], 56n],
+      ["gb87_picked", [5n], 56n],
+      ["gb87_in_union", [5n], 56n],
+      ["gb87_single", [5n], 53n],
+      ["gb87_again", [5n], 56n],
+      ["gb87_in_record", [5n], 56n],
     ],
     traps: [
       ["trap_second_arg", []],
