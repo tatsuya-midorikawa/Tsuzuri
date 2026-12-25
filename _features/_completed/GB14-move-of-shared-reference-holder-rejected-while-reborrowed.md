@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A28・A13・G86・C12 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が禁止していない move を受理する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 共有参照を持つ `Copy` でない値（`Vec`、所有値を含むタプル・レコード・配列など）の move。借用検査の誤りなので、すべての経路とターゲットに共通 |
@@ -119,8 +119,8 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 「現状」の 3 つのプログラムが受理され、`-O0` と `-O3` で、順に `2`、`5 5 2 2`、`355` を出力する。
-- [ ] 次のプログラムが、今と同じく `set slot` の `slot`（8:9）の `E1014`（`cannot move an exclusive reference while it is reborrowed`）になる。
+- [x] 「現状」の 3 つのプログラムが受理され、`-O0` と `-O3` で、順に `2`、`5 5 2 2`、`355` を出力する。
+- [x] 次のプログラムが、今と同じく `set slot` の `slot`（8:9）の `E1014`（`cannot move an exclusive reference while it is reborrowed`）になる。
 
 ```text
 record Slot { r } { value: ref mut { r } i64 }
@@ -139,10 +139,22 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `def take :: own (ref mut i64) -> i64` の本体で、`let held = ref (deref r)` の後に `let other = r` と `deref other = 3` を書き、`deref held` を返す関数が、`let other = r` の同じ `E1014` のままである。
-- [ ] `cargo nextest run --locked --test suite_ownership` が通る。
+- [x] `def take :: own (ref mut i64) -> i64` の本体で、`let held = ref (deref r)` の後に `let other = r` と `deref other = 3` を書き、`deref held` を返す関数が、`let other = r` の同じ `E1014` のままである。
+- [x] `cargo nextest run --locked --test suite_ownership` が通る。
 
 ## 対象外
 
 - 排他参照も持つタプルの引数の中の、共有参照だけを再借用している間の move。引数の借用がどちらの参照のものかを区別しないので、今と同じく拒否する。
 - 引数に受け取ったタプルの中の排他参照に書き込めないこと（`let (r, s) = pair` の後の `deref r = 3` が `E1014`）。同じ `external_loans` の印が関わる別の制限である。
+
+## 実装と検証（2026-12-25）
+
+- 実装した変更:
+  - `src/ownership/checker_body.rs`: `moved_while_reborrowed` が、`Loan::mutable` が真の loan、または根が `self.external` にあり引数の型が不明・`reaches_exclusive`・`hides_environment` のいずれかに当たる loan だけを `active()` の親と比較するように変更（共有 loan のみなら確保なしで即座に `None` を返す）。`read_through` のコメントも更新。
+  - `tests/borrowed_records.rs`: `gb14_move_shared_reference_holder_while_reborrowed` を追加（`twice`・`four_shapes`・`mixed_tuple_assign` の `-O0`・`-O3` 実行確認、`Slot` タプル引数および直接 `ref mut i64` 引数の `move_reborrowed_exclusive_reference` 拒否確認）。
+  - `tests/types_ownership.rs`: 既存の `SelfView` 回帰テストが `{ r with view = ref r.text, text = "replaced" }` をそのままルートブロックの結果として返しており、意図しない `let outer = "outer"` の脱出（`E1013`）が混入していた。修正前は `moved_while_reborrowed` が共有 loan `outer` に対して誤って早期 `Err(E1014)` を返していたため `E1013` が隠れていた。修正後は `access_except` の `E1014`（`4:3`、`access conflicts with a live borrow`）が `self.recovered` に記録された上で `check_escape` の `E1013`（`4:1`）が先に返ったため、テストの期待値 `"E1014"` は変えず、テスト本体を `let _next = { r with view = ref r.text, text = "replaced" }\n0` に修正した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership`: `503 passed, 1 failed`（上記 `SelfView` のみ）、`tests/types_ownership.rs` 修正後の再実行 `partial_move_record_updates_enforce_ownership_borrows_and_a31`: `1 passed`
+- 文書の更新: 不要（既存の言語仕様どおりの動作への修正）。

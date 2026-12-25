@@ -278,9 +278,10 @@ impl<'a, 'run> Checker<'a, 'run> {
     /// The result holds a copy of each loan read through, with the same place, mutability and
     /// parents: it keeps the same data borrowed, and the block checks and conflicts see it as they
     /// see the original. It is not the original because a live borrow of the owner (`Rc.get (ref
-    /// shared)`, `let r = ref shared`) has the original as a parent, and a value that holds a loan
-    /// that some active loan reborrows cannot move; moving the new owner reborrows nothing. A
-    /// borrow kept for itself stays the original, as it is without the read-through.
+    /// shared)`, `let r = ref shared`) has the original as a parent, and a value that holds an
+    /// exclusive (or caller-opaque) loan that some active loan reborrows cannot move; moving the
+    /// new owner reborrows nothing. A borrow kept for itself stays the original, as it is without
+    /// the read-through.
     pub(in crate::ownership) fn read_through(
         &mut self,
         loans: &BTreeSet<usize>,
@@ -1582,12 +1583,39 @@ impl<'a, 'run> Checker<'a, 'run> {
     }
 
     /// The `E1014` of moving the exclusive reference `value` while an active loan reborrows it.
+    /// Shared loans may be reborrowed concurrently and still move; external loans whose parameter
+    /// type is unknown, reaches an exclusive reference, or hides an environment stay conservative
+    /// because `external_loans` only sets `Loan::mutable` on references, records, and unions.
     /// A reborrow with a help of its own (the pin of an index target, G86) passes the help on.
     fn moved_while_reborrowed(&self, value: &Value, span: Span) -> Option<Diagnostic> {
+        if value.loans.is_empty() {
+            return None;
+        }
+        let types = self.module.types();
+        let blocks_move = |id: &usize| {
+            let loan = &self.loans[*id];
+            loan.mutable
+                || (self.external.contains(&loan.place.root)
+                    && self
+                        .declarations
+                        .get(&(usize::MAX - loan.place.root))
+                        .is_none_or(|local| {
+                            local.ty.reaches_exclusive(&types)
+                                || hides_environment(&local.ty, &types)
+                        }))
+        };
+        if !value.loans.iter().any(blocks_move) {
+            return None;
+        }
         let reborrows: Vec<_> = self
             .active()
             .into_iter()
-            .filter(|id| !self.loans[*id].parents.is_disjoint(&value.loans))
+            .filter(|id| {
+                self.loans[*id]
+                    .parents
+                    .iter()
+                    .any(|parent| value.loans.contains(parent) && blocks_move(parent))
+            })
             .collect();
         if reborrows.is_empty() {
             return None;
