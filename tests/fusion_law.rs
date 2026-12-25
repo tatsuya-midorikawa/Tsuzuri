@@ -2947,3 +2947,207 @@ test "GA77 heap_fits trap kind and message" =
 "#;
     run_native_modes(source);
 }
+
+#[test]
+fn gb89_heap_fits_traps_and_preserved_fusion() {
+    let trap_source = r#"
+@inline(never)
+def p1_neg_row :: unit -> i64 = \() ->
+    let sums = new [i64] (4, \i -> {
+        let row = new [i64] (2 - i, \j -> j + 1);
+        let mut sum = 0;
+        for v in row do sum = sum + v;
+        sum
+    })
+    let mut k = 0
+    for s in sums do
+        if s == 0 then break
+        k = k + 1
+    k
+
+@inline(never)
+def p2_div_before_row :: unit -> i64 = \() ->
+    let t = new [i64] (3, \i -> 10 / (1 - i))
+    let mut acc = 0
+    for x in t do
+        let row = new [i64] (5 - x, \j -> j)
+        let mut sum = 0
+        for v in row do sum = sum + v
+        acc = acc + sum
+    acc
+
+@inline(never)
+def row_sum :: i64 -> i64 = \len ->
+    let row = new [i64] (len, \j -> j + 1)
+    let mut sum = 0
+    for v in row do sum = sum + v
+    sum
+
+@inline(never)
+def p1_outlined_row :: unit -> i64 = \() ->
+    let sums = new [i64] (4, \i -> row_sum (2 - i))
+    let mut k = 0
+    for s in sums do
+        if s == 0 then break
+        k = k + 1
+    k
+
+@inline(never)
+def p1_list_row :: unit -> i64 = \() ->
+    let sums = new [i64] (4, \i -> {
+        let row = new [|i64|] (2 - i, \j -> j + 1);
+        let mut sum = 0;
+        for v in row do sum = sum + v;
+        sum
+    })
+    let mut k = 0
+    for s in sums do
+        if s == 0 then break
+        k = k + 1
+    k
+
+@inline(never)
+def cap_two :: i64 -> i64 -> i64 = \m n ->
+    let a = new [i64] (n, \i -> 10 / (1 - i))
+    let mut b = Vec.with_cap m
+    for x in a do Vec.push_mut x (ref mut b)
+    let c = Vec.to_array b
+    let mut sum = 0
+    for v in c do sum = sum + v
+    sum
+
+@inline(never)
+def push_first :: i64 -> i64 -> i64 = \m k ->
+    let mut b = Vec.empty()
+    Vec.push_mut 1 (ref mut b)
+    let row = new [i64] (m, \j -> j)
+    let mut s = 0
+    for v in row do s = s + v
+    Vec.push_mut s (ref mut b)
+    let t = Vec.to_array b
+    let mut acc = 0
+    for x in t do
+        let r = new [i64] (k - x, \j -> j)
+        let mut q = 0
+        for v in r do q = q + v
+        acc = acc + q
+    acc
+
+def expect_kind :: i64 -> Result<i64, Domain.Failure> -> unit = \expected res ->
+    match res with
+    | Result.Ok _ -> assert false
+    | Result.Error err -> Test.equal (ref expected) (ref err.kind)
+
+test "GB89 residual WasmHeapFits trap preservation and order" =
+    expect_kind 4 (Domain.run (\() -> p1_neg_row ()))
+    expect_kind 1 (Domain.run (\() -> p2_div_before_row ()))
+    expect_kind 4 (Domain.run (\() -> p1_outlined_row ()))
+    expect_kind 4 (Domain.run (\() -> p1_list_row ()))
+    expect_kind 1 (Domain.run (\() -> cap_two (-1) 3))
+    expect_kind 4 (Domain.run (\() -> push_first (-1) 0))
+"#;
+    run_native_modes(trap_source);
+
+    let keep_source = r#"
+@inline(never)
+def scanned :: ref [[i64]] -> bool = \rows ->
+    rows |> Array.map (\row -> row |> Array.scan (\a x -> a + x) 0 |> Array.sum) |> Array.exists (\s -> s > 100)
+
+@inline(never)
+def first_big :: ref [i64] -> i64 = \xs ->
+    let sums = new [i64] (50, \i -> {
+        let row = new [i64] (xs.length, \j -> i + j);
+        let mut sum = 0;
+        for v in row do sum = sum + v;
+        sum
+    })
+    let mut k = 0
+    for s in sums do
+        if s > 100 then break
+        k = k + 1
+    k
+
+@inline(never)
+def triangles :: i64 -> i64 = \n ->
+    let t = new [i64] (n, \i -> i)
+    let mut acc = 0
+    for x in t do
+        let row = new [i64] (5 - x, \j -> j)
+        let mut sum = 0
+        for v in row do sum = sum + v
+        acc = acc + sum
+    acc
+
+test "GB89 safe fusion stays fused" =
+    let rows = [[1i64, 2, 3], [4, 5, 6]]
+    let xs = [1i64, 2, 3]
+    Test.equal (ref false) (ref (scanned (ref rows)))
+    Test.equal (ref 33i64) (ref (first_big (ref xs)))
+    Test.equal (ref 19i64) (ref (triangles 3))
+"#;
+    let ir = emit_test_ir(keep_source, false, llvm::Allocator::Counting, false);
+    for name in ["scanned", "first_big", "triangles"] {
+        let body = fn_body(&ir, name);
+        assert!(
+            !body.contains("@tz.alloc("),
+            "{name} must stay fused without @tz.alloc(:\n{body}"
+        );
+    }
+    run_all_modes(keep_source);
+
+    // Empty-record length can reach 2^62 on stack, so `layout_bound.0 == 0` must prevent exempting
+    // `WasmHeapFits(xs.length)` for a non-ZST inner array. Run at -O3 only because -O0 loops 2^62x.
+    let zst_source = r#"
+record Empty { }
+
+@inline(never)
+def count :: ref [Empty] -> ref [Empty] -> i64 = \none huge ->
+    let sums = new [i64] (2, \i -> {
+        let xs = if i == 0 then none else huge;
+        let row = new [i64] (xs.length, \j -> j + 1);
+        let mut sum = 0;
+        for v in row do sum = sum + v;
+        sum
+    })
+    let mut k = 0
+    for s in sums do
+        if s == 0 then break
+        k = k + 1
+    k
+
+def expect_alloc_size :: Result<i64, Domain.Failure> -> unit = \res ->
+    match res with
+    | Result.Ok _ -> assert false
+    | Result.Error err -> Test.equal (ref 4i64) (ref err.kind)
+
+test "GB89 ZST collection length is not exempted" =
+    expect_alloc_size (Domain.run (\() -> {
+        let none = new [Empty] (0, \_ -> Empty { });
+        let huge = new [Empty] (4611686018427387904, \_ -> Empty { });
+        count (ref none) (ref huge)
+    }))
+"#;
+    let module = tsuzuri::analyze_current(zst_source).unwrap_or_else(|e| {
+        let line = zst_source[..e.span.start].lines().count();
+        panic!("line {line} {}: {}", e.code, e.message);
+    });
+    let report = run_tests(
+        &module,
+        &TestOptions {
+            target: Target::Native,
+            optimization: 3,
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("Native -O3 ZST: {}", e.message));
+    assert_eq!(report.results.len(), 1);
+    for result in &report.results {
+        assert!(
+            result.failure.is_none(),
+            "Native -O3 {}: {:?}\n{}",
+            result.case.name,
+            result.failure,
+            result.output
+        );
+    }
+}

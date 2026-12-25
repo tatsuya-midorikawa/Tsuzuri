@@ -81,10 +81,9 @@ impl SimplifyMode {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Options {
     pub traps: bool,
-    #[allow(dead_code)]
     pub wasm: bool,
-    #[allow(dead_code)]
     pub wasm_limited_heap: bool,
+    pub memory64: bool,
 }
 
 const INLINE_BODY_NODES: usize = 256;

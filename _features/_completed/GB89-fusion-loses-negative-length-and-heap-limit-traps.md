@@ -7,10 +7,10 @@
 | 優先度 | P1（仕様が決めたトラップが何も報告されずに消え、プログラムが続きを実行する。起きるのは、要素ごとに配列を作る二重のループで長さが負になるときに限られる） |
 | 規模 | S |
 | 依存 | GA77（残した検査のトラップの種類を `allocation size overflow` に直す。直す前は、ここの受け入れ条件の種類が `numeric runtime trap` になる） |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [GA63](_completed/GA63-fusion-law-soundness.md)（同じファイルの別の漏れ。直す不具合は重ならない）・GA72・GA73・PR71・PR70・PR52・F11・A20 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 関連 | [GA63](GA63-fusion-law-soundness.md)（同じファイルの別の漏れ。直す不具合は重ならない）・GA72・GA73・PR71・PR70・PR52・F11・A20 |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりのトラップに戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 配列の融合が働く `-O1`〜`-O3`（既定を含む）の `run` と `build`。A は native と wasm32、B は wasm32 だけ。融合しない `-O0`・`-Os`・`-g`・`--backend fast`・`TSUZURI_SIMPLIFY=off` では起きない。Linux、Windows、wasm64 では確かめていない |
@@ -204,11 +204,11 @@ def main :: unit -> i32 = \() ->
 3. `docs/architecture/04-ownership-and-lowering.md` の「配列」の「1 段目はループ前、2 段目以降はループ後に挿入して」を、2 の表に合わせて直し、`node scripts/gen-docs.mjs` を実行します。言語仕様と `tsuzuri-docs` は変えません。
 4. 性能への影響: 1 で免除できない個数の検査が残る組のうち、次のものは融合されなくなり、間の配列を 1 つ確保します。
    - 検査が P のループの中にあり、K が途中で抜ける組。手順 6 の `first_big` で、`xs.length` を引数の `m` に変えた形も含みます。`m` はループの中で変わらないので、この形の今の結果は正しいのですが、それを見分ける条件はここでは足しません（「対象外」）。K が抜けなければ、融合は残ります。
-   - 検査が K か間の文にあり、P が無音でない組。間の文に直接ある検査の組は、[GD14](GD14-fused-output-allocated-before-producer-traps.md) の「進め方」5 が検査を融合したループの後へ移すので、融合に戻る。融合が減ったままの期間を短くするため、GD14 をこのチケットの直後に実装する。
+   - 検査が K か間の文にあり、P が無音でない組。間の文に直接ある検査の組は、[GD14](../GD14-fused-output-allocated-before-producer-traps.md) の「進め方」5 が検査を融合したループの後へ移すので、融合に戻る。融合が減ったままの期間を短くするため、GD14 をこのチケットの直後に実装する。
    - 検査が、K から呼ばれる、展開されない関数の中にある組（P が無音でも、呼び出し先の検査は外せない）
 
    1・2 を、GA77 の不具合を防ぐ修正と一緒にソースの複製に当て、`benchmarks/`・`examples/`・`std/`・`tests/fixtures/` のプログラム 230 個のうち、既定の `--emit llvm` の出力に検査が残る 22 個を、修正の前後で比べました。`@tz.alloc(` の数が変わるのは、`Linalg.tensordot` が呼ぶ `tensordot_generic` だけです。`fa_ext` を作るときの添字の検査より先に、`fb_ext` の長さが調べられていた組で、次元の数だけの要素を持つ配列を 1 つ多く確保します。ほかの 21 個は、20 個で命令の順だけが変わり、1 個で出力が同じです。`tests/effects_trap.rs` などの `effects_` のテスト 95 個と、`tests/fusion_law.rs` のテスト 7 個（手順 6 の回帰テストを含む）も通りました。回帰テストは、修正の前の `-O3` で失敗します。
-5. `src/fusion_law.rs` は、[GA63](_completed/GA63-fusion-law-soundness.md) と、融合のほかの不具合のチケット（GA90・GA92・GB18・GD68・GB86・GC26・GB88）も変えます。`src/effects.rs` の同じ表は、GB90 も変えます。1 つずつマージします。GA63 の欠陥 1 の修正が個数を `$fuse_n` に束縛しても、1 の免除は不変の変数の束縛をたどるので、判定は変わりません。GA73 は、間の文が途中で抜けるときに融合をやめるので、2 の表は、残りの組に当てます。
+5. `src/fusion_law.rs` は、[GA63](GA63-fusion-law-soundness.md) と、融合のほかの不具合のチケット（GA90・GA92・GB18・GD68・GB86・GC26・GB88）も変えます。`src/effects.rs` の同じ表は、GB90 も変えます。1 つずつマージします。GA63 の欠陥 1 の修正が個数を `$fuse_n` に束縛しても、1 の免除は不変の変数の束縛をたどるので、判定は変わりません。GA73 は、間の文が途中で抜けるときに融合をやめるので、2 の表は、残りの組に当てます。
 6. 回帰テストを足します。
    - `tests/fusion_law.rs`: プログラム 1、プログラム 2、`row_sum` の形、連結リストの形、`cap_two (-1) 3`、`push_first (-1) 0` を `Domain.run` で呼び、`Failure.kind` を順に 4、1、4、4、1、4 と比べる（`run_native_modes`）。`tsuzuri test` は、オーバーフローを数えるために融合を実行しないので（`src/llvm.rs` の 3005 行）、`.tz` のテストでは見つからない。既存の `fusion_law_round1_soundness_and_trap_preservation` は、失敗したことだけを確かめ、種類を比べていない。「進め方」1 の空のレコードのプログラムは、`-O3` だけで実行する（`-O0` では、2^62 回のループが終わらない）。
    - `tests/features.mjs` の suite `fusion_traps` と `tests/fixtures/fusion_traps/Main.tz`（新規）: `cases` に `first_empty 3`（2）と `seek 1000000 5`（1）、`traps` に `first_empty 4` とプログラム 2 の関数（種類も書く）、`wasmTraps` に `seek 2500000 5` を入れる。
@@ -256,14 +256,41 @@ def main :: Array<string> -> i32 = \args ->
 
 ## 受け入れ条件
 
-- [ ] A: `tsuzuri run` の既定・`-O1`・`-O3` で、プログラム 1 が `allocation size overflow at Main.tz:3:19`、プログラム 2 が `integer division by zero at Main.tz:2:33` でトラップする。
-- [ ] A: 「同じ原因のほかの形」の 6 つが、既定の `run` で、`-O0` と同じ種類と同じ位置でトラップする。
-- [ ] A: 「進め方」1 の空のレコードのプログラムが、既定の `run` で `allocation size overflow at Main.tz:7:19` でトラップする。
-- [ ] A: `export def first_empty` の形を `--target wasm32` の既定・`-O3` でビルドすると、`first_empty 3` は 2 を返し、`first_empty 4` はトラップする。
-- [ ] B: `--target wasm32` の既定・`-O3` で、`seek 1000000 5` は 1 を返し、`seek 2500000 5` はトラップする。
-- [ ] 「進め方」6 のプログラムを既定の `tsuzuri build --emit llvm` でビルドすると、3 つの関数の本体に `@tz.alloc(` がない。実行すると `false 33 19` を表示する。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm` の出力で、`@tz.alloc(` を含む行が 55 行のまま変わらない（HEAD `53d32133` で数えた）。
-- [ ] `cargo nextest run --locked --test suite_stdlib fusion_law:: arrays::`、`cargo nextest run --locked --test suite_types effects_`、`node tests/features.mjs target/debug/tsuzuri fusion_traps`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] A: `tsuzuri run` の既定・`-O1`・`-O3` で、プログラム 1 が `allocation size overflow at Main.tz:3:19`、プログラム 2 が `integer division by zero at Main.tz:2:33` でトラップする。
+- [x] A: 「同じ原因のほかの形」の 6 つが、既定の `run` で、`-O0` と同じ種類と同じ位置でトラップする。
+- [x] A: 「進め方」1 の空のレコードのプログラムが、既定の `run` で `allocation size overflow at Main.tz:7:19` でトラップする。
+- [x] A: `export def first_empty` の形を `--target wasm32` の既定・`-O3` でビルドすると、`first_empty 3` は 2 を返し、`first_empty 4` はトラップする（`node tests/features.mjs target/debug/tsuzuri fusion_traps` で検証）。
+- [x] B: `--target wasm32` の既定・`-O3` で、`seek 1000000 5` は 1 を返し、`seek 2500000 5` はトラップする（`node tests/features.mjs target/debug/tsuzuri fusion_traps` で検証）。
+- [x] 「進め方」6 のプログラムを既定の `tsuzuri build --emit llvm` でビルドすると、3 つの関数の本体に `@tz.alloc(` がない。実行すると `false 33 19` を表示する（`tests/fusion_law.rs::gb89_heap_fits_traps_and_preserved_fusion` で検証）。
+- [x] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm` の出力で、`@tz.alloc(` を含む行が 55 行のまま変わらない（HEAD `53d32133` で数えた）。
+- [x] `cargo test --locked --test suite_stdlib fusion_law::`（19 passed）、`arrays::`（41 passed）、`cargo test --locked --test suite_types effects_`（93 passed + 修正後 `6_of_6` 2 passed）、`node tests/features.mjs target/debug/tsuzuri fusion_traps`（2 cases passed）が通る（Phase 2 で `node scripts/gen-docs.mjs --check` とワークスペース T2 を実行）。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/effects.rs`: `builtin_facts` の `Builtin::WasmHeapFits` を `VecPushWithinStd` のアームから分離し、`facts(None, false, true, false, false, false, None)`（トラップあり・確保なし）へ変更。`is_safe_heap_fits_count` を追加し、`Scan` の `K::Call` と `expr_disjoint_with_env` の `K::Call` で、非ゼロサイズ要素（`crate::llvm::layout_bound(elem, module, true).0 > 0`）を持つ `Array`・`List`・`FixedArray`・`Vec` の長さ、`StringLength`、`2^31` 未満のリテラル、リテラル加算、および不変別名（深さ上限 8）だけを免除（免除時も引数 `arguments[0]` の走査を継続）。
+- `src/fusion_law.rs`: `strip_heap_checks` を `strip_builder_ops` から分離。`try_execute_fusion` で `P` の無音判定（`FUSION_FORBIDDEN_FOLD` に非該当。`prefix_bindings` と、最初の `contains_builder_push` より前の `body_bindings` の検査のみ除外）を E3 より先に行い、`P` が無音なら `between_bindings` と `K` の残存検査を除外して E3 を判定し `break`・`return` も許可、`P` が無音でないなら除外せず免除対象のみ許可し `break`・`return` を不許可。ループ前に配置する `WasmHeapFits`（1 段目、および `P` が無音時の 2 段目以降）を `plan.between_bindings` より前へ移動し、`has_prior_heap_check && !p_is_silent` の場合だけ `trailing_heap_check` へ後置。
+- `docs/architecture/04-ownership-and-lowering.md`: `### 配列` の PR71 段落の `WasmHeapFits` 挿入位置・効果判定の記述を更新（`docs/architecture.md` の再生成は Phase 2 へ保留）。
+- `tests/fusion_law.rs`, `tests/fixtures/fusion_traps/Main.tz`, `tests/features.mjs`: `gb89_heap_fits_traps_and_preserved_fusion`（A の 6 ケース・`scanned`/`first_big`/`triangles` の融合維持 IR 検査と実行・`-O3` 空レコード `count`）および `fusion_traps` スイート（`first_empty`, `div_before_row`, `seek`）を追加。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib fusion_law::`: `19 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib arrays::`: `41 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types effects_`: 93 passed / 2 failed（新規フィクスチャ `tests/fixtures/fusion_traps/Main.tz` の `export def div_before_row :: unit -> i64` が `E1008`）。`i64 -> i64` へ修正後、`cargo test --locked --test suite_types 6_of_6` が `2 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo build --locked && node tests/features.mjs target/debug/tsuzuri fusion_traps`: `fusion_traps: native/WASM at O0/O3 passed`（`features: 2 cases passed`）。
+- 個別再現確認（`target/debug/tsuzuri run`）:
+  - プログラム 1（既定・`-O1`・`-O3`）: `trap: allocation size overflow at target/scratch/gb89/p1/Main.tz:3:19`。
+  - プログラム 2（既定・`-O1`・`-O3`）: `trap: integer division by zero at target/scratch/gb89/p2/Main.tz:2:33`。
+  - 空レコード `count`（既定）: `trap: allocation size overflow at target/scratch/gb89/zst/Main.tz:7:19`。
+  - `t`/`row` 順序（既定・`-O0`）: どちらも `trap: allocation size overflow at target/scratch/gb89/trow/Main.tz:2:13`。
+- `target/debug/tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm`: `@tz.alloc(` を含む行 55 行（不変）。
+
+### チケットからの差異・備考
+- `tests/fixtures/fusion_traps/Main.tz` の `div_before_row` は `export` の制約（E1008: `unit` 引数不可）のため `i64 -> i64` とし、`tests/features.mjs` から `[3n]` を渡す。
+- 空レコード `count` のテストは `Domain.run` のクロージャ外で `huge` を確保するとヒープへ逃げて `allocation failed` になるため、クロージャ内で `none`・`huge` を生成する。
+- `node scripts/gen-docs.mjs --check` とワークスペース T2 はバッチ統合 Phase 2 で実行する。
 
 ## 対象外
 

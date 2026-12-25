@@ -5671,6 +5671,20 @@ const suites = {
       assert.doesNotMatch(ir, /@tsuzuri_mutex_wait_ok|@tsuzuri_task_parallel/);
     },
   },
+  fusion_traps: {
+    cases: [
+      ["first_empty", [3n], 2n],
+      ["seek", [1000000n, 5n], 1n],
+    ],
+    traps: [
+      ["first_empty", [4n], "allocation size overflow"],
+      ["div_before_row", [3n], "integer division by zero"],
+    ],
+    wasmTraps: [
+      ["seek", [2500000n, 5n], "allocation failed"],
+      ["seek_fixed", [5n], "allocation failed"],
+    ],
+  },
   fusion_order: {
     cases: [
       ["pipe_order", [10n], 39n],
@@ -6296,18 +6310,34 @@ int main(int argc, char **argv) {
         const fresh = new WebAssembly.Instance(module).exports;
         assert.throws(() => fresh[`tz_${trap}`](...args), WebAssembly.RuntimeError, trap);
       }
-      if (suite.trapKind && wasmTarget === "wasm32") {
-        // The kind of each trap: a violated precondition must trap as an assertion, before any allocation,
-        // element access or callback. An entry may name its own kind as a third element.
+      const wasmTrapEntries = [...traps, ...(suite.wasmTraps ?? [])];
+      if ((suite.trapKind || wasmTrapEntries.some((entry) => entry[2])) && wasmTarget === "wasm32") {
+        // The kind (and optional producer "line:column") of each trap: a violated precondition
+        // must trap with the expected kind and site, before any later allocation overtakes it.
         const traced = join(temporary, `${name}-trap-kinds-O${optimization}.wasm`);
         cli(["build", fixture, ...(suite.options ?? []), "--target", wasmTarget, ...wasmOptions, "--trap-info", `-O${optimization}`, "-o", traced]);
         const { sites } = JSON.parse(readFileSync(`${traced}.trap.json`, "utf8"));
         const boundary = createBoundary(new WebAssembly.Module(readFileSync(traced)), { sites });
-        for (const [trap, args, kind = suite.trapKind] of traps) {
+        for (const [trap, args, kind = suite.trapKind, location] of wasmTrapEntries) {
+          if (!kind) continue;
           const result = boundary.call(`tz_${trap}`, ...args);
           assert.equal(result.ok, false, `${name} O${optimization}: ${trap}(${args}) must trap`);
           assert.equal(result.trap.kind, kind, `${name} O${optimization}: ${trap}(${args}) trapped with the wrong kind`);
+          if (location) {
+            assert.equal(`${result.trap.line}:${result.trap.column}`, location, `${name} O${optimization}: ${trap}(${args}) trapped at the wrong location`);
+          }
         }
+      }
+      if (name === "fusion_traps" && wasmTarget === "wasm32") {
+        // Under a smaller --wasm-max-memory, WasmHeapFits<ubyte>(10000000) must stay trapping so
+        // an early exit in the consumer cannot skip the later producer iteration's heap check.
+        const small = join(temporary, `fusion_traps-small-O${optimization}.wasm`);
+        cli(["build", fixture, ...(suite.options ?? []), "--target", wasmTarget, ...wasmOptions, "--wasm-max-memory", "8MiB", "--trap-info", `-O${optimization}`, "-o", small]);
+        const { sites } = JSON.parse(readFileSync(`${small}.trap.json`, "utf8"));
+        const boundary = createBoundary(new WebAssembly.Module(readFileSync(small)), { sites });
+        const result = boundary.call("tz_seek_small", 0n);
+        assert.equal(result.ok, false, `fusion_traps O${optimization}: seek_small must trap under 8MiB limit`);
+        assert.equal(result.trap.kind, "allocation failed", `fusion_traps O${optimization}: seek_small trapped with wrong kind`);
       }
       if (name === "recursive_types") {
         const measured = join(temporary, `recursive-traps-${optimization}.wasm`);
