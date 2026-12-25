@@ -1041,6 +1041,13 @@ fn property_test(
         let bound = build.bind(result.name.unwrap(), build.name(held)?);
         ensures = Some(and(ensures, build.block(vec![bound], lines)?)?);
     }
+    let ensures = match (ensures, result.name) {
+        (Some(ensures), Some(_)) => Some(build.block(
+            vec![build.bind(held, build.name("$contract.result")?)],
+            ensures,
+        )?),
+        (ensures, _) => ensures,
+    };
     let verdict = build.construct(
         "Maybe.Maybe",
         "Some",
@@ -1049,62 +1056,8 @@ fn property_test(
             None => build.boolean(true)?,
         },
     )?;
-    fn rewrite_early_returns(
-        expr: &mut Expr,
-        held: &str,
-        result_ty: &TypeExpr,
-        verdict: &Expr,
-        build: &deriving::Build<'_>,
-    ) -> Result<(), Diagnostic> {
-        match &mut expr.kind {
-            ExprKind::Lambda(..) | ExprKind::Computation(..) => Ok(()),
-            ExprKind::Return(inner) => {
-                let ret_span = expr.span;
-                let mut ret_val = inner.take().map_or(
-                    Expr {
-                        kind: ExprKind::Unit,
-                        span: ret_span,
-                        depth: 1,
-                    },
-                    |boxed| *boxed,
-                );
-                rewrite_early_returns(&mut ret_val, held, result_ty, verdict, build)?;
-                let mut bind_ret = build.bind(held, ret_val);
-                bind_ret.annotation = Some(result_ty.clone());
-                let checked = build.block(vec![bind_ret], verdict.clone())?;
-                expr.kind = ExprKind::Return(Some(Box::new(checked)));
-                Ok(())
-            }
-            _ => {
-                let mut err = None;
-                expr.visit_mut(&mut |sub| {
-                    if err.is_some() {
-                        return false;
-                    }
-                    match &mut sub.kind {
-                        ExprKind::Lambda(..) | ExprKind::Computation(..) => false,
-                        ExprKind::Return(_) => {
-                            if let Err(e) =
-                                rewrite_early_returns(sub, held, result_ty, verdict, build)
-                            {
-                                err = Some(e);
-                            }
-                            false
-                        }
-                        _ => true,
-                    }
-                });
-                match err {
-                    Some(e) => Err(e),
-                    None => Ok(()),
-                }
-            }
-        }
-    }
     let result_ty = value_type(&function.result);
-    let mut cloned_body = function.body.clone();
-    rewrite_early_returns(&mut cloned_body, held, &result_ty, &verdict, &build)?;
-    let mut value = build.bind(held, cloned_body);
+    let mut value = build.bind("$contract.result", function.body.clone());
     value.annotation = Some(result_ty);
     bindings.push(value);
     let mut property = build.block(bindings, verdict)?;

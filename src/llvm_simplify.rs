@@ -1134,8 +1134,11 @@ impl<'a, 'g> Simplifier<'a, 'g> {
                 saved_mut.push(local.id);
             }
             if !local.mutable && !state.mutated.contains(&local.id) {
+                let allow_hoist = !(local.provenance == crate::syntax::Provenance::Generated
+                    && local.name == "$contract.result"
+                    && ce_inline::expr_contains_return(&rewritten_init));
                 if let Some((hoisted, known)) =
-                    self.extract_known_with_block(&rewritten_init, state, true)
+                    self.extract_known_with_block(&rewritten_init, state, allow_hoist)
                 {
                     if !hoisted.is_empty() && !known.borrowed {
                         state.changed = true;
