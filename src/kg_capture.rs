@@ -75,6 +75,10 @@ pub(crate) struct CapturedModule {
     pub(crate) origin: String,
     /// The index of the module's source in the analysis inputs.
     pub(crate) source: usize,
+    /// `Mode::Interface` bytes of declarations not reachable via `calls` edges (GC82).
+    pub(crate) declarations: Vec<u8>,
+    /// Source ranges of `const` initializers and `const def` parameter+body slices (GC82).
+    pub(crate) declaration_spans: Vec<(usize, usize)>,
 }
 
 #[derive(Clone, Debug)]
@@ -326,11 +330,14 @@ pub(super) fn collect_abstract(capture: &mut Capture, input: &Abstract<'_>) {
                 }
             }
         };
+        let (declarations, declaration_spans) = capture_declarations(source, module.program);
         let captured = CapturedModule {
             key: module.name.to_owned(),
             id: builder.module_id(module.name),
             origin,
             source,
+            declarations,
+            declaration_spans,
         };
         declare_module(&mut builder, module, &captured, &mut owners);
         builder.capture.modules.push(captured);
@@ -459,6 +466,93 @@ fn ownership_events(builder: &mut Builder<'_, '_>) {
         captured.insert(owners[&function].clone(), rows);
     }
     builder.capture.events = captured;
+}
+
+/// Encodes declarations that `calls` edges cannot trace (types, layouts, `const`, `const def`
+/// signatures, and `using`) via `Mode::Interface` and records source slices for `const`
+/// initializers and `const def` bodies (GC82).
+fn capture_declarations(source: usize, program: &Program) -> (Vec<u8>, Vec<(usize, usize)>) {
+    use crate::syntax_codec::{Mode, encode_value};
+    let const_fns: Vec<&FunctionDecl> = program
+        .functions
+        .iter()
+        .filter(|function| function.constant)
+        .collect();
+    if program.usings.is_empty()
+        && program.type_aliases.is_empty()
+        && program.constants.is_empty()
+        && program.extern_types.is_empty()
+        && program.extern_interfaces.is_empty()
+        && program.extern_classes.is_empty()
+        && program.extern_categories.is_empty()
+        && program.extern_protocols.is_empty()
+        && program.records.is_empty()
+        && program.unions.is_empty()
+        && program.c_layouts.is_empty()
+        && const_fns.is_empty()
+    {
+        return (Vec::new(), Vec::new());
+    }
+    let mut bytes = Vec::new();
+    let mut spans = Vec::new();
+    let mut push = |tag: u8, encoded: Result<Vec<u8>, _>| {
+        bytes.push(tag);
+        match encoded {
+            Ok(chunk) => {
+                bytes.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+                bytes.extend_from_slice(&chunk);
+            }
+            Err(_) => bytes.extend_from_slice(&u32::MAX.to_le_bytes()),
+        }
+    };
+    push(1, encode_value(&program.usings, source, Mode::Interface));
+    push(
+        2,
+        encode_value(&program.type_aliases, source, Mode::Interface),
+    );
+    push(
+        3,
+        encode_value(&program.extern_types, source, Mode::Interface),
+    );
+    push(
+        4,
+        encode_value(&program.extern_interfaces, source, Mode::Interface),
+    );
+    push(
+        5,
+        encode_value(&program.extern_classes, source, Mode::Interface),
+    );
+    push(
+        6,
+        encode_value(&program.extern_categories, source, Mode::Interface),
+    );
+    push(
+        7,
+        encode_value(&program.extern_protocols, source, Mode::Interface),
+    );
+    push(8, encode_value(&program.records, source, Mode::Interface));
+    push(9, encode_value(&program.unions, source, Mode::Interface));
+    push(
+        10,
+        encode_value(&program.c_layouts, source, Mode::Interface),
+    );
+    for decl in &program.constants {
+        push(11, encode_value(&decl.visibility, source, Mode::Interface));
+        push(12, encode_value(&decl.name, source, Mode::Interface));
+        push(13, encode_value(&decl.ty, source, Mode::Interface));
+        spans.push((decl.value.span.start, decl.value.span.end));
+    }
+    for decl in const_fns {
+        push(14, encode_value(decl, source, Mode::Interface));
+        let start = decl
+            .parameters
+            .first()
+            .map_or(decl.body.span.start, |param| {
+                param.name.span.start.min(decl.body.span.start)
+            });
+        spans.push((start, decl.body.span.end));
+    }
+    (bytes, spans)
 }
 
 /// The nodes of one module (appendix B3), in the order of the program's fields. `owners` gets

@@ -656,6 +656,7 @@ fn interim_data(
         version,
         complete: true,
         source_hash: String::new(),
+        manifests: None,
         target: None,
         counts: vec![("warnings".to_owned(), warnings)],
         modules: model_modules
@@ -666,6 +667,7 @@ fn interim_data(
                 origin: module.origin.clone(),
                 path: String::new(),
                 source: String::new(),
+                declarations: Some(module.declarations.clone()),
             })
             .collect(),
         files: files
@@ -730,6 +732,7 @@ fn manifest_for_modules(
                         source: inputs
                             .get(module.source)
                             .map_or_else(String::new, |input| digest(input.text.as_bytes())),
+                        declarations: Some(module.declarations.clone()),
                     })
                     .collect()
             } else {
@@ -754,6 +757,7 @@ fn manifest_for_modules(
                             source: inputs
                                 .get(module.source)
                                 .map_or_else(String::new, |input| digest(input.text.as_bytes())),
+                            declarations: Some(module.declarations.clone()),
                         }
                     },
                     |_, item| {
@@ -776,6 +780,7 @@ fn manifest_for_modules(
         version,
         complete,
         source_hash: target_hash.to_owned(),
+        manifests: Some(super::input::hex(&super::input::manifests_hash(project))),
         target: project
             .cache_target
             .map(|target| target.cache_key().to_owned()),

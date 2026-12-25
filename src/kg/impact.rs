@@ -639,7 +639,7 @@ fn dispatch_graph(head: &KgData) -> Digraph {
 
 fn affected_tests(base: &KgData, head: &KgData) -> (Tests, BTreeMap<String, Vec<String>>) {
     let none = BTreeMap::new();
-    if head.edges.is_none() {
+    if base.edges.is_none() || head.edges.is_none() {
         return (Tests::All("the KG has no graph".into()), none);
     }
     if (&base.meta.compiler, &base.meta.schema) != (&head.meta.compiler, &head.meta.schema) {
@@ -648,6 +648,15 @@ fn affected_tests(base: &KgData, head: &KgData) -> (Tests, BTreeMap<String, Vec<
     if base.meta.source_hash == head.meta.source_hash {
         return (Tests::Some(Vec::new()), none);
     }
+    if base.meta.manifests.is_none()
+        || head.meta.manifests.is_none()
+        || base.meta.manifests != head.meta.manifests
+    {
+        return (
+            Tests::All("the manifest or a dependency changed".into()),
+            none,
+        );
+    }
     let modules = changed_modules(base, head);
     if modules.is_empty() {
         return (
@@ -655,69 +664,94 @@ fn affected_tests(base: &KgData, head: &KgData) -> (Tests, BTreeMap<String, Vec<
             none,
         );
     }
+    fn decl_map(data: &KgData) -> BTreeMap<&str, Option<&str>> {
+        data.meta
+            .modules
+            .iter()
+            .map(|module| (module.name.as_str(), module.declarations.as_deref()))
+            .collect()
+    }
+    fn decl_of<'a>(map: &BTreeMap<&'a str, Option<&'a str>>, name: &str) -> Option<&'a str> {
+        match map.get(name) {
+            // A module missing on one side has no declarations of its own (GC82).
+            None => Some(""),
+            Some(value) => *value,
+        }
+    }
+    let (old_decls, new_decls) = (decl_map(base), decl_map(head));
+    if modules.iter().any(|name| {
+        let old = decl_of(&old_decls, name);
+        let new = decl_of(&new_decls, name);
+        old.is_none() || new.is_none() || old != new
+    }) {
+        return (Tests::All("a constant or a type changed".into()), none);
+    }
     if std_instance_in(base, &modules) || std_instance_in(head, &modules) {
         return (
             Tests::All("an instance of a std class changed".into()),
             none,
         );
     }
-    let graph = dispatch_graph(head).reversed();
-    let seeds: Vec<usize> = head
-        .nodes
-        .iter()
-        .filter(|node| modules.contains(&node.module) && node.kind != "module")
-        .filter_map(|node| head.index.number(&node.id))
-        .collect();
-    if algo::reaches_beyond(&graph, &seeds, MAX_DEPTH) {
+    type WalkResult = (BTreeMap<usize, Option<usize>>, BTreeSet<String>);
+    let walk = |data: &KgData| -> Option<WalkResult> {
+        let graph = dispatch_graph(data).reversed();
+        let seeds: Vec<usize> = data
+            .nodes
+            .iter()
+            .filter(|node| modules.contains(&node.module) && node.kind != "module")
+            .filter_map(|node| data.index.number(&node.id))
+            .collect();
+        if algo::reaches_beyond(&graph, &seeds, MAX_DEPTH) {
+            return None;
+        }
+        let visits = algo::bfs(&graph, &seeds, MAX_DEPTH, usize::MAX);
+        let parent: BTreeMap<usize, Option<usize>> = visits
+            .iter()
+            .map(|visit| (visit.node, visit.parent))
+            .collect();
+        let tests: BTreeSet<String> = visits
+            .iter()
+            .map(|visit| data.index.name(visit.node))
+            .filter(|id| id.starts_with("test:"))
+            .map(str::to_owned)
+            .collect();
+        Some((parent, tests))
+    };
+    let (Some((head_parent, head_tests)), Some((base_parent, base_tests))) =
+        (walk(head), walk(base))
+    else {
         return (
             Tests::All(format!("callers deeper than {MAX_DEPTH} calls")),
             none,
         );
-    }
-    let visits = algo::bfs(&graph, &seeds, MAX_DEPTH, usize::MAX);
-    let parent: BTreeMap<usize, Option<usize>> = visits
-        .iter()
-        .map(|visit| (visit.node, visit.parent))
-        .collect();
-    let mut tests: BTreeSet<String> = visits
-        .iter()
-        .map(|visit| head.index.name(visit.node))
-        .filter(|id| id.starts_with("test:"))
-        .map(str::to_owned)
-        .collect();
-    let removed: BTreeSet<&str> = base
-        .nodes
-        .iter()
-        .filter(|node| head.node(&node.id).is_none())
-        .map(|node| node.id.as_str())
-        .collect();
-    for edge in base.edges() {
-        if edge.rel == "calls"
-            && removed.contains(edge.to.as_str())
-            && edge.from.starts_with("test:")
-        {
-            tests.insert(edge.from.clone());
-        }
-    }
-    let tests: Vec<String> = tests
-        .into_iter()
+    };
+    let tests: Vec<String> = head_tests
+        .union(&base_tests)
         .filter(|id| head.node(id).is_some())
+        .cloned()
         .collect();
-    // The witness of each test: the chain from a changed node to it.
+    // The witness of each test: the chain from a changed node to it in head, or in base if the
+    // reaching declaration or edge was removed.
+    let chain_from = |data: &KgData, parent: &BTreeMap<usize, Option<usize>>, test: &str| {
+        let mut at = data.index.number(test)?;
+        if !parent.contains_key(&at) {
+            return None;
+        }
+        let mut chain = vec![test.to_owned()];
+        while let Some(Some(previous)) = parent.get(&at) {
+            chain.push(data.index.name(*previous).to_owned());
+            at = *previous;
+        }
+        chain.reverse();
+        Some(chain)
+    };
     let mut paths = BTreeMap::new();
     for test in &tests {
-        let Some(mut at) = head.index.number(test) else {
-            continue;
-        };
-        let mut chain = vec![test.clone()];
-        if parent.contains_key(&at) {
-            while let Some(Some(previous)) = parent.get(&at) {
-                chain.push(head.index.name(*previous).to_owned());
-                at = *previous;
-            }
-            chain.reverse();
+        if let Some(chain) =
+            chain_from(head, &head_parent, test).or_else(|| chain_from(base, &base_parent, test))
+        {
+            paths.insert(test.clone(), chain);
         }
-        paths.insert(test.clone(), chain);
     }
     (Tests::Some(tests), paths)
 }
@@ -896,7 +930,9 @@ mod tests {
             compiler: &'static str,
             schema: &'static str,
             hash: &'static str,
+            manifests: Option<&'static str>,
             modules: Vec<(&'static str, &'static str)>,
+            declarations: BTreeMap<&'static str, Option<&'static str>>,
         }
 
         impl Kg {
@@ -908,7 +944,9 @@ mod tests {
                     compiler: "tsuzuri 2026.12.14+stable.1",
                     schema: "tz-kg/1",
                     hash: "h",
+                    manifests: Some("m"),
                     modules: Vec::new(),
+                    declarations: BTreeMap::new(),
                 }
             }
 
@@ -995,6 +1033,7 @@ mod tests {
                     version: None,
                     complete: self.facts.is_some(),
                     source_hash: self.hash.into(),
+                    manifests: self.manifests.map(str::to_owned),
                     target: None,
                     counts: Vec::new(),
                     modules: self
@@ -1006,6 +1045,10 @@ mod tests {
                             origin: "project".into(),
                             path: format!("{name}.tz"),
                             source: (*source).into(),
+                            declarations: match self.declarations.get(name) {
+                                Some(value) => value.map(str::to_owned),
+                                None => Some(String::new()),
+                            },
                         })
                         .collect(),
                     files: files
@@ -1222,15 +1265,34 @@ mod tests {
             #[rustfmt::skip]
             let rows: Vec<(&str, Kg, Vec<&str>)> = vec![
                 ("T1", Kg { edges: None, hash: "h2", ..base.clone() }, vec!["tests: all 2 (the KG has no graph)"]),
+                ("T1-base", Kg { edges: None, ..base.clone() }, vec!["tests: all 2 (the KG has no graph)"]),
                 ("T2", Kg { compiler: "tsuzuri 0.2.0", hash: "h2", ..base.clone() }, vec!["tests: all 2 (the compiler changed)"]),
                 ("T3", Kg { schema: "tz-kg/2", hash: "h2", ..base.clone() }, vec!["tests: all 2 (the compiler changed)"]),
                 ("T4", base.clone(), vec!["tests: 0 of 2 affected"]),
+                ("T4b-manifest-diff", Kg { manifests: Some("m2"), hash: "h2", modules: vec![("P", "9"), ("Q", "2")], ..base.clone() }, vec!["tests: all 2 (the manifest or a dependency changed)"]),
+                ("T4b-manifest-none", Kg { manifests: None, hash: "h2", modules: vec![("P", "9"), ("Q", "2")], ..base.clone() }, vec!["tests: all 2 (the manifest or a dependency changed)"]),
                 ("T5", with(&base, vec![("P", "1"), ("Q", "2")]), vec!["tests: all 2 (the manifest or a dependency changed)"]),
+                ("T5b-decl-diff", Kg { declarations: BTreeMap::from([("P", Some("d1"))]), ..with(&base, vec![("P", "9"), ("Q", "2")]) }, vec!["tests: all 2 (a constant or a type changed)"]),
+                ("T5b-decl-none", Kg { declarations: BTreeMap::from([("P", None)]), ..with(&base, vec![("P", "9"), ("Q", "2")]) }, vec!["tests: all 2 (a constant or a type changed)"]),
                 ("T6", with(&base, vec![("P", "9"), ("Q", "2")]), vec!["tests: 2 of 2 affected", "  test:P.t", "  test:Q.u"]),
                 ("T6b", with(&base, vec![("P", "1"), ("Q", "9")]), vec!["tests: 1 of 2 affected", "  test:Q.u"]),
             ];
             for (row, head, expected) in rows {
-                assert_eq!(tests_of(&base, &head), expected, "row {row}");
+                if row == "T1-base" {
+                    assert_eq!(
+                        tests_of(
+                            &head,
+                            &Kg {
+                                hash: "h2",
+                                ..base.clone()
+                            }
+                        ),
+                        expected,
+                        "row {row}"
+                    );
+                } else {
+                    assert_eq!(tests_of(&base, &head), expected, "row {row}");
+                }
             }
         }
 
@@ -1279,6 +1341,60 @@ mod tests {
             .node("Q.alt", "def", "def alt :: i64 -> i64")
             .in_module("T", "test:T.t", "test", "test \"t\"")
             .edge("calls", "test:T.t", "Q.alt");
+            assert_eq!(
+                tests_of(&base, &head),
+                ["tests: 1 of 1 affected", "  test:T.t"]
+            );
+            // T8b: indirect deletion through a helper function (GC82).
+            let base = Kg {
+                modules: vec![("P", "1"), ("Q", "1"), ("T", "1")],
+                ..Kg::new()
+            }
+            .node("P.gone", "def", "def gone :: i64 -> i64")
+            .node("Q.wrap", "def", "def wrap :: i64 -> i64")
+            .in_module("T", "test:T.t", "test", "test \"t\"")
+            .edge("calls", "Q.wrap", "P.gone")
+            .edge("calls", "test:T.t", "Q.wrap");
+            let head = Kg {
+                hash: "h2",
+                modules: vec![("P", "2"), ("Q", "1"), ("T", "1")],
+                ..Kg::new()
+            }
+            .node("Q.wrap", "def", "def wrap :: i64 -> i64")
+            .in_module("T", "test:T.t", "test", "test \"t\"")
+            .edge("calls", "test:T.t", "Q.wrap");
+            assert_eq!(
+                tests_of(&base, &head),
+                ["tests: 1 of 1 affected", "  test:T.t"]
+            );
+            // T8c: removed instance override reached via dispatch in base (GC82).
+            let base = Kg {
+                modules: vec![("P", "1"), ("Q", "1"), ("T", "1")],
+                ..Kg::new()
+            }
+            .node("P.K", "class", "class K<'a>")
+            .node("P.K.m", "method", "def m :: ref 'a -> i64")
+            .in_module("Q", "instance:K<Q.R>", "instance", "instance K<Q.R>")
+            .in_module(
+                "Q",
+                "instance:K<Q.R>.m",
+                "method",
+                "def m :: ref Q.R -> i64",
+            )
+            .in_module("T", "test:T.t", "test", "test \"t\"")
+            .edge("instance_of", "instance:K<Q.R>", "P.K")
+            .edge("calls", "test:T.t", "P.K.m");
+            let head = Kg {
+                hash: "h2",
+                modules: vec![("P", "1"), ("Q", "2"), ("T", "1")],
+                ..Kg::new()
+            }
+            .node("P.K", "class", "class K<'a>")
+            .node("P.K.m", "method", "def m :: ref 'a -> i64")
+            .in_module("Q", "instance:K<Q.R>", "instance", "instance K<Q.R>")
+            .in_module("T", "test:T.t", "test", "test \"t\"")
+            .edge("instance_of", "instance:K<Q.R>", "P.K")
+            .edge("calls", "test:T.t", "P.K.m");
             assert_eq!(
                 tests_of(&base, &head),
                 ["tests: 1 of 1 affected", "  test:T.t"]

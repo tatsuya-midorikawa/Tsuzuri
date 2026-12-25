@@ -79,6 +79,7 @@ pub fn files() -> Result<Files, Diagnostic> {
             source: inputs.get(module.source).map_or_else(String::new, |input| {
                 super::input::digest(input.text.as_bytes())
             }),
+            declarations: None,
         })
         .collect();
     let count = |path: &str| {
@@ -94,6 +95,7 @@ pub fn files() -> Result<Files, Diagnostic> {
         version: None,
         complete: true,
         source_hash: sources_hash(),
+        manifests: None,
         target: None,
         counts: vec![
             ("modules".to_owned(), model.modules().len() as u64),

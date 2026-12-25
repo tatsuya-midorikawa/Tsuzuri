@@ -6,6 +6,7 @@
   "version": "0.1.0",
   "complete": true,
   "source_hash": "11f84205cd27ee34ad648aa6d9b066373acd930034ff2991ce3d764f03da8665",
+  "manifests": "97b79221d4139616a3c63de73d71566ce1815cca9ba38b55bca4c109e8c14c03",
   "counts": {
     "modules": 3,
     "nodes": 14,
@@ -19,9 +20,9 @@
     "l2_omitted": 0
   },
   "modules": [
-    {"name":"Acme::Shop::Cart","key":"Cart","origin":"project","path":"Cart.tz","source":"c8c348888d52c1d983daffa18a714c1e9e15e59a36f3d31d8cee28030ca6c388"},
-    {"name":"Acme::Shop::Main","key":"Main","origin":"project","path":"Main.tz","source":"d7208bd0a04aed88790357d4a0edde9cbb0b5aa25a44ea69910d70e700a1ae65"},
-    {"name":"Acme::Shop::Report","key":"Report","origin":"project","path":"Report.tz","source":"131ed65943f09628703a28f542e7fb563cc270b659c131e3536ae6718b8bd95a"}
+    {"name":"Acme::Shop::Cart","key":"Cart","origin":"project","path":"Cart.tz","source":"c8c348888d52c1d983daffa18a714c1e9e15e59a36f3d31d8cee28030ca6c388","declarations":"1f06cf6eed9562b08a06fb93e9a43479e096e92c67f2ae5e480293dba16a2ca1"},
+    {"name":"Acme::Shop::Main","key":"Main","origin":"project","path":"Main.tz","source":"d7208bd0a04aed88790357d4a0edde9cbb0b5aa25a44ea69910d70e700a1ae65","declarations":""},
+    {"name":"Acme::Shop::Report","key":"Report","origin":"project","path":"Report.tz","source":"131ed65943f09628703a28f542e7fb563cc270b659c131e3536ae6718b8bd95a","declarations":"2c7645b05dfd18c315b777de68bfc571609019ebe6ee14fb6149913d389eeb6b"}
   ],
   "files": {
     "brief/L0.md": "4122ac4cbf888693a02c322cd7140bccaa6ac5dd80b38e12ce186667b304bd74",
