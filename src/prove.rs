@@ -336,6 +336,7 @@ fn render(
 ) -> String {
     let types = module.types();
     match (value, ty) {
+        (smt::Value::Tracked(inner, _), _) => render(inner, ty, module, model),
         (_, Type::Reference(inner, _)) => render(value, inner, module, model),
         (smt::Value::Unit, _) => "()".into(),
         (smt::Value::Bool(term), _) => match model.get(term) {
@@ -468,6 +469,7 @@ fn prove_function(
                 }
             }
         }
+        translator.drop_remaining(&result_value, function.span)?;
         Ok(())
     })();
     if let Err(error) = translated {
