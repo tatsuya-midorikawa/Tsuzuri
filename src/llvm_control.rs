@@ -1477,7 +1477,12 @@ impl FunctionEmitter<'_, '_> {
         let done = self.label();
         let failure = self.label();
         let labels: Vec<_> = arms.iter().map(|_| self.label()).collect();
-        let switch = self.switch_plan(local, arms);
+        // LLVM AArch64 `-O0` GlobalISel lowers `switch i128` jump tables using only the low 64 bits
+        // (Apple clang 21.0.0, clang 23.1.7), and the fast backend does not translate switches
+        // wider than 64 bits. Keep `switch_plan` unchanged so `lookup_match` still emits tables.
+        let switch = self
+            .switch_plan(local, arms)
+            .filter(|plan| !matches!(plan.selector, Type::Integer(bits, _) if bits > 64));
         let seq_plan = if switch.is_none() {
             self.seq_dispatch_plan(local, arms)
         } else {
