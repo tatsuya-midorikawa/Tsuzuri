@@ -362,6 +362,61 @@ fn dense_holes n =
     | 5 -> 50
     | _ -> 42
 
+// GA75: 128-bit integer matches avoid `switch i128` while keeping wide lookup tables.
+export def wide_switch :: own i64 -> own i64 -> i64
+fn wide_switch high low =
+    let value = (high as i128u) * 18446744073709551616i128u + (low as i128u)
+    match value with
+    | 0i128u -> low + 1
+    | 1i128u -> low + 2
+    | 2i128u -> low + 3
+    | 3i128u -> low + 4
+    | 4i128u -> low + 5
+    | 5i128u -> low + 6
+    | 6i128u -> low + 7
+    | 7i128u -> low + 8
+    | 8i128u -> low + 9
+    | 9i128u -> low + 10
+    | _ -> -1
+
+export def wide_switch_signed :: own i64 -> own i64 -> i64
+fn wide_switch_signed high low =
+    let value = (high as i128) * 18446744073709551616i128 + (low as i128)
+    match value with
+    | -8i128 -> high + 1
+    | -7i128 -> high + 2
+    | -6i128 -> high + 3
+    | -5i128 -> high + 4
+    | -4i128 -> high + 5
+    | -3i128 -> high + 6
+    | -2i128 -> high + 7
+    | -1i128 -> high + 8
+    | 100i128 -> high + 9
+    | 101i128 -> high + 10
+    | 102i128 -> high + 11
+    | 103i128 -> high + 12
+    | 104i128 -> high + 13
+    | 105i128 -> high + 14
+    | 106i128 -> high + 15
+    | 107i128 -> high + 16
+    | _ -> -100
+
+export def wide_table :: own i64 -> own i64 -> i64
+fn wide_table high low =
+    let value = (high as i128u) * 18446744073709551616i128u + (low as i128u)
+    match value with
+    | 0i128u -> 1
+    | 1i128u -> 2
+    | 2i128u -> 3
+    | 3i128u -> 4
+    | 4i128u -> 5
+    | 5i128u -> 6
+    | 6i128u -> 7
+    | 7i128u -> 8
+    | 8i128u -> 9
+    | 9i128u -> 10
+    | _ -> 0
+
 export def numeric_patterns :: own f64 -> i64
 fn numeric_patterns n = match n with | 0.0 -> 1 | 1.5 -> 2 | _ -> 3
 

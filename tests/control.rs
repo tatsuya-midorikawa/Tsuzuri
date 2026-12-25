@@ -1206,6 +1206,47 @@ fn control_lowering_is_direct_and_tail_calls_stay_loops() {
 }
 
 #[test]
+fn i128_match_avoids_switch_and_keeps_wide_lookup_table() {
+    fn pick_body(ir: &str) -> &str {
+        ir.split("\ndefine ")
+            .find(|function| {
+                function
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.contains(" @tz.fn.Main.pick("))
+            })
+            .unwrap_or_else(|| panic!("missing @tz.fn.Main.pick in:\n{ir}"))
+            .split("\n}")
+            .next()
+            .unwrap()
+    }
+    let unsigned_ir = accepts(
+        "def pick :: i128u -> i64 -> i64 = \\value offset ->\n    match value with\n    | 0i128u -> offset + 1\n    | 1i128u -> offset + 2\n    | 2i128u -> offset + 3\n    | 3i128u -> offset + 4\n    | 4i128u -> offset + 5\n    | 5i128u -> offset + 6\n    | 6i128u -> offset + 7\n    | 7i128u -> offset + 8\n    | 100i128u -> offset + 9\n    | 101i128u -> offset + 10\n    | 102i128u -> offset + 11\n    | 103i128u -> offset + 12\n    | 104i128u -> offset + 13\n    | 105i128u -> offset + 14\n    | 106i128u -> offset + 15\n    | 107i128u -> offset + 16\n    | _ -> offset\n",
+    );
+    let unsigned_body = pick_body(&unsigned_ir);
+    assert!(!unsigned_body.contains("switch i128"), "{unsigned_body}");
+    assert!(unsigned_body.contains("icmp eq i128"), "{unsigned_body}");
+
+    let signed_ir = accepts(
+        "def pick :: i128 -> i64 -> i64 = \\value offset ->\n    match value with\n    | -8i128 -> offset + 1\n    | -7i128 -> offset + 2\n    | -6i128 -> offset + 3\n    | -5i128 -> offset + 4\n    | -4i128 -> offset + 5\n    | -3i128 -> offset + 6\n    | -2i128 -> offset + 7\n    | -1i128 -> offset + 8\n    | 100i128 -> offset + 9\n    | 101i128 -> offset + 10\n    | 102i128 -> offset + 11\n    | 103i128 -> offset + 12\n    | 104i128 -> offset + 13\n    | 105i128 -> offset + 14\n    | 106i128 -> offset + 15\n    | 107i128 -> offset + 16\n    | _ -> offset\n",
+    );
+    let signed_body = pick_body(&signed_ir);
+    assert!(!signed_body.contains("switch i128"), "{signed_body}");
+    assert!(signed_body.contains("icmp eq i128"), "{signed_body}");
+
+    let i64_ir = accepts(
+        "def pick :: i64 -> i64 -> i64 = \\value offset ->\n    match value with\n    | 0 -> offset + 1\n    | 1 -> offset + 2\n    | 2 -> offset + 3\n    | 3 -> offset + 4\n    | 4 -> offset + 5\n    | 5 -> offset + 6\n    | 6 -> offset + 7\n    | 7 -> offset + 8\n    | 100 -> offset + 9\n    | 101 -> offset + 10\n    | 102 -> offset + 11\n    | 103 -> offset + 12\n    | 104 -> offset + 13\n    | 105 -> offset + 14\n    | 106 -> offset + 15\n    | 107 -> offset + 16\n    | _ -> offset\n",
+    );
+    assert!(pick_body(&i64_ir).contains("switch i64"), "{i64_ir}");
+
+    let table_ir = accepts(
+        "def pick :: i128u -> i64 = \\value ->\n    match value with\n    | 0i128u -> 1\n    | 1i128u -> 2\n    | 2i128u -> 3\n    | 3i128u -> 4\n    | 4i128u -> 5\n    | 5i128u -> 6\n    | 6i128u -> 7\n    | 7i128u -> 8\n    | 8i128u -> 9\n    | 9i128u -> 10\n    | 10i128u -> 11\n    | 11i128u -> 12\n    | _ -> 0\n",
+    );
+    assert!(table_ir.contains("@tz.match.table."), "{table_ir}");
+    assert!(!pick_body(&table_ir).contains("switch i128"), "{table_ir}");
+}
+
+#[test]
 fn unroll_hint_goes_only_to_a_table_lookup_reduction_that_llvm_can_unroll() {
     // F16: LLVM reports a hint that it cannot honor (`loop not unrolled`), and it unrolls a hinted
     // loop before it tries to vectorize it.
