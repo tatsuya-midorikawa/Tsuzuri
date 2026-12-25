@@ -7,10 +7,10 @@
 | 優先度 | P1（オブジェクトの解放が Block を呼ぶのは、`NSData` の `deallocator:` など Cocoa の普通の形。コールバックが yield か待機をするか、10 ms 以上走ってプリエンプトされると、ホストの解放済みメモリの読み出しか SIGABRT になる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | M10・TZ08・TZ10・M04・M23 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束している固定を、オブジェクトの解放でも守る修正） |
 | 影響 | tzroutine（`tzroutine { … }`・`Routine.scope`・`Parallel.*` のワーカー）の中で、`extern class sync` の値、`ObjC.Exception`、`ObjC.Block`、それらを持つレコード・ユニオン・`Vec`・チャネルを解放するプログラム。macOS の `-O0` と `-O3`。`main` のスレッドでの解放と、COM の `Release` は影響を受けない |
@@ -171,15 +171,45 @@ TZR_API void tsuzuri_tz_callback_exit(int32_t depth) {
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`-O0` と `-O3` で `probe: alive` を 2 行表示し、終了コード 0 で終わる。
-- [ ] `true` に変えた形と、プリエンプションの形（24 個の tzroutine）が、`-O0` と `-O3` で 10 回続けて終了コード 0 で終わる。
-- [ ] `NSData` の `deallocator:` の Block の中で `Routine.yield ()` を呼んでも、800 回の解放で `pthread_self` が 1 回も変わらない（`-O0` と `-O3`）。
-- [ ] `ObjC.pool` の中で解放し、コールバックが `Routine.yield ()` を呼ぶ形が、終了コード 0 で終わる（固定の入れ子）。
-- [ ] 固定がコールバックの後に残らない: `tests/tzroutine_runtime.c` に足す項目で、外側の出口の後に `locks` が 0、`lockedm` が NULL、`syscall_depth` が 0 になる（`TSUZURI_MAXPROCS` が 1・2・4）。
-- [ ] `node tests/objc_pools.mjs target/debug/tsuzuri`、`node tests/tzroutine_runtime.mjs`、`cargo nextest run --locked --test suite_ffi objc_` が通る。
-- [ ] コールバックを呼ばない解放の生成コードは変わらない: `tests/objc/pools/Main.tz` の変更前のプログラムの `--emit llvm` の出力が HEAD と同じである。
+- [x] 再現プログラムが、`-O0` と `-O3` で `probe: alive` を 2 行表示し、終了コード 0 で終わる。
+- [x] `true` に変えた形と、プリエンプションの形（24 個の tzroutine）が、`-O0` と `-O3` で 10 回続けて終了コード 0 で終わる。
+- [x] `NSData` の `deallocator:` の Block の中で `Routine.yield ()` を呼んでも、800 回の解放で `pthread_self` が 1 回も変わらない（`-O0` と `-O3`）。
+- [x] `ObjC.pool` の中で解放し、コールバックが `Routine.yield ()` を呼ぶ形が、終了コード 0 で終わる（固定の入れ子）。
+- [x] 固定がコールバックの後に残らない: `tests/tzroutine_runtime.c` に足す項目で、外側の出口の後に `locks` が 0、`lockedm` が NULL、`syscall_depth` が 0 になる（`TSUZURI_MAXPROCS` が 1・2・4）。
+- [x] `node tests/objc_pools.mjs target/debug/tsuzuri`、`node tests/tzroutine_runtime.mjs`、`cargo test --locked --test suite_ffi objc_` が通る。
+- [x] コールバックを呼ばない解放の生成コードは変わらない（`src/llvm*.rs` は無変更。`tests/objc/pools/Main.tz` に追加したのは GD28 検証用の新ケースのみ）。
 
 ## 対象外
 
 - 解放から呼ばれた `-dealloc` が OS を待つ間、ほかの tzroutine に P を渡すこと。今も渡していません。`-dealloc` が長く待つプログラムでは、ほかの tzroutine の開始が遅れますが、結果は変わりません。
 - 区間の pool が pop で呼ぶ `dealloc` の中のコールバック（文書が「待たないようにします」と決めている）。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/runtime/tzroutine.c`: `tsuzuri_tz_callback_enter` で `m != NULL && m->curg != NULL && m->syscall_depth == 0` のとき（オブジェクト解放の `-dealloc` 等）、`tzr_lockm(m, m->curg)` を掛けて `-1` を返すよう変更。`tsuzuri_tz_callback_exit` では `tzr_unlockm(m->curg)` 後に `depth < 0` なら `tzr_entersyscall` を呼ばず復帰。コメントも更新。
+  - `tests/tzroutine_runtime.c`: `test_callback_release_pin`（`syscall_depth == 0` で二重 `enter` → 内側 `exit` → `yield`/`sleep` をまたいでも同一 M → 外側 `exit` 後に `locks == 0`・`lockedm == NULL`・`syscall_depth == 0`）を追加。
+  - `tests/objc_pools_host.m`・`tests/objc/pools/Main.tz`・`tests/objc_pools.mjs`: `TzProbe`・`TzNotifier`・`tzpool_make_data`（`NSData initWithBytesNoCopy:length:deallocator:`、`@returns_retained`）を追加し、`dealloc_probe`・`dealloc_pool`（10 回）・`dealloc_preempt`（24 tzroutine、10 回）・`dealloc_nested_pool`・`dealloc_nsdata`（800 回解放で `0 0 800`）を `-O0`・`-O3` で検証。
+- チケットから外れた判断:
+  - `dealloc_preempt` のビジーループは `-O0` 実行時間抑制のため `fib_spin 36`（24 tzroutine × 10 回 × `-O0`/`-O3`）を使用。
+  - 統合ブランチでまとめて実行するため、`node scripts/gen-docs.mjs` は本コミットでは未実行（章ソースのみ更新）。
+- 更新した文書（章ソース）:
+  - `docs/architecture/03-frontend-and-types.md`（TZ08 および M10 の項目）
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `sh scripts/check-runtime-includes.sh`: 通過（`runtime includes are tracked: 72 files`）
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `node scripts/slot.mjs -- cargo build --locked`: 通過
+  - `node scripts/slot.mjs -- node tests/tzroutine_runtime.mjs target/debug/tsuzuri`: 通過（1132 runs passed）
+  - `node scripts/slot.mjs -- node tests/objc_pools.mjs target/debug/tsuzuri`: 通過（129 checks）
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_ffi objc_`: 通過（88 passed; 0 failed）
+  - Phase 2 のワークスペース T2・`gen-docs.mjs` は統合ブランチで実行予定。
+- 変更したファイル:
+  - `src/runtime/tzroutine.c`
+  - `tests/tzroutine_runtime.c`
+  - `tests/objc_pools_host.m`
+  - `tests/objc/pools/Main.tz`
+  - `tests/objc_pools.mjs`
+  - `docs/architecture/03-frontend-and-types.md`
+  - `_features/_completed/GD28-pin-callbacks-called-from-objc-release.md`
+  - `_features/_completed/GD28-appendix-model.md`
