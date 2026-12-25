@@ -441,30 +441,66 @@ fn is_param_ref_expr(mut expr: &TypedExpr, local_id: usize) -> bool {
     }
 }
 
-fn is_serial_call_slot_under(
+pub(in crate::ownership) fn builtin_serial_callback_arity(
+    builtin: crate::check::Builtin,
+    index: usize,
+) -> Option<usize> {
+    if !crate::check::scoped_serial_builtin_callback_params(builtin).contains(&index) {
+        return None;
+    }
+    match builtin.scheme().parameters.get(index)? {
+        crate::check::BuiltinType::Function(params, _) => Some(params.len()),
+        _ => None,
+    }
+}
+
+/// Number of arguments passed by user function (or `$builtin` wrapper) `id` to callback slot
+/// `index`, or `None` if that slot is not proven synchronous and serial (GA95).
+pub(in crate::ownership) fn user_serial_callback_arity(
+    module: &CheckedModule,
+    serial: &[BTreeSet<usize>],
+    id: usize,
+    index: usize,
+) -> Option<usize> {
+    let target = module.functions.get(id)?;
+    let slot = target.capture_count + index;
+    if !serial[id].contains(&slot) {
+        return None;
+    }
+    if target.module == "$builtin"
+        && let E::Call(callee, _) = &target.body.kind
+        && let E::Function(crate::check::FunctionRef::Builtin(inst)) = &callee.kind
+    {
+        return builtin_serial_callback_arity(inst.builtin, index);
+    }
+    callback_function_arity(&target.parameters.get(slot)?.ty)
+}
+
+fn serial_call_slot_arity(
     module: &CheckedModule,
     serial: &[BTreeSet<usize>],
     mut callee: &TypedExpr,
     index: usize,
     total_args: usize,
-) -> bool {
+) -> Option<usize> {
     while let E::Cast(inner) = &callee.kind {
         callee = inner;
     }
     match &callee.kind {
         E::Function(crate::check::FunctionRef::User(cid)) | E::GenericFunction(cid, _) => {
-            module.functions.get(*cid).is_some_and(|target| {
-                let arity = target.parameters.len() - target.capture_count;
-                total_args == arity && serial[*cid].contains(&(target.capture_count + index))
-            })
+            let target = module.functions.get(*cid)?;
+            let arity = target.parameters.len() - target.capture_count;
+            (total_args == arity)
+                .then(|| user_serial_callback_arity(module, serial, *cid, index))
+                .flatten()
         }
         E::Function(crate::check::FunctionRef::Builtin(instance)) => {
             let arity = instance.builtin.scheme().parameters.len();
-            total_args == arity
-                && crate::check::scoped_serial_builtin_callback_params(instance.builtin)
-                    .contains(&index)
+            (total_args == arity)
+                .then(|| builtin_serial_callback_arity(instance.builtin, index))
+                .flatten()
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -474,7 +510,7 @@ fn body_uses_callback_serially(
     expr: &TypedExpr,
     local_id: usize,
     arity: usize,
-    approved_closure_slot: bool,
+    approved_closure_slot: Option<usize>,
 ) -> bool {
     if !expr_mentions_local(expr, local_id) {
         return true;
@@ -487,7 +523,7 @@ fn body_uses_callback_serially(
         | E::BorrowOperand(_)
             if is_param_ref_expr(expr, local_id) =>
         {
-            approved_closure_slot
+            approved_closure_slot.is_some_and(|args| arity <= args)
         }
         E::Cast(inner) | E::BorrowOperand(inner) => body_uses_callback_serially(
             module,
@@ -498,7 +534,14 @@ fn body_uses_callback_serially(
             approved_closure_slot,
         ),
         E::Closure(cid, captures) => {
-            if !approved_closure_slot {
+            let Some(max_args) = approved_closure_slot else {
+                return false;
+            };
+            if module
+                .functions
+                .get(*cid)
+                .is_none_or(|f| f.parameters.len().saturating_sub(f.capture_count) > max_args)
+            {
                 return false;
             }
             let matching: Vec<usize> = captures
@@ -512,7 +555,10 @@ fn body_uses_callback_serially(
             }
         }
         E::Lambda(lam) => {
-            if !approved_closure_slot
+            let Some(max_args) = approved_closure_slot else {
+                return false;
+            };
+            if lam.parameters.len() > max_args
                 || lam.owned
                 || !lam.recursive.is_empty()
                 || matches!(expr.ty, Type::Once(_))
@@ -524,7 +570,7 @@ fn body_uses_callback_serially(
                 return true;
             }
             !lam.captures.iter().any(|c| c.id == local_id)
-                || body_uses_callback_serially(module, serial, &lam.body, local_id, arity, false)
+                || body_uses_callback_serially(module, serial, &lam.body, local_id, arity, None)
         }
         E::Call(callee, arguments) => {
             if let E::Function(crate::check::FunctionRef::Builtin(inst)) = &callee.kind
@@ -553,7 +599,7 @@ fn body_uses_callback_serially(
                 return false;
             }
             let idx = mentioning[0];
-            let slot_ok = is_serial_call_slot_under(module, serial, callee, idx, arguments.len());
+            let slot_ok = serial_call_slot_arity(module, serial, callee, idx, arguments.len());
             body_uses_callback_serially(module, serial, &arguments[idx], local_id, arity, slot_ok)
         }
         E::Binary(crate::syntax::BinaryOp::Pipe, left, right) => {
@@ -564,13 +610,8 @@ fn body_uses_callback_serially(
             }
             let (callee, prefix) = super::piped_application(right);
             if left_has {
-                let slot_ok = is_serial_call_slot_under(
-                    module,
-                    serial,
-                    callee,
-                    prefix.len(),
-                    prefix.len() + 1,
-                );
+                let slot_ok =
+                    serial_call_slot_arity(module, serial, callee, prefix.len(), prefix.len() + 1);
                 return body_uses_callback_serially(module, serial, left, local_id, arity, slot_ok);
             }
             if prefix.is_empty() {
@@ -588,32 +629,32 @@ fn body_uses_callback_serially(
                 return false;
             }
             let idx = mentioning[0];
-            let slot_ok = is_serial_call_slot_under(module, serial, callee, idx, prefix.len() + 1);
+            let slot_ok = serial_call_slot_arity(module, serial, callee, idx, prefix.len() + 1);
             body_uses_callback_serially(module, serial, &prefix[idx], local_id, arity, slot_ok)
         }
         E::NewArray(length, init) | E::NewList(length, init) => {
             if expr_mentions_local(length, local_id) && expr_mentions_local(init, local_id) {
                 return false;
             }
-            body_uses_callback_serially(module, serial, length, local_id, arity, false)
-                && body_uses_callback_serially(module, serial, init, local_id, arity, true)
+            body_uses_callback_serially(module, serial, length, local_id, arity, None)
+                && body_uses_callback_serially(module, serial, init, local_id, arity, Some(1))
         }
         E::RoutineGo(_) | E::HostCall(..) | E::DynDispatch { .. } => false,
         E::Block { bindings, result } => {
             for (local, value) in bindings {
-                if !body_uses_callback_serially(module, serial, value, local_id, arity, false) {
+                if !body_uses_callback_serially(module, serial, value, local_id, arity, None) {
                     return false;
                 }
                 if local.id == local_id {
                     return true;
                 }
             }
-            body_uses_callback_serially(module, serial, result, local_id, arity, false)
+            body_uses_callback_serially(module, serial, result, local_id, arity, None)
         }
         _ => {
             let mut ok = true;
             let _ = expr.try_for_each_child(&mut |child| {
-                if ok && !body_uses_callback_serially(module, serial, child, local_id, arity, false)
+                if ok && !body_uses_callback_serially(module, serial, child, local_id, arity, None)
                 {
                     ok = false;
                 }
@@ -707,7 +748,7 @@ pub(in crate::ownership) fn compute_serial_callbacks(
                     changed = true;
                     continue;
                 };
-                if !body_uses_callback_serially(module, &serial, &func.body, param.id, arity, false)
+                if !body_uses_callback_serially(module, &serial, &func.body, param.id, arity, None)
                 {
                     serial[id].remove(&idx);
                     changed = true;

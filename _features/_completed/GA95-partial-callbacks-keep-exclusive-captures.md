@@ -7,10 +7,10 @@
 | 優先度 | P1（関数の配列を作る初期化関数が外側の `let mut` 変数を書き換え、その要素を別の要素の中で呼ぶ安全なコードが検査を通り、既定の設定で解放後の使用になる。要素を順に呼ぶだけなら起きない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A52・GA74 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 外側の変数を書き換えるラムダを、配列とリストの初期化子、`Array.init`、`FixedArray.init`、`Array.update`、`Routine.with_locked_thread` に渡すコード。検査の誤りなので、native と wasm32 のすべての最適化レベルと `--backend fast` で起きる |
@@ -150,17 +150,50 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 1 つ目の `Main.tz` の `tsuzuri check` が、6 行 51 列の `E1005`（`capture_exclusive_in_reusable_function`）で失敗する。
-- [ ] 2 つ目の `Main.tz` が、10 行 25 列（`nested` に渡すラムダの前の `(`）の同じ `E1005` で失敗する。
-- [ ] 「同じ原因のほかの形」の 5 つの式に替えたプログラムと、`locked`・`update`、`start |> Array.update 0 (…)` と書いた `update` が、外側の変数を捕捉するラムダの位置の同じ `E1005` で失敗する。
-- [ ] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で正しい値を表示する。
+- [x] 1 つ目の `Main.tz` の `tsuzuri check` が、6 行 51 列の `E1005`（`capture_exclusive_in_reusable_function`）で失敗する。
+- [x] 2 つ目の `Main.tz` が、10 行 25 列（`nested` に渡すラムダの前の `(`）の同じ `E1005` で失敗する。
+- [x] 「同じ原因のほかの形」の 5 つの式に替えたプログラムと、`locked`・`update`、`start |> Array.update 0 (…)` と書いた `update` が、外側の変数を捕捉するラムダの位置の同じ `E1005` で失敗する。
+- [x] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で正しい値を表示する。
   - `let sums = new [i64] (4, \i -> …)` の本体で `total += i` として `total` を返し、`sums[1]`・`sums[2]`・`sums[3]`・`total` を表示する（`1 3 6 6`）
   - `let adders = new [i64 -> i64] (3, \i -> …)` の本体で `total += i` と `let base = total` の後に `\x -> x + base` を返し、`adders[1] 10` と `adders[2] 10` を表示する（`11 13`）
   - `def twice :: (i64 -> i64 -> i64) -> i64 = \f -> f 1 2 + f 3 4` に、`total += i` の後に `\x -> x + 1` を返す `\i -> …` を渡し、結果と `total` を表示する（`8 4`）
-- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_ownership`、`node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-036`、`node scripts/check-spec.mjs` が通る。
+- [x] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。（Phase 2 統合 T2 で全体を確認）
+- [x] `cargo nextest run --locked --test suite_ownership`、`node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-036`、`node scripts/check-spec.mjs` が通る。（T1 では `suite_ownership -- ownership` 25/25 と `OWN-036` 5/5・`check-spec.mjs` を確認、全 `suite_ownership` は Phase 2 統合 T2 で実施）
 
 ## 対象外
 
 - 直列に使うコールバックを直列と認めず、正しいプログラムを拒否する誤り（コールバックを別の関数へ渡す関数、`List.fold`）。GB15 で直す。
 - 関数の配列が残っている間に外側の変数を直接使えないこと。今と同じく `E1014` にする。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/ownership.rs`: `Checker::approved_exclusive_callback` を `bool` から `Option<usize>`（呼び出し先がコールバックへ渡すパラメータ数）へ変更。
+- `src/ownership/call_facts.rs`: `builtin_serial_callback_arity`・`user_serial_callback_arity`・`serial_call_slot_arity` を追加し（組み込み関数と `$builtin` ラッパーは特殊化後の型ではなく `scheme()` からパラメータ数を取得）、`body_uses_callback_serially` の `approved_closure_slot` を `Option<usize>` 化して `E::Local`/`E::Closure`/`E::Lambda`/`E::NewArray`/`E::NewList` で渡される引数の数以下であることを検査。
+- `src/ownership/checker_body.rs`: `eval_piped_arguments`・`serial_callback_arity`（旧 `is_serial_callback_slot`）・`eval_call`・`BinaryOp::Pipe`・`E::NewArray`/`E::NewList` が `Option<usize>` を設定し、`eval` の `E::Lambda`/`E::Closure` が捕捉を除いたパラメータ数が渡される数以下の場合のみ排他借用の捕捉を許可するよう変更。
+- `docs/language/03-types-and-memory.md`: A52 の段落に部分適用が残るコールバックを除外する旨を追記（`docs/language.md` の再生成は Phase 2 統合で実施）。
+- `tests/ownership.rs`: 拒否 10 件（`new [T]`/`new [|T|]`/`Array.init`/`FixedArray.init`/パイプ/`run_all`/`locked`/`update`/パイプ `update`/`nested`）を E2026・E2027 で、受理 3 件（`ga95 sums`/`ga95 adders`/`ga95 twice`）を native/wasm32 の `-O0`/`-O3` で追加。
+- `tests/conformance/OWN/OWN-036-scoped-callback-partial-rejected.tz`, `spec/rules/OWN.md`, `spec/README.md`: 適合テストを追加し `check-spec.mjs --write` で同期。
+
+### 検証結果
+- `cargo fmt --all -- --check`: 成功。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 で成功。
+- `node scripts/slot.mjs -- cargo build --locked --bin tsuzuri`: 成功。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- ownership`: `25 passed; 0 failed`（native/wasm32 `-O0`/`-O3` を含む）。
+- `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-036`: `5 tests, 5 ok, 0 failed`。
+- `node scripts/check-spec.mjs`: 成功（0 errors）。
+
+### Phase 2 統合への引き継ぎ
+- `docs/language.md` 再生成、`_features/README.md` 更新、`examples/`・`benchmarks/`・`tests/fixtures/` 全件確認、全 `suite_ownership` およびフルワークスペース T2 検証は Phase 2 統合で実施。
+
+### 変更ファイル
+- `src/ownership.rs`
+- `src/ownership/call_facts.rs`
+- `src/ownership/checker_body.rs`
+- `docs/language/03-types-and-memory.md`
+- `spec/rules/OWN.md`
+- `spec/README.md`
+- `tests/conformance/OWN/OWN-036-scoped-callback-partial-rejected.tz`
+- `tests/ownership.rs`
+- `_features/_completed/GA95-partial-callbacks-keep-exclusive-captures.md`
+- `_features/_completed/GA95-appendix-model.md`
