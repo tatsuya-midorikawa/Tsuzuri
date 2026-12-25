@@ -291,6 +291,8 @@ enum Task<'a> {
     Return,
     /// Unwinds the current `const def` frame early with the value on top of the stack (B11).
     EarlyReturn(Span),
+    /// Marks the stack height at entry to an inline initializer lambda so `return` stays inside the lambda.
+    LambdaReturn(usize),
     /// Starts the call of a `const def` whose arguments are on the stack.
     Invoke(&'a TypedExpr),
     /// Reads an element, field, or length of a local in place; its index operands are on the stack.
@@ -503,14 +505,23 @@ impl<'a> Run<'a, '_> {
                 self.stack.push(result);
                 Ok(())
             }
+            Task::LambdaReturn(_) => Ok(()),
             Task::EarlyReturn(span) => {
                 let result = self.pop(span)?;
                 while let Some(task) = self.tasks.pop() {
-                    if matches!(task, Task::Return) {
-                        let frame = self.frames.pop().expect("a call has a frame");
-                        self.stack.truncate(frame.stack);
-                        self.stack.push(result);
-                        return Ok(());
+                    match task {
+                        Task::Return => {
+                            let frame = self.frames.pop().expect("a call has a frame");
+                            self.stack.truncate(frame.stack);
+                            self.stack.push(result);
+                            return Ok(());
+                        }
+                        Task::LambdaReturn(height) => {
+                            self.stack.truncate(height);
+                            self.stack.push(result);
+                            return Ok(());
+                        }
+                        _ => {}
                     }
                 }
                 Err(unsupported(span))
@@ -1830,6 +1841,7 @@ impl<'a> Run<'a, '_> {
                     },
                 );
                 self.bind(parameters[0].id, index);
+                self.tasks.push(Task::LambdaReturn(self.stack.len()));
                 self.tasks.push(Task::Eval(body));
                 Ok(())
             }
@@ -3969,7 +3981,7 @@ impl<'a> Run<'a, '_> {
                     template,
                     vec![
                         EvalValue::leaf(TypedExprKind::Int(up_to as u128), &i64_tpl),
-                        EvalValue::leaf(TypedExprKind::Int((code as i128) as u128), &i64_tpl),
+                        EvalValue::leaf(TypedExprKind::Int((code as u64) as u128), &i64_tpl),
                     ],
                 )
             }
@@ -5187,5 +5199,84 @@ fn advance(
             within(next, step, finish, bits, signed_type, descending),
         ),
         None => (current, false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_validate_detail_masks_negative_code_to_64_bits() {
+        let module = crate::analyze("0i64").unwrap();
+        let constants = BTreeSet::new();
+        let const_functions = BTreeSet::new();
+        let values = BTreeMap::new();
+        let mut remaining = 1024usize;
+        let mut machine = Machine {
+            functions: &[],
+            constants: &constants,
+            const_functions: &const_functions,
+            values: &values,
+            types: module.types(),
+            remaining: &mut remaining,
+        };
+        let mut run = Run {
+            machine: &mut machine,
+            tasks: Vec::new(),
+            stack: Vec::new(),
+            frames: Vec::new(),
+            virtual_bytes: 0,
+        };
+        let span = Span::default();
+        let i64_tpl = TypedExpr {
+            kind: TypedExprKind::Unit,
+            ty: Type::I64,
+            span,
+        };
+        let u8_ty = Type::Integer(8, false);
+        let bytes_tpl = TypedExpr {
+            kind: TypedExprKind::Unit,
+            ty: Type::Array(Box::new(u8_ty.clone())),
+            span,
+        };
+        let byte_expr = |b: u8| TypedExpr {
+            kind: TypedExprKind::Int(u128::from(b)),
+            ty: u8_ty.clone(),
+            span,
+        };
+        let bytes = EvalValue::leaf(
+            TypedExprKind::Array(vec![byte_expr(0xE3), byte_expr(0x81)]),
+            &bytes_tpl,
+        );
+        let template = TypedExpr {
+            kind: TypedExprKind::Unit,
+            ty: Type::Tuple(vec![Type::I64, Type::I64]),
+            span,
+        };
+        let instance = BuiltinInstance {
+            builtin: Builtin::Utf8StringValidateDetail,
+            types: Vec::new(),
+        };
+        let result = run
+            .eval_vec_or_text_builtin(
+                &instance,
+                vec![
+                    EvalValue::leaf(TypedExprKind::Int(0), &i64_tpl),
+                    EvalValue::leaf(TypedExprKind::Int(2), &i64_tpl),
+                    bytes,
+                ],
+                &template,
+            )
+            .unwrap();
+        let TypedExprKind::Tuple(elements) = &result.as_expr().unwrap().kind else {
+            panic!("expected tuple result");
+        };
+        assert_eq!(elements.len(), 2);
+        assert!(matches!(elements[0].kind, TypedExprKind::Int(0)));
+        assert!(matches!(
+            elements[1].kind,
+            TypedExprKind::Int(raw) if raw == u64::MAX as u128
+        ));
     }
 }

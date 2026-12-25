@@ -1955,6 +1955,7 @@ const suites = {
         ["moved_point", [], 3n * 100n + (4n + 10n)], ["areas_total", [], 0n * 10000n + 49n * 100n + 15n],
         ["early_exits", [], 2n * 10000n + 9n * 100n + 25n], ["fixed_array", [], 30n],
         ["logic", [], 1n * 100n + 0n * 10n + 3n + 0n], ["behind_const", [], BigInt(behind)],
+        ["primes_count", [], 25n],
       ];
     })(),
     inspect(ir) {

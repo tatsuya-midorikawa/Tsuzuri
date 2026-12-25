@@ -983,3 +983,167 @@ def main :: unit -> i32 = \() ->
         assert_eq!(error.code, "E1023", "{bad}\n{error:?}");
     }
 }
+
+#[test]
+fn ga65_fill_lambda_return_stays_in_element_and_preserves_depth() {
+    let source = r#"record Point { x: i64, y: i64 } deriving (Eq)
+
+const def sum_fill :: i64 -> i64 = \n ->
+    let xs = new [i64](n, \i -> if i == 1 then return 99 else i)
+    xs[0] + xs[1] + xs[2]
+
+const def sum_fixed :: unit -> i64 = \_ ->
+    let xs: [i64; 3] = FixedArray.init (\i -> if i == 1 then return 77 else i)
+    xs[0] + xs[1] + xs[2]
+
+const def sum_fixed_pipe :: unit -> i64 = \_ ->
+    let xs: [i64; 3] = (\i -> if i == 1 then return 88 else i) |> FixedArray.init
+    xs[0] + xs[1] + xs[2]
+
+const def fill_type_escape :: i64 -> [i64] = \n ->
+    new [i64](n, \i -> if i == 1 then return 99 else i)
+
+const def primes :: i64 -> i64 = \n ->
+    let prime = new [bool](n, \i ->
+        if i < 2 then return false
+        for d in 2 ..< i do
+            if i % d == 0 then return false
+        true)
+    let mut count = 0
+    for p in prime do
+        if p then count = count + 1
+    count
+
+const def mixed_bytes :: i64 -> [i64] = \n ->
+    let _bs = new [ubyte](2, \i -> if i == 0 then return 7uy else 1uy)
+    new [i64](n, \i -> i + 10)
+
+const def make_point :: i64 -> Point = \n ->
+    let xs = new [i64](n, \i -> if i == 0 then return 5 else i)
+    Point { x: xs[0], y: xs[1] }
+
+const def scalar_with_arr :: i64 -> i64 = \n ->
+    let xs = new [[i64]](n, \i -> if i == 0 then return [4, 5] else [i])
+    xs[0][0] + xs[0][1]
+
+const def len_const_fn :: i64 -> i64 = \n ->
+    let xs = new [i64](n, \i -> if i == 0 then return 1 else i)
+    xs.length
+
+const def len_bool_fn :: i64 -> i64 = \n ->
+    let bs = new [bool](n, \i -> if i == 0 then return true else false)
+    if bs[0] then 3 else 1
+
+const def control_forms :: i64 -> i64 = \n ->
+    let xs = new [i64](n, \i ->
+        if i == 0 then
+            let mut k = 0
+            while k < 3 do
+                if k == 2 then return 20 + k
+                k = k + 1
+            0
+        elif i == 1 then
+            match i with
+            | 1 -> return 31
+            | _ -> 0
+        elif i == 2 then
+            1 + (if i == 2 then return 500 else i)
+        else
+            let pair = [i, if i == 3 then return 44 else 0]
+            pair[0])
+    xs[0] + xs[1] + xs[2] + xs[3]
+
+const def add_one :: i64 -> i64 = \x -> x + 1
+
+const def arg_and_nested :: i64 -> i64 = \n ->
+    let outer = new [i64](n, \i ->
+        let mid = new [i64](2, \j ->
+            let inner = new [i64](2, \k ->
+                if k == 1 then return (i + j + 10) else k)
+            if j == 1 then return (inner[0] + inner[1]) else inner[1])
+        add_one (if i == 1 then return (mid[0] + mid[1]) else mid[1]))
+    outer[0] + outer[1]
+
+const def rec down :: i64 -> i64 = \n ->
+    if n == 0 then return 1
+    let below = new [i64](1, \i -> down (n - 1) + i)
+    below[0] + 1
+
+const A: i64 = sum_fill 3
+const B: i64 = sum_fixed ()
+const BP: i64 = sum_fixed_pipe ()
+const ESCAPED: [i64] = fill_type_escape 3
+const C: [i64; 3] = FixedArray.init (\i -> if i == 1 then return 99 else i)
+const COUNT: i64 = primes 100
+const MB: [i64] = mixed_bytes 2
+const PT: Point = make_point 2
+const SA: i64 = scalar_with_arr 2
+const N: i64 = len_const_fn 3
+const NB: i64 = len_bool_fn 2
+const CF: i64 = control_forms 4
+const AN: i64 = arg_and_nested 2
+const DEPTH: i64 = down 100
+
+def read_i64 :: ref i64 -> i64 = \v -> deref v
+
+def main :: unit -> i32 = \() ->
+    let sized: [i64; N] = FixedArray.init (\i -> i)
+    let sized_b: [i64; NB] = FixedArray.init (\i -> i)
+    assert (A == sum_fill 3 && A == 101)
+    assert (B == sum_fixed () && B == 79)
+    assert (BP == sum_fixed_pipe () && BP == 90)
+    assert (ESCAPED == fill_type_escape 3 && ESCAPED == [0, 99, 2])
+    assert (C[0] == 0 && C[1] == 99 && C[2] == 2)
+    assert (read_i64 (ref COUNT) == primes 100 && COUNT == 25)
+    assert (MB == mixed_bytes 2 && MB == [10, 11])
+    assert (PT.x == 5 && PT.y == 1 && PT == make_point 2)
+    assert (SA == scalar_with_arr 2 && SA == 9)
+    assert (sized.length == 3 && sized_b.length == 3)
+    assert (CF == control_forms 4 && CF == (22 + 31 + 500 + 44))
+    assert (AN == arg_and_nested 2 && AN == (12 + 23))
+    assert (DEPTH == 101)
+    0
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{source}\n{e:?}"));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+    }
+
+    let dir = scratch_dir("ga65");
+    std::fs::write(dir.join("Main.tz"), source).unwrap();
+    let bin = env!("CARGO_BIN_EXE_tsuzuri");
+    for opt in ["-O0", "-O3"] {
+        let exe = dir.join(if cfg!(windows) {
+            format!("ga65{opt}.exe")
+        } else {
+            format!("ga65{opt}")
+        });
+        let build = Command::new(bin)
+            .args(["build", "--no-cache", opt, "-o"])
+            .arg(&exe)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&exe).output().unwrap();
+        assert!(
+            run.status.success(),
+            "run {opt} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let err =
+        analyze("const X: i64 = if true then return 5 else 1\nX\n").expect_err("top-level return");
+    assert_eq!(err.code, "E1026", "{err:?}");
+}
