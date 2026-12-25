@@ -1276,6 +1276,9 @@ fn update_in_place(
         {
             return None;
         }
+        if !crate::ownership::drop_environments_match(&snap.final_module, &snap.ownership_facts) {
+            return None;
+        }
         snap.final_module.compound_assigns = compound_assigns;
         let (_, consuming_list) = crate::ownership::check_subset_with_facts(
             &snap.final_module,
@@ -1716,5 +1719,109 @@ def guarded :: i64 -> i64 = \\n ->
         let error = rejected.unwrap_err();
         assert_eq!(error, cold(&replaced).unwrap_err());
         assert_eq!(error.code, "E1014");
+    }
+
+    /// GD18: a body edit that introduces a new specialization must not panic on empty `lineage`,
+    /// and a body edit that changes `drop_environments` must re-analyze so `E1013` is not missed.
+    #[test]
+    fn gd18_body_edit_new_specialization_and_drop_environments() {
+        let check = |resident: &mut crate::resident::ResidentState, sources: &[(&str, &str)]| {
+            LAST_FAST_HIT.with(|c| c.set("miss"));
+            let _scope = crate::resident::Scope::enter(resident);
+            let res = crate::analyze_modules_with_edition(sources, Edition::LATEST);
+            (res, LAST_FAST_HIT.with(|c| c.get()))
+        };
+        let cold = |sources: &[(&str, &str)]| {
+            crate::analyze_modules_with_edition(sources, Edition::LATEST)
+        };
+        let emit = |m: &CheckedModule| crate::llvm::emit(m, crate::llvm::Entry::Console).unwrap();
+
+        // A: new generic instantiation inside a body edit matches cold IR without panicking.
+        let a_base = "def first :: ref ['a] -> i64 = \\values -> values.length\n\
+                      def size :: i64 -> i64 = \\n ->\n    n + 1\n\
+                      def main :: unit -> i32 = \\() ->\n    do! IO.puts (size 3)\n    0\n";
+        let a_edit = a_base.replace("n + 1", "first (ref [n, 1])");
+        let mut resident = crate::resident::ResidentState::new();
+        check(&mut resident, &[("Main", a_base)]).0.unwrap();
+        let (edited, _) = check(&mut resident, &[("Main", &a_edit)]);
+        assert_eq!(
+            emit(&edited.unwrap()),
+            emit(&cold(&[("Main", &a_edit)]).unwrap())
+        );
+
+        // B1: edited function itself gains a Drop-carrying closure capture -> E1013.
+        let trace = "record Trace {r} { label: ref {r} string }\n\
+                     instance Drop<Trace> {\n    fn drop t = do! IO.eputs (\"end of \" + t.label)\n}\n\
+                     def width :: ref Arc<Trace> -> i64 = \\t -> (Arc.get t).label.length\n";
+        let main_b1 = |expr: &str, count: &str| {
+            format!(
+                "def handle :: i64 -> i64 = \\n ->\n\
+                     let mut size = \\() -> 0\n\
+                     let name = String.repeat {count} (ref \"request-\")\n\
+                     let trace = Arc.new (Trace {{ label: ref name }})\n\
+                     size = \\() -> {expr}\n\
+                     size ()\n\
+                 def main :: unit -> i32 = \\() ->\n    do! IO.puts (handle 5)\n    0\n"
+            )
+        };
+        let b1_base = main_b1("n", "n");
+        let b1_same_env = main_b1("n", "(n + 1)");
+        let b1_capture = main_b1("Trace.width (ref trace)", "n");
+        let mut resident = crate::resident::ResidentState::new();
+        check(&mut resident, &[("Trace", trace), ("Main", &b1_base)])
+            .0
+            .unwrap();
+        let (same_res, same_hit) =
+            check(&mut resident, &[("Trace", trace), ("Main", &b1_same_env)]);
+        same_res.unwrap();
+        assert_eq!(same_hit, "incremental-body-edit");
+        let err = check(&mut resident, &[("Trace", trace), ("Main", &b1_capture)])
+            .0
+            .unwrap_err();
+        let expected = cold(&[("Trace", trace), ("Main", &b1_capture)]).unwrap_err();
+        assert_eq!(err.code, "E1013");
+        assert_eq!(err, expected);
+
+        // B2: Owned.function and tzroutine edits affect unedited `digits` via `others`.
+        let guard = "record Guard { n: i64 }\n\
+                     instance Drop<Guard> {\n    fn drop _g = ()\n}\n\
+                     def make :: i64 -> Guard = \\n -> Guard { n: n }\n";
+        let digits = "def digits :: i64 -> i64 = \\n ->\n\
+                          let mut count = \\() -> 0\n\
+                          let text = str n\n\
+                          let view = ref text\n\
+                          count = \\() -> view.length\n\
+                          count ()\n";
+        for (base_tail, edit_tail) in [
+            (
+                "let job = Owned.function (\\() -> n)\n    Owned.call (ref job) ()",
+                "let job = Owned.function (\\() -> guard.n)\n    Owned.call (ref job) ()",
+            ),
+            (
+                "tzroutine { note n }\n    n",
+                "tzroutine { note guard.n }\n    n",
+            ),
+        ] {
+            let note = if base_tail.contains("note") {
+                "def note :: i64 -> unit = \\_x -> ()\n"
+            } else {
+                ""
+            };
+            let base = format!(
+                "{digits}{note}def start :: i64 -> i64 = \\n ->\n    let guard = Guard.make n\n    {base_tail}\n\
+                 def main :: unit -> i32 = \\() ->\n    do! IO.puts (digits 12345 + start 1)\n    0\n"
+            );
+            let edited = base.replace(base_tail, edit_tail);
+            let mut resident = crate::resident::ResidentState::new();
+            check(&mut resident, &[("Guard", guard), ("Main", &base)])
+                .0
+                .unwrap();
+            let err = check(&mut resident, &[("Guard", guard), ("Main", &edited)])
+                .0
+                .unwrap_err();
+            let expected = cold(&[("Guard", guard), ("Main", &edited)]).unwrap_err();
+            assert_eq!(err.code, "E1013");
+            assert_eq!(err, expected);
+        }
     }
 }

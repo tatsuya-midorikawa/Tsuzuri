@@ -396,6 +396,20 @@ try {
   assert.match(inputSecond.stderr, /E2007/);
   inputWatch.stop();
 
+  // GD18: a body edit introducing a new generic instantiation keeps `watch check` alive with exit 0.
+  const gd18Dir = join(root, "gd18");
+  mkdirSync(gd18Dir, { recursive: true });
+  const gd18Main = join(gd18Dir, "Main.tz");
+  const gd18Base = "def first :: ref ['a] -> i64 = \\values -> values.length\ndef size :: i64 -> i64 = \\n ->\n    n + 1\ndef main :: unit -> i32 = \\() ->\n    do! IO.puts (size 3)\n    0\n";
+  save(gd18Main, gd18Base);
+  const gd18Watch = watch(["check", "gd18", "--no-kg"]);
+  assert.equal((await gd18Watch.run(1)).exit, 0);
+  save(gd18Main, gd18Base.replace("n + 1", "first (ref [n, 1])"));
+  const gd18Second = await gd18Watch.run(2);
+  assert.equal(gd18Second.exit, 0, gd18Second.stderr);
+  assert.equal(gd18Second.stderr, cold(["check", "gd18", "--no-kg"]).stderr);
+  gd18Watch.stop();
+
   console.log(`Watch: runs equal the commands alone, same-length same-time edits, additions, removals, new directories, touches, a save in two steps, JSON status lines, build, test, usage errors${process.platform === "win32" ? "" : " and a replaced compiler"} passed`);
 } finally {
   for (const child of children) child.kill("SIGTERM");
