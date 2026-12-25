@@ -64,6 +64,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             lent_closures: Vec::new(),
             borrowed_field_paths: BTreeMap::new(),
             borrowed_slot_paths: BTreeMap::new(),
+            owned_callback_captures: BTreeMap::new(),
             preserve_borrowed_fields: false,
             readonly_byval_locals: BTreeSet::new(),
             mutable_locals: BTreeSet::new(),
@@ -150,18 +151,31 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         for parameter in &self.function.parameters[..key.borrowed] {
             self.borrowed_locals.insert(parameter.id);
         }
+        let owned_map: BTreeMap<call_specialization::CallbackSlot, Vec<usize>> =
+            key.owned_captures.iter().cloned().collect();
         for (slot, target) in &key.callbacks {
             let local = self.function.parameters[slot.param].id;
+            let owned = owned_map.get(slot).cloned().unwrap_or_default();
             if slot.path.is_empty() {
-                self.borrowed_locals.insert(local);
                 self.known_closures.insert(local, *target);
+                if owned.is_empty() {
+                    self.borrowed_locals.insert(local);
+                } else {
+                    self.owned_callback_captures
+                        .insert((local, Vec::new()), (*target, owned));
+                }
             } else {
                 self.known_field_closures
                     .insert((local, slot.path.clone()), *target);
-                self.borrowed_field_paths
-                    .entry(local)
-                    .or_default()
-                    .push(slot.path.clone());
+                if owned.is_empty() {
+                    self.borrowed_field_paths
+                        .entry(local)
+                        .or_default()
+                        .push(slot.path.clone());
+                } else {
+                    self.owned_callback_captures
+                        .insert((local, slot.path.clone()), (*target, owned));
+                }
             }
         }
         self
@@ -1409,6 +1423,10 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     .insert(pname.clone(), paths.clone());
             }
             self.own_slot(parameter.id, pname.clone(), &parameter.ty);
+            let extra = self.owned_callback_frames(parameter.id);
+            if !extra.is_empty() {
+                self.bind_frames(parameter, extra);
+            }
         }
         if let Some(scope) = self.debug_scope
             && parameter.provenance == crate::syntax::Provenance::User
@@ -1494,7 +1512,52 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 &local.ty,
                 local.is_pipe_temp().then_some(self.temporaries.len()),
             );
+            let extra = self.owned_callback_frames(local.id);
+            if !extra.is_empty() {
+                self.bind_frames(local, extra);
+            }
         }
+    }
+
+    fn owned_callback_frames(&self, local_id: usize) -> Vec<Frame> {
+        fn insert_path(map: &mut BTreeMap<usize, Vec<Frame>>, path: &[usize], frame: Frame) {
+            if path.len() == 1 {
+                map.entry(path[0]).or_default().push(frame);
+                return;
+            }
+            let entry = map.entry(path[0]).or_default();
+            if let Some(Frame::Aggregate(inner)) = entry
+                .iter_mut()
+                .find(|existing| matches!(existing, Frame::Aggregate(_)))
+            {
+                insert_path(inner, &path[1..], frame);
+            } else {
+                let mut inner = BTreeMap::new();
+                insert_path(&mut inner, &path[1..], frame);
+                entry.push(Frame::Aggregate(inner));
+            }
+        }
+        let mut direct = Vec::new();
+        let mut fields = BTreeMap::new();
+        for ((id, path), (target, captures)) in &self.owned_callback_captures {
+            if *id != local_id {
+                continue;
+            }
+            let frame = Frame::OwnedCaptures {
+                function: target.function,
+                count: target.bound,
+                captures: captures.clone(),
+            };
+            if path.is_empty() {
+                direct.push(frame);
+            } else {
+                insert_path(&mut fields, path, frame);
+            }
+        }
+        if !fields.is_empty() {
+            direct.push(Frame::Aggregate(fields));
+        }
+        direct
     }
 
     /// Makes `pointer` the storage of the local `id`.
@@ -4168,10 +4231,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let tracking = self.can_jump_out();
                 for (index, value) in elements.iter().enumerate() {
                     if tracking {
-                        let prefix =
-                            self.value(format!("insertvalue %tz.array {array}, i64 {index}, 1"));
                         self.temporaries.truncate(temporary_base);
-                        self.remember_temporary(&expression.ty, &prefix, &[]);
+                        self.remember_temporary(
+                            &expression.ty,
+                            &array,
+                            &[Frame::ArrayPrefix {
+                                data: data.clone(),
+                                count: index,
+                            }],
+                        );
                     }
                     let value = self.expression(value);
                     let pointer = self.element_pointer(element, &data, &index.to_string());
@@ -4180,24 +4248,42 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         self.temporaries.truncate(temporary_base + 1);
                     }
                 }
+                if tracking {
+                    self.temporaries.truncate(temporary_base);
+                }
                 array
             }
             (TypedExprKind::List(elements), Type::List(element)) => {
                 let length = elements.len().to_string();
-                let mut builder = self.list_builder(element, &length);
+                let builder = self.list_builder(element, &length);
                 let temporary_base = self.temporaries.len();
                 let tracking = self.can_jump_out();
+                let handle = tracking.then(|| {
+                    self.value(format!(
+                        "insertvalue %tz.list zeroinitializer, ptr {}, 0",
+                        builder.chunk
+                    ))
+                });
                 for (index, value) in elements.iter().enumerate() {
-                    if tracking {
-                        let prefix = self.list_prefix(element, &mut builder, index);
+                    if let Some(handle) = &handle {
                         self.temporaries.truncate(temporary_base);
-                        self.remember_temporary(&expression.ty, &prefix, &[]);
+                        self.remember_temporary(
+                            &expression.ty,
+                            handle,
+                            &[Frame::ListPrefix {
+                                chunk: builder.chunk.clone(),
+                                count: index,
+                            }],
+                        );
                     }
                     let value = self.expression(value);
                     self.list_append(element, &builder, &index.to_string(), &value);
                     if tracking {
                         self.temporaries.truncate(temporary_base + 1);
                     }
+                }
+                if tracking {
+                    self.temporaries.truncate(temporary_base);
                 }
                 self.list_finish(element, &builder, &length)
             }
@@ -5434,6 +5520,35 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         self.begin(&exit);
     }
 
+    /// Iterates `index` from `length - 1` down to `0`, e.g. to drop prefix elements in LIFO order.
+    pub(in crate::llvm) fn array_loop_reverse(
+        &mut self,
+        length: &str,
+        body: impl FnOnce(&mut Self, &str),
+    ) {
+        let entry = self.block.clone();
+        let condition = self.label();
+        let element = self.label();
+        let advance = self.label();
+        let exit = self.label();
+        let remaining = self.fresh();
+        let index = self.fresh();
+        self.jump(&condition);
+        self.begin(&condition);
+        self.instruction(format!(
+            "{remaining} = phi i64 [ {length}, %{entry} ], [ {index}, %{advance} ]"
+        ));
+        let more = self.value(format!("icmp ne i64 {remaining}, 0"));
+        self.branch(&more, &element, &exit);
+        self.begin(&element);
+        self.instruction(format!("{index} = sub nuw i64 {remaining}, 1"));
+        body(self, &index);
+        self.jump(&advance);
+        self.begin(&advance);
+        self.jump(&condition);
+        self.begin(&exit);
+    }
+
     pub(in crate::llvm) fn closure_capture_value(
         &mut self,
         function: &CheckedFunction,
@@ -6474,25 +6589,49 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     ) -> PreparedCall {
         let id = sat.function;
         let signature = self.module.functions[id].signature.clone();
-        let symbol = if callbacks.is_empty() {
-            format!("@tz.fn.{}", self.globals.function_name(id))
-        } else if let Some(symbol) = self.specializations.request_symbol(
-            self.globals,
-            Specialization {
+        let types = self.module.types();
+        let mut rule1_slots = BTreeSet::new();
+        let mut any_rule2 = false;
+        for (slot, _) in &callbacks {
+            let is_rule1 = self.specializations.keeps_last[id].contains(slot)
+                && !signature.parameters[..slot.param]
+                    .iter()
+                    .any(|ty| ty.drop_runs_code(&types))
+                && !call_specialization::sibling_drop_runs_code(
+                    &signature.parameters[slot.param],
+                    &slot.path,
+                    &types,
+                );
+            if is_rule1 {
+                rule1_slots.insert(slot.clone());
+            } else {
+                any_rule2 = true;
+            }
+        }
+        let mut room_reservation = None;
+        if !callbacks.is_empty() {
+            let key_no_owned = Specialization {
                 function: id,
                 callbacks: callbacks.clone(),
                 borrowed: 0,
-            },
-        ) {
-            symbol
-        } else {
-            callbacks.clear();
-            format!("@tz.fn.{}", self.globals.function_name(id))
-        };
+                owned_captures: Vec::new(),
+            };
+            match self.specializations.reserve_room(
+                self.globals.deferred.is_some(),
+                &key_no_owned,
+                any_rule2,
+            ) {
+                Some(reservation) => room_reservation = Some(reservation),
+                None => callbacks.clear(),
+            }
+        }
         let temporary_base = self.temporaries.len();
         let lent_base = self.lent_closures.len();
         let mut operand_cleanup = Vec::new();
-        let mut callback_cleanup = Vec::new();
+        let mut callback_cleanup: Vec<Vec<(Type, String, Vec<Frame>)>> = Vec::new();
+        let mut owned_captures_map: BTreeMap<call_specialization::CallbackSlot, Vec<usize>> =
+            BTreeMap::new();
+        let mut owned_temp_vals: Vec<String> = Vec::new();
         let mut owned_args = self.begin_owned_call_args();
         let mut values = vec![String::new(); signature.parameters.len()];
         for (step, &param_index) in sat.eval_order.iter().enumerate() {
@@ -6503,6 +6642,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 .map(|(slot, target)| (slot.path.clone(), *target))
                 .collect();
             if !active_paths.is_empty() {
+                let rule1_paths: BTreeSet<Vec<usize>> = rule1_slots
+                    .iter()
+                    .filter(|slot| slot.param == param_index)
+                    .map(|slot| slot.path.clone())
+                    .collect();
+                let mut owned_out: BTreeMap<Vec<usize>, Vec<usize>> = BTreeMap::new();
                 let later: Vec<&TypedExpr> = sat.eval_order[step + 1..]
                     .iter()
                     .map(|&idx| sat.arguments[idx])
@@ -6510,10 +6655,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let value = self.eval_specialized_arg(
                     argument,
                     &active_paths,
+                    &[],
+                    &rule1_paths,
                     &later,
                     &mut callback_cleanup,
                     &mut operand_cleanup,
+                    &mut owned_out,
+                    &mut owned_temp_vals,
                 );
+                for (path, mut indices) in owned_out {
+                    if !indices.is_empty() {
+                        indices.sort_unstable();
+                        indices.dedup();
+                        owned_captures_map.insert(
+                            call_specialization::CallbackSlot {
+                                param: param_index,
+                                path,
+                            },
+                            indices,
+                        );
+                    }
+                }
                 if let Some(promoted) =
                     facts::promoted_param(&signature.parameters[param_index], self.module)
                 {
@@ -6562,7 +6724,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             {
                 let ptr = match promoted {
                     facts::PromotedParam::ReadOnlyByVal { align, .. } => {
-                        if !symbol.starts_with("@tz.specialized.")
+                        if callbacks.is_empty()
                             && self.globals.is_tail_reusable_byval(id, param_index)
                         {
                             self.eval_tail_reusable_byval_argument(argument, align, &mut owned_args)
@@ -6591,6 +6753,27 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 values[param_index] = format!("{} {value}", self.ty(&argument.ty));
             }
         }
+        let symbol = if callbacks.is_empty() {
+            debug_assert!(room_reservation.is_none());
+            format!("@tz.fn.{}", self.globals.function_name(id))
+        } else {
+            if let Some(reservation) = room_reservation.take() {
+                self.specializations.release_room(reservation);
+            }
+            let owned_captures: Vec<(call_specialization::CallbackSlot, Vec<usize>)> =
+                owned_captures_map.into_iter().collect();
+            self.specializations
+                .request_symbol(
+                    self.globals,
+                    Specialization {
+                        function: id,
+                        callbacks,
+                        borrowed: 0,
+                        owned_captures,
+                    },
+                )
+                .expect("specialization budget checked upfront")
+        };
         self.lent_closures.truncate(lent_base);
         self.disarm_owned_call_args(&owned_args);
         PreparedCall {
@@ -6606,31 +6789,106 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     /// Ends what the arguments of `call` needed until the callee returned.
     pub(in crate::llvm) fn finish_direct_call(&mut self, call: PreparedCall) {
         self.end_owned_call_args(&call.owned_args);
-        self.release_operands(call.operand_cleanup);
-        for (ty, value, frames) in call.callback_cleanup.iter().rev() {
-            self.drop_framed(ty, value, frames);
+        for group in call.callback_cleanup.iter().rev() {
+            for (ty, value, frames) in group {
+                self.drop_framed(ty, value, frames);
+            }
         }
+        self.release_operands(call.operand_cleanup);
         self.temporaries.truncate(call.temporary_base);
     }
 
-    #[allow(clippy::type_complexity)]
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn eval_specialized_arg(
         &mut self,
         expression: &TypedExpr,
         active_paths: &[(Vec<usize>, ClosureTarget)],
+        full_path: &[usize],
+        rule1_paths: &BTreeSet<Vec<usize>>,
         later: &[&TypedExpr],
-        callback_cleanup: &mut Vec<(Type, String, Vec<Frame>)>,
+        callback_cleanup: &mut Vec<Vec<(Type, String, Vec<Frame>)>>,
         operand_cleanup: &mut Vec<(Type, String, String, Vec<Frame>)>,
+        owned_out: &mut BTreeMap<Vec<usize>, Vec<usize>>,
+        owned_temp_vals: &mut Vec<String>,
     ) -> String {
         if let Some((_, target)) = active_paths.iter().find(|(path, _)| path.is_empty()) {
             let argument = self.skip_identity_calls(expression);
+            let is_rule1 = rule1_paths.contains(full_path);
             if self.is_place(argument) {
+                if let Some((root_id, place_p)) = call_specialization::place_path(argument)
+                    && let Some((target_owned, owned_indices)) = self
+                        .owned_callback_captures
+                        .get(&(root_id, place_p.clone()))
+                        .cloned()
+                    && !owned_indices.is_empty()
+                {
+                    let later_mentions_root = later
+                        .iter()
+                        .any(|expr| call_specialization::mentions_local(expr, root_id));
+                    let last_use = !later_mentions_root
+                        && (self.single_use.contains(&root_id)
+                            || self.last_uses.moves_read_at(argument.span, root_id))
+                        && !self.clones_on_take(argument)
+                        && !self.frees_lent(argument, later);
+                    let frames = vec![Frame::OwnedCaptures {
+                        function: target_owned.function,
+                        count: target_owned.bound,
+                        captures: owned_indices.clone(),
+                    }];
+                    if last_use {
+                        let slot = self.place(argument);
+                        let value = self.value(format!("load %tz.closure, ptr {slot}"));
+                        self.instruction(format!("store %tz.closure zeroinitializer, ptr {slot}"));
+                        self.remember_temporary(&argument.ty, &value, &frames);
+                        if is_rule1 {
+                            callback_cleanup.push(vec![(
+                                argument.ty.clone(),
+                                value.clone(),
+                                frames,
+                            )]);
+                        } else {
+                            owned_out.insert(full_path.to_vec(), owned_indices);
+                            owned_temp_vals.push(value.clone());
+                        }
+                        return value;
+                    }
+                    if is_rule1 && !later_mentions_root {
+                        let value = self.expression_mode(argument, false);
+                        self.lend_closure(argument, later);
+                        return value;
+                    }
+                    let raw = self.expression_mode(argument, false);
+                    let cloned =
+                        self.clone_owned_captures_closure(&raw, target_owned, &owned_indices);
+                    self.remember_temporary(&argument.ty, &cloned, &frames);
+                    if is_rule1 {
+                        callback_cleanup.push(vec![(argument.ty.clone(), cloned.clone(), frames)]);
+                    } else {
+                        owned_out.insert(full_path.to_vec(), owned_indices);
+                        owned_temp_vals.push(cloned.clone());
+                    }
+                    return cloned;
+                }
                 let value = self.expression_mode(argument, false);
                 self.lend_closure(argument, later);
                 return value;
             }
-            let captures =
-                self.capture_values_borrowing(argument, *target, later, callback_cleanup);
+            let mut transferred = Vec::new();
+            let mut group = Vec::new();
+            let captures = self.capture_values_borrowing_owned(
+                argument,
+                *target,
+                later,
+                &mut group,
+                (!is_rule1).then_some(&mut transferred),
+                owned_temp_vals,
+            );
+            if !group.is_empty() {
+                callback_cleanup.push(group);
+            }
+            if !transferred.is_empty() {
+                owned_out.insert(full_path.to_vec(), transferred);
+            }
             return self.stack_closure(*target, &captures);
         }
         if let TypedExprKind::BorrowOperand(operand) = &expression.kind {
@@ -6670,15 +6928,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let value = if sub.is_empty() {
                     self.expression(field_expr)
                 } else {
+                    let mut child_path = full_path.to_vec();
+                    child_path.push(*field_index);
                     let mut sub_later: Vec<&TypedExpr> =
                         fields[pos + 1..].iter().map(|(_, e)| e).collect();
                     sub_later.extend_from_slice(later);
                     self.eval_specialized_arg(
                         field_expr,
                         &sub,
+                        &child_path,
+                        rule1_paths,
                         &sub_later,
                         callback_cleanup,
                         operand_cleanup,
+                        owned_out,
+                        owned_temp_vals,
                     )
                 };
                 let slot = self.field_slot(&expression.ty, *field_index);
@@ -6693,7 +6957,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if let Some(sat) = call_specialization::as_saturated_direct_call(expression, self.module)
             && self.can_emit_saturated_direct_call(sat.function)
         {
-            let mut sub_by_param: BTreeMap<usize, Vec<(Vec<usize>, ClosureTarget)>> =
+            let mut sub_by_param: BTreeMap<usize, Vec<(Vec<usize>, Vec<usize>, ClosureTarget)>> =
                 BTreeMap::new();
             let mut all_mapped = true;
             for (path, target) in active_paths {
@@ -6702,10 +6966,13 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     path[0],
                     self.module,
                 ) {
-                    sub_by_param
-                        .entry(param_idx)
-                        .or_default()
-                        .push((path[1..].to_vec(), *target));
+                    let mut child_full = full_path.to_vec();
+                    child_full.push(path[0]);
+                    sub_by_param.entry(param_idx).or_default().push((
+                        path[1..].to_vec(),
+                        child_full,
+                        *target,
+                    ));
                 } else {
                     all_mapped = false;
                     break;
@@ -6719,9 +6986,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let temp_base = self.temporaries.len();
                 let cb_base = callback_cleanup.len();
                 let op_base = operand_cleanup.len();
+                let owned_temp_base = owned_temp_vals.len();
                 for (step, &param_index) in sat.eval_order.iter().enumerate() {
                     let arg = sat.arguments[param_index];
-                    if let Some(sub) = sub_by_param.get(&param_index) {
+                    if let Some(sub_with_full) = sub_by_param.get(&param_index) {
+                        let sub: Vec<(Vec<usize>, ClosureTarget)> = sub_with_full
+                            .iter()
+                            .map(|(p, _, t)| (p.clone(), *t))
+                            .collect();
+                        let child_full = &sub_with_full[0].1;
                         let mut sub_later: Vec<&TypedExpr> = sat.eval_order[step + 1..]
                             .iter()
                             .map(|&idx| sat.arguments[idx])
@@ -6729,10 +7002,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         sub_later.extend_from_slice(later);
                         let val = self.eval_specialized_arg(
                             arg,
-                            sub,
+                            &sub,
+                            child_full,
+                            rule1_paths,
                             &sub_later,
                             callback_cleanup,
                             operand_cleanup,
+                            owned_out,
+                            owned_temp_vals,
                         );
                         if let Some(promoted) =
                             facts::promoted_param(&signature.parameters[param_index], self.module)
@@ -6814,11 +7091,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if self.temporaries.len() > temp_base {
                     let keep_cb = &callback_cleanup[cb_base..];
                     let keep_op = &operand_cleanup[op_base..];
+                    let keep_owned = &owned_temp_vals[owned_temp_base..];
                     let mut idx = temp_base;
                     while idx < self.temporaries.len() {
                         let held = &self.temporaries[idx].1;
-                        let kept = keep_cb.iter().any(|(_, v, _)| v == held)
-                            || keep_op.iter().any(|(_, _, v, _)| v == held);
+                        let kept = keep_cb
+                            .iter()
+                            .any(|group| group.iter().any(|(_, v, _)| v == held))
+                            || keep_op.iter().any(|(_, _, v, _)| v == held)
+                            || keep_owned.iter().any(|v| v == held);
                         if kept {
                             idx += 1;
                         } else {
@@ -7166,6 +7447,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         later: &[&TypedExpr],
         cleanup: &mut Vec<(Type, String, Vec<Frame>)>,
     ) -> Vec<String> {
+        let mut ignored = Vec::new();
+        self.capture_values_borrowing_owned(expression, target, later, cleanup, None, &mut ignored)
+    }
+
+    fn capture_values_borrowing_owned(
+        &mut self,
+        expression: &TypedExpr,
+        target: ClosureTarget,
+        later: &[&TypedExpr],
+        cleanup: &mut Vec<(Type, String, Vec<Frame>)>,
+        mut owned_out: Option<&mut Vec<usize>>,
+        owned_temp_vals: &mut Vec<String>,
+    ) -> Vec<String> {
         let expression = self.skip_identity_calls(expression);
         let values = match &expression.kind {
             TypedExprKind::Closure(_, values) | TypedExprKind::Call(_, values) => values.as_slice(),
@@ -7189,6 +7483,11 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 };
             if can_borrow_place {
                 out.push(self.expression_mode(value, false));
+            } else if owned_out.is_some() && ty.drop_runs_code(&types) {
+                let val = self.expression_mode(value, true);
+                owned_out.as_deref_mut().unwrap().push(index);
+                owned_temp_vals.push(val.clone());
+                out.push(val);
             } else {
                 let (val, frames) = self.take_operand(value);
                 if ty.needs_drop(&types) {
@@ -7198,6 +7497,37 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             }
         }
         out
+    }
+
+    fn clone_owned_captures_closure(
+        &mut self,
+        value: &str,
+        target: ClosureTarget,
+        owned_indices: &[usize],
+    ) -> String {
+        let function = &self.module.functions[target.function];
+        let count = target.bound;
+        let ty = environment_type(function, count, self.module);
+        let src_env = self.value(format!("extractvalue %tz.closure {value}, 1"));
+        let dst_env = self.fresh();
+        self.allocas
+            .push(format!("{dst_env} = alloca {ty}, align 16"));
+        for (index, cap_ty) in function.signature.parameters.iter().take(count).enumerate() {
+            let src_ptr = self.value(format!(
+                "getelementptr inbounds {ty}, ptr {src_env}, i32 0, i32 {index}"
+            ));
+            let loaded = self.value(format!("load {}, ptr {src_ptr}", self.ty(cap_ty)));
+            let stored = if owned_indices.contains(&index) {
+                self.clone_value(cap_ty, &loaded)
+            } else {
+                loaded
+            };
+            let dst_ptr = self.value(format!(
+                "getelementptr inbounds {ty}, ptr {dst_env}, i32 0, i32 {index}"
+            ));
+            self.instruction(format!("store {} {stored}, ptr {dst_ptr}", self.ty(cap_ty)));
+        }
+        self.closure_descriptor(target.function, count, &dst_env)
     }
 
     pub(in crate::llvm) fn prepare_known_call(
@@ -7257,6 +7587,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     function: target.function,
                     callbacks: Vec::new(),
                     borrowed: target.bound,
+                    owned_captures: Vec::new(),
                 },
             )
         }

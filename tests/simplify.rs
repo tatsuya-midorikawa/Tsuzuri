@@ -755,3 +755,87 @@ def jumping :: i64 -> i64 = \\limit ->
         "call with a jump in a later argument after a needs_drop arg must not inline:\n{jumping}"
     );
 }
+
+#[test]
+fn gb91_b1_recursive_union_match_preserves_drop_order_and_keeps_string_only_inlined() {
+    let source = "\
+record Lock { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Lock> {
+    fn drop lock =
+        let log = Arc.get (ref lock.log)
+        Atomic.store log (Atomic.load log * 10 + lock.id)
+}
+union Tree = Leaf | Node of Tree * Lock * Tree
+union Small = SNone | SSome of string
+union RecStr = RLeaf | RNode of RecStr * string * RecStr
+
+def one :: ref Arc<Atomic<i64>> -> i64 -> Tree = \\log id -> Node (Leaf, Lock { id: id, log: Arc.share log }, Leaf)
+def tree :: ref Arc<Atomic<i64>> -> Tree = \\log -> Node (one log 1, Lock { id: 2, log: Arc.share log }, one log 3)
+
+def only_tested :: ref Arc<Atomic<i64>> -> i64 = \\log ->
+    match tree log with
+    | Leaf -> 0
+    | Node _ -> 7
+
+def match_small :: i64 -> i64 = \\n ->
+    match (if n > 0 then SSome \"ab\" else SNone) with
+    | SNone -> 0
+    | SSome _ -> 1
+
+def match_rec_str :: i64 -> i64 = \\n ->
+    match (if n > 0 then RNode (RLeaf, \"ab\", RLeaf) else RLeaf) with
+    | RLeaf -> 0
+    | RNode _ -> 1
+";
+    let module = analyze(source).expect("gb91 b1 source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    let tested = function_body(&sim, "@tz.fn.Main.only_tested(");
+    assert!(
+        tested.contains("switch i8") || tested.contains("call fastcc"),
+        "recursive union with drop_runs_code payload must not replace match with tuple binding:\n{tested}"
+    );
+    let _ = function_body(&sim, "@tz.fn.Main.match_small(");
+    let _ = function_body(&sim, "@tz.fn.Main.match_rec_str(");
+
+    // Run runtime check on default / -O0 / -O0 --backend llvm / -O3.
+    let dir = std::env::temp_dir().join(format!("tz-gb91-b1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let run_src = r#"
+record Lock { id: i64 }
+instance Drop<Lock> { fn drop lock = do! IO.puts $"drop {lock.id}" }
+def lock :: i64 -> Lock = \id -> Lock { id }
+union Tree = Leaf | Node of Tree * Lock * Tree
+def one :: i64 -> Tree = \id -> Node (Leaf, lock id, Leaf)
+def tree :: unit -> Tree = \() -> Node (one 1, lock 2, one 3)
+def held :: unit -> i64 = \() -> { let _t = tree (); 7 }
+def main :: unit -> i32 = \() ->
+    do! IO.puts "held"
+    let _a = held ()
+    do! IO.puts "only tested"
+    let _b = match tree () with | Leaf -> 0 | Node _ -> 7
+    do! IO.puts "wildcard"
+    let _c = match tree () with | _ -> 7
+    do! IO.puts "let else"
+    let Node _ = tree () else { return 1 }
+    0
+"#;
+    std::fs::write(dir.join("Main.tz"), run_src).unwrap();
+    let expected = "held\ndrop 2\ndrop 3\ndrop 1\nonly tested\ndrop 2\ndrop 3\ndrop 1\nwildcard\ndrop 2\ndrop 3\ndrop 1\nlet else\ndrop 2\ndrop 3\ndrop 1\n";
+    let bin = env!("CARGO_BIN_EXE_tsuzuri");
+    for args in [
+        &["run"][..],
+        &["run", "-O0"],
+        &["run", "-O0", "--backend", "llvm"],
+        &["run", "-O3"],
+    ] {
+        let out = std::process::Command::new(bin)
+            .args(args)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

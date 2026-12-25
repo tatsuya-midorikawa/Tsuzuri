@@ -1618,6 +1618,17 @@ impl<'a, 'g> Simplifier<'a, 'g> {
             .is_some_and(|p| self.owns_statement_temporary(p));
 
         if !leaves && !payload_owns_temp && alt.bindings.is_empty() && !body_mentions_m {
+            let types = self.module.types();
+            // GB91 (B1): a recursive union drops non-child fields in declaration order and
+            // children in reverse order, whereas a `$payload` tuple drops fields in declaration
+            // order. Keep the match when the payload's drop can execute user-visible code.
+            if types.recursive(&matched.value.ty)
+                && payload
+                    .as_deref()
+                    .is_some_and(|p| p.ty.drop_runs_code(&types))
+            {
+                return None;
+            }
             state.changed = true;
             let mut body = arm.body.clone();
             state.depth += 1;

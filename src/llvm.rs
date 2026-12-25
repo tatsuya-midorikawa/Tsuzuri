@@ -7097,6 +7097,7 @@ fn closure_wrappers(
                             function: id,
                             callbacks: Vec::new(),
                             borrowed: count,
+                            owned_captures: Vec::new(),
                         },
                     )
                 }
@@ -9862,6 +9863,7 @@ struct FunctionEmitter<'a, 'b> {
     readonly_byval_locals: BTreeSet<usize>,
     borrowed_field_paths: BTreeMap<usize, Vec<Vec<usize>>>,
     borrowed_slot_paths: BTreeMap<String, Vec<Vec<usize>>>,
+    owned_callback_captures: BTreeMap<(usize, Vec<usize>), (ClosureTarget, Vec<usize>)>,
     preserve_borrowed_fields: bool,
     mutable_locals: BTreeSet<usize>,
     self_tail_slots: BTreeMap<usize, String>,

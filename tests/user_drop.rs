@@ -642,3 +642,162 @@ fn b11_early_return_ownership_borrows_and_drop_order() {
         "dropped",
     );
 }
+
+#[test]
+fn gb91_c_d_e_abandoned_literals_discard_and_narrowing_drop_order() {
+    let dir = std::env::temp_dir().join(format!("tz-gb91-cde-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = r#"
+record Lock { id: i64 }
+instance Drop<Lock> { fn drop lock = do! IO.puts $"drop {lock.id}" }
+record Door { id: i64 }
+instance Drop<Door> { fn drop door = do! IO.puts $"drop {door.id}" }
+record Big { id: i64, pad: [i64; 3072] }
+instance Drop<Big> { fn drop b = do! IO.puts $"drop {b.id}" }
+
+def lock :: i64 -> Lock = \id -> Lock { id }
+def big :: i64 -> Big = \id -> Big { id: id, pad: FixedArray.init (\_ -> 0i64) }
+def count :: own [Lock] -> i64 = \locks -> locks.length
+
+def c_bound :: bool -> i64 = \stop ->
+    let locks = [lock 1, lock 2, ({ if stop then return 0; lock 3 })]
+    count locks
+def c_arg :: bool -> i64 = \stop ->
+    count [lock 1, lock 2, ({ if stop then return 0; lock 3 })]
+def c_rc :: bool -> i64 = \stop ->
+    let _ = Rc.new [lock 1, lock 2, ({ if stop then return 0; lock 3 })]
+    1
+def c_list_some :: bool -> i64 = \stop ->
+    let _ = Maybe.Some [|lock 1, lock 2, ({ if stop then return 0; lock 3 })|]
+    1
+def c_return_lit :: bool -> [Lock] = \stop ->
+    [lock 1, lock 2, ({ if stop then return []; lock 3 })]
+def c_assign :: bool -> i64 = \stop ->
+    let mut x: [Lock] = []
+    x = [lock 1, lock 2, ({ if stop then return 0; lock 3 })]
+    x.length
+def c_break :: bool -> i64 = \stop ->
+    let mut i = 0
+    while i < 1 do
+        let _ = count [lock 1, lock 2, ({ if stop then break; lock 3 })]
+        i = i + 1
+    0
+def c_try :: i64 -> i64 = \n ->
+    let _ = try count [lock 1, lock 2, ({ let _ = @checked n + 1; lock 3 })] with | e -> e
+    0
+def c_big :: bool -> i64 = \stop ->
+    let xs = [big 1, big 2, ({ if stop then return 0; big 3 })]
+    xs.length
+
+record DLock { id: i64 }
+instance Drop<DLock> { fn drop lock = Debug.print $"drop {lock.id}" }
+
+def d_discard :: unit -> i64 = \() -> {
+    let _ = DLock { id: 1 };
+    Debug.print "after let _";
+    DLock { id: 2 };
+    Debug.print "after ;";
+    DLock { id: 3 } |> ignore;
+    Debug.print "after ignore";
+    Owned.drop (DLock { id: 4 });
+    Debug.print "after Owned.drop";
+    0
+}
+
+def e_make :: i64 -> ((Lock | Door | i64) * Lock) = \n -> (Lock { id: n }, Lock { id: n + 1 })
+def e_plain :: i64 -> i64 = \n -> match e_make n with | (:? Lock as _x, y) -> y.id | _ -> 0
+def e_narrowed :: i64 -> i64 = \n -> match e_make n with | (:? (Lock | Door) as _x, y) -> y.id | _ -> 0
+
+def main :: Array<string> -> i32 = \args ->
+    let stop = args.length >= 0
+    let before = Alloc.snapshot ()
+    do! IO.puts "c_bound"; let _ = c_bound stop
+    do! IO.puts "c_arg"; let _ = c_arg stop
+    do! IO.puts "c_rc"; let _ = c_rc stop
+    do! IO.puts "c_list_some"; let _ = c_list_some stop
+    do! IO.puts "c_return_lit"; let _ = c_return_lit stop
+    do! IO.puts "c_assign"; let _ = c_assign stop
+    do! IO.puts "c_break"; let _ = c_break stop
+    do! IO.puts "c_try"; let _ = c_try 9223372036854775807i64
+    do! IO.puts "c_big"; let _ = c_big stop
+    do! IO.puts "d_discard"; let _ = d_discard ()
+    do! IO.puts "e_plain"; let _ = e_plain 1
+    do! IO.puts "e_narrowed"; let _ = e_narrowed 11
+    let delta = Alloc.since before
+    assert (delta.allocs == delta.frees)
+    0
+"#;
+    std::fs::write(dir.join("Main.tz"), src).unwrap();
+    let expected = [
+        "c_bound",
+        "drop 2",
+        "drop 1",
+        "c_arg",
+        "drop 2",
+        "drop 1",
+        "c_rc",
+        "drop 2",
+        "drop 1",
+        "c_list_some",
+        "drop 2",
+        "drop 1",
+        "c_return_lit",
+        "drop 2",
+        "drop 1",
+        "c_assign",
+        "drop 2",
+        "drop 1",
+        "c_break",
+        "drop 2",
+        "drop 1",
+        "c_try",
+        "drop 2",
+        "drop 1",
+        "c_big",
+        "drop 2",
+        "drop 1",
+        "d_discard",
+        "e_plain",
+        "drop 2",
+        "drop 1",
+        "e_narrowed",
+        "drop 11",
+        "drop 12",
+    ]
+    .join("\n")
+        + "\n";
+    let expected_err = [
+        "after let _",
+        "after ;",
+        "drop 3",
+        "after ignore",
+        "drop 4",
+        "after Owned.drop",
+        "drop 2",
+        "drop 1",
+    ]
+    .join("\n")
+        + "\n";
+    let bin = env!("CARGO_BIN_EXE_tsuzuri");
+    for args in [
+        &["run", "--allocator", "counting"][..],
+        &["run", "-O0", "--allocator", "counting"],
+        &["run", "-O0", "--backend", "llvm", "--allocator", "counting"],
+        &["run", "-O3", "--allocator", "counting"],
+    ] {
+        let out = std::process::Command::new(bin)
+            .args(args)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr),
+            expected_err,
+            "{args:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

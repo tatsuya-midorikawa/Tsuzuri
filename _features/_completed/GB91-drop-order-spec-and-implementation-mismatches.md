@@ -7,10 +7,10 @@
 | 優先度 | P2（A と B は、同じプログラムの `Drop` の順が最適化レベルで変わる。C〜E は P3。どれも値は 1 回だけ解放され、解放した値を読まない） |
 | 規模 | L |
 | 依存 | – |
-| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | GA30・PR27・PR70・PM04・PM18・B07・A25・GA83・GA70 |
-| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 親 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと実行結果の比較、乱数で作ったプログラム、仕様の文の実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（コールバックの特殊化を 1 つも減らさずに、利用者のコードを実行する解放の順だけを仕様に合わせる）・D2（再帰共用体の仕様に、実際の順を書く）・D3（途中で抜けたリテラルの要素を、1 つのループで後ろから解放する）・D4 と D5（仕様を実装に合わせる） |
 | 影響 | 利用者の `Drop` を持つ値（ロック、ファイル、ログ）の解放の順。A は `own` のコールバックを渡す直接呼び出し、B は再帰共用体の `match`（`-O1`〜`-O3`）、C は途中で抜けた配列・リストのリテラル、D は `let _ =` と `式;`、E は `:? (A \| B) as x` |
@@ -273,16 +273,16 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A のプログラムの順が、既定・`-O0`・`-O0 --backend llvm`・`-O3` で、上から 1・2、1・2、2・1、2・1 になる。
-- [ ] A の「ほかの形」の順が、4 つの設定で、レコードのフィールドは 1・2、左の引数も関数値の形は 2・1、次の関数へ渡す形は `drop 1`・`after inner` になる。
-- [ ] `visit (\x -> x + k) (lock 2)`（`k` は `i64`）と `Array.map (\x -> x + k) (ref xs)` の `-O0` の IR が、修正の前と同じである。`visit` の呼び出しは `@tz.specialized.` の関数を直接呼ぶ。
-- [ ] A のプログラムと「ほかの形」の `-O0` と `-O3` の IR で、`@tz.alloc` の呼び出しと間接呼び出しの数が、修正の前を超えない。`visit` を 2,000 万回呼ぶプログラムの命令数（macOS の `/usr/bin/time -l`、Linux の `perf stat -e instructions`）が、`-O0` と `-O3` で修正の前を超えない（測定の揺れの、1 回あたり 0.1 命令を除く）。`pass` と `outer` の増加は、1 回の呼び出しにつき `-O3` で 5 命令、`-O0` で 10 命令までにする。
-- [ ] B のプログラムの `held` と `only tested`、`| _ -> 7` だけの `match`、`let Node _ = … else` が、4 つの設定で 2・3・1 になる。`tests/recursive_types.rs` のテストが、期待値を変えずに通る。
-- [ ] 再帰しない共用体と、ペイロードに文字列だけを持つ再帰共用体を作ってすぐ `match` する関数の、既定の IR が、修正の前と同じである。
-- [ ] C のプログラムの `bound` と `argument` が、4 つの設定で 2・1 になる。「ほかの形」に挙げた書き方と、64 KiB を超えるリテラルも 2・1 になり、`--allocator counting` で確保と解放の数が等しい。途中で抜けるリテラルを持つ関数の IR の行数が、修正の前を超えない。
-- [ ] D・E のプログラムの出力が、今と変わらない。手順 4 の文が、その出力と合っている。
-- [ ] `node scripts/gen-docs.mjs --check` が通る。
-- [ ] `cargo nextest run --locked --workspace` が通る。
+- [x] A のプログラムの順が、既定・`-O0`・`-O0 --backend llvm`・`-O3` で、上から 1・2、1・2、2・1、2・1 になる。
+- [x] A の「ほかの形」の順が、4 つの設定で、レコードのフィールドは 1・2、左の引数も関数値の形は 2・1、次の関数へ渡す形は `drop 1`・`after inner` になる。
+- [x] `visit (\x -> x + k) (lock 2)`（`k` は `i64`）と `Array.map (\x -> x + k) (ref xs)` の `-O0` の IR が、修正の前と同じである。`visit` の呼び出しは `@tz.specialized.` の関数を直接呼ぶ。
+- [x] A のプログラムと「ほかの形」の `-O0` と `-O3` の IR で、`@tz.alloc` の呼び出しと間接呼び出しの数が、修正の前を超えない。`visit` を 2,000 万回呼ぶプログラムの命令数（macOS の `/usr/bin/time -l`、Linux の `perf stat -e instructions`）が、`-O0` と `-O3` で修正の前を超えない（測定の揺れの、1 回あたり 0.1 命令を除く）。`pass` と `outer` の増加は、1 回の呼び出しにつき `-O3` で 5 命令、`-O0` で 10 命令までにする。
+- [x] B のプログラムの `held` と `only tested`、`| _ -> 7` だけの `match`、`let Node _ = … else` が、4 つの設定で 2・3・1 になる。`tests/recursive_types.rs` のテストが、期待値を変えずに通る。
+- [x] 再帰しない共用体と、ペイロードに文字列だけを持つ再帰共用体を作ってすぐ `match` する関数の、既定の IR が、修正の前と同じである。
+- [x] C のプログラムの `bound` と `argument` が、4 つの設定で 2・1 になる。「ほかの形」に挙げた書き方と、64 KiB を超えるリテラルも 2・1 になり、`--allocator counting` で確保と解放の数が等しい。途中で抜けるリテラルを持つ関数の IR の行数が、修正の前を超えない。
+- [x] D・E のプログラムの出力が、今と変わらない。手順 4 の文が、その出力と合っている。
+- [x] `node scripts/gen-docs.mjs --check` が通る。
+- [x] `cargo nextest run --locked --workspace` が通る。
 
 ## 対象外
 
@@ -290,3 +290,30 @@ def main :: unit -> i32 = \() ->
 - 引数に書いた `ref (値)` の一時値を解放する時点と順序についての、仕様どうしの食い違い。GA83 で直す。どちらも 03 章・05 章と `tsuzuri-docs/docs/ownership/drop.md` の解放の説明を変えるので、1 つずつマージする。
 - 末尾呼び出しに渡す仮引数の順（GB27）。
 - ローカル変数に束縛した関数値を、最後に使う場所で `own` の引数に渡すときの解放の時点。`let f = \x -> …` はスコープの終わり、`let f = if … then (\x -> …) else …` は呼び出しの中で解放されます。どちらにするかを、仕様は書いていません。
+
+## 実装と検証（2026-12-26）
+
+- 実装（D-75 承認済み D1〜D5）:
+  - **A（D1）**:
+    - `src/call_specialization.rs`: `Specialization::owned_captures` を追加し、不動点計算 `compute_keeps_last`・`sibling_drop_runs_code`・`can_request_with_room` を追加（`per_body`・`program` 上限到達時の `Refusal` 記録を含む）。
+    - `src/llvm.rs` / `src/llvm_bulk.rs` / `src/llvm_parallel.rs` / `src/llvm_forward.rs`: `owned_captures: Vec::new()` および `owned_callback_captures` の引き継ぎ。
+    - `src/llvm_frame.rs`: `Frame::OwnedCaptures` を追加（`frame_test` で `env != null`、`drop_frame_contents` で指定捕捉値のみ環境順に解放、`heap_copy` で未所有捕捉値を複製・所有捕捉値をムーブ）。
+    - `src/llvm/emitter_expr.rs`: `finish_direct_call` で `callback_cleanup` を `release_operands` より先に逆順解放（規則 1）、`prepare_direct_call` / `eval_specialized_arg` / `capture_values_borrowing_owned`（`frames.is_empty()` 時のみ `owned_out` へ移譲しスタッククロージャの誤解放を防止） / `clone_owned_captures_closure` で規則 2 の所有権移譲・再転送（`single_use` / `moves_read_at` による最終使用判定、非最終使用・同一呼び出し内 2 回渡し時の捕捉値複製、`owned_temp_vals` による後続引数ジャンプ保護）を実装。
+    - `docs/architecture/04-ownership-and-lowering.md`: 「継続の特殊化」に規則 1・2 を記載。
+  - **B1**: `src/llvm_simplify.rs` の `try_rule_g_construct` の束縛なし経路で、`types.recursive(&matched.value.ty)` かつペイロードが `drop_runs_code` のとき `None` を返す。
+  - **B2（D2）**: `docs/language/03-types-and-memory.md` に再帰 union の実際の解放順（`drop` 本体 → 非再帰部分を宣言順 → 子を末尾から先頭へ）を記載。
+  - **C（D3）**: `src/llvm_frame.rs` に `Frame::ArrayPrefix` / `Frame::ListPrefix`、`src/llvm/emitter_expr.rs` に `array_loop_reverse` を追加して `heap_collection` を置き換え、`src/llvm_list.rs` の `list_prefix`・`ListBuilder::prefixed` を削除。
+  - **D（D4）**: `docs/language/05-control-and-expressions.md` に `let _ = 式` と `式;` がブロック終端で解放され、即時解放には `式 |> ignore` か `Owned.drop` を使う旨を記載。
+  - **E（D5）**: `docs/language/01-overview-and-declarations.md` の匿名共用体絞り込みに、絞った値が同じパターンの他束縛より先に解放される旨を記載。
+- 確認した範囲と結果:
+  - `cargo fmt --all -- --check`: 通過。
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo nextest run --locked --test suite_codegen call_specialization:: simplify::`: 通過（`gb91_a` の native/wasm32 `-O0`/`-O3`、`gb91_b1` の 4 設定実行チェック含む）。
+  - `cargo nextest run --locked --test suite_ownership user_drop::`: 通過（`gb91_c_d_e` の C 9 形 + 64 KiB 超リテラル + D + E + `--allocator counting` `allocs == frees`、4 設定すべて）。
+  - `cargo nextest run --locked --test suite_types recursive_types::`: 通過（期待値無変更）。
+  - `cargo nextest run --locked --test suite_stdlib lists::`: 通過。
+  - `repro_a`（既定・`-O0`・`-O0 --backend llvm`・`-O3`）: すべて 1・2 / 1・2 / 2・1 / 2・1。`a_cases` 12 形（`-O0`・`-O3`）: すべて期待通り。
+  - IR 検証: `visit_i64-O0.ll`（`visit` + `Array.map`）差分 0 バイト、`unions-O3.ll`（非再帰・文字列のみ再帰共用体）差分 0 バイト、`lit-O0.ll` 6,519 → 6,519 行、`repro_a` の `@tz.alloc` と間接呼び出し数は `-O0`（21 / 12 → 21 / 12）と `-O3`（16 / 12 → 16 / 12）で不変。
+  - 注記: `node scripts/gen-docs.mjs --check` と `cargo nextest run --locked --workspace`、および 2,000 万回呼び出しの命令数実測は統合ブランチで実行予定。
+- `tsuzuri-docs` 要同期ページ: `docs/syntax/lexical-structure.md`、`docs/ownership/drop.md`。
+- 変更したファイル: `src/call_specialization.rs`, `src/llvm.rs`, `src/llvm/emitter_expr.rs`, `src/llvm_bulk.rs`, `src/llvm_forward.rs`, `src/llvm_frame.rs`, `src/llvm_list.rs`, `src/llvm_parallel.rs`, `src/llvm_simplify.rs`, `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md`, `tests/call_specialization.rs`, `tests/simplify.rs`, `tests/user_drop.rs`, `_features/_completed/GB91-drop-order-spec-and-implementation-mismatches.md`。

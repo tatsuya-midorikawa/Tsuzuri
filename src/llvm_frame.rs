@@ -56,6 +56,17 @@ pub(super) enum Frame {
         function: usize,
         count: usize,
     },
+    /// GB91 Rule 2: captures of a caller-allocated closure environment whose `drop_runs_code`
+    /// ownership transferred into this specialized worker.
+    OwnedCaptures {
+        function: usize,
+        count: usize,
+        captures: Vec<usize>,
+    },
+    /// Elements `0..count` of a heap array literal whose evaluation jumped out before finishing.
+    ArrayPrefix { data: String, count: usize },
+    /// Elements `0..count` of a heap list literal chunk whose evaluation jumped out before finishing.
+    ListPrefix { chunk: String, count: usize },
     /// Record or tuple fields with stack parts, by field index.
     Aggregate(BTreeMap<usize, Vec<Frame>>),
 }
@@ -1488,6 +1499,15 @@ impl FunctionEmitter<'_, '_> {
                 let pointer = self.value(format!("extractvalue %tz.closure {value}, 1"));
                 return self.value(format!("icmp eq ptr {pointer}, {environment}"));
             }
+            Frame::OwnedCaptures { .. } => {
+                let pointer = self.value(format!("extractvalue %tz.closure {value}, 1"));
+                return self.value(format!("icmp ne ptr {pointer}, null"));
+            }
+            Frame::ArrayPrefix { data: buffer, .. } | Frame::ListPrefix { chunk: buffer, .. } => {
+                let llvm = self.ty(ty);
+                let pointer = self.value(format!("extractvalue {llvm} {value}, 0"));
+                return self.value(format!("icmp eq ptr {pointer}, {buffer}"));
+            }
             Frame::Vec {
                 buffer, capacity, ..
             } => {
@@ -1506,7 +1526,12 @@ impl FunctionEmitter<'_, '_> {
             } => (storage.as_str(), elements.len() as u64),
             Frame::String { data, word } => (data.as_str(), *word),
             Frame::Aggregate(_) => unreachable!("aggregates are tested field by field"),
-            Frame::Buffer { .. } | Frame::Environment { .. } | Frame::Vec { .. } => unreachable!(),
+            Frame::Buffer { .. }
+            | Frame::Environment { .. }
+            | Frame::OwnedCaptures { .. }
+            | Frame::Vec { .. }
+            | Frame::ArrayPrefix { .. }
+            | Frame::ListPrefix { .. } => unreachable!(),
         };
         let llvm = self.ty(ty);
         let pointer = self.value(format!("extractvalue {llvm} {value}, 0"));
@@ -1617,6 +1642,37 @@ impl FunctionEmitter<'_, '_> {
                 let heap = self.value(format!("call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64))"));
                 let captures = self.value(format!("load {ty}, ptr {environment}"));
                 self.instruction(format!("store {ty} {captures}, ptr {heap}"));
+                self.value(format!("insertvalue %tz.closure {value}, ptr {heap}, 1"))
+            }
+            (
+                Type::Function(..),
+                Frame::OwnedCaptures {
+                    function,
+                    count,
+                    captures,
+                },
+            ) => {
+                let environment = self.value(format!("extractvalue %tz.closure {value}, 1"));
+                let ty = environment_type(&self.module.functions[*function], *count, self.module);
+                let heap = self.value(format!(
+                    "call ptr @tz.alloc(i64 ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64))"
+                ));
+                for index in 0..*count {
+                    let capture = &self.module.functions[*function].signature.parameters[index];
+                    let src = self.value(format!(
+                        "getelementptr inbounds {ty}, ptr {environment}, i32 0, i32 {index}"
+                    ));
+                    let loaded = self.value(format!("load {}, ptr {src}", self.ty(capture)));
+                    let stored = if captures.contains(&index) {
+                        loaded
+                    } else {
+                        self.clone_value(capture, &loaded)
+                    };
+                    let dst = self.value(format!(
+                        "getelementptr inbounds {ty}, ptr {heap}, i32 0, i32 {index}"
+                    ));
+                    self.instruction(format!("store {} {stored}, ptr {dst}", self.ty(capture)));
+                }
                 self.value(format!("insertvalue %tz.closure {value}, ptr {heap}, 1"))
             }
             (Type::String | Type::Utf8String, Frame::String { data, word }) => {
@@ -1778,6 +1834,9 @@ impl FunctionEmitter<'_, '_> {
             Frame::String { .. }
             | Frame::Buffer { .. }
             | Frame::Environment { .. }
+            | Frame::OwnedCaptures { .. }
+            | Frame::ArrayPrefix { .. }
+            | Frame::ListPrefix { .. }
             | Frame::Aggregate(_) => {}
         }
     }
@@ -1838,6 +1897,25 @@ impl FunctionEmitter<'_, '_> {
                 }
             }
             (
+                Type::Function(..),
+                Frame::OwnedCaptures {
+                    function,
+                    count,
+                    captures,
+                },
+            ) => {
+                let environment = self.value(format!("extractvalue %tz.closure {value}, 1"));
+                let ty = environment_type(&self.module.functions[*function], *count, self.module);
+                for &index in captures {
+                    let capture = &self.module.functions[*function].signature.parameters[index];
+                    let pointer = self.value(format!(
+                        "getelementptr inbounds {ty}, ptr {environment}, i32 0, i32 {index}"
+                    ));
+                    let value = self.value(format!("load {}, ptr {pointer}", self.ty(capture)));
+                    self.drop_value(capture, &value);
+                }
+            }
+            (
                 Type::Array(element),
                 Frame::Array {
                     buffer,
@@ -1891,6 +1969,28 @@ impl FunctionEmitter<'_, '_> {
                         self.drop_framed(element, &value, candidates);
                     }
                 }
+            }
+            (Type::Array(element), Frame::ArrayPrefix { data, count }) => {
+                if element.needs_drop(&self.module.types()) && *count > 0 {
+                    let llvm = self.ty(element);
+                    self.array_loop_reverse(&count.to_string(), |emitter, index| {
+                        let pointer = emitter.element_pointer(element, data, index);
+                        let value = emitter.value(format!("load {llvm}, ptr {pointer}"));
+                        emitter.drop_value(element, &value);
+                    });
+                }
+                self.instruction(format!("call void @tz.free(ptr {data})"));
+            }
+            (Type::List(element), Frame::ListPrefix { chunk, count }) => {
+                if element.needs_drop(&self.module.types()) && *count > 0 {
+                    let llvm = self.ty(element);
+                    self.array_loop_reverse(&count.to_string(), |emitter, index| {
+                        let pointer = emitter.list_slot(element, chunk, index);
+                        let value = emitter.value(format!("load {llvm}, ptr {pointer}"));
+                        emitter.drop_value(element, &value);
+                    });
+                }
+                self.instruction(format!("call void @tz.free(ptr {chunk})"));
             }
             _ => unreachable!("frame kinds follow their value types"),
         }

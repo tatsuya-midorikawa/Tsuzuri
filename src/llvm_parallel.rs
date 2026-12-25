@@ -114,6 +114,7 @@ impl FunctionEmitter<'_, '_> {
                     function: target.function,
                     callbacks: Vec::new(),
                     borrowed: target.bound,
+                    owned_captures: Vec::new(),
                 },
             )?
         };

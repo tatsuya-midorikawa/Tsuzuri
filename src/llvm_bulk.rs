@@ -3231,6 +3231,7 @@ impl FunctionEmitter<'_, '_> {
                     function: target.function,
                     callbacks: Vec::new(),
                     borrowed: target.bound,
+                    owned_captures: Vec::new(),
                 },
             )?
         };
@@ -3582,6 +3583,7 @@ impl FunctionEmitter<'_, '_> {
                 function: id,
                 callbacks: Vec::new(),
                 borrowed: 1,
+                owned_captures: Vec::new(),
             },
         )?;
         let temporary_base = self.temporaries.len();
