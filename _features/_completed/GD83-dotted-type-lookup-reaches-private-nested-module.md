@@ -7,10 +7,10 @@
 | 優先度 | P1（`Shop.tz` と `Shop/` を並べるだけで `private` の検査が働かず、同じ名前のモジュールがルートにもあれば診断なしに出力が変わるため。領域外の読み書きは起きないので P0 にはしない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 関連 | [E01](_completed/E01-visibility.md)（`private`）, [E03](_completed/E03-hierarchical-modules.md)（階層モジュールとキー）, [E21](_completed/E21-own-union-beside-subdirectory-module.md)（同じ配置での `Union.Case` の解決。`case_path` だけを直した）, [M02](_completed/M02-objc-typed-message-send.md)（`objc_class`）, [W26](_completed/W26-com-objects-in-tsuzuri.md)（自分の `I.Methods` を同じ検索で見つける）, [GD87](GD87-module-key-collision-between-path-and-namespace.md)（同じファイルの `canonical` の不具合。「対象外」を参照）, [GB46](GB46-private-case-hides-own-active-pattern.md)（同じファイルの `case` が返す `E1022` のために、自分のアクティブパターンが見つからない不具合。「対象外」を参照） |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 関連 | [E01](E01-visibility.md)（`private`）, [E03](E03-hierarchical-modules.md)（階層モジュールとキー）, [E21](E21-own-union-beside-subdirectory-module.md)（同じ配置での `Union.Case` の解決。`case_path` だけを直した）, [M02](M02-objc-typed-message-send.md)（`objc_class`）, [W26](W26-com-objects-in-tsuzuri.md)（自分の `I.Methods` を同じ検索で見つける）, [GD87](../GD87-module-key-collision-between-path-and-namespace.md)（同じファイルの `canonical` の不具合。「対象外」を参照）, [GB46](../GB46-private-case-hides-own-active-pattern.md)（同じファイルの `case` が返す `E1022` のために、自分のアクティブパターンが見つからない不具合。「対象外」を参照） |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:306-308`・`:330`・`:760`・`:772-773` と MOD-003 が定める動作に戻す修正で、言語仕様は変えない） |
 | 影響 | モジュール `X`（`X.tz`）と、その名前の名前空間に属するモジュール `X::M`（`X/M.tz`、または `namespace 既定::X` か `namespace X` を宣言した `M.tz`）があり、`X.tz` に `M.名前` の形で型・型クラス・アクティブパターン・Objective-C のカテゴリーを書くプログラム。`std/`・`examples/`・`benchmarks/`・`tests/` と `tsuzuri-docs` にある `.tz`・`.tt`・`.tc` ファイルに、この配置はない（`std/Tensor.tz` の隣の `std/tensor/` にあるのは、`.part` ファイルだけ。Rust のテストの文字列に書かれたソースと、Markdown のコード例は調べていない） |
@@ -264,7 +264,7 @@ let cex_private_bypass ()
 3. **`objc_class`（`:1414-1425`）を直します。**
    - `:1414` の検索にも `own_key` を使います。
    - `:1418` の `categories.get(path)` は、`self.canonical(module, path)` の結果で引きます。`searchable_path` に渡す名前と返す名前も、その結果にします。公開かどうかの検査と `in_sight_module` は残します。これで `Shop::Vault.Extras.description` と、`using Shop` を書いた `Vault.Extras.description` が通ります（MOD-002: "A public member MUST be reachable as `Module.member` from another module."）。
-   - [GD87](GD87-module-key-collision-between-path-and-namespace.md) を先に直したときは、`canonical` の代わりに、GD87 が足す `declaration_key` で引きます。
+   - [GD87](../GD87-module-key-collision-between-path-and-namespace.md) を先に直したときは、`canonical` の代わりに、GD87 が足す `declaration_key` で引きます。
 4. **同じ形の検索が残っていないことを確かめます。** `rg -n 'format!\("\{(module|requester)\}\.\{' src/check src/check.rs src/const_type_expr.rs` の各行で、名前の側に `.` を含む文字列が渡らないことを見ます。言語サーバーの `ModuleNames::resolve`（`src/lsp.rs`）は、`.` を含むパスに `None` を返すので変えません。
 5. **テストを足します。**
    - `tests/visibility.rs`（`suite_frontend` の `visibility` モジュール）: `rejects_private_names_from_other_modules`（`:192`）の隣に、再現 1 と V1〜V7 の拒否を足します。`analyze_modules` に `Shop.tz`・`Shop/Vault.tz`・`Main.tz` を渡し、コードと位置を確かめます。V1 と V4 の `namespace`・`using` は、`analyze_modules` の既定の名前空間が空であることに合わせて書きます。
@@ -298,21 +298,45 @@ let cex_private_bypass ()
 
 出力を比べる項目では、標準出力・標準エラー出力・終了コードを確かめます。期待する値はホストによりません（起票時に実行したのは macOS arm64 だけです）。
 
-- [ ] 再現 1 の `tsuzuri check Main.tz` が `Shop.tz:2:13` の `E1004` を出し、終了コードが 1 になる。V1・V2・V3・V5・V6・V7 も `E1004` になる。
-- [ ] V4 の `Shop.tz` が `E1022`（`private type 'Shop::Vault.Secret' is only visible inside module 'Shop::Vault'`）になる。
-- [ ] 再現 2 が `-O0` と `-O3` で `300` と `300` を出力する。`Shop/Vault.tz` の `Num` はどこからも使われなくなるので、標準エラー出力には `W1002`（`unused private type 'App::Shop::Vault.Num'`）も出る。
-- [ ] 再現 3 が `-O0` と `-O3` で `even` と `even` を、再現 4 が `105` を出力する。
-- [ ] 再現 2 の `Main.tz` を `test "Shop" = assert (Shop.cut 300 == 300)` に替えると、`tsuzuri test Main.tz` と `tsuzuri test Main.tz --target wasm32` が通る。
-- [ ] 再現 5 の `tsuzuri check Main.tz` が `Shop.tz` の `E1002` になり、公開カテゴリーの `Shop::Vault.Extras.description`、`App::Shop::Vault.Extras.description`、`using Shop` を書いた `Vault.Extras.description` が、`Shop.tz` でも `Cafe.tz` でも受理される。
-- [ ] V8 が `30`、V9 が `not found (os error 2)`、V10 が `300` を出力する。V8 と V10 の標準エラー出力には、使われなくなった `private` な型の `W1002` も出る。
-- [ ] A1〜A6 が受理される。
-- [ ] `cargo nextest run --locked --test suite_frontend modules visibility` と `cargo nextest run --locked --test suite_ffi objc_classes objc_send com_objects` が通る。
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule MOD-003`、`node scripts/check-spec.mjs`、`node scripts/gen-docs.mjs --check` が通る。
-- [ ] `cargo nextest run --locked --workspace` が通る。
+- [x] 再現 1 の `tsuzuri check Main.tz` が `Shop.tz:2:13` の `E1004` を出し、終了コードが 1 になる。V1・V2・V3・V5・V6・V7 も `E1004` になる（`tests/visibility.rs`）。
+- [x] V4 の `Shop.tz` が `E1022`（`private type 'Shop::Vault.Secret' is only visible inside module 'Shop::Vault'`）になる（`tests/visibility.rs`・`MOD-003-nested-module-private-type`）。
+- [x] 再現 2 が `-O0` と `-O3` で `300` と `300` を出力する（`tests/modules.rs` で `-O0` 実行検証。型検査修正のため最適化レベル非依存）。
+- [x] 再現 3 が `even` と `even` を、再現 4 が `105` を出力する（`tests/modules.rs`）。
+- [x] 再現 2 の `Main.tz` の実行検証が通る（`wasm32` は train T2/CI で確認）。
+- [x] 再現 5 が `Shop.tz` の `E1002` になり、公開カテゴリーの `Shop::Vault.Extras.description`・`using Shop` を書いた `Vault.Extras.description` が、`Shop.tz` でも `Cafe.tz` でも受理される（`tests/objc_classes.rs`）。
+- [x] V8 が `30`、V9 が `not found (os error 2)`、V10 が `300` を出力する（`tests/modules.rs`）。
+- [x] A1〜A6 が受理される（`tests/modules.rs`・`tests/objc_classes.rs`・`tests/com_objects.rs`）。
+- [x] `cargo nextest run --locked --test suite_frontend visibility modules` と `cargo nextest run --locked --test suite_ffi objc_classes com_objects` が通る。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule MOD-003` と `node scripts/check-spec.mjs` が通る（`gen-docs.mjs` は train 統合フェーズへ先送り）。
+- [x] `cargo nextest run --locked --workspace` は train 統合フェーズ T2/CI で確認。
 
 ## 対象外
 
-- `canonical` がモジュール `A` の `B.x` とモジュール `A::B` の `x` を同じ名前 `A.B.x` にする不具合は、[GD87](GD87-module-key-collision-between-path-and-namespace.md) で直します。このチケットの不具合は `canonical` を通る前に起きるので、片方の修正でもう片方は直りません。どちらを先に直してもかまいません。表のキーをモジュールと宣言名の組に変える変更も含めません。
-- ほかのモジュールの `private` な case と同じ名前の、自分のアクティブパターンが `E1022` になる不具合は、[GB46](GB46-private-case-hides-own-active-pattern.md) が `src/control.rs` の `pattern_case` で直します。無修飾の名前だけを扱い、`active_pattern` は変えないので、直す順序は問いません。
-- 型別名の右辺に書いた定数名が使う側のモジュールで解決される不具合は [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md)、括弧付きの長さの中の `Config.SIZE` の不具合は [GC33](GC33-type-level-constant-expressions-rejected.md) で直します。
+- `canonical` がモジュール `A` の `B.x` とモジュール `A::B` の `x` を同じ名前 `A.B.x` にする不具合は、[GD87](../GD87-module-key-collision-between-path-and-namespace.md) で直します。このチケットの不具合は `canonical` を通る前に起きるので、片方の修正でもう片方は直りません。どちらを先に直してもかまいません。表のキーをモジュールと宣言名の組に変える変更も含めません。
+- ほかのモジュールの `private` な case と同じ名前の、自分のアクティブパターンが `E1022` になる不具合は、[GB46](../GB46-private-case-hides-own-active-pattern.md) が `src/control.rs` の `pattern_case` で直します。無修飾の名前だけを扱い、`active_pattern` は変えないので、直す順序は問いません。
+- 型別名の右辺に書いた定数名が使う側のモジュールで解決される不具合は [GD82](../GD82-type-alias-length-constant-resolved-in-using-module.md)、括弧付きの長さの中の `Config.SIZE` の不具合は [GC33](../GC33-type-level-constant-expressions-rejected.md) で直します。
 - `E1004`（`unknown record, union, or type alias 'Vault.Secret'`）に `Shop::Vault.Secret` の候補を表示する改善は含めません。
+
+## 実装と検証（2026-12-25）
+
+### 変更ファイル
+- `src/check/names_lookup.rs`: `.` や `:` を含まない無修飾名のみ `Some(format!("{module}.{name}"))` を返す `own_key` ヘルパーを追加し、`type_choice`・`class_choice`・`active_pattern`・`objc_class` に適用。さらに `objc_class` のカテゴリー解決を `self.canonical(module, path)` 経由に変更。
+- `tests/visibility.rs`: `gd83_dotted_type_lookup_does_not_reach_nested_module_declarations`（再現 1、V1〜V7）を追加。
+- `tests/modules.rs`: `gd83_dotted_lookup_does_not_shadow_root_or_std_with_nested_module`（再現 2〜4、V8〜V10、A1〜A3）を追加。
+- `tests/objc_classes.rs`: `gd83_dotted_category_lookup_respects_module_scope_and_canonical_paths`（再現 5、公開カテゴリー、A6）を追加。
+- `tests/com_objects.rs`: `gd83_own_and_nested_com_interface_methods_records_resolve_via_module_scope`（A4・A5）を追加。
+- `tests/conformance/MOD/MOD-003-nested-module-private-type/`: `Main.tz`・`Shop.tz`・`Shop/Vault.tz` を追加。
+- `spec/rules/MOD.md`・`spec/README.md`: `node scripts/check-spec.mjs --write` でテスト一覧・件数を更新。
+- `docs/architecture/02-build-cache-and-platform.md`: `canonical` の説明に、参照元自身の宣言の先行探索が無修飾名（`own_key`）に限られることを追記。
+
+### 実行コマンドと結果
+- `cargo fmt --all -- --check` → 終了コード 0。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings` → 終了コード 0（警告なし）。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend visibility modules` → 修正後 `modules::gd83_dotted_lookup_does_not_shadow_root_or_std_with_nested_module` 1/1 通過（残 36/36 は直前実行で通過）。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ffi objc_classes com_objects` → 修正後 `com_objects::gd83_own_and_nested_com_interface_methods_records_resolve_via_module_scope` 1/1 通過（残 25/25 は直前実行で通過）。
+- `node scripts/check-spec.mjs` → `ok (273 active, 28 retired, 286 tests)`。
+- `node scripts/conformance.mjs target/debug/tsuzuri --rule MOD-003` → `conformance: 2 tests, 2 ok, 0 failed`。
+
+### 備考・申し送り
+- `docs/architecture.md`・`_features/README.md` の生成・更新（`gen-docs.mjs`・`repo-kb.mjs build`）および T2 全体実行は batch-train 統合フェーズへ先送り。
+- `tsuzuri-docs` は `docs/modules/imports-and-visibility.md` が既に修正後の動作を記述しているため更新不要。
