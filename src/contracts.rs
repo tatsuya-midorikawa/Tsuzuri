@@ -162,7 +162,7 @@ impl Checker<'_> {
     ) -> Result<(TypedExpr, ContractShape), Diagnostic> {
         let mut bindings = Vec::new();
         let mut shape = ContractShape::default();
-        for clause in &function.contracts {
+        for clause in function.contracts.iter().filter(|c| !c.kind.is_static()) {
             if matches!(clause.condition.kind, ExprKind::Bool(true)) {
                 self.contract_warnings.push(Diagnostic::of(
                     DiagnosticKind::ContractAlwaysTrue,
@@ -199,7 +199,7 @@ impl Checker<'_> {
         }
         // Phase 6: each `@old (e)` of the `@ensures` lines, evaluated on entry.
         let mut olds = Vec::new();
-        for clause in &function.contracts {
+        for clause in function.contracts.iter().filter(|c| !c.kind.is_static()) {
             if clause.kind == ContractKind::Ensures {
                 old_operands(&clause.condition, &mut olds);
             }
@@ -813,6 +813,7 @@ fn mentions_variable(ty: &TypeExpr) -> bool {
                 pending.extend(parameters.iter());
                 pending.push(result);
             }
+            TypeExprKind::Refined(refined) => pending.push(&refined.base),
         }
     }
     found
@@ -847,6 +848,7 @@ fn skipped(function: &FunctionDecl, program: &Program) -> Option<String> {
     let names: BTreeSet<&str> = function
         .contracts
         .iter()
+        .filter(|clause| clause.kind == ContractKind::Ensures)
         .filter_map(|clause| clause.binder.as_ref())
         .map(|binder| binder.text.as_str())
         .filter(|name| *name != "_")
@@ -927,7 +929,7 @@ pub(crate) fn generate_tests(program: &mut Program, module: &str) -> Vec<Diagnos
     let mut checkers = Vec::new();
     let mut tests = Vec::new();
     for function in &program.functions {
-        if function.contracts.is_empty() {
+        if !function.contracts.iter().any(|c| !c.kind.is_static()) {
             continue;
         }
         if let Some(reason) = skipped(function, program) {

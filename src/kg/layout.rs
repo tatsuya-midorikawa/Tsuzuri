@@ -224,6 +224,7 @@ pub(crate) fn build_subset(
                                 NicheKind::NullPointer => "null_pointer",
                                 NicheKind::NullDescriptor => "null_descriptor",
                                 NicheKind::ByteRange { .. } => "byte_range",
+                                NicheKind::IntRange(_) => "int_range",
                             }),
                         ),
                     }

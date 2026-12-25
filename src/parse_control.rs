@@ -889,12 +889,13 @@ impl Parser<'_> {
         )
     }
 
-    /// Whether `@requires` or `@ensures` starts at the current token (A21).
+    /// Whether `@requires`, `@ensures`, `@refines`, or `@returns` starts at the current token (A21, A60).
     pub(super) fn contract_ahead(&self) -> bool {
         self.at(&TokenKind::At)
             && matches!(
                 self.tokens.get(self.position + 1).map(|token| &token.kind),
-                Some(TokenKind::Ident(name)) if name == "requires" || name == "ensures"
+                Some(TokenKind::Ident(name))
+                    if matches!(name.as_str(), "requires" | "ensures" | "refines" | "returns")
             )
     }
 
@@ -950,20 +951,25 @@ impl Parser<'_> {
         Ok(clauses)
     }
 
-    /// One `@requires condition` or `@ensures \result -> condition` line.
+    /// One `@requires`, `@ensures \r ->`, `@refines`, or `@returns \r ->` line.
     fn contract_clause(&mut self) -> Result<ContractClause, Diagnostic> {
         let at = self.take().span;
         let name = self.take();
         let kind = match &name.kind {
             TokenKind::Ident(text) if text == "ensures" => ContractKind::Ensures,
+            TokenKind::Ident(text) if text == "refines" => ContractKind::Refines,
+            TokenKind::Ident(text) if text == "returns" => ContractKind::Returns,
             _ => ContractKind::Requires,
         };
         let head = at.through(name.span);
-        let binder = if kind == ContractKind::Ensures {
+        let binder = if kind.is_postcondition() {
+            let attr = kind.name();
             let wrong = |span: Span| {
                 Diagnostic::of(
                     DiagnosticKind::ContractResultLambda,
-                    "'@ensures' takes a lambda that names the result: write '@ensures \\r -> condition'",
+                    format!(
+                        "'@{attr}' takes a lambda that names the result: write '@{attr} \\r -> condition'"
+                    ),
                     span,
                 )
             };

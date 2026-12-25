@@ -266,15 +266,24 @@ impl FunctionEmitter<'_, '_> {
                 left,
                 right,
             ) => {
-                let left = self.expression(left);
-                let right = self.expression(right);
+                let left_val = self.expression(left);
+                let right_val = self.expression(right);
                 let operation = match operator {
                     BinaryOp::Add => "add",
                     BinaryOp::Subtract => "sub",
                     _ => "mul",
                 };
+                if self.globals.range_flags == RangeFlags::Proven
+                    && !self.module.refinement_entries.is_empty()
+                    && self.ranges.checked_arithmetic_safe(self.module, value)
+                {
+                    let flag = if signed { "nsw" } else { "nuw" };
+                    return self.value(format!(
+                        "{operation} {flag} i{bits} {left_val}, {right_val}"
+                    ));
+                }
                 let (result, overflow) =
-                    self.checked_integer_arithmetic(bits, signed, operation, &left, &right);
+                    self.checked_integer_arithmetic(bits, signed, operation, &left_val, &right_val);
                 self.raise_overflow_if(&overflow);
                 result
             }
@@ -284,9 +293,16 @@ impl FunctionEmitter<'_, '_> {
                 self.power(&value.ty, &left, &right, true, 0)
             }
             TypedExprKind::Unary(UnaryOp::Negate, operand) => {
-                let operand = self.expression(operand);
+                let operand_val = self.expression(operand);
+                if self.globals.range_flags == RangeFlags::Proven
+                    && !self.module.refinement_entries.is_empty()
+                    && self.ranges.checked_arithmetic_safe(self.module, value)
+                {
+                    let flag = if signed { "nsw" } else { "nuw" };
+                    return self.value(format!("sub {flag} i{bits} 0, {operand_val}"));
+                }
                 let (result, overflow) =
-                    self.checked_integer_arithmetic(bits, signed, "sub", "0", &operand);
+                    self.checked_integer_arithmetic(bits, signed, "sub", "0", &operand_val);
                 self.raise_overflow_if(&overflow);
                 result
             }

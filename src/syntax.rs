@@ -728,6 +728,9 @@ impl Program {
                 TypeExprKind::Tuple(items) => items.iter().any(in_type),
                 TypeExprKind::Function(params, ret) => params.iter().any(in_type) || in_type(ret),
                 TypeExprKind::ConstExpr(expr) => in_expr(expr),
+                TypeExprKind::Refined(refined) => {
+                    in_type(&refined.base) || in_expr(&refined.predicate)
+                }
                 TypeExprKind::Named(_)
                 | TypeExprKind::Variable(_)
                 | TypeExprKind::Length(_)
@@ -1576,9 +1579,13 @@ impl Documentation {
 pub struct TypeAliasDecl {
     pub doc: Option<Documentation>,
     pub visibility: Visibility,
+    /// `@newtype` attribute span when declaring a nominal zero-cost newtype (A60).
+    pub newtype: Option<Span>,
     pub name: Ident,
     pub parameters: Vec<Ident>,
     pub target: TypeExpr,
+    /// `deriving (...)` clauses allowed on `@newtype` declarations (A60).
+    pub derives: Vec<(DeriveClass, Span)>,
 }
 
 #[derive(Clone, Debug)]
@@ -1671,11 +1678,15 @@ pub struct FunctionDecl {
     pub contracts: Vec<ContractClause>,
 }
 
-/// Whether a contract line is checked on entry or on exit (A21).
+/// Whether a contract line is checked on entry or on exit (A21), or verified statically (A60).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ContractKind {
     Requires,
     Ensures,
+    /// `@refines condition`: compile-time static precondition (A60).
+    Refines,
+    /// `@returns \r -> condition`: compile-time static postcondition (A60).
+    Returns,
 }
 
 impl ContractKind {
@@ -1684,7 +1695,24 @@ impl ContractKind {
         match self {
             ContractKind::Requires => "requires",
             ContractKind::Ensures => "ensures",
+            ContractKind::Refines => "refines",
+            ContractKind::Returns => "returns",
         }
+    }
+
+    /// Whether this clause is a compile-time static refinement contract (A60).
+    pub fn is_static(self) -> bool {
+        matches!(self, ContractKind::Refines | ContractKind::Returns)
+    }
+
+    /// Whether this clause binds the return value (`@ensures` / `@returns`).
+    pub fn is_postcondition(self) -> bool {
+        matches!(self, ContractKind::Ensures | ContractKind::Returns)
+    }
+
+    /// Whether this clause is a precondition (`@requires` / `@refines`).
+    pub fn is_precondition(self) -> bool {
+        matches!(self, ContractKind::Requires | ContractKind::Refines)
     }
 }
 
@@ -2371,6 +2399,16 @@ pub enum TypeExprKind {
     /// A parenthesized compile-time constant expression in a length or const-generic position,
     /// such as `[ubyte; (HeaderLen + 16)]` or `Grid<f64, (N * 2)>` (A45, A49).
     ConstExpr(Box<Expr>),
+    /// `{ v: T | P }`: a structural refinement type constraining `v` of base type `T` by `P` (A60).
+    Refined(Box<RefinedTypeExpr>),
+}
+
+/// `{ binder: base | predicate }` inside a type expression (A60).
+#[derive(Clone, Debug)]
+pub struct RefinedTypeExpr {
+    pub binder: Ident,
+    pub base: TypeExpr,
+    pub predicate: Expr,
 }
 
 /// The classes of a `dyn` type as written, and whether a region follows it (A14).

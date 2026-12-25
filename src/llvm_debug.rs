@@ -1040,6 +1040,7 @@ impl DebugContext {
             NicheKind::NullPointer => Type::Integer(64, false),
             NicheKind::NullDescriptor => Type::Integer(8 * self.pointer() as u16, false),
             NicheKind::ByteRange { .. } => Type::Integer(8, false),
+            NicheKind::IntRange(int_niche) => Type::Integer(int_niche.bits, int_niche.signed),
         };
         let Type::Integer(bits, _) = integer else {
             unreachable!("a niche is an integer")
@@ -1058,6 +1059,7 @@ impl DebugContext {
                     NicheKind::ByteRange { unused_start, .. } => {
                         i128::from(unused_start) + slot as i128
                     }
+                    NicheKind::IntRange(int_niche) => int_niche.sentinel_value(slot),
                 };
                 metadata(
                     next,

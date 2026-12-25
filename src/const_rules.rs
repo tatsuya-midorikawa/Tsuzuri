@@ -8,7 +8,7 @@ use super::*;
 /// Whether the compile-time evaluator builds values of `ty` as final constants or `const def`
 /// signature parameters/results: plain data held in a literal tree.
 /// A record or union with a user `Drop` instance is out, because the evaluator never runs drops.
-pub(super) fn value_type(ty: &Type, types: &TypeContext<'_>) -> bool {
+pub(in crate::check) fn value_type(ty: &Type, types: &TypeContext<'_>) -> bool {
     types.stored_all(ty, |ty| value_part(ty, types, false))
 }
 

@@ -150,6 +150,20 @@ pub(crate) struct RangeFacts {
     loop_non_negative: Vec<(usize, usize, u16)>,
     /// Entry facts actually validated and applied to this function (PR72, read by audit mode).
     applied_entry: EntryFacts,
+    /// Static refinement entry facts applied to this function (A60, read by audit mode).
+    applied_static: crate::refinement::StaticEntryFacts,
+    /// Fixed locals proven `!= 0` by static refinements (A60 Phase 4).
+    non_zero_locals: BTreeSet<usize>,
+    /// Fixed signed locals proven `!= -1` by static refinements (A60 Phase 4).
+    not_minus_one_locals: BTreeSet<usize>,
+    /// Collection pairs `(a, b)` proven `len(a) == len(b)` by `@refines` (A60 Phase 3).
+    eq_length_targets: Vec<(Target, Target)>,
+    /// Stable collections whose elements have a statically proven integer interval (A60).
+    elem_intervals: BTreeMap<Target, Interval>,
+    /// Stable collections whose elements are statically proven `!= 0` (A60 Phase 4).
+    elem_non_zero_targets: BTreeSet<Target>,
+    /// Immutable locals whose static refinement interval must survive `bind` (A60).
+    static_local_intervals: BTreeMap<usize, Interval>,
     /// Generated `$contract.result` locals whose value contains an early `return` outside lambdas
     /// (GD80).
     returning: BTreeSet<usize>,
@@ -198,6 +212,7 @@ pub(crate) fn analyze(
 
 /// Like `analyze`, plus `entry` facts proven across all call/construction sites of `function`
 /// (PR72, replacing PR69's `analyze_with_initial`).
+#[allow(dead_code)]
 pub(crate) fn analyze_with_entry(
     module: &CheckedModule,
     function: &CheckedFunction,
@@ -213,6 +228,29 @@ pub(crate) fn analyze_with_entry(
         self_tail,
         entry,
         None,
+        None,
+    )
+}
+
+/// Like `analyze_with_entry`, also seeding A60 static refinement facts (`StaticEntryFacts`) that
+/// are valid across public function boundaries, `@no_trap`, and division/`@checked` elision.
+pub(crate) fn analyze_with_static_entry(
+    module: &CheckedModule,
+    function: &CheckedFunction,
+    intervals: bool,
+    self_tail: Option<&crate::self_tail::Plan>,
+    entry: Option<&EntryFacts>,
+    static_entry: Option<&crate::refinement::StaticEntryFacts>,
+) -> RangeFacts {
+    analyze_within_entry(
+        module,
+        function,
+        NODE_BUDGET,
+        intervals,
+        self_tail,
+        entry,
+        static_entry,
+        None,
     )
 }
 
@@ -222,7 +260,7 @@ fn analyze_within(
     budget: usize,
     intervals: bool,
 ) -> RangeFacts {
-    analyze_within_entry(module, function, budget, intervals, None, None, None)
+    analyze_within_entry(module, function, budget, intervals, None, None, None, None)
 }
 
 fn count_nodes_within(body: &TypedExpr, budget: usize) -> Option<usize> {
@@ -238,6 +276,7 @@ fn count_nodes_within(body: &TypedExpr, budget: usize) -> Option<usize> {
     Some(nodes)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn analyze_within_entry(
     module: &CheckedModule,
     function: &CheckedFunction,
@@ -245,6 +284,7 @@ fn analyze_within_entry(
     intervals: bool,
     self_tail: Option<&crate::self_tail::Plan>,
     entry: Option<&EntryFacts>,
+    static_entry: Option<&crate::refinement::StaticEntryFacts>,
     site_recorder: Option<&mut entry::SiteRecorder>,
 ) -> RangeFacts {
     let mut scan = Scan::default();
@@ -273,10 +313,16 @@ fn analyze_within_entry(
             self_tail,
             &initial,
             entry,
+            static_entry,
             site_recorder,
         );
-    } else if let Some(entry) = entry {
-        apply_entry_facts(function, &mut facts, entry);
+    } else {
+        if let Some(entry) = entry {
+            apply_entry_facts(function, &mut facts, entry);
+        }
+        if let Some(static_entry) = static_entry {
+            apply_static_entry_facts(function, &mut facts, static_entry);
+        }
     }
     facts
 }
@@ -384,7 +430,432 @@ fn apply_entry_facts(function: &CheckedFunction, facts: &mut RangeFacts, entry: 
     }
 }
 
+/// Validates and installs A60 static refinement facts into `facts`, recording applied facts for
+/// `TSUZURI_RANGE_FLAGS=audit`.
+pub(super) fn apply_static_entry_facts(
+    function: &CheckedFunction,
+    facts: &mut RangeFacts,
+    se: &crate::refinement::StaticEntryFacts,
+) {
+    facts.applied_static = crate::refinement::StaticEntryFacts::default();
+    facts.non_zero_locals.clear();
+    facts.not_minus_one_locals.clear();
+    facts.eq_length_targets.clear();
+    facts.elem_intervals.clear();
+    facts.elem_non_zero_targets.clear();
+    facts.static_local_intervals.clear();
+
+    for (&param_idx, &iv) in &se.intervals {
+        let Some(param) = function.parameters.get(param_idx) else {
+            continue;
+        };
+        if !facts.fixed.contains(&param.id) {
+            continue;
+        }
+        let Some(int_ty) = integer_or_fixed(&param.ty) else {
+            continue;
+        };
+        let Some(clamped) = iv.meet(int_ty.full()) else {
+            continue;
+        };
+        if clamped == int_ty.full() {
+            continue;
+        }
+        let merged = match facts.values.get(&param.id).copied() {
+            Some(existing) => existing.meet(clamped).unwrap_or(clamped),
+            None => clamped,
+        };
+        facts.values.insert(param.id, merged);
+        facts.applied_entry.intervals.insert(param_idx, clamped);
+        facts.applied_static.intervals.insert(param_idx, clamped);
+    }
+    for &param_idx in &se.non_zero {
+        if let Some(param) = function.parameters.get(param_idx)
+            && facts.fixed.contains(&param.id)
+        {
+            facts.non_zero_locals.insert(param.id);
+            facts.applied_static.non_zero.insert(param_idx);
+        }
+    }
+    for &param_idx in &se.not_minus_one {
+        if let Some(param) = function.parameters.get(param_idx)
+            && facts.fixed.contains(&param.id)
+        {
+            facts.not_minus_one_locals.insert(param.id);
+            facts.applied_static.not_minus_one.insert(param_idx);
+        }
+    }
+    for &(p_idx, k_idx) in &se.in_bounds {
+        let (Some(param_p), Some(param_k)) = (
+            function.parameters.get(p_idx),
+            function.parameters.get(k_idx),
+        ) else {
+            continue;
+        };
+        if param_p.ty != Type::I64
+            || !facts.fixed.contains(&param_p.id)
+            || !is_tracked_collection(&param_k.ty)
+        {
+            continue;
+        }
+        let target_k = Target {
+            root: Root::Local(param_k.id),
+            fields: Vec::new(),
+        };
+        if !facts.length_stable(&target_k) {
+            continue;
+        }
+        facts.guards.push((param_p.id, target_k.clone()));
+        facts.upper_bounds.push(UpperBound {
+            local: param_p.id,
+            target: BoundTarget::Length(target_k),
+            scale: 1,
+            extra: 1,
+        });
+        let non_neg = Interval::new(0, i128::from(i64::MAX));
+        let merged = match facts.values.get(&param_p.id).copied() {
+            Some(existing) => existing.meet(non_neg).unwrap_or(non_neg),
+            None => non_neg,
+        };
+        facts.values.insert(param_p.id, merged);
+        facts.applied_entry.in_bounds.insert((p_idx, k_idx));
+        facts.applied_static.in_bounds.insert((p_idx, k_idx));
+    }
+    for &(p_idx, k_idx) in &se.upper_bounds {
+        let (Some(param_p), Some(param_k)) = (
+            function.parameters.get(p_idx),
+            function.parameters.get(k_idx),
+        ) else {
+            continue;
+        };
+        if param_p.ty != Type::I64
+            || !facts.fixed.contains(&param_p.id)
+            || !is_tracked_collection(&param_k.ty)
+        {
+            continue;
+        }
+        let target_k = Target {
+            root: Root::Local(param_k.id),
+            fields: Vec::new(),
+        };
+        if !facts.length_stable(&target_k) {
+            continue;
+        }
+        facts.upper_bounds.push(UpperBound {
+            local: param_p.id,
+            target: BoundTarget::Length(target_k),
+            scale: 1,
+            extra: 0,
+        });
+        facts.applied_entry.upper_bounds.insert((p_idx, k_idx));
+        facts.applied_static.upper_bounds.insert((p_idx, k_idx));
+    }
+    for (&k_idx, &len) in &se.min_lengths {
+        if len == 0 {
+            continue;
+        }
+        let Some(param_k) = function.parameters.get(k_idx) else {
+            continue;
+        };
+        if !is_tracked_collection(&param_k.ty) {
+            continue;
+        }
+        let target_k = Target {
+            root: Root::Local(param_k.id),
+            fields: Vec::new(),
+        };
+        if !facts.length_stable(&target_k) {
+            continue;
+        }
+        facts.min_lengths.push((target_k, len));
+        facts.applied_entry.min_lengths.insert(k_idx, len);
+        facts.applied_static.min_lengths.insert(k_idx, len);
+    }
+    for &(a_idx, b_idx) in &se.eq_lengths {
+        let (Some(param_a), Some(param_b)) = (
+            function.parameters.get(a_idx),
+            function.parameters.get(b_idx),
+        ) else {
+            continue;
+        };
+        if !is_tracked_collection(&param_a.ty) || !is_tracked_collection(&param_b.ty) {
+            continue;
+        }
+        let target_a = Target {
+            root: Root::Local(param_a.id),
+            fields: Vec::new(),
+        };
+        let target_b = Target {
+            root: Root::Local(param_b.id),
+            fields: Vec::new(),
+        };
+        if !facts.length_stable(&target_a) || !facts.length_stable(&target_b) {
+            continue;
+        }
+        facts.eq_length_targets.push((target_a, target_b));
+        facts.applied_static.eq_lengths.insert((a_idx, b_idx));
+    }
+    for &(p_idx, k_idx, width) in &se.windows {
+        let (Some(param_p), Some(param_k)) = (
+            function.parameters.get(p_idx),
+            function.parameters.get(k_idx),
+        ) else {
+            continue;
+        };
+        if param_p.ty != Type::I64
+            || !facts.fixed.contains(&param_p.id)
+            || !is_tracked_collection(&param_k.ty)
+        {
+            continue;
+        }
+        let target_k = Target {
+            root: Root::Local(param_k.id),
+            fields: Vec::new(),
+        };
+        if !facts.length_stable(&target_k) {
+            continue;
+        }
+        facts.windows.push(Window {
+            base: param_p.id,
+            array: target_k,
+            slack: width,
+            live: true,
+            counted: false,
+        });
+        facts.applied_static.windows.push((p_idx, k_idx, width));
+    }
+    for (&k_idx, &iv) in &se.elem_intervals {
+        let Some(param_k) = function.parameters.get(k_idx) else {
+            continue;
+        };
+        if !is_tracked_collection(&param_k.ty) {
+            continue;
+        }
+        let target_k = Target {
+            root: Root::Local(param_k.id),
+            fields: Vec::new(),
+        };
+        if !facts.length_stable(&target_k) {
+            continue;
+        }
+        facts.elem_intervals.insert(target_k, iv);
+        facts.applied_static.elem_intervals.insert(k_idx, iv);
+    }
+    for &k_idx in &se.elem_non_zero {
+        let Some(param_k) = function.parameters.get(k_idx) else {
+            continue;
+        };
+        if !is_tracked_collection(&param_k.ty) {
+            continue;
+        }
+        let target_k = Target {
+            root: Root::Local(param_k.id),
+            fields: Vec::new(),
+        };
+        if !facts.length_stable(&target_k) {
+            continue;
+        }
+        facts.elem_non_zero_targets.insert(target_k);
+        facts.applied_static.elem_non_zero.insert(k_idx);
+    }
+    for (&lid, &iv) in &se.local_intervals {
+        if facts.fixed.contains(&lid) {
+            let merged = match facts.values.get(&lid).copied() {
+                Some(existing) => existing.meet(iv).unwrap_or(iv),
+                None => iv,
+            };
+            facts.values.insert(lid, merged);
+            facts.static_local_intervals.insert(lid, merged);
+        }
+    }
+    for &lid in &se.local_non_zero {
+        if facts.fixed.contains(&lid) {
+            facts.non_zero_locals.insert(lid);
+        }
+    }
+    for &lid in &se.local_not_minus_one {
+        if facts.fixed.contains(&lid) {
+            facts.not_minus_one_locals.insert(lid);
+        }
+    }
+    for &(idx_lid, coll_lid) in &se.local_in_bounds {
+        if !facts.fixed.contains(&idx_lid) {
+            continue;
+        }
+        let target_c = Target {
+            root: Root::Local(coll_lid),
+            fields: Vec::new(),
+        };
+        if facts.length_stable(&target_c) {
+            facts.guards.push((idx_lid, target_c));
+        }
+    }
+}
+
+fn integer_or_fixed(ty: &Type) -> Option<crate::interval::Int> {
+    match ty {
+        Type::Integer(bits, signed) if *bits <= 64 => crate::interval::Int::new(*bits, *signed),
+        Type::FixedPoint(bits, _) if *bits <= 64 => crate::interval::Int::new(*bits, true),
+        Type::Char => crate::interval::Int::new(16, false),
+        Type::Utf8Char => crate::interval::Int::new(32, false),
+        _ => None,
+    }
+}
+
 impl RangeFacts {
+    /// Static refinement facts validated and applied to this function (A60).
+    pub(crate) fn applied_static(&self) -> &crate::refinement::StaticEntryFacts {
+        &self.applied_static
+    }
+
+    /// Whether `a` and `b` denote the same collection target or equal-length `@refines` peers.
+    fn same_length(&self, a: &Target, b: &Target) -> bool {
+        a == b
+            || self
+                .eq_length_targets
+                .iter()
+                .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+    }
+
+    /// Queries whether `left / right` or `left % right` is statically proven free of
+    /// `(division_by_zero, signed_min_div_minus_one)` traps (A60 Phase 3/4).
+    pub(crate) fn division_safe(
+        &mut self,
+        module: &CheckedModule,
+        left: &TypedExpr,
+        right: &TypedExpr,
+        ty: &Type,
+    ) -> (bool, bool) {
+        let mut non_zero = false;
+        let mut no_min_neg1 = !matches!(ty, Type::Integer(_, true) | Type::FixedPoint(..));
+
+        // 1. Literal divisor.
+        match (&right.kind, &right.ty) {
+            (TypedExprKind::Int(v), Type::Integer(bits, signed)) => {
+                if *v != 0 {
+                    non_zero = true;
+                }
+                if !*signed || *v != (u128::MAX >> (128 - u32::from(*bits))) {
+                    no_min_neg1 = true;
+                }
+            }
+            (TypedExprKind::Int(v), Type::FixedPoint(bits, _)) => {
+                if *v != 0 {
+                    non_zero = true;
+                }
+                if *v != (u128::MAX >> (128 - u32::from(*bits))) {
+                    no_min_neg1 = true;
+                }
+            }
+            _ => {}
+        }
+
+        // 2. Tracked local facts (`non_zero_locals` / `not_minus_one_locals`).
+        let right_place = crate::refinement::unwrap_ref_place(right);
+        if let TypedExprKind::Local(id) = right_place.kind {
+            if self.non_zero_locals.contains(&id) {
+                non_zero = true;
+            }
+            if self.not_minus_one_locals.contains(&id) {
+                no_min_neg1 = true;
+            }
+        }
+
+        // 3. Array/Vec element facts (`[PosI32]` / `[NonZeroI32]`).
+        if let TypedExprKind::Index(arr, _) = &right_place.kind
+            && let Some(t) = self.collection_target(arr)
+        {
+            if self.elem_non_zero_targets.contains(&t) {
+                non_zero = true;
+            }
+            if let Some(&iv) = self.elem_intervals.get(&t) {
+                if iv.low > 0 || iv.high < 0 {
+                    non_zero = true;
+                }
+                if iv.low > -1 || iv.high < -1 {
+                    no_min_neg1 = true;
+                }
+            }
+        }
+
+        // 4. Interval proof on `right` and `left` (covers `if d > 0`, `Port.get`, etc.).
+        if let Some(int_ty) = integer_or_fixed(ty) {
+            if let Some(riv) = self.interval_or_fixed(module, right, int_ty) {
+                if riv.low > 0 || riv.high < 0 {
+                    non_zero = true;
+                }
+                if riv.low > -1 || riv.high < -1 {
+                    no_min_neg1 = true;
+                }
+            }
+            if !no_min_neg1
+                && let Some(liv) = self.interval_or_fixed(module, left, int_ty)
+                && liv.low > int_ty.min()
+            {
+                no_min_neg1 = true;
+            }
+        }
+
+        (non_zero, no_min_neg1)
+    }
+
+    fn interval_or_fixed(
+        &mut self,
+        module: &CheckedModule,
+        expr: &TypedExpr,
+        int_ty: crate::interval::Int,
+    ) -> Option<Interval> {
+        if matches!(expr.ty, Type::Integer(..)) {
+            return self.interval(module, expr);
+        }
+        let place = crate::refinement::unwrap_ref_place(expr);
+        if let TypedExprKind::Local(id) = place.kind
+            && let Some(&iv) = self.values.get(&id)
+        {
+            return Some(iv);
+        }
+        if let TypedExprKind::Int(raw) = place.kind {
+            let signed_val = if int_ty.bits == 64 {
+                i128::from(raw as i64)
+            } else {
+                raw as i128
+            };
+            return Some(Interval::point(signed_val));
+        }
+        None
+    }
+
+    /// Queries whether `@checked` integer arithmetic expression `expr` is proven not to overflow
+    /// (A60 Phase 4).
+    pub(crate) fn checked_arithmetic_safe(
+        &mut self,
+        module: &CheckedModule,
+        expr: &TypedExpr,
+    ) -> bool {
+        let Type::Integer(_, signed) = expr.ty else {
+            return false;
+        };
+        match &expr.kind {
+            TypedExprKind::Binary(
+                op @ (BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply),
+                left,
+                right,
+            ) => {
+                let flags = self.integer_flags(module, *op, left, right);
+                if signed { flags.nsw } else { flags.nuw }
+            }
+            TypedExprKind::Unary(UnaryOp::Negate, operand) => {
+                let flags = self.negation_flags(module, operand);
+                if signed { flags.nsw } else { flags.nuw }
+            }
+            _ => false,
+        }
+    }
+
+    /// Queries whether an `i64` expression is statically proven `>= 0`.
+    pub(crate) fn non_negative_expr(&mut self, module: &CheckedModule, expr: &TypedExpr) -> bool {
+        self.interval(module, expr).is_some_and(|iv| iv.low >= 0)
+    }
     /// Entry facts that passed validation and were applied to this function (PR72 D5).
     pub(crate) fn applied_entry(&self) -> &EntryFacts {
         &self.applied_entry
@@ -435,7 +906,9 @@ impl RangeFacts {
             let literal = self.literal_length(&array);
             return match &index.kind {
                 TypedExprKind::Local(local) if index.ty == Type::I64 => {
-                    self.below_length.get(local) == Some(&array)
+                    self.below_length
+                        .get(local)
+                        .is_some_and(|t| self.same_length(t, &array))
                         || self.guarded(*local, &array)
                         || matches!(
                             (self.constant.get(local), literal),
@@ -522,7 +995,7 @@ impl RangeFacts {
     fn min_length(&self, array: &Target) -> u64 {
         self.min_lengths
             .iter()
-            .filter(|(target, _)| target == array)
+            .filter(|(target, _)| self.same_length(target, array))
             .map(|(_, length)| *length)
             .chain(self.literal_length(array))
             .max()
@@ -533,7 +1006,7 @@ impl RangeFacts {
     fn guarded(&self, local: usize, array: &Target) -> bool {
         self.guards
             .iter()
-            .any(|(index, target)| *index == local && target == array)
+            .any(|(index, target)| *index == local && self.same_length(target, array))
     }
 
     /// Whether an active inductive scope proves `0 <= local < len(array)` for a mutable tracked
@@ -541,7 +1014,7 @@ impl RangeFacts {
     fn bounded_mut(&self, local: usize, array: &Target) -> bool {
         self.bounded
             .iter()
-            .any(|(index, target)| *index == local && target == array)
+            .any(|(index, target)| *index == local && self.same_length(target, array))
     }
 
     /// Whether a live `Floor` proves `local >= min` here (PR33).
@@ -614,7 +1087,8 @@ impl RangeFacts {
     /// `< len(array)` when `strict_required` is true) (PR33).
     fn has_upper_bound(&self, local: usize, array: &Target, strict_required: bool) -> bool {
         self.upper_bound_arrays(local, strict_required)
-            .contains(array)
+            .iter()
+            .any(|t| self.same_length(t, array))
     }
 
     /// Whether `upper_bounds` (and `guards`/`below_length`) transitively prove
@@ -635,11 +1109,14 @@ impl RangeFacts {
         while cursor < visited.len() {
             let (current, scale_so_far, extra_so_far) = visited[cursor];
             cursor += 1;
-            let direct_guard = self.below_length.get(&current) == Some(array)
+            let direct_guard = self
+                .below_length
+                .get(&current)
+                .is_some_and(|t| self.same_length(t, array))
                 || self
                     .guards
                     .iter()
-                    .any(|(guarded, arr)| *guarded == current && arr == array);
+                    .any(|(guarded, arr)| *guarded == current && self.same_length(arr, array));
             if direct_guard
                 && scale_so_far >= needed_scale
                 && extra_so_far.saturating_add(1) >= needed_extra
@@ -660,7 +1137,7 @@ impl RangeFacts {
                     continue;
                 };
                 match &bound.target {
-                    BoundTarget::Length(arr) if arr == array => {
+                    BoundTarget::Length(arr) if self.same_length(arr, array) => {
                         if next_scale >= needed_scale && next_extra >= needed_extra {
                             return true;
                         }

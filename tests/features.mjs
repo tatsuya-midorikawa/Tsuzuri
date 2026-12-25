@@ -961,6 +961,49 @@ const suites = {
       assert.match(ir, /@tz\.builtin\.\$ensures/);
     },
   },
+  refinement_types: {
+    cases: [
+      ["port_roundtrip", [0], -1],
+      ["port_roundtrip", [1], 1],
+      ["port_roundtrip", [8080], 8080],
+      ["port_roundtrip", [65535], 65535],
+      ["port_roundtrip", [65536], -1],
+      ["port_roundtrip", [-5], -1],
+      ["port_const_and_ref", [8080], 8080],
+      ["port_const_and_ref", [443], 443],
+      ["port_const_and_ref", [0], 8080],
+      ["maybe_port_niche", [0], 0],
+      ["maybe_port_niche", [80], 160],
+      ["maybe_port_niche", [65535], 131070],
+      ["maybe_port_niche", [65536], 0],
+      ["indexed_sum", [-5n], 310],
+      ["indexed_sum", [0n], 310],
+      ["indexed_sum", [2n], 330],
+      ["indexed_sum", [99n], 340],
+      ["div_and_checked", [100, 4], 129],
+      ["div_and_checked", [-2147483648, 2], -1073741822],
+      ["div_and_checked", [100, 0], 100],
+      ["div_and_checked", [100, -1], 100],
+      ["tail_sum_entry", [0n], 0n],
+      ["tail_sum_entry", [10n], 10n],
+      ["tail_sum_entry", [1000000n], 1000000n],
+      ["non_empty_array_nt", [10], 22],
+      ["alias_try_make_small", [-1], -1],
+      ["alias_try_make_small", [0], 10],
+      ["alias_try_make_small", [500], 510],
+      ["alias_try_make_small", [1001], -1],
+      ["fix_div_entry", [7n], 7n],
+      ["fix_div_entry", [0n], 0n],
+      ["box_port_niche", [80], 240],
+      ["box_port_niche", [0], 0],
+      ["box_port_niche", [65536], 65536],
+    ],
+    inspect(ir) {
+      assert.doesNotMatch(ir, /@tz\.builtin\.\$requires/);
+      assert.doesNotMatch(ir, /@tz\.builtin\.\$ensures/);
+      assert.match(ir, /65536/);
+    },
+  },
   effect_attributes: {
     cases: (() => {
       const wrap = (value) => BigInt.asIntN(64, value);

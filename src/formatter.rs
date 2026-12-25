@@ -293,6 +293,12 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
     }
     for alias in &mut program.type_aliases {
         Canonical::doc(&mut alias.doc);
+        if let Some(span) = &mut alias.newtype {
+            *span = Span::default();
+        }
+        for (_, span) in &mut alias.derives {
+            *span = Span::default();
+        }
         canonical.hints.type_headers.insert(alias.name.span.end);
         canonical.ident(&mut alias.name);
         for parameter in &mut alias.parameters {
@@ -1162,6 +1168,12 @@ impl Canonical {
                 for class in &mut dyn_type.classes {
                     self.ident(class);
                 }
+            }
+            TypeExprKind::Refined(refined) => {
+                self.ident(&mut refined.binder);
+                self.ty(&mut refined.base);
+                self.hints.const_exprs.push(refined.predicate.span);
+                self.expression(&mut refined.predicate);
             }
             TypeExprKind::Named(_)
             | TypeExprKind::Variable(_)

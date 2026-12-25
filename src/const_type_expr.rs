@@ -583,7 +583,30 @@ pub(crate) fn scalar_to_expr(value: ConstScalarValue, span: Span) -> Expr {
 /// GD82: replaces qualified and unqualified constant names inside a type-level `ConstExpr`
 /// with their evaluated literals in `module`, without descending into replacements.
 pub(super) fn substitute_constants(expr: &mut Expr, module: &str, names: &Names) {
+    substitute_constants_except(expr, module, names, &BTreeSet::new());
+}
+
+/// Replaces qualified and unqualified constant names inside `expr` with their evaluated literals
+/// in `module`, skipping any unqualified name (or field base) present in `shadowed` (such as a
+/// refinement binder or an active alias's const parameter).
+pub(super) fn substitute_constants_except(
+    expr: &mut Expr,
+    module: &str,
+    names: &Names,
+    shadowed: &BTreeSet<String>,
+) {
     expr.visit_mut(&mut |node| {
+        if let ExprKind::Name(ident) = &node.kind
+            && shadowed.contains(&ident.text)
+        {
+            return false;
+        }
+        if let ExprKind::Field(base, _) = &node.kind
+            && let ExprKind::Name(ident) = &base.kind
+            && shadowed.contains(&ident.text)
+        {
+            return false;
+        }
         if let Some((name, span)) = expr_qualified_name(node)
             && let Some((_, Some(value))) = names.const_scalar(module, &name, span)
         {
@@ -1334,7 +1357,10 @@ pub(crate) fn substitute_alias_in_expr(
         }
     }
     match &mut expr.kind {
-        ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) | ExprKind::Field(inner, _) => {
+        ExprKind::Unary(_, inner)
+        | ExprKind::Cast(inner, _)
+        | ExprKind::Field(inner, _)
+        | ExprKind::Dereference(inner, _) => {
             substitute_alias_in_expr(inner, substitutions);
         }
         ExprKind::Binary(_, left, right) => {

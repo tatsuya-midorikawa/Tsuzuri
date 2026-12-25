@@ -315,6 +315,7 @@ impl StdRemap {
                     )
                 })
                 .collect(),
+            local_refinements: BTreeMap::new(),
         }
     }
 

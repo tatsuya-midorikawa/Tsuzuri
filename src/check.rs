@@ -24,10 +24,19 @@ mod control;
 mod deriving;
 #[path = "domain_rules.rs"]
 mod domain_rules;
+#[path = "newtype.rs"]
+mod newtype;
 #[path = "pinned_rules.rs"]
 mod pinned_rules;
+#[path = "refinement_check.rs"]
+mod refinement_check;
 #[path = "soa.rs"]
 mod soa;
+pub use newtype::NewtypeInfo;
+
+pub(crate) fn const_type_expr_concrete_i64(ty: &Type) -> Option<i64> {
+    const_type_expr::concrete_i64(ty)
+}
 pub(crate) use pinned_rules::main_thread_functions;
 #[path = "select.rs"]
 mod select;
@@ -3243,6 +3252,9 @@ pub struct CheckedModule {
     /// PM18: recursive unions reachable inside another recursive union or a deferred `Rc`/`Arc`
     /// block, which must retain the generic `%tz.rec.header` layout to share `DropPending::Generic`.
     pub(crate) generic_recursive_children: std::sync::OnceLock<BTreeSet<Type>>,
+    /// A60: static entry facts derived from refined parameter types and `@refines` contracts,
+    /// keyed by function id and carried into `effects.rs`, `ranges.rs`, and LLVM codegen.
+    pub(crate) refinement_entries: BTreeMap<usize, crate::refinement::StaticEntryFacts>,
 }
 
 pub(crate) type CompoundSpanKey = (Option<usize>, usize, usize);
@@ -3271,6 +3283,9 @@ pub(crate) struct CompoundOwnershipMeta {
     pub(crate) exclusive_capture_borrows: BTreeSet<(CompoundSpanKey, usize)>,
     /// B14: desugared tuple-assignment arm body span -> direct leaf `Assign` spans.
     pub(crate) tuple_assign_arms: BTreeMap<CompoundSpanKey, BTreeSet<CompoundSpanKey>>,
+    /// A60: `(fn_id, local_id) -> (RefinementShape, span)` for explicitly refined `let` annotations.
+    pub(crate) local_refinements:
+        BTreeMap<(usize, usize), (crate::refinement::RefinementShape, Span)>,
 }
 
 impl CompoundOwnershipMeta {
@@ -3287,6 +3302,7 @@ impl CompoundOwnershipMeta {
         self.exclusive_capture_borrows
             .extend(other.exclusive_capture_borrows);
         self.tuple_assign_arms.extend(other.tuple_assign_arms);
+        self.local_refinements.extend(other.local_refinements);
     }
 }
 
@@ -3520,6 +3536,8 @@ pub struct CheckedRecord {
     pub has_soa: bool,
     /// C20: when this record is a synthesized `<Name>Soa` companion container, holds the base record id.
     pub soa_for: Option<usize>,
+    /// A60: nominal zero-cost `@newtype` metadata (`None` for ordinary records).
+    pub newtype: Option<NewtypeInfo>,
     /// W26: when this record is the compiler-synthesized `I.Methods` table for an `extern interface`,
     /// holds the qualified interface name `Module.I`.
     pub com_methods_for: Option<String>,
@@ -3578,6 +3596,8 @@ pub struct CheckedUnion {
     /// Value layout size of a non-generic union, like `CheckedRecord::size`.
     size: Option<usize>,
     recursive: recursive::Cache,
+    /// A60 Phase 4: excluded-integer niche carried by a cloned union specialized for a refined `@newtype`.
+    pub(crate) payload_niche: Option<crate::refinement::IntNiche>,
 }
 
 impl CheckedUnion {
@@ -4894,6 +4914,22 @@ struct Names {
     soa_generated_fns: BTreeSet<usize>,
     /// C20: `<Name>Soa.empty` function ids (`unit -> <Name>Soa`), accepting both `empty ()` and `empty()`.
     soa_empty_fns: BTreeSet<usize>,
+    /// A60: qualified names of `@newtype` nominal types and refined transparent aliases exposing companion functions.
+    newtype_containers: BTreeSet<String>,
+    /// A60: synthetic function id for `(qualified_owner, member_name)` (`make`, `try_make`, `get`, `get_ref`).
+    newtype_calls: BTreeMap<(String, String), usize>,
+    /// A60: function declaration ids synthesized for `@newtype` and refined type aliases.
+    newtype_generated_fns: BTreeSet<usize>,
+    /// A60: static refinement metadata per top-level function declaration id.
+    function_refinements: BTreeMap<usize, crate::refinement::FunctionRefinements>,
+    /// A60: refinement spec for the `Some` payload of a synthesized `Alias.try_make` function id.
+    alias_try_make_specs: BTreeMap<usize, crate::refinement::RefinedSpec>,
+    /// A60: refinement spec for the wrapped value of a synthesized `Name.try_make` function id.
+    newtype_try_make_specs: BTreeMap<usize, crate::refinement::RefinedSpec>,
+    /// A60: refinement shapes on record fields `(record_id, field_index)`.
+    record_field_refinements: BTreeMap<(usize, usize), crate::refinement::RefinementShape>,
+    /// A60: refinement shapes on declared union case payloads `(union_id, case_index)`.
+    union_case_refinements: BTreeMap<(usize, usize), crate::refinement::RefinementShape>,
     /// Number of type parameters of each record declaration, by record id.
     record_arities: Vec<usize>,
     /// The qualified name of each record declaration, by record id: the canonical order of anonymous
@@ -5704,6 +5740,13 @@ pub(crate) fn display_function_name(module: &str, name: &str) -> String {
         let member = member.rsplit('$').next().unwrap_or(member);
         return format!("{module}.{soa_name}.{member}");
     }
+    if let Some((nt_name, member)) = name
+        .strip_prefix("$newtype$")
+        .or_else(|| name.strip_prefix("$alias$"))
+        .and_then(|rest| rest.split_once('$'))
+    {
+        return format!("{module}.{nt_name}.{member}");
+    }
     match name
         .strip_prefix("$active.")
         .and_then(|name| name.rsplit_once('.'))
@@ -5790,6 +5833,7 @@ fn validate_public_type(
         | TypeExprKind::ArrayView(inner)
         | TypeExprKind::FixedArray(inner, _)
         | TypeExprKind::List(inner) => validate_public_type(inner, module, owner, names),
+        TypeExprKind::Refined(refined) => validate_public_type(&refined.base, module, owner, names),
         TypeExprKind::Tuple(elements) => elements
             .iter()
             .try_for_each(|element| validate_public_type(element, module, owner, names)),
@@ -6855,6 +6899,7 @@ fn check_modules_collect(
         );
     }
     let soa_registrations = soa::register_soa_names(&record_declarations, &mut names, diagnostics);
+    let newtype_registrations = newtype::register_newtype_names(modules, &mut names, diagnostics);
     for module in modules {
         for handle in &module.program.extern_types {
             if diagnostics.is_full() {
@@ -7061,6 +7106,9 @@ fn check_modules_collect(
             if diagnostics.is_full() {
                 break;
             }
+            if alias.newtype.is_some() {
+                continue;
+            }
             let qualified = format!("{}.{}", module.name, alias.name.text);
             if reserved_type_name(&alias.name.text)
                 || names.records.contains_key(&qualified)
@@ -7117,7 +7165,8 @@ fn check_modules_collect(
                 declared_parameters("type alias", &alias.name.text, &alias.parameters)?;
             let ty = resolve_type(&alias.target, &info.module, &names)?;
             polymorph::bounded_type(&ty, alias.target.span)?;
-            let used = polymorph::variables(&ty);
+            let mut used = polymorph::variables(&ty);
+            newtype::collect_refined_const_params(&alias.target, &alias.parameters, &mut used);
             if let Some(variable) = used.iter().find(|variable| !parameters.contains(variable)) {
                 if let Some(length) = variable.strip_prefix('#') {
                     return Err(undeclared_length(
@@ -7262,6 +7311,7 @@ fn check_modules_collect(
             let mut used = BTreeSet::new();
             let mut field_names = BTreeSet::new();
             let mut fields = Vec::new();
+            let mut field_refinements = Vec::new();
             for field in &record.fields {
                 if !field_names.insert(&field.name.text) || field.name.text == "_" {
                     // The earlier fields only; `_` is reserved and has no first definition.
@@ -7332,6 +7382,22 @@ fn check_modules_collect(
                         field.name.span,
                     ));
                 }
+                if record.packed.is_none()
+                    && newtype::type_expr_contains_refinement(&field.ty, module, &names)
+                {
+                    newtype::collect_refined_const_params(&field.ty, &record.parameters, &mut used);
+                    let rec_const_params = newtype::const_params_from_idents(&record.parameters);
+                    let shape = newtype::extract_refinement_shape(
+                        &field.ty,
+                        &ty,
+                        module,
+                        &names,
+                        &rec_const_params,
+                    )?;
+                    if !shape.is_none() {
+                        field_refinements.push((fields.len(), shape));
+                    }
+                }
                 fields.push((field.name.text.clone(), ty));
             }
             if let Some(parameter) = record
@@ -7348,30 +7414,42 @@ fn check_modules_collect(
                     parameter.span,
                 ));
             }
-            Ok(CheckedRecord {
-                c_layout: c_layout_by_name.get(&qualified).copied(),
-                packed: None,
-                has_soa: record.soa.is_some(),
-                soa_for: None,
-                com_methods_for: None,
-                name: qualified,
-                visibility: record.visibility,
-                origin: names.origin(module),
-                parameters,
-                fields,
-                span: record.name.span,
-                user_drop: false,
-                region_count,
-                field_regions,
-                exclusive_regions: 0,
-                region_targets: vec![0; if region_count >= 2 { region_count } else { 0 }],
-                field_targets,
-                size: None,
-                recursive: Default::default(),
-            })
+            Ok((
+                CheckedRecord {
+                    c_layout: c_layout_by_name.get(&qualified).copied(),
+                    packed: None,
+                    has_soa: record.soa.is_some(),
+                    soa_for: None,
+                    newtype: None,
+                    com_methods_for: None,
+                    name: qualified,
+                    visibility: record.visibility,
+                    origin: names.origin(module),
+                    parameters,
+                    fields,
+                    span: record.name.span,
+                    user_drop: false,
+                    region_count,
+                    field_regions,
+                    exclusive_regions: 0,
+                    region_targets: vec![0; if region_count >= 2 { region_count } else { 0 }],
+                    field_targets,
+                    size: None,
+                    recursive: Default::default(),
+                },
+                field_refinements,
+            ))
         })();
         match checked {
-            Ok(record) => records.push(record),
+            Ok((record, field_refs)) => {
+                let rec_id = records.len();
+                records.push(record);
+                for (field_idx, shape) in field_refs {
+                    names
+                        .record_field_refinements
+                        .insert((rec_id, field_idx), shape);
+                }
+            }
             Err(error) => diagnostics.push(error),
         }
     }
@@ -7381,12 +7459,25 @@ fn check_modules_collect(
             break;
         }
         match check_union(module, union, &names) {
-            Ok(union) => unions.push(union),
+            Ok((union, case_refs)) => {
+                let uid = unions.len();
+                unions.push(union);
+                for (case_idx, shape) in case_refs {
+                    names.union_case_refinements.insert((uid, case_idx), shape);
+                }
+            }
             Err(error) => diagnostics.push(error),
         }
     }
     names.flush_renamed(diagnostics).check()?;
     soa::synthesize_soa_records(&soa_registrations, &mut records);
+    newtype::synthesize_newtype_records(
+        &newtype_registrations,
+        &names,
+        &mut records,
+        &unions,
+        diagnostics,
+    );
     synthesize_com_methods_records(&mut names, &mut records, &unions);
     build_packed_records(&record_declarations, &mut records, &unions, diagnostics);
     diagnostics.check()?;
@@ -7552,6 +7643,15 @@ fn check_modules_collect(
         &mut function_declarations,
         &mut inline_by_decl,
         &mut cold_by_decl,
+        &mut asserts_by_decl,
+        diagnostics,
+    );
+    newtype::declare_newtype_methods(
+        &newtype_registrations,
+        &mut names,
+        types,
+        &mut function_declarations,
+        &mut inline_by_decl,
         &mut asserts_by_decl,
         diagnostics,
     );
@@ -7809,6 +7909,39 @@ fn check_modules_collect(
                 return Err(Diagnostic::of(
                     DiagnosticKind::AbiNullablePayload,
                     "'Maybe' at the C ABI needs an extern type or 'ref' to one (or, as a parameter, 'ref' to a scalar record); None passes a null pointer",
+                    function.name.span,
+                ));
+            }
+            if function.exported
+                && function
+                    .parameters
+                    .iter()
+                    .zip(public_parameters.iter())
+                    .any(|(param, ty)| {
+                        newtype::contains_refined_for_ffi(
+                            &param.ty,
+                            ty,
+                            module,
+                            &names,
+                            types.records,
+                        )
+                    })
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::RefinedTypeInFfi,
+                    "an 'export def' parameter cannot take a refined type or refined '@newtype' directly; accept the underlying type and validate it with 'try_make'",
+                    function.name.span,
+                ));
+            }
+            if function.exported
+                && function
+                    .contracts
+                    .iter()
+                    .any(|clause| clause.kind == ContractKind::Refines)
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::RefinedTypeInFfi,
+                    "an 'export def' function cannot declare static '@refines' preconditions because external callers are not statically checked; validate inputs dynamically or use '@requires'",
                     function.name.span,
                 ));
             }
@@ -8261,6 +8394,19 @@ fn check_modules_collect(
                             function.name.span,
                         ));
                     }
+                    if newtype::contains_refined_for_ffi(
+                        &function.result,
+                        c_result,
+                        module,
+                        &names,
+                        types.records,
+                    ) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::RefinedTypeInFfi,
+                            "an 'extern def' result cannot return a refined type or refined '@newtype' directly; return the underlying type and validate it with 'try_make'",
+                            function.result.span,
+                        ));
+                    }
                     if signature.parameters.iter().any(|ty| {
                         !crate::abi::extern_parameter(ty, &types)
                             && *ty != Type::Unit
@@ -8561,6 +8707,13 @@ fn check_modules_collect(
             }
         });
     }
+    newtype::collect_function_refinements(
+        &function_declarations,
+        &signatures,
+        &records,
+        &mut names,
+        diagnostics,
+    );
     if external_functions.values().any(|import| import.last_error) {
         let helpers = [
             (
@@ -9474,13 +9627,28 @@ fn check_modules_collect(
         Vec::new()
     };
     let mut saved_constants = None;
+    let mut inlined_const_bodies = BTreeMap::new();
+    let capture_const_bodies = !names.constants.is_empty()
+        && (!names.function_refinements.is_empty() || records.iter().any(|r| r.newtype.is_some()));
     let mut statics = constants::fold_saving(
         &mut functions,
         &names.constants,
         &names.const_functions,
         &types,
         want_resident_snapshot.then_some(&mut saved_constants),
+        capture_const_bodies.then_some(&mut inlined_const_bodies),
     )?;
+    let refinement_entries = refinement_check::validate_functions(
+        &functions,
+        &inlined_const_bodies,
+        &records,
+        &unions,
+        &names,
+        classes.derived_instance_methods(),
+        &compound_assigns.local_refinements,
+        diagnostics,
+    );
+    names.flush_renamed(diagnostics).check()?;
     // M01: after the constants are folded, so that `ObjC.sel` sees a `const` string as a literal.
     validate_objc_builtins(&functions, &names.objc, &statics, &types)?;
     validate_com_builtins(&functions, &names.com, &statics, &types)?;
@@ -9638,6 +9806,7 @@ fn check_modules_collect(
             ..names.com.clone()
         },
         generic_recursive_children: std::sync::OnceLock::new(),
+        refinement_entries,
     };
     validate_callbacks(&module)?;
     diagnostics.extend(pure_rules::validate_templates(&module));
@@ -9779,7 +9948,8 @@ fn check_modules_collect(
         },
     );
     drop(specialize_time);
-    let module = module?;
+    let mut module = module?;
+    newtype::erase_newtypes(&mut module);
     validate_com_builtins(
         &module.functions,
         &module.com,
@@ -10046,8 +10216,13 @@ impl<'a> BodyCheckContext<'a> {
         );
         checker.indexing = self.indexing;
         checker.function = Some(id);
-        if self.names.soa_generated_fns.contains(&id) {
+        if self.names.soa_generated_fns.contains(&id)
+            || self.names.newtype_generated_fns.contains(&id)
+        {
             checker.read_conventions = true;
+        }
+        if self.classes.is_derived_instance_method(id) {
+            checker.checking_derived_newtype = true;
         }
         if let Some(active) = self.active_results.get(&id) {
             checker.use_active_result(&signature.result, active);
@@ -10106,7 +10281,7 @@ impl<'a> BodyCheckContext<'a> {
             } else {
                 checker.return_scope = ReturnScope::Target(signature.result.clone());
                 let from = checker.recovered.len();
-                let mut body = if function.contracts.is_empty() {
+                let mut body = if !function.contracts.iter().any(|c| !c.kind.is_static()) {
                     checker.at_function_body = true;
                     checker.expression(&function.body, Some(&signature.result))
                 } else {
@@ -10209,6 +10384,26 @@ impl<'a> BodyCheckContext<'a> {
         let mut references = Vec::new();
         let checked = (|| {
             checker.finish(&mut function.body)?;
+            if !checker.local_refinement_exprs.is_empty() {
+                let fn_key = checker.function.unwrap_or(usize::MAX);
+                let pending = std::mem::take(&mut checker.local_refinement_exprs);
+                let fn_const_params = newtype::const_params_from_strings(&checker.type_parameters);
+                for (local_id, ty_expr, local_ty, span) in pending {
+                    let resolved = checker.inference.resolve(&local_ty);
+                    let shape = newtype::extract_refinement_shape(
+                        &ty_expr,
+                        &resolved,
+                        checker.module,
+                        checker.names,
+                        &fn_const_params,
+                    )?;
+                    if !shape.is_none() {
+                        checker
+                            .local_refinements
+                            .insert((fn_key, local_id), (shape, span));
+                    }
+                }
+            }
             references = std::mem::take(&mut checker.reference_borrows);
             let coverage = checker.check_coverage()?;
             if function.origin.module == ModuleOrigin::User {
@@ -10928,7 +11123,18 @@ fn collect_unions(
 }
 
 /// Resolves the payload types of a union declaration.
-fn check_union(module: &str, union: &UnionDecl, names: &Names) -> Result<CheckedUnion, Diagnostic> {
+#[allow(clippy::type_complexity)]
+fn check_union(
+    module: &str,
+    union: &UnionDecl,
+    names: &Names,
+) -> Result<
+    (
+        CheckedUnion,
+        Vec<(usize, crate::refinement::RefinementShape)>,
+    ),
+    Diagnostic,
+> {
     let name = &union.name.text;
     let qualified = format!("{module}.{name}");
     let parameters = declared_parameters("union", name, &union.parameters)?;
@@ -10939,7 +11145,8 @@ fn check_union(module: &str, union: &UnionDecl, names: &Names) -> Result<Checked
     } = regions::union_regions(union)?;
     let mut used = BTreeSet::new();
     let mut cases = Vec::new();
-    for case in &union.cases {
+    let mut case_refinements = Vec::new();
+    for (case_idx, case) in union.cases.iter().enumerate() {
         let Some(expression) = &case.payload else {
             cases.push((case.name.text.clone(), None));
             continue;
@@ -10972,6 +11179,13 @@ fn check_union(module: &str, union: &UnionDecl, names: &Names) -> Result<Checked
                 expression.span,
             ));
         }
+        newtype::collect_refined_const_params(expression, &union.parameters, &mut used);
+        let union_const_params = newtype::const_params_from_idents(&union.parameters);
+        let shape =
+            newtype::extract_refinement_shape(expression, &ty, module, names, &union_const_params)?;
+        if !shape.is_none() {
+            case_refinements.push((case_idx, shape));
+        }
         cases.push((case.name.text.clone(), Some(ty)));
     }
     if let Some(parameter) = union
@@ -10988,22 +11202,26 @@ fn check_union(module: &str, union: &UnionDecl, names: &Names) -> Result<Checked
             parameter.span,
         ));
     }
-    Ok(CheckedUnion {
-        name: qualified,
-        visibility: union.visibility,
-        origin: names.origin(module),
-        parameters,
-        cases,
-        span: union.name.span,
-        user_drop: false,
-        region_count,
-        case_regions,
-        exclusive_regions: 0,
-        case_targets,
-        region_targets: vec![0; if region_count >= 2 { region_count } else { 0 }],
-        size: None,
-        recursive: Default::default(),
-    })
+    Ok((
+        CheckedUnion {
+            name: qualified,
+            visibility: union.visibility,
+            origin: names.origin(module),
+            parameters,
+            cases,
+            span: union.name.span,
+            user_drop: false,
+            region_count,
+            case_regions,
+            exclusive_regions: 0,
+            case_targets,
+            region_targets: vec![0; if region_count >= 2 { region_count } else { 0 }],
+            size: None,
+            recursive: Default::default(),
+            payload_niche: None,
+        },
+        case_refinements,
+    ))
 }
 
 fn resolve_type(expression: &TypeExpr, module: &str, names: &Names) -> Result<Type, Diagnostic> {
@@ -11033,6 +11251,7 @@ fn resolve_type_with_kinds(
     let resolve = |ty: &TypeExpr| resolve_type_with_kinds(ty, module, names, kinds);
     Ok(match &expression.kind {
         TypeExprKind::Regions(inner, _) | TypeExprKind::Quantified(_, inner) => resolve(inner)?,
+        TypeExprKind::Refined(refined) => resolve(&refined.base)?,
         TypeExprKind::Dyn(dyn_type) => resolve_dyn(dyn_type, module, names)?,
         TypeExprKind::Apply(head, args) if head.text.starts_with('\'') => {
             let variable = &head.text[1..];
@@ -11846,6 +12065,38 @@ impl TypeAliasExpansion<'_> {
                     .collect::<Result<_, _>>()?,
                 Box::new(self.expand(result, module, depth + 1)?),
             ),
+            TypeExprKind::Refined(refined) => {
+                let base = self.expand(&refined.base, module, depth + 1)?;
+                let mut predicate = refined.predicate.clone();
+                if !self.active.is_empty() {
+                    let mut shadowed = BTreeSet::new();
+                    shadowed.insert(refined.binder.text.clone());
+                    if let Some(active_name) = self.active.last()
+                        && let Some((_, alias)) = self.names.type_aliases.get(active_name)
+                    {
+                        for p in &alias.parameters {
+                            if let Some(cname) = p
+                                .text
+                                .strip_prefix("#?")
+                                .or_else(|| p.text.strip_prefix('#'))
+                            {
+                                shadowed.insert(cname.to_owned());
+                            }
+                        }
+                    }
+                    const_type_expr::substitute_constants_except(
+                        &mut predicate,
+                        module,
+                        self.names,
+                        &shadowed,
+                    );
+                }
+                TypeExprKind::Refined(Box::new(crate::syntax::RefinedTypeExpr {
+                    binder: refined.binder.clone(),
+                    base,
+                    predicate,
+                }))
+            }
             _ => expression.kind.clone(),
         };
         Ok(TypeExpr {
@@ -11993,6 +12244,47 @@ impl TypeAliasExpansion<'_> {
         } else if let TypeExprKind::ConstExpr(expr) = &mut expression.kind {
             const_type_expr::substitute_alias_in_expr(expr, substitutions);
             &empty
+        } else if let TypeExprKind::Refined(refined) = &mut expression.kind {
+            // Substitute base normally, and substitute const arguments inside the refinement
+            // predicate while respecting the refinement binder scope (and alpha-renaming to avoid
+            // capturing a caller const parameter of the same name).
+            self.substitute(&mut refined.base, substitutions, depth + 1)?;
+            if !substitutions.is_empty() {
+                let binder_key = format!("#{}", refined.binder.text);
+                let bool_key = format!("#?{}", refined.binder.text);
+                let mut pred_subs: BTreeMap<String, TypeExpr> = substitutions
+                    .iter()
+                    .filter(|(k, _)| *k != &binder_key && *k != &bool_key)
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                if !pred_subs.is_empty() {
+                    let binder_name = &refined.binder.text;
+                    let captured = pred_subs.values().any(|arg| match &arg.kind {
+                        TypeExprKind::Named(n) => n == binder_name,
+                        TypeExprKind::ConstExpr(e) => {
+                            let mut found = false;
+                            e.visit(&mut |sub| {
+                                if let ExprKind::Name(id) = &sub.kind
+                                    && &id.text == binder_name
+                                {
+                                    found = true;
+                                }
+                            });
+                            found
+                        }
+                        _ => false,
+                    });
+                    if captured {
+                        let fresh = format!("$ref${}", self.nodes);
+                        refined.predicate =
+                            newtype::rename_expr_ident(&refined.predicate, binder_name, &fresh);
+                        refined.binder.text = fresh;
+                    }
+                    const_type_expr::substitute_alias_in_expr(&mut refined.predicate, &pred_subs);
+                    pred_subs.clear();
+                }
+            }
+            return Ok(());
         } else {
             substitutions
         };
@@ -12007,6 +12299,7 @@ impl TypeAliasExpansion<'_> {
             | TypeExprKind::Array(inner)
             | TypeExprKind::ArrayView(inner)
             | TypeExprKind::List(inner) => vec![inner],
+            TypeExprKind::Refined(refined) => vec![&mut refined.base],
             TypeExprKind::FixedArray(element, length) => vec![element, length],
             TypeExprKind::Tuple(elements) => elements.iter_mut().collect(),
             TypeExprKind::AnonymousUnion(members) => members.iter_mut().collect(),
@@ -12081,6 +12374,7 @@ fn reject_expanded_field_constraints(
         | TypeExprKind::ArrayView(inner)
         | TypeExprKind::FixedArray(inner, _)
         | TypeExprKind::List(inner) => vec![inner],
+        TypeExprKind::Refined(refined) => vec![&refined.base],
         TypeExprKind::Tuple(elements) => elements.iter().collect(),
         TypeExprKind::AnonymousUnion(members) => members.iter().collect(),
         TypeExprKind::Function(parameters, result) => parameters
@@ -13355,6 +13649,11 @@ struct Checker<'a> {
     default_reads: BTreeMap<usize, (String, String, bool)>,
     read_value_parameters: BTreeSet<usize>,
     read_conventions: bool,
+    checking_derived_newtype: bool,
+    /// A60: deferred refined `let` annotations `(local_id, ty_expr, local_ty, span)` resolved in `finish_one`.
+    local_refinement_exprs: Vec<(usize, TypeExpr, Type, Span)>,
+    /// A60: resolved refined `let` annotations exported through `CompoundOwnershipMeta`.
+    local_refinements: BTreeMap<(usize, usize), (crate::refinement::RefinementShape, Span)>,
     pure_values: bool,
     poisoned: bool,
     recovering: bool,

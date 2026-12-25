@@ -63,6 +63,7 @@ pub mod parser;
 pub mod plist;
 pub mod prove;
 mod ranges;
+pub(crate) mod refinement;
 pub mod repl;
 pub mod resident;
 mod runtime_cache;
@@ -1152,7 +1153,7 @@ fn analyze_inputs_unannotated(
                 && program
                     .functions
                     .iter()
-                    .any(|function| !function.contracts.is_empty())
+                    .any(|function| function.contracts.iter().any(|c| !c.kind.is_static()))
         })
     {
         let modules = module_inputs(&programs, inputs);
@@ -1656,7 +1657,7 @@ fn run_std_reduced(
                 && program
                     .functions
                     .iter()
-                    .any(|function| !function.contracts.is_empty())
+                    .any(|function| function.contracts.iter().any(|c| !c.kind.is_static()))
         }) {
         let modules = module_inputs(&programs, inputs);
         let _precheck_scope = resident::ReducedScope::enter();
@@ -1756,7 +1757,7 @@ fn judge_reduced(
                 && program
                     .functions
                     .iter()
-                    .any(|function| !function.contracts.is_empty())
+                    .any(|function| function.contracts.iter().any(|c| !c.kind.is_static()))
         }) {
         let modules = module_inputs(programs, inputs);
         let _precheck_scope = resident::ReducedScope::enter();

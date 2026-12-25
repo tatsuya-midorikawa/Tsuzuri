@@ -931,6 +931,13 @@ const LEDGER: &[Entry] = &[
         class: Class::Kept(CASES),
     },
     Entry {
+        file: "src/newtype.rs",
+        function: "erase_newtypes",
+        kinds: "K3",
+        names: &[],
+        class: Class::Kept(SEMANTICS),
+    },
+    Entry {
         file: "src/objc_encoding.rs",
         function: "is_objc_block_record",
         kinds: "K5",
@@ -1133,6 +1140,13 @@ const LEDGER: &[Entry] = &[
             owners: &[],
             path: "treats std Array, String and Utf8String len results as range-fact lengths",
         },
+    },
+    Entry {
+        file: "src/refinement_check.rs",
+        function: "validate_functions",
+        kinds: "K6",
+        names: &["Some"],
+        class: Class::Kept(CASES),
     },
     Entry {
         file: "src/regions.rs",

@@ -231,12 +231,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         };
         // The overflow report asks the intervals too, of the bodies that it covers (A23).
         let entry = self.globals.entry_facts.get(self.function_id);
-        self.ranges = crate::ranges::analyze_with_entry(
+        let static_entry = self.module.refinement_entries.get(&self.function_id);
+        self.ranges = crate::ranges::analyze_with_static_entry(
             self.module,
             self.function,
             self.globals.range_flags != RangeFlags::Off || self.overflow_counted,
             self.self_tail.as_ref(),
             entry,
+            static_entry,
         );
         self.has_loop_prologue = self.debug_scope.is_some() || self.may_self_tail_call();
         self.convention = self.own_convention();
@@ -612,6 +614,53 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             if let Some(len) = get_len(self, k) {
                 let enough = self.value(format!("icmp uge i64 {len}, {min_len}"));
                 self.guard(&enough, TrapKind::Overflow);
+            }
+        }
+        // A60: audit static refinement entry facts (`non_zero`, `not_minus_one`, `eq_lengths`, `windows`).
+        let applied_static = self.ranges.applied_static().clone();
+        for &index in &applied_static.non_zero {
+            let Some(param) = self.function.parameters.get(index) else {
+                continue;
+            };
+            let pname = self.param_name(index);
+            match param.ty {
+                Type::Integer(bits, _) | Type::FixedPoint(bits, _) => {
+                    let nz = self.value(format!("icmp ne i{bits} {pname}, 0"));
+                    self.guard(&nz, TrapKind::Overflow);
+                }
+                Type::Rational(bits) => {
+                    let pair_ty = format!("{{ i{bits}, i{bits} }}");
+                    let num = self.value(format!("extractvalue {pair_ty} {pname}, 0"));
+                    let nz = self.value(format!("icmp ne i{bits} {num}, 0"));
+                    self.guard(&nz, TrapKind::Overflow);
+                }
+                _ => {}
+            }
+        }
+        for &index in &applied_static.not_minus_one {
+            let Some(param) = self.function.parameters.get(index) else {
+                continue;
+            };
+            let pname = self.param_name(index);
+            if let Type::Integer(bits, true) | Type::FixedPoint(bits, _) = param.ty {
+                let nm1 = self.value(format!("icmp ne i{bits} {pname}, -1"));
+                self.guard(&nm1, TrapKind::Overflow);
+            }
+        }
+        for &(a, b) in &applied_static.eq_lengths {
+            if let (Some(la), Some(lb)) = (get_len(self, a), get_len(self, b)) {
+                let eq = self.value(format!("icmp eq i64 {la}, {lb}"));
+                self.guard(&eq, TrapKind::Overflow);
+            }
+        }
+        for &(p, k, width) in &applied_static.windows {
+            if let Some(len) = get_len(self, k) {
+                let pname = self.param_name(p);
+                let non_neg = self.value(format!("icmp sge i64 {pname}, 0"));
+                self.guard(&non_neg, TrapKind::Overflow);
+                let rem = self.value(format!("sub i64 {len}, {pname}"));
+                let fits = self.value(format!("icmp sge i64 {rem}, {width}"));
+                self.guard(&fits, TrapKind::Overflow);
             }
         }
     }
@@ -8236,8 +8285,19 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         lhs: &str,
         rhs: &str,
     ) -> (String, String) {
+        self.rational_op_with_overflow_guarded(bits, op, lhs, rhs, false)
+    }
+
+    pub(in crate::llvm) fn rational_op_with_overflow_guarded(
+        &mut self,
+        bits: u16,
+        op: u8,
+        lhs: &str,
+        rhs: &str,
+        skip_zero_guard: bool,
+    ) -> (String, String) {
         let pair_ty = format!("{{ i{bits}, i{bits} }}");
-        if matches!(op, 3 | 4) {
+        if matches!(op, 3 | 4) && !skip_zero_guard {
             let nb = self.value(format!("extractvalue {pair_ty} {rhs}, 0"));
             let nz = self.value(format!("icmp ne i{bits} {nb}, 0"));
             self.guard(&nz, TrapKind::IntegerDivisionByZero);
@@ -8746,8 +8806,21 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         lhs: &str,
         rhs: &str,
     ) -> (String, String) {
-        let non_zero = self.value(format!("icmp ne i{bits} {rhs}, 0"));
-        self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
+        self.fixed_div_with_overflow_guarded(bits, scale, lhs, rhs, false)
+    }
+
+    pub(in crate::llvm) fn fixed_div_with_overflow_guarded(
+        &mut self,
+        bits: u16,
+        scale: u8,
+        lhs: &str,
+        rhs: &str,
+        skip_zero_guard: bool,
+    ) -> (String, String) {
+        if !skip_zero_guard {
+            let non_zero = self.value(format!("icmp ne i{bits} {rhs}, 0"));
+            self.guard(&non_zero, TrapKind::IntegerDivisionByZero);
+        }
         if bits == 64 {
             let st_slot = self.slot(&Type::Integer(32, true));
             let res = self.value(format!(
@@ -8890,7 +8963,15 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                         Remainder => 4,
                         _ => unreachable!(),
                     };
-                    let (val, ovf) = self.rational_op_with_overflow(bits, op, &lhs, &rhs);
+                    let skip_zero = matches!(op, 3 | 4)
+                        && self.globals.range_flags == RangeFlags::Proven
+                        && !self.module.refinement_entries.is_empty()
+                        && self
+                            .ranges
+                            .division_safe(self.module, left, right, &left.ty)
+                            .0;
+                    let (val, ovf) =
+                        self.rational_op_with_overflow_guarded(bits, op, &lhs, &rhs, skip_zero);
                     let ok = self.value(format!("xor i1 {ovf}, true"));
                     self.guard(&ok, TrapKind::RationalOverflow);
                     return val;
@@ -8955,28 +9036,58 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 }
                 Divide => {
                     let anchor = self.overflow_anchor(span, left.span.end, right.span.start, "/");
-                    let (res, ovf) = self.fixed_div_with_overflow(bits, scale, &lhs, &rhs);
+                    let skip_zero = self.globals.range_flags == RangeFlags::Proven
+                        && !self.module.refinement_entries.is_empty()
+                        && self
+                            .ranges
+                            .division_safe(self.module, left, right, &left.ty)
+                            .0;
+                    let (res, ovf) =
+                        self.fixed_div_with_overflow_guarded(bits, scale, &lhs, &rhs, skip_zero);
                     self.overflow_flag(overflow::Operation::Divide, &left.ty, span, anchor, &ovf);
                     return res;
                 }
                 Remainder => {
-                    let mut valid = self.value(format!("icmp ne i{bits} {rhs}, 0"));
-                    let trap_info = self.globals.traps.is_some();
-                    if trap_info {
-                        self.guard(&valid, TrapKind::IntegerDivisionByZero);
-                    }
-                    let minimum =
-                        self.value(format!("icmp eq i{bits} {lhs}, {}", 1u128 << (bits - 1)));
-                    let negative_one = self.value(format!("icmp eq i{bits} {rhs}, -1"));
-                    let overflow = self.value(format!("and i1 {minimum}, {negative_one}"));
-                    let no_overflow = self.value(format!("xor i1 {overflow}, 1"));
-                    if trap_info {
-                        self.guard(&no_overflow, TrapKind::IntegerDivisionOverflow);
+                    let (proven_nz, proven_no_ovf) = if self.globals.range_flags
+                        == RangeFlags::Proven
+                        && !self.module.refinement_entries.is_empty()
+                    {
+                        self.ranges
+                            .division_safe(self.module, left, right, &left.ty)
                     } else {
-                        valid = self.value(format!("and i1 {valid}, {no_overflow}"));
-                    }
-                    if !trap_info {
-                        self.guard(&valid, TrapKind::IntegerDivisionByZero);
+                        (false, false)
+                    };
+                    if !proven_nz || !proven_no_ovf {
+                        let trap_info = self.globals.traps.is_some();
+                        let mut valid = if !proven_nz {
+                            let nz = self.value(format!("icmp ne i{bits} {rhs}, 0"));
+                            if trap_info {
+                                self.guard(&nz, TrapKind::IntegerDivisionByZero);
+                            }
+                            Some(nz)
+                        } else {
+                            None
+                        };
+                        if !proven_no_ovf {
+                            let minimum = self
+                                .value(format!("icmp eq i{bits} {lhs}, {}", 1u128 << (bits - 1)));
+                            let negative_one = self.value(format!("icmp eq i{bits} {rhs}, -1"));
+                            let overflow = self.value(format!("and i1 {minimum}, {negative_one}"));
+                            let no_overflow = self.value(format!("xor i1 {overflow}, 1"));
+                            if trap_info {
+                                self.guard(&no_overflow, TrapKind::IntegerDivisionOverflow);
+                            } else {
+                                valid = Some(match valid {
+                                    Some(prev) => {
+                                        self.value(format!("and i1 {prev}, {no_overflow}"))
+                                    }
+                                    None => no_overflow,
+                                });
+                            }
+                        }
+                        if !trap_info && let Some(cond) = valid {
+                            self.guard(&cond, TrapKind::IntegerDivisionByZero);
+                        }
                     }
                     return self.value(format!("srem i{bits} {lhs}, {rhs}"));
                 }
@@ -9062,24 +9173,46 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
             return self.value(format!("icmp {predicate} i32 {order}, {value}"));
         }
         if matches!(operator, Divide | Remainder) && left.ty.is_integer() {
-            let mut valid = self.value(format!("icmp ne {ty} {rhs}, 0"));
-            let trap_info = self.globals.traps.is_some();
-            if trap_info {
-                self.guard(&valid, TrapKind::IntegerDivisionByZero);
-            }
-            if let Type::Integer(bits, true) = left.ty {
-                let minimum = self.value(format!("icmp eq {ty} {lhs}, {}", 1u128 << (bits - 1)));
-                let negative_one = self.value(format!("icmp eq {ty} {rhs}, -1"));
-                let overflow = self.value(format!("and i1 {minimum}, {negative_one}"));
-                let no_overflow = self.value(format!("xor i1 {overflow}, 1"));
-                if trap_info {
-                    self.guard(&no_overflow, TrapKind::IntegerDivisionOverflow);
+            // A60 Phase 4: elide provably redundant division traps in `Proven` mode only when
+            // refinements/ranges prove safety; `Audit` and `Off` preserve the runtime guards.
+            let (proven_nz, proven_no_ovf) = if self.globals.range_flags == RangeFlags::Proven
+                && !self.module.refinement_entries.is_empty()
+            {
+                self.ranges
+                    .division_safe(self.module, left, right, &left.ty)
+            } else {
+                (false, false)
+            };
+            let need_signed_ovf = matches!(left.ty, Type::Integer(_, true)) && !proven_no_ovf;
+            if !proven_nz || need_signed_ovf {
+                let trap_info = self.globals.traps.is_some();
+                let mut valid = if !proven_nz {
+                    let nz = self.value(format!("icmp ne {ty} {rhs}, 0"));
+                    if trap_info {
+                        self.guard(&nz, TrapKind::IntegerDivisionByZero);
+                    }
+                    Some(nz)
                 } else {
-                    valid = self.value(format!("and i1 {valid}, {no_overflow}"));
+                    None
+                };
+                if need_signed_ovf && let Type::Integer(bits, true) = left.ty {
+                    let minimum =
+                        self.value(format!("icmp eq {ty} {lhs}, {}", 1u128 << (bits - 1)));
+                    let negative_one = self.value(format!("icmp eq {ty} {rhs}, -1"));
+                    let overflow = self.value(format!("and i1 {minimum}, {negative_one}"));
+                    let no_overflow = self.value(format!("xor i1 {overflow}, 1"));
+                    if trap_info {
+                        self.guard(&no_overflow, TrapKind::IntegerDivisionOverflow);
+                    } else {
+                        valid = Some(match valid {
+                            Some(prev) => self.value(format!("and i1 {prev}, {no_overflow}")),
+                            None => no_overflow,
+                        });
+                    }
                 }
-            }
-            if !trap_info {
-                self.guard(&valid, TrapKind::IntegerDivisionByZero);
+                if !trap_info && let Some(cond) = valid {
+                    self.guard(&cond, TrapKind::IntegerDivisionByZero);
+                }
             }
         }
         if matches!(operator, ShiftLeft | ShiftRight | ShiftRightUnsigned) {

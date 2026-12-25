@@ -472,6 +472,7 @@ pub fn scalar_record(ty: &Type, types: &TypeContext<'_>) -> bool {
         if types.records[*id].user_drop
             || types.records[*id].c_layout.is_some()
             || types.records[*id].packed.is_some()
+            || types.records[*id].newtype.is_some()
             || types.records[*id].com_methods_for.is_some()
             || extern_addr(ty, types)
             || any_tensor(ty, types)
@@ -726,6 +727,11 @@ pub fn view_record(ty: &Type, types: &TypeContext<'_>, view_name: &str) -> Resul
             "extern view '{view_name}' copies '@packed({})' record '{short}'; pass its backing '{}' integer explicitly at the host boundary",
             packed.backing.name(),
             packed.backing.name()
+        ));
+    }
+    if rec.newtype.is_some() {
+        return Err(format!(
+            "extern view '{view_name}' copies '@newtype' '{short}'; pass its underlying value explicitly at the host boundary"
         ));
     }
     if rec.c_layout.is_some() {
