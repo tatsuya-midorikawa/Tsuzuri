@@ -789,9 +789,11 @@ export function topGrowthCases({ fresh }) {
 // A request that would cut a rest of 64 KiB or more, and at least four times its own size, from a free block of the large list
 // leaves the block alone while the end of the heap can grow, so that the hole stays whole for the next large request (a
 // freed 6 MB block that medium requests had cut up made the next 6 MB request grow the heap past 16 MiB in the matrix suite).
-// The search goes on past such a block: the first later block that the request does not cut wastefully serves it, and only
-// when there is none does the end serve it (when the end cannot grow, the first block that was passed over is cut). Only
-// blocks of at most twice the largest recent request are passed over (see the last cases).
+// The search goes on past such a block: the first matching block is always passed over, and skipping a second or further
+// block is allowed only while `@tz.heap.skipped` (bytes served from the end while a large free block exists, capped above
+// 16 KiB and reset to 0 when a request of 64 KiB or more reuses a free block) plus the current request is at most 16 KiB;
+// otherwise the first block that was passed over is cut at once. When the end cannot grow, the first block that was passed
+// over is cut as well. Only blocks of at most twice the largest recent request are passed over (see the last cases).
 // Capacities: capacity(100000) = 100016, capacity(10000) = 10016, capacity(40000) = 40016, capacity(30000) = 30016.
 export function holeCases({ fresh }) {
   // A hole of `size` bytes below a guard block, and the address that a request of `request` bytes gets.
@@ -896,6 +898,23 @@ export function holeCases({ fresh }) {
     api.allocate(LIMIT - api.probe("probe_end") - 16);
     assert.equal(api.allocate(20000), holes[1]);
     assert.deepEqual(api.check().large, [holes[0] - 16]);
+  }
+  { // GC23 review: a large request (>= 64 KiB) taking `another -> reuseheld` resets the
+    // skipped-byte budget so later small requests do not cut the remaining preserved holes.
+    const api = fresh();
+    const h0 = api.allocate(1048576);
+    api.allocate(80);
+    const h1 = api.allocate(1048576);
+    api.allocate(80);
+    api.release(h0);
+    api.allocate(20000); // single hole held -> served from top, pushes skipped past 16 KiB
+    api.release(h1);
+    const large = api.allocate(131056); // capacity 128 KiB -> another -> reuseheld on h0
+    assert.equal(large, h0);
+    const endBefore = api.probe("probe_end");
+    const small = api.allocate(10000);
+    assert.equal(small, endBefore + 16, "skipped budget must have been reset by reuseheld");
+    assert.deepEqual(api.check().large, [h0 - 16 + capacity(131056), h1 - 16]);
   }
   // The bound on holes that are kept: a block of more than twice the largest recent request is cut like any other, because no
   // recent request has come near it (a heap of blocks of up to a few hundred KB would otherwise grow to its limit around the big
@@ -1007,6 +1026,43 @@ export function accumulationCases({ fresh }) {
   rounds([4500000, 500000], 4000, 48);
   rounds([6000000, 300000], 4000, 100);
   rounds([2400000, 300000, 2000000, 250000, 1500000, 400000, 2200000, 200000], 5000, 48);
+
+  // GC23: repeated rounds of k small parts, one kept block, and one large temporary must stay at <= 2 free blocks
+  // and bounded heap size instead of growing every round.
+  const grouped = (partCount, partSize, keptSize, largeSize, count) => {
+    const api = fresh();
+    for (let round = 0; round < count; round++) {
+      const parts = Array.from({ length: partCount }, () => api.allocate(partSize));
+      api.allocate(keptSize);
+      const large = api.allocate(largeSize);
+      for (const part of parts) api.release(part);
+      api.release(large);
+    }
+    const lists = api.check();
+    assert.ok(lists.large.length <= 2, `grouped(${partCount},${partSize},${keptSize},${largeSize}): ${lists.large.length} holes`);
+    const bound = count * capacity(keptSize) + 2 * (partCount * capacity(partSize) + capacity(largeSize));
+    assert.ok(api.memory.buffer.byteLength <= bound, `grouped(${partCount},${partSize},${keptSize},${largeSize}): ${api.memory.buffer.byteLength} > ${bound}`);
+  };
+  grouped(20, 4000, 100, 100000, 300);
+  grouped(80, 4096, 128, 1228800, 300);
+  grouped(100, 1500, 100, 1000000, 300);
+
+  // GC23: alternating 4 MB temporaries and 100-byte kept blocks (3 per round) must keep all 3 large holes intact
+  // (preventing an over-tight rule that caps skipping at 1 block per search).
+  {
+    const api = fresh();
+    const start = api.firstPayload - 16;
+    for (let round = 0; round < 300; round++) {
+      const layers = [];
+      for (let i = 0; i < 3; i++) {
+        layers.push(api.allocate(4000000));
+        api.allocate(100);
+      }
+      for (const layer of layers) api.release(layer);
+    }
+    api.check();
+    assert.equal(api.probe("probe_end") - start, 3 * 4000016 + 900 * 128);
+  }
 }
 
 // Random temporaries of 200 KB to 1.5 MB (one or two per step) between kept blocks of 40 to 240 bytes, of which 1000 are kept

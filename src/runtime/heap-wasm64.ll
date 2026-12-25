@@ -6,6 +6,7 @@
 @tz.heap.fast = internal global [32 x i64] zeroinitializer
 @tz.heap.fastmask = internal global i64 0
 @tz.heap.largest = internal global i64 0
+@tz.heap.skipped = internal global i64 0
 @tz.slab.partial = internal global [4 x i64] zeroinitializer
 @tz.slab.dir = internal global [1024 x i64] zeroinitializer
 @tz.slab.counts = internal global [1024 x i32] zeroinitializer
@@ -30,6 +31,10 @@ declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 ; (@tz.heap.largest is the largest capacity asked of the lists of large blocks, which loses 1/64 with every
 ; such request): no recent request has come near it. When every block that fits is passed over, the end of
 ; the heap serves the request while the end can grow, and otherwise the first block that was passed over is cut.
+; Skipping a second or further block in one search is allowed only while @tz.heap.skipped (bytes served
+; from the end while a large free block exists, capped above 16 KiB and reset to 0 when a request of 64 KiB
+; or more reuses a free block) plus the current request is at most 16 KiB; otherwise the first block that
+; was passed over is cut at once so repeated rounds of small parts never leave one new hole per round.
 ; A block of capacity 32 to 528 that is released is not merged at once: it is pushed on the list of its
 ; capacity in @tz.heap.fast (next in the payload word at +16) and stays an ordinary block that is in
 ; use for every other block, so a request of that capacity pops it back in a few instructions, which
@@ -358,6 +363,21 @@ generic:
   ret i64 %taken
 }
 
+; Records bytes placed at the end of the heap while a large free block exists, stopping above 16 KiB
+; so the counter never wraps around.
+define internal void @tz.heap.count_skipped(i64 %needed) nounwind {
+entry:
+  %skipped = load i64, ptr @tz.heap.skipped
+  %under = icmp ule i64 %skipped, 16384
+  %room = sub i64 16384, %skipped
+  %fits = icmp ule i64 %needed, %room
+  %addable = and i1 %under, %fits
+  %next = add i64 %skipped, %needed
+  %updated = select i1 %addable, i64 %next, i64 16385
+  store i64 %updated, ptr @tz.heap.skipped
+  ret void
+}
+
 ; The slow path of @tz.alloc for a request of the given capacity: the lists by capacity, the large list,
 ; releasing the blocks of @tz.heap.fast for real, and the end of the heap. Returns null when the heap
 ; cannot grow. It stays out of line, so that @tz.alloc is small enough to be inlined.
@@ -405,15 +425,16 @@ inspect:
   %enough = icmp uge i64 %capacity, %needed
   br i1 %enough, label %candidate, label %advance
 advance:
-  %heldnext = phi i64 [ %held, %inspect ], [ %heldsel, %hold ]
+  %heldnext = phi i64 [ %held, %inspect ], [ %block, %hold ], [ %held, %another ]
   br label %search
 candidate:
   ; A request that would cut a rest of 64 KiB or more, and at least four times its own size, from a block
   ; passes the block over: a hole that is cut into pieces is no longer the hole of the next large request.
   ; That holds only for a block of at most twice the largest recent request: a hole that no recent request
   ; has come near is not kept for one that may never come (a heap of blocks of a few KB to a few hundred KB
-  ; would otherwise grow to its limit around the big free blocks that merging leaves). The search goes on,
-  ; and the first block that the request does not cut like that serves it.
+  ; would otherwise grow to its limit around the big free blocks that merging leaves). The first block that
+  ; matches is always passed over; skipping a second or later block is allowed only while @tz.heap.skipped
+  ; plus the request stays within 16 KiB.
   %rest = sub i64 %capacity, %needed
   %restlarge = icmp uge i64 %rest, 65536
   %quarter = lshr i64 %rest, 2
@@ -424,10 +445,17 @@ candidate:
   %keep = and i1 %cut, %plausible
   br i1 %keep, label %hold, label %reuse
 hold:
-  ; The first block that was passed over is remembered: it is cut only when the end of the heap cannot grow.
+  ; The first block that was passed over is remembered: it is cut when the end of the heap cannot grow
+  ; or when skipping another request would exceed the 16 KiB skipped-byte budget.
   %unheld = icmp eq i64 %held, 0
-  %heldsel = select i1 %unheld, i64 %block, i64 %held
-  br label %advance
+  br i1 %unheld, label %advance, label %another
+another:
+  %skipped = load i64, ptr @tz.heap.skipped
+  %under = icmp ule i64 %skipped, 16384
+  %room = sub i64 16384, %skipped
+  %fits = icmp ule i64 %needed, %room
+  %allowed = and i1 %under, %fits
+  br i1 %allowed, label %advance, label %reuseheld
 prefertop:
   %topbegin = load i64, ptr @tz.heap.end
   %topgrown = call i1 @tz.heap.extend(i64 %topbegin, i64 %needed)
@@ -437,14 +465,27 @@ topallocated:
   store i64 %topend, ptr @tz.heap.end
   %topheader = inttoptr i64 %topbegin to ptr
   store i64 %needed, ptr %topheader
+  call void @tz.heap.count_skipped(i64 %needed)
   %toppayload = getelementptr i8, ptr %topheader, i64 16
   ret ptr %toppayload
 reuse:
+  %reuselarge = icmp uge i64 %needed, 65536
+  br i1 %reuselarge, label %resetskipped, label %reusetaken
+resetskipped:
+  store i64 0, ptr @tz.heap.skipped
+  br label %reusetaken
+reusetaken:
   %taken = call i64 @tz.heap.carve(i64 %block, i64 %needed)
   %takenp = inttoptr i64 %taken to ptr
   %data = getelementptr i8, ptr %takenp, i64 16
   ret ptr %data
 reuseheld:
+  %heldlarge = icmp uge i64 %needed, 65536
+  br i1 %heldlarge, label %resetskippedheld, label %reuseheldtaken
+resetskippedheld:
+  store i64 0, ptr @tz.heap.skipped
+  br label %reuseheldtaken
+reuseheldtaken:
   %takenheld = call i64 @tz.heap.carve(i64 %held, i64 %needed)
   %heldp = inttoptr i64 %takenheld to ptr
   %heldata = getelementptr i8, ptr %heldp, i64 16
@@ -468,6 +509,13 @@ allocated:
   store i64 %end, ptr @tz.heap.end
   %header = inttoptr i64 %begin to ptr
   store i64 %needed, ptr %header
+  %anyfree = load i64, ptr @tz.heap.free
+  %hasfree = icmp ne i64 %anyfree, 0
+  br i1 %hasfree, label %count_bump, label %allocated_done
+count_bump:
+  call void @tz.heap.count_skipped(i64 %needed)
+  br label %allocated_done
+allocated_done:
   %payload = getelementptr i8, ptr %header, i64 16
   ret ptr %payload
 refused:
@@ -540,7 +588,7 @@ inspect:
   %enough = icmp uge i64 %capacity, %needed
   br i1 %enough, label %candidate, label %advance
 advance:
-  %heldnext = phi i64 [ %held, %inspect ], [ %heldsel, %hold ]
+  %heldnext = phi i64 [ %held, %inspect ], [ %block, %hold ], [ %held, %another ]
   br label %search
 candidate:
   %rest = sub i64 %capacity, %needed
@@ -554,8 +602,14 @@ candidate:
   br i1 %keep, label %hold, label %reuse
 hold:
   %unheld = icmp eq i64 %held, 0
-  %heldsel = select i1 %unheld, i64 %block, i64 %held
-  br label %advance
+  br i1 %unheld, label %advance, label %another
+another:
+  %skipped = load i64, ptr @tz.heap.skipped
+  %under = icmp ule i64 %skipped, 16384
+  %room = sub i64 16384, %skipped
+  %fits = icmp ule i64 %needed, %room
+  %allowed = and i1 %under, %fits
+  br i1 %allowed, label %advance, label %reuseheld
 miss:
   %passed = icmp ne i64 %held, 0
   br i1 %passed, label %prefertop, label %nofit
@@ -577,6 +631,7 @@ prefertop:
 from_top_pref:
   %topend = add i64 %topbegin, %topneeded
   store i64 %topend, ptr @tz.heap.end
+  call void @tz.heap.count_skipped(i64 %topneeded)
   br label %init_top
 bump:
   %begin = load i64, ptr @tz.heap.end
