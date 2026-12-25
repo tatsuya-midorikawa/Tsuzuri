@@ -1411,17 +1411,19 @@ impl Names {
             return None;
         }
         // A category is no type: its own module names it bare, another one with the module.
-        let own = format!("{module}.{path}");
-        if self.objc.categories.contains_key(&own) {
+        if let Some(own) = own_key(module, path)
+            && self.objc.categories.contains_key(&own)
+        {
             return Some(own);
         }
-        if let Some(category) = self.objc.categories.get(path)
+        if let Some(canonical) = self.canonical(module, path)
+            && let Some(category) = self.objc.categories.get(canonical.as_ref())
             && let Some((owner, _)) = category.name.rsplit_once('.')
             && (category.public || owner == module)
             && self.in_sight_module(module, owner)
-            && self.searchable_path(module, path)
+            && self.searchable_path(module, &canonical)
         {
-            return Some(path.to_owned());
+            return Some(canonical.into_owned());
         }
         match self.quiet_named_type(module, path, span)? {
             NamedType::Handle(info)
@@ -1489,18 +1491,19 @@ impl Names {
         {
             return Choice::Found(NamedType::Handle(info), 0);
         }
-        let own = format!("{module}.{name}");
-        if let Some(info) = self.records.get(&own) {
-            return Choice::Found(NamedType::Record(info), 0);
-        }
-        if let Some(info) = self.unions.get(&own) {
-            return Choice::Found(NamedType::Union(info), 0);
-        }
-        if let Some((info, _)) = self.type_aliases.get(&own) {
-            return Choice::Found(NamedType::Alias(info), 0);
-        }
-        if let Some(info) = self.handles.get(&own) {
-            return Choice::Found(NamedType::Handle(info), 0);
+        if let Some(own) = own_key(module, name) {
+            if let Some(info) = self.records.get(&own) {
+                return Choice::Found(NamedType::Record(info), 0);
+            }
+            if let Some(info) = self.unions.get(&own) {
+                return Choice::Found(NamedType::Union(info), 0);
+            }
+            if let Some((info, _)) = self.type_aliases.get(&own) {
+                return Choice::Found(NamedType::Alias(info), 0);
+            }
+            if let Some(info) = self.handles.get(&own) {
+                return Choice::Found(NamedType::Handle(info), 0);
+            }
         }
         // W26: `I.Methods` / `Module.I.Methods` resolves with the same visibility as `I.method`.
         if let Some(owner) = name.strip_suffix(".Methods")
@@ -1711,7 +1714,7 @@ impl Names {
     pub(in crate::check) fn class_choice(&self, module: &str, name: &str) -> Choice<&str> {
         let builtin = !name.contains(['.', ':']);
         let exact = builtin.then(|| self.classes.get(name)).flatten();
-        let exact = exact.or_else(|| self.classes.get(&format!("{module}.{name}")));
+        let exact = exact.or_else(|| own_key(module, name).and_then(|own| self.classes.get(&own)));
         let exact = exact.or_else(|| {
             self.canonical(module, name)
                 .filter(|canonical| self.searchable_path(module, canonical))
@@ -2137,7 +2140,9 @@ impl Names {
         name: &str,
         span: Span,
     ) -> Result<Option<(usize, ActiveCase)>, Diagnostic> {
-        if let Some((info, case)) = self.active_patterns.get(&format!("{requester}.{name}")) {
+        if let Some(own) = own_key(requester, name)
+            && let Some((info, case)) = self.active_patterns.get(&own)
+        {
             return Ok(Some((info.id, *case)));
         }
         if name.contains(['.', ':']) {
@@ -2181,4 +2186,10 @@ impl Names {
             Choice::Missing => Ok(None),
         }
     }
+}
+
+/// The table key of the requester's own declaration `name`. A qualified name has none:
+/// `Shop` + `Vault.Secret` is the key of `Secret` of the module `Shop.Vault`.
+fn own_key(module: &str, name: &str) -> Option<String> {
+    (!name.contains(['.', ':'])).then(|| format!("{module}.{name}"))
 }

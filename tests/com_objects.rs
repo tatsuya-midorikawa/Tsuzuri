@@ -653,3 +653,31 @@ def main :: unit -> i32 = \() -> 0
     );
     assert!(objc_ok.com.is_empty());
 }
+
+#[test]
+fn gd83_own_and_nested_com_interface_methods_records_resolve_via_module_scope() {
+    // A4: Own `extern interface ITicker` resolves `ITicker.Methods` in annotations and literals.
+    // A5: `Shop/Vault.tz`'s public `ITicker` resolves via `Shop::Vault.ITicker` and
+    //     `Shop::Vault.ITicker.Methods` from `Shop.tz`.
+    let vault = "\
+@trusted
+extern interface ITicker : Com.IUnknown \"00000000-0000-0000-c000-000000000046\" {
+    tick :: i32 -> i32
+}
+";
+    let shop = "\
+@trusted
+extern interface ITicker : Com.IUnknown \"00000000-0000-0000-c000-000000000047\" {
+    tick :: i32 -> i32
+}
+def on_own :: ref ITicker -> i64 -> i32 -> i32 = \\_self _tok x -> x
+def use_own :: ITicker.Methods -> i32 = \\_ -> 0
+def make_own :: unit -> ITicker.Methods = \\() -> ITicker.Methods { tick: FnPtr.of on_own }
+def use_child :: ref Shop::Vault.ITicker -> Shop::Vault.ITicker.Methods -> i32 = \\_ _ -> 0
+";
+    analyze_modules_ok(&[
+        ("Shop/Vault.tz", vault),
+        ("Shop.tz", shop),
+        ("Main.tz", "0\n"),
+    ]);
+}

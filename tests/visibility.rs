@@ -336,3 +336,125 @@ fn orphan_rule_is_program_wide() {
         ),
     ]);
 }
+
+#[test]
+fn gd83_dotted_type_lookup_does_not_reach_nested_module_declarations() {
+    let private_vault = "private record Secret { code: i64 }\n";
+    let public_vault = "record Secret { code: i64 }\n";
+    let shop_expr =
+        "def forge :: i64 -> i64 = \\n ->\n    let s = Vault.Secret { code: n }\n    s.code * 2\n";
+    let main = "Shop.forge 21\n";
+
+    // Repro 1: Shop.tz cannot reach Shop/Vault.tz's private Secret via `Vault.Secret`.
+    let err = rejects(
+        &[
+            ("Shop/Vault.tz", private_vault),
+            ("Shop.tz", shop_expr),
+            ("Main.tz", main),
+        ],
+        "E1004",
+    );
+    assert_span(&err, shop_expr, "Vault.Secret", 1);
+
+    // V1: Same via explicit `namespace Shop` in root Vault.tz (no subdirectory).
+    let v1_vault = "namespace Shop\nprivate record Secret { code: i64 }\n";
+    let err = rejects(
+        &[
+            ("Vault.tz", v1_vault),
+            ("Shop.tz", shop_expr),
+            ("Main.tz", main),
+        ],
+        "E1004",
+    );
+    assert_span(&err, shop_expr, "Vault.Secret", 1);
+
+    // V2: Nested requester Shop/Vault.tz cannot reach Shop/Vault/Core.tz via `Core.Secret`.
+    let v2_caller =
+        "def forge :: i64 -> i64 = \\n ->\n    let s = Core.Secret { code: n }\n    s.code\n";
+    let err = rejects(
+        &[
+            ("Shop/Vault/Core.tz", private_vault),
+            ("Shop/Vault.tz", v2_caller),
+            ("Main.tz", "Shop::Vault.forge 1\n"),
+        ],
+        "E1004",
+    );
+    assert_span(&err, v2_caller, "Core.Secret", 1);
+
+    // V3: Main.tz cannot reach Main/Vault.tz via `Vault.Secret`.
+    let v3_main = "let s = Vault.Secret { code: 1 }\ns.code\n";
+    let err = rejects(
+        &[("Main/Vault.tz", private_vault), ("Main.tz", v3_main)],
+        "E1004",
+    );
+    assert_span(&err, v3_main, "Vault.Secret", 1);
+
+    // V4: With `using Shop`, `Vault.Secret` resolves through canonical+visibility and reports E1022.
+    let v4_shop = format!("using Shop\n\n{shop_expr}");
+    let err = rejects(
+        &[
+            ("Shop/Vault.tz", private_vault),
+            ("Shop.tz", &v4_shop),
+            ("Main.tz", main),
+        ],
+        "E1022",
+    );
+    assert!(
+        err.message.contains(
+            "private type 'Shop::Vault.Secret' is only visible inside module 'Shop::Vault'"
+        ),
+        "{}",
+        err.message
+    );
+    assert_span(&err, &v4_shop, "Vault.Secret", 1);
+
+    // V5: Even public `Secret` in Shop/Vault.tz is not reachable as bare `Vault.Secret` from Shop.tz.
+    let err = rejects(
+        &[
+            ("Shop/Vault.tz", public_vault),
+            ("Shop.tz", shop_expr),
+            ("Main.tz", main),
+        ],
+        "E1004",
+    );
+    assert_span(&err, shop_expr, "Vault.Secret", 1);
+
+    // V6: Type annotations, record patterns, and private def parameter types also reject `Vault.Secret`.
+    for v6_shop in [
+        "def f :: Vault.Secret -> i64 = \\s -> 0\n",
+        "private def f :: Vault.Secret -> i64 = \\s -> 0\n",
+        "def f :: i64 -> i64 = \\n ->\n    let s: Vault.Secret = n\n    0\n",
+        "def f :: i64 -> i64 = \\n ->\n    match n with\n    | Vault.Secret { code = c } -> c\n",
+    ] {
+        let err = rejects(
+            &[
+                ("Shop/Vault.tz", private_vault),
+                ("Shop.tz", v6_shop),
+                ("Main.tz", "0\n"),
+            ],
+            "E1004",
+        );
+        assert!(err.message.contains("Vault.Secret"), "{}", err.message);
+    }
+
+    // V7: Private type alias and private extern type in private def parameter types reject `Vault.*`.
+    for (vault, shop) in [
+        (
+            "private type Pair = i64 * i64\n",
+            "private def f :: Vault.Pair -> i64 = \\_ -> 0\n",
+        ),
+        (
+            "private extern type Handle\n",
+            "private def f :: ref Vault.Handle -> i64 = \\_ -> 0\n",
+        ),
+    ] {
+        rejects(
+            &[
+                ("Shop/Vault.tz", vault),
+                ("Shop.tz", shop),
+                ("Main.tz", "0\n"),
+            ],
+            "E1004",
+        );
+    }
+}

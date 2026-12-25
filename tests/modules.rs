@@ -1533,3 +1533,195 @@ fn keeps_source_identity_for_lexing_parsing_types_and_recursive_layouts() {
         analyze_modules(&[("A", "record R { r: B.R }"), ("B", "record R { r: A.R }")]).unwrap_err();
     assert_eq!(error.code, "E1010");
 }
+
+#[test]
+fn gd83_dotted_lookup_does_not_shadow_root_or_std_with_nested_module() {
+    // Repro 2: `Vault.Num` in both `Shop.tz` and `Cafe.tz` resolves to root `Vault.tz` (`i64`).
+    let repro2 = analyze_modules(&[
+        ("Vault.tz", "type Num = i64\n"),
+        ("Shop/Vault.tz", "private type Num = i8\n"),
+        (
+            "Shop.tz",
+            "def cut :: i64 -> i64 = \\n -> (n as Vault.Num) as i64\n",
+        ),
+        (
+            "Cafe.tz",
+            "def cut :: i64 -> i64 = \\n -> (n as Vault.Num) as i64\n",
+        ),
+        (
+            "Main.tz",
+            "test \"repro2\" =\n    Test.is_true (Shop.cut 300 == 300 && Cafe.cut 300 == 300)\n",
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("repro2: {}: {}", e.code, e.message));
+    let report = tsuzuri::driver::run_tests(
+        &repro2,
+        &tsuzuri::driver::TestOptions {
+            target: tsuzuri::driver::Target::Native,
+            optimization: 0,
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|e| panic!("repro2 run: {}: {}", e.code, e.message));
+    assert_eq!(report.results.len(), 1);
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    // Repro 3: `Vault.Even` active pattern resolves to root `Vault.tz` in both `Shop.tz` and `Cafe.tz`.
+    let repro3 = analyze_modules(&[
+        (
+            "Vault.tz",
+            "def (|Even|_|) :: i64 -> bool = \\n -> n % 2 == 0\n",
+        ),
+        (
+            "Shop/Vault.tz",
+            "private def (|Even|_|) :: i64 -> bool = \\n -> n % 2 != 0\n",
+        ),
+        (
+            "Shop.tz",
+            "def kind :: i64 -> string = \\n ->\n    match n with\n    | Vault.Even -> \"even\"\n    | _ -> \"odd\"\n",
+        ),
+        (
+            "Cafe.tz",
+            "def kind :: i64 -> string = \\n ->\n    match n with\n    | Vault.Even -> \"even\"\n    | _ -> \"odd\"\n",
+        ),
+        (
+            "Main.tz",
+            "test \"repro3\" =\n    Test.is_true (Shop.kind 4 == \"even\" && Cafe.kind 4 == \"even\")\n",
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("repro3: {}: {}", e.code, e.message));
+    let report = tsuzuri::driver::run_tests(&repro3, &tsuzuri::driver::TestOptions::default())
+        .unwrap_or_else(|e| panic!("repro3 run: {}: {}", e.code, e.message));
+    assert_eq!(report.results.len(), 1);
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    // Repro 4: `instance Rank.Order<Item>` in `Shop.tz` registers on root `Rank.tt`.
+    let class_src = "class Order<'a> {\n    def rank :: ref 'a -> i64\n}\n";
+    let repro4 = analyze_modules(&[
+        ("Rank.tt", class_src),
+        ("Shop/Rank.tt", class_src),
+        (
+            "Shop.tz",
+            "record Item { w: i64 }\ninstance Rank.Order<Item> {\n    fn rank i = i.w + 100\n}\n",
+        ),
+        (
+            "Main.tz",
+            "test \"repro4\" =\n    let i = Shop.Item { w: 5 }\n    Test.is_true (Rank.Order.rank (ref i) == 105)\n",
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("repro4: {}: {}", e.code, e.message));
+    let report = tsuzuri::driver::run_tests(&repro4, &tsuzuri::driver::TestOptions::default())
+        .unwrap_or_else(|e| panic!("repro4 run: {}: {}", e.code, e.message));
+    assert_eq!(report.results.len(), 1);
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    // V8: Root `Vault.Coin` is not shadowed by `Shop/Vault.tz`'s private `Coin`.
+    let v8 = analyze_modules(&[
+        (
+            "Vault.tz",
+            "record Coin { n: i64 }\ndef value :: Coin -> i64 = \\c -> c.n * 10\n",
+        ),
+        ("Shop/Vault.tz", "private record Coin { n: i64 }\n"),
+        (
+            "Shop.tz",
+            "def total :: unit -> i64 = \\() -> Vault.value (Vault.Coin { n: 3 })\n",
+        ),
+        (
+            "Main.tz",
+            "test \"v8\" =\n    Test.is_true (Shop.total () == 30)\n",
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("v8: {}: {}", e.code, e.message));
+    let report = tsuzuri::driver::run_tests(&v8, &tsuzuri::driver::TestOptions::default())
+        .unwrap_or_else(|e| panic!("v8 run: {}: {}", e.code, e.message));
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    // V9: Std `Os.Error` is not shadowed by `Shop/Os.tz`'s `Error`.
+    let v9 = analyze_modules(&[
+        ("Shop/Os.tz", "record Error { code: i32 }\n"),
+        (
+            "Shop.tz",
+            "def make_err :: unit -> Os.Error = \\() -> Os.Error { kind: Os.NotFound, code: 2i32 }\n",
+        ),
+        (
+            "Main.tz",
+            "test \"v9\" =\n    let e = Shop.make_err ()\n    Test.is_true (Os.message (ref e) == \"not found (os error 2)\")\n",
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("v9: {}: {}", e.code, e.message));
+    let report = tsuzuri::driver::run_tests(&v9, &tsuzuri::driver::TestOptions::default())
+        .unwrap_or_else(|e| panic!("v9 run: {}: {}", e.code, e.message));
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    // V10: `Shop.Num` in `Shop.tz` resolves to `Shop.tz`'s own `Num`, not `Shop/Shop.tz`'s `private Num`.
+    let v10 = analyze_modules(&[
+        ("Shop/Shop.tz", "private type Num = i8\n"),
+        (
+            "Shop.tz",
+            "type Num = i64\ndef cut :: i64 -> i64 = \\n -> (n as Shop.Num) as i64\n",
+        ),
+        (
+            "Main.tz",
+            "test \"v10\" =\n    Test.is_true (Shop.cut 300 == 300)\n",
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("v10: {}: {}", e.code, e.message));
+    let report = tsuzuri::driver::run_tests(&v10, &tsuzuri::driver::TestOptions::default())
+        .unwrap_or_else(|e| panic!("v10 run: {}: {}", e.code, e.message));
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    // A1, A2, A3: valid own bare names, explicit qualified names, `using Shop`, and sibling access.
+    analyze_modules(&[
+        (
+            "Shop/Vault.tz",
+            "record Secret { code: i64 }\ndef (|Even|_|) :: i64 -> bool = \\n -> n % 2 == 0\n",
+        ),
+        (
+            "Shop/Shelf.tz",
+            "def read :: Vault.Secret -> i64 = \\s -> s.code\n",
+        ),
+        (
+            "Shop.tz",
+            "using Shop\n\
+             private record Secret { code: i64 }\n\
+             private union Tag = On | Off\n\
+             private type Num = i64\n\
+             private def (|Even|_|) :: i64 -> bool = \\n -> n % 2 == 0\n\
+             def check_all :: i64 -> i64 = \\n ->\n\
+                 let own_s = Secret { code: n }\n\
+                 let pub_s = Shop::Vault.Secret { code: own_s.code }\n\
+                 let via_using: Vault.Secret = pub_s\n\
+                 let _t = On\n\
+                 let _x: Num = via_using.code\n\
+                 match _x with\n\
+                 | Even -> Shop::Shelf.read via_using\n\
+                 | _ -> 0\n",
+        ),
+        ("Main.tz", "Shop.check_all 2\n"),
+    ])
+    .unwrap_or_else(|e| panic!("A1-A3: {}: {}", e.code, e.message));
+}

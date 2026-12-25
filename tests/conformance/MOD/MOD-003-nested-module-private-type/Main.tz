@@ -1,0 +1,4 @@
+Shop.forge 21
+
+// rule: MOD-003
+// expect: check-error E1022 file=Shop.tz
