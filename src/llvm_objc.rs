@@ -163,6 +163,44 @@ impl ObjcGlobals {
         self.used
     }
 
+    /// Whether the emitted code modified any Objective-C or Block state (GD27).
+    /// Parallel emission retries functions where this is true on the shared `Globals` so Block
+    /// descriptors and runtime declarations stay ordered identically to single-threaded emission.
+    pub(super) fn touched(&self) -> bool {
+        let ObjcGlobals {
+            used,
+            classrefs,
+            selectors,
+            runtime,
+            attached_call,
+            weak_classes,
+            msg_send,
+            msg_send_super,
+            cfstrings,
+            boundaries,
+            exception_text,
+            block_signatures,
+            block_stack_isa,
+            block_copy,
+            block_release,
+        } = self;
+        *used
+            || !classrefs.is_empty()
+            || !selectors.is_empty()
+            || !runtime.is_empty()
+            || *attached_call
+            || !weak_classes.is_empty()
+            || *msg_send
+            || *msg_send_super
+            || !cfstrings.is_empty()
+            || !boundaries.is_empty()
+            || *exception_text
+            || !block_signatures.is_empty()
+            || *block_stack_isa
+            || *block_copy
+            || *block_release
+    }
+
     /// Marks a push and a pop of an autorelease pool (M10). A program that only has a pool is
     /// an Objective-C image too: it links libobjc, and its `@main` has its pool.
     pub(super) fn pool(&mut self) {
