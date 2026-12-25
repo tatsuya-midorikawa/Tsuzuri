@@ -860,6 +860,11 @@ pub(crate) fn infer_facts_for_snapshot(module: &CheckedModule) -> CopyFacts {
     CopyFacts(std::sync::Arc::new(call_facts(module, true)))
 }
 
+/// Returns whether `module`'s `drop_environments` fact matches `facts` (GD18).
+pub(crate) fn drop_environments_match(module: &CheckedModule, facts: &CopyFacts) -> bool {
+    module.user_drops.is_empty() || drop_environments(module) == facts.0.drop_environments
+}
+
 pub(crate) fn check_subset_with_facts(
     module: &CheckedModule,
     ids: &[usize],

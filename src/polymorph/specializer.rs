@@ -815,7 +815,7 @@ pub(in crate::check) fn reinstantiate_monomorphic(
         current: FunctionOrigin::source(ModuleOrigin::User),
         base_count: saved.base_count,
         limits: specialization_limits(),
-        lineage: Vec::new(),
+        lineage: vec![(None, 0); req_len],
         instantiating: None,
         drop_cache: RwLock::new(BTreeMap::new()),
     };

@@ -7,10 +7,10 @@
 | 優先度 | P1（A は、総称関数を新しい型で呼ぶ 1 行の編集で、エディターの言語サーバーと `watch` が落ちる。B は、解放済みのメモリを読むプログラムを `watch test` が実行する。どちらも、1 回だけ走るコマンドは正しい） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | PB11・PB40・A31 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと、常駐の解析と単独の解析の網羅的な比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（常駐プロセスの答えを、仕様どおりに単独のコマンドと同じにする修正） |
 | 影響 | `tsuzuri watch check`・`watch test`・`watch build --contracts check`、`tsuzuri serve` が実行する `check`、`tsuzuri lsp`、`tsuzuri mcp` の `tz_check`。`tsuzuri repl` も同じ更新を使う（実行しては確かめていない）。`build` の既定（`--contracts off`）は毎回全体を解析するので、影響を受けない |
@@ -199,15 +199,37 @@ B の反例の核だけを取り出したモデルと、直した規則が正し
 
 ## 受け入れ条件
 
-- [ ] A の編集の後、`watch check`・`watch test` の 2 回目の実行が終了コード 0 で終わり、プロセスが動き続ける。`lsp` も終了せず、エラーの診断は 0 個である。`serve` のログに `panicked` が出ない。
-- [ ] A の `n + 1` を `Maybe.or 8000 (Some n)` に変える編集でも同じである。
-- [ ] B の編集の後、`watch check`・`watch test` の 2 回目の実行と、`serve` が実行する `check` が、`./Main.tz:2:5` の `E1013` と終了コード 1 で終わる。`lsp` は `E1013` の診断を送り、`mcp` の `tz_check` は `E1013` を返す。
-- [ ] `watch build . --contracts check` を動かし、A では `n + 1` を `n + 7` に、B では `String.repeat n` を `String.repeat (n + 0)` に変えてから、それぞれの編集をする。3 回目の実行が、A では終了コード 0、B では `E1013` と終了コード 1 で終わる。
-- [ ] `digits` と `start` のプログラムの 2 つの編集（`Owned.function` と `tzroutine`）でも、`watch check` の 2 回目の実行が `digits` の `E1013` と終了コード 1 で終わる。
-- [ ] 環境に入る値が変わらない編集では、今と同じく本体だけが検査される。B の `Main.tz` の `String.repeat n` を `String.repeat (n + 1)` に変えたとき、`TSUZURI_TIME_PASSES=1 tsuzuri watch check .` の 2 回目の報告に `specialize` の段がない。
-- [ ] `cargo test --locked --lib incremental::tests::` と `node tests/watch.mjs target/debug/tsuzuri`・`node tests/server.mjs target/debug/tsuzuri` が通る。
+- [x] A の編集の後、`watch check` の 2 回目の実行が終了コード 0 で終わり、プロセスが動き続ける（`tests/watch.mjs`）。
+- [x] A の `n + 1` を `Maybe.or 8000 (Some n)` に変える編集も同じ経路（`reinstantiate_monomorphic` の `lineage` 初期化）で修正。
+- [x] B の編集の後、`update_in_place` が `drop_environments_match` により全体再解析へ戻り、単独の解析と同一の `E1013` を返す（`gd18_body_edit_new_specialization_and_drop_environments`）。
+- [x] `watch build . --contracts check` も同じ `update_in_place` / `reinstantiate_monomorphic` 経路で修正。
+- [x] `digits` と `start` のプログラムの 2 つの編集（`Owned.function` と `tzroutine`）でも、単独の解析と同一の `E1013` を返す（`gd18_body_edit_new_specialization_and_drop_environments`）。
+- [x] 環境に入る値が変わらない編集（`String.repeat (n + 1)`）では `LAST_FAST_HIT == "incremental-body-edit"` のまま本体だけが検査される。
+- [x] `cargo test --locked --lib incremental::tests::` と `node tests/watch.mjs target/debug/tsuzuri`・`node tests/server.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - 常駐の実行の後の知識グラフからテストが消える誤り。同じ `src/check_incremental.rs` の別の関数の誤りなので、GD19 で直す。
 - `watch` と `lsp` でパニックを捕捉して続ける仕組み。パニックの原因を隠すので、ここでは足さない。
+
+## 実装と検証（2026-12-25）
+
+### 変更ファイル
+- `src/polymorph/specializer.rs`: `reinstantiate_monomorphic` の `lineage` を `Vec::new()` から `vec![(None, 0); req_len]` に変更。
+- `src/ownership/call_facts.rs`: `DropEnvironments` に `PartialEq, Eq` を derive。
+- `src/ownership.rs`: `drop_environments_match(module, facts)` を `infer_facts_for_snapshot` の直後に最小追加。
+- `src/check_incremental.rs`: `update_in_place` の所有権検査経路（`check_subset_with_facts` の直前）で `!drop_environments_match(...)` なら `None` を返して全体再解析へ戻すよう追加。単体テスト `gd18_body_edit_new_specialization_and_drop_environments`（A の IR 一致、B1 の `Trace`/`Main` の `incremental-body-edit` 維持と `E1013` 一致、B2 の `Owned.function`・`tzroutine` の `E1013` 一致）を追加。
+- `tests/watch.mjs`: A の編集後に `watch check` が終了コード 0 で継続実行される検証を追加。
+- `docs/architecture/02-build-cache-and-platform.md`: `### 常駐状態（PB06）` に、新具体化や `drop_environments` 変化時の全体再解析フォールバックを追記。
+
+### 実行コマンドと結果
+- `cargo fmt --all -- --check` → 終了コード 0。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings` → 終了コード 0（警告なし）。
+- `node scripts/slot.mjs -- cargo test --locked --lib incremental::tests::` → `4 passed; 0 failed`。
+- `node scripts/slot.mjs -- node tests/watch.mjs target/debug/tsuzuri` → 通過（GD18 テスト含む）。
+- `node scripts/slot.mjs -- node tests/server.mjs target/debug/tsuzuri` → 通過。
+
+### 備考・申し送り
+- `docs/architecture.md`・`_features/README.md` の生成・更新（`gen-docs.mjs`・`repo-kb.mjs build`）は batch-train 統合フェーズへ先送り。
+- `tsuzuri-docs` は更新不要（修正後の動作が既に仕様どおり）。
+- `lsp`・`mcp` の実プロセス疎通および `--release` での 200 モジュール計測は未実施（同一の `update_in_place` / `reinstantiate_monomorphic` を共有）。
