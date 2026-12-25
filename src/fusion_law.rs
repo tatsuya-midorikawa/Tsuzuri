@@ -242,8 +242,10 @@ impl<'a> FusionCtx<'a> {
 
     fn fusion_effects(&mut self) -> &FusionEffects {
         let module = self.module;
+        let wasm_limited_heap = self.options.wasm_limited_heap;
+        let wasm32 = self.options.wasm && !self.options.memory64;
         self.effects
-            .get_or_insert_with(|| FusionEffects::of(module))
+            .get_or_insert_with(|| FusionEffects::of_target(module, wasm_limited_heap, wasm32))
     }
 
     fn can_expand_fn(&self, id: usize) -> bool {
@@ -2308,53 +2310,11 @@ impl<'a> FusionCtx<'a> {
             return None;
         }
 
-        // E3 & E4 & E5 (effects). Wrap `between_bindings` + `K` (and `cap_bindings`) into a single
-        // `Block` so `FusionEffects` sees `local_decls` for consumer-owned accumulators (e.g.
-        // `let mut total = 0; total = total + v`). Replace `t[i]` in C2/C3 with a dummy local
-        // because the fused loop reads the pushed element directly without bounds indexing.
+        // E3 & E4 & E5 (effects). Check producer silence first (GB89): pre-push `WasmHeapFits`
+        // checks run once before any push or consumer statement and are stripped for the silence
+        // test, while checks in/after the first push remain active.
         let fe = self.fusion_effects().clone();
-        let mut c_check_bindings = plan.between_bindings.clone();
-        let mut c_check_body = plan.consumer.body_expr().clone();
-        match &plan.consumer {
-            Consumer::ForRange { idx_local, .. } | Consumer::NewArray { idx_local, .. } => {
-                let dummy = TypedExpr {
-                    kind: TypedExprKind::Local(usize::MAX),
-                    ty: producer.elem_ty().clone(),
-                    span: block_span,
-                };
-                replace_indexed_access(&mut c_check_body, t_id, idx_local.id, &dummy);
-            }
-            Consumer::ForEach { .. } => {}
-        }
-        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer {
-            c_check_bindings.extend(cap_bindings.clone());
-        }
-        let c_check_block = TypedExpr {
-            kind: TypedExprKind::Block {
-                bindings: c_check_bindings,
-                result: Box::new(c_check_body),
-            },
-            ty: Type::Unit,
-            span: block_span,
-        };
-        if !fe.expr_disjoint_from(
-            self.module,
-            &c_check_block,
-            FUSION_FORBIDDEN_FOLD,
-            &alias_refs,
-        ) {
-            return None;
-        }
-        // E4 / E5: producer body must be disjoint from `FUSION_FORBIDDEN_MAP` (or
-        // `FUSION_FORBIDDEN_FOLD` when consumer has early exit). Wrap `prefix_bindings` +
-        // `body_bindings` into a single `Block` so producer-owned accumulators (`scan`'s `state`)
-        // are in `local_decls`, replacing builder push/heap_fits calls with their value/cap args.
-        let p_forbidden = if has_early_exit {
-            FUSION_FORBIDDEN_FOLD
-        } else {
-            FUSION_FORBIDDEN_MAP
-        };
-        match &producer {
+        let p_check_block = match &producer {
             Producer::Comprehension {
                 prefix_bindings,
                 capture_bindings,
@@ -2386,10 +2346,6 @@ impl<'a> FusionCtx<'a> {
                         replace_indexed_access(&mut checked_elem, bid, idx_local.id, &dummy);
                     }
                 }
-                // `prefix_bindings` from `Block { assert (l.len == r.len); NewArray }` run once
-                // before the loop (not inside it); only check closure capture bindings & elem body
-                // — actually check any non-assert bindings? Check `checked_elem` directly with
-                // `prefix_bindings` dummy-declared so immutable local references resolve.
                 let p_check_bindings: Vec<(Local, TypedExpr)> = prefix_bindings
                     .iter()
                     .chain(capture_bindings.iter())
@@ -2402,21 +2358,20 @@ impl<'a> FusionCtx<'a> {
                                 span: e.span,
                             }
                         } else {
-                            e.clone()
+                            let mut init = e.clone();
+                            strip_heap_checks(&mut init, self.module);
+                            init
                         };
                         (l.clone(), init)
                     })
                     .collect();
-                let p_check_block = TypedExpr {
+                TypedExpr {
                     kind: TypedExprKind::Block {
                         bindings: p_check_bindings,
                         result: Box::new(checked_elem),
                     },
                     ty: Type::Unit,
                     span: block_span,
-                };
-                if !fe.expr_disjoint_from(self.module, &p_check_block, p_forbidden, &alias_refs) {
-                    return None;
                 }
             }
             Producer::Builder {
@@ -2452,15 +2407,23 @@ impl<'a> FusionCtx<'a> {
                             },
                         ));
                     } else {
-                        p_check_bindings.push((l.clone(), e.clone()));
+                        let mut init = e.clone();
+                        strip_heap_checks(&mut init, self.module);
+                        p_check_bindings.push((l.clone(), init));
                     }
                 }
+                let mut saw_push = false;
                 for (l, e) in body_bindings {
                     let mut stripped = e.clone();
+                    if contains_builder_push(e, self.module) {
+                        saw_push = true;
+                    } else if !saw_push {
+                        strip_heap_checks(&mut stripped, self.module);
+                    }
                     strip_builder_ops(&mut stripped, self.module);
                     p_check_bindings.push((l.clone(), stripped));
                 }
-                let p_check_block = TypedExpr {
+                TypedExpr {
                     kind: TypedExprKind::Block {
                         bindings: p_check_bindings,
                         result: Box::new(TypedExpr {
@@ -2471,11 +2434,67 @@ impl<'a> FusionCtx<'a> {
                     },
                     ty: Type::Unit,
                     span: block_span,
-                };
-                if !fe.expr_disjoint_from(self.module, &p_check_block, p_forbidden, &alias_refs) {
-                    return None;
                 }
             }
+        };
+        let p_is_silent = fe.expr_disjoint_from(
+            self.module,
+            &p_check_block,
+            FUSION_FORBIDDEN_FOLD,
+            &alias_refs,
+        );
+        if !p_is_silent
+            && (has_early_exit
+                || !fe.expr_disjoint_from(
+                    self.module,
+                    &p_check_block,
+                    FUSION_FORBIDDEN_MAP,
+                    &alias_refs,
+                ))
+        {
+            return None;
+        }
+
+        // E3: wrap `between_bindings` + `K` (and `cap_bindings`) into a single `Block` so
+        // `FusionEffects` sees `local_decls` for consumer-owned accumulators (e.g.
+        // `let mut total = 0; total = total + v`). Replace `t[i]` in C2/C3 with a dummy local
+        // because the fused loop reads the pushed element directly without bounds indexing.
+        // When P is silent, residual `WasmHeapFits` checks in `between_bindings`/K are stripped
+        // before E3 because they cannot overtake a trap or early exit in P (GB89).
+        let mut c_check_bindings = plan.between_bindings.clone();
+        let mut c_check_body = plan.consumer.body_expr().clone();
+        match &plan.consumer {
+            Consumer::ForRange { idx_local, .. } | Consumer::NewArray { idx_local, .. } => {
+                let dummy = TypedExpr {
+                    kind: TypedExprKind::Local(usize::MAX),
+                    ty: producer.elem_ty().clone(),
+                    span: block_span,
+                };
+                replace_indexed_access(&mut c_check_body, t_id, idx_local.id, &dummy);
+            }
+            Consumer::ForEach { .. } => {}
+        }
+        if let Consumer::NewArray { cap_bindings, .. } = &plan.consumer {
+            c_check_bindings.extend(cap_bindings.clone());
+        }
+        let mut c_check_block = TypedExpr {
+            kind: TypedExprKind::Block {
+                bindings: c_check_bindings,
+                result: Box::new(c_check_body),
+            },
+            ty: Type::Unit,
+            span: block_span,
+        };
+        if p_is_silent {
+            strip_heap_checks(&mut c_check_block, self.module);
+        }
+        if !fe.expr_disjoint_from(
+            self.module,
+            &c_check_block,
+            FUSION_FORBIDDEN_FOLD,
+            &alias_refs,
+        ) {
+            return None;
         }
 
         // All checks passed! Construct the fused expression.
@@ -2531,13 +2550,14 @@ impl<'a> FusionCtx<'a> {
                     replace_length_of(res, t_id, &len_replacement);
                 }
 
-                // Move `between_bindings` before the fused loop.
-                out_bindings.extend(plan.between_bindings);
-
-                // E7 & native AllocationSize: validate length/byte-size before eliminating P2 allocation.
+                // E7 & native AllocationSize: validate length/byte-size before `between_bindings`
+                // and the fused loop so P's allocation check precedes intervening statements (GB89).
                 let check = make_wasm_heap_fits_call(elem_ty.clone(), n_ref.clone(), p_span);
                 let u = self.fresh_local("$fuse_wf", Type::Unit, false, p_span);
                 out_bindings.push((u, check));
+
+                // Move `between_bindings` before the fused loop.
+                out_bindings.extend(plan.between_bindings);
 
                 match plan.consumer {
                     Consumer::NewArray {
@@ -2714,18 +2734,21 @@ impl<'a> FusionCtx<'a> {
                 span: p_span,
             } => {
                 out_bindings.extend(prefix_bindings);
-                out_bindings.extend(plan.between_bindings);
 
-                // E7 & native AllocationSize: validate bounded builder capacity (first before loop, 2nd+ after).
+                // E7 & native AllocationSize: validate bounded builder capacity before
+                // `between_bindings` (first check, or 2nd+ when P is silent); defer only when P
+                // may trap/diverge (GB89).
                 if let Some(cap_expr) = cap.clone() {
                     let check = make_wasm_heap_fits_call(elem_ty.clone(), cap_expr, p_span);
-                    if has_prior_heap_check {
+                    if has_prior_heap_check && !p_is_silent {
                         trailing_heap_check = Some(check);
                     } else {
                         let u = self.fresh_local("$fuse_wf", Type::Unit, false, p_span);
                         out_bindings.push((u, check));
                     }
                 }
+
+                out_bindings.extend(plan.between_bindings);
 
                 // For C3 over P1, allocate the rebuilt output builder right before P1's loop.
                 let out_builder = if let Consumer::NewArray {
@@ -3752,19 +3775,35 @@ fn pushes_only_at_tail(expr: &TypedExpr, module: &CheckedModule) -> bool {
     }
 }
 
+fn strip_heap_checks(expr: &mut TypedExpr, module: &CheckedModule) {
+    if let Some((Builtin::WasmHeapFits, _, args)) = match_builtin_call(expr, module) {
+        let mut replacement = match args {
+            [cap_arg] => cap_arg.clone(),
+            _ => TypedExpr {
+                kind: TypedExprKind::Unit,
+                ty: Type::Unit,
+                span: expr.span,
+            },
+        };
+        strip_heap_checks(&mut replacement, module);
+        *expr = replacement;
+        return;
+    }
+    let _ = expr.try_for_each_child_mut(&mut |child| {
+        strip_heap_checks(child, module);
+        Ok(())
+    });
+}
+
 fn strip_builder_ops(expr: &mut TypedExpr, module: &CheckedModule) {
     if let Some((b, _, args)) = match_builtin_call(expr, module)
         && matches!(
             b,
-            Builtin::VecPushWithinStd
-                | Builtin::VecPushMut
-                | Builtin::VecPushMutStd
-                | Builtin::WasmHeapFits
+            Builtin::VecPushWithinStd | Builtin::VecPushMut | Builtin::VecPushMutStd
         )
     {
         let mut replacement = match args {
             [val_arg, _ref_arg] => val_arg.clone(),
-            [cap_arg] => cap_arg.clone(),
             _ => TypedExpr {
                 kind: TypedExprKind::Unit,
                 ty: Type::Unit,

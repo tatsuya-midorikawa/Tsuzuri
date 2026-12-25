@@ -3021,6 +3021,7 @@ fn lower_std_builders<'a>(
             traps: instrumentation.traps,
             wasm,
             wasm_limited_heap: wasm && instrumentation.allocator != Allocator::Host,
+            memory64: instrumentation.memory64,
         };
         for _ in 0..12 {
             let simplified = match current {
@@ -5160,34 +5161,38 @@ go:\n\
         if needs_wasm_heap_fits {
             if allocator == Allocator::Counting {
                 output.push_str(
-                    "\ndefine internal void @tz.wasm.heap_fits(i64 %req) nounwind {\n\
-entry:\n\
-  %room_ok = icmp ule i64 %req, 9223372036854775791\n\
-  %sum = add i64 %req, 16\n\
-  %size = select i1 %room_ok, i64 %sum, i64 -1\n\
-  %fits = icmp ule i64 %size, 16777184\n\
-  br i1 %fits, label %done, label %refuse\n\
-refuse:\n\
-  %block = call ptr @tz.alloc(i64 %req)\n\
-  call void @llvm.trap()\n\
-  unreachable\n\
-done:\n\
-  ret void\n\
-}\n",
+                    r#"
+define internal void @tz.wasm.heap_fits(i64 %req) nounwind {
+entry:
+  %room_ok = icmp ule i64 %req, 9223372036854775791
+  %sum = add i64 %req, 16
+  %size = select i1 %room_ok, i64 %sum, i64 -1
+  %fits = icmp ule i64 %size, 16777184
+  br i1 %fits, label %done, label %refuse
+refuse:
+  %block = call ptr @tz.alloc(i64 %req)
+  call void @llvm.trap()
+  unreachable
+done:
+  ret void
+}
+"#,
                 );
             } else {
                 output.push_str(
-                    "\ndefine internal void @tz.wasm.heap_fits(i64 %size) nounwind {\n\
-entry:\n\
-  %fits = icmp ule i64 %size, 16777184\n\
-  br i1 %fits, label %done, label %refuse\n\
-refuse:\n\
-  %block = call ptr @tz.alloc(i64 %size)\n\
-  call void @llvm.trap()\n\
-  unreachable\n\
-done:\n\
-  ret void\n\
-}\n",
+                    r#"
+define internal void @tz.wasm.heap_fits(i64 %size) nounwind {
+entry:
+  %fits = icmp ule i64 %size, 16777184
+  br i1 %fits, label %done, label %refuse
+refuse:
+  %block = call ptr @tz.alloc(i64 %size)
+  call void @llvm.trap()
+  unreachable
+done:
+  ret void
+}
+"#,
                 );
             }
         }

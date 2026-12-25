@@ -247,6 +247,10 @@ pub struct Options {
     /// of generic functions): a generic function stands for its instances and a lambda's body for
     /// its calls.
     pub templates: bool,
+    /// Whether `WasmHeapFits` enforces the 16 MiB default WebAssembly heap limit.
+    pub wasm_limited_heap: bool,
+    /// Whether element strides use `wasm32` (32-bit pointers); `None` uses conservative bounds.
+    pub wasm32: Option<bool>,
 }
 
 impl Options {
@@ -269,6 +273,8 @@ impl Options {
             trusted: None,
             pure_values: false,
             templates: false,
+            wasm_limited_heap: true,
+            wasm32: None,
         }
     }
 }
@@ -529,10 +535,8 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | VecAsSlice
         | VecPushUnchecked
         // PR71 D4: `Vec.__push_within` checks `len < cap` as an internal invariant (matching
-        // `Vec.push_mut`'s `trap: false`) and never allocates; `WasmHeapFits` is a compiler-only
-        // WASM heap-limit check inserted when eliminating a bounded allocation.
+        // `Vec.push_mut`'s `trap: false`) and never allocates.
         | VecPushWithinStd
-        | WasmHeapFits
         | VecAtUnchecked
         | VecSetUnchecked
         | VecPopUnchecked
@@ -755,6 +759,9 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
             facts(Some(Effect::Rc), true, true, false, false, false, None)
         }
         BumpArenaInitSlice => facts(Some(Effect::Rc), true, true, false, true, false, None),
+        // GB89: `WasmHeapFits` traps on negative lengths, byte-size overflow, and WASM heap-limit
+        // violations, and does not allocate.
+        WasmHeapFits => facts(None, false, true, false, false, false, None),
         // NC11: the range of the bytes is checked, and the std module checks it first.
         TensorCodecOfBytes => facts(None, true, true, false, false, false, None),
         // D19: the range of the bytes is checked, and the std module checks it first.
@@ -2439,6 +2446,31 @@ impl<'s, 'a> Scan<'s, 'a> {
                 // as the emitter writes it without its check; the call does nothing else. PR15: nor
                 // can a `Bytes` word load or store.
                 let module = self.state.module;
+                // GB89: a `WasmHeapFits` check on a non-negative count bounded by a non-ZST
+                // collection's length (plus a small literal) cannot trap on size overflow.
+                if matches!(
+                    &callee.kind,
+                    K::Function(FunctionRef::Builtin(instance))
+                        if instance.builtin == Builtin::WasmHeapFits
+                ) && arguments.len() == 1
+                {
+                    let checked_elem = match &callee.kind {
+                        K::Function(FunctionRef::Builtin(instance)) => instance.types.first(),
+                        _ => None,
+                    };
+                    if is_safe_heap_fits_count(
+                        module,
+                        &arguments[0],
+                        checked_elem,
+                        self.state.options.wasm_limited_heap,
+                        self.state.options.wasm32,
+                        &|id| self.aliases.get(&id).copied(),
+                        0,
+                    ) {
+                        stack.push(Item::Node(&arguments[0], read(false)));
+                        return true;
+                    }
+                }
                 let proven = if crate::ranges::simd_access(module, callee, arguments.len())
                     .is_some()
                 {
@@ -4681,6 +4713,8 @@ pub(crate) const FUSION_FORBIDDEN_FOLD: EffectSet =
 pub(crate) struct FusionEffects {
     summaries: Vec<Summary>,
     complete: bool,
+    wasm_limited_heap: bool,
+    wasm32: Option<bool>,
 }
 
 #[derive(Clone)]
@@ -4690,19 +4724,25 @@ enum ResolvedCallee<'a> {
 }
 
 impl FusionEffects {
-    pub(crate) fn of(module: &CheckedModule) -> Self {
-        match summarize_with(
-            module,
-            Options::new(Scope::All, FUSION_FORBIDDEN_FOLD),
-            Limits::DEFAULT,
-        ) {
+    pub(crate) fn of_target(module: &CheckedModule, wasm_limited_heap: bool, wasm32: bool) -> Self {
+        let wasm32 = Some(wasm32);
+        let options = Options {
+            wasm_limited_heap,
+            wasm32,
+            ..Options::new(Scope::All, FUSION_FORBIDDEN_FOLD)
+        };
+        match summarize_with(module, options, Limits::DEFAULT) {
             Ok(fe) => Self {
                 summaries: fe.summaries,
                 complete: true,
+                wasm_limited_heap,
+                wasm32,
             },
             Err(_) => Self {
                 summaries: Vec::new(),
                 complete: false,
+                wasm_limited_heap,
+                wasm32,
             },
         }
     }
@@ -5143,6 +5183,27 @@ impl FusionEffects {
                 }
                 K::Call(callee, args) => {
                     if let K::Function(FunctionRef::Builtin(inst)) = &callee.kind {
+                        if inst.builtin == Builtin::WasmHeapFits
+                            && args.len() == 1
+                            && is_safe_heap_fits_count(
+                                module,
+                                &args[0],
+                                inst.types.first(),
+                                self.wasm_limited_heap,
+                                self.wasm32,
+                                &|id| {
+                                    inner_aliases
+                                        .get(&id)
+                                        .or_else(|| param_env.get(&id))
+                                        .or_else(|| outer_aliases.get(&id))
+                                        .copied()
+                                },
+                                0,
+                            )
+                        {
+                            stack.push(&args[0]);
+                            continue;
+                        }
                         let bf = builtin_facts(inst.builtin);
                         if bf.dynamic || bf.callbacks {
                             return false;
@@ -5361,6 +5422,124 @@ impl FusionEffects {
             }
         }
         true
+    }
+}
+
+fn is_safe_heap_fits_count<'a>(
+    module: &'a CheckedModule,
+    expr: &'a TypedExpr,
+    checked_elem: Option<&Type>,
+    wasm_limited_heap: bool,
+    wasm32: Option<bool>,
+    lookup: &impl Fn(usize) -> Option<&'a TypedExpr>,
+    depth: usize,
+) -> bool {
+    use TypedExprKind as K;
+    if depth >= 8 {
+        return false;
+    }
+    let Some(checked_elem) = checked_elem else {
+        return false;
+    };
+    let checked_stride = match wasm32 {
+        Some(w32) => crate::llvm::target_storage_layout(checked_elem, module, w32).0,
+        None => crate::llvm::layout_bound(checked_elem, module, false).0,
+    }
+    .max(1) as u128;
+    // Under `wasm_limited_heap`, `--wasm-max-memory` may lower the limit after lowering, so only
+    // empty requests (`0`) are proven safe without knowing the configured limit.
+    let byte_limit = if wasm_limited_heap {
+        0u128
+    } else {
+        i64::MAX as u128
+    };
+    let source_elem_stride = |src_elem: &Type| match wasm32 {
+        Some(w32) => crate::llvm::target_storage_layout(src_elem, module, w32).0,
+        None => crate::llvm::layout_bound(src_elem, module, true).0,
+    };
+    match &expr.kind {
+        K::Int(value) => value
+            .checked_mul(checked_stride)
+            .is_some_and(|bytes| bytes <= byte_limit),
+        K::StringLength(_) => checked_stride == 1,
+        K::Length(inner) => {
+            let mut ty = &inner.ty;
+            while let Type::Reference(next, _) = ty {
+                ty = next;
+            }
+            match ty {
+                Type::Array(elem) | Type::List(elem) | Type::FixedArray(elem, _) => {
+                    let s = source_elem_stride(elem);
+                    s > 0 && checked_stride <= s as u128
+                }
+                _ => false,
+            }
+        }
+        K::Call(callee, args)
+            if args.len() == 1
+                && crate::kg::sites::called_builtin(module, callee) == Some(Builtin::VecLength) =>
+        {
+            let mut ty = &args[0].ty;
+            while let Type::Reference(next, _) = ty {
+                ty = next;
+            }
+            match ty {
+                Type::Vec(elem) => {
+                    let s = source_elem_stride(elem);
+                    s > 0 && checked_stride <= s as u128
+                }
+                _ => false,
+            }
+        }
+        K::Binary(BinaryOp::Add, left, right) => match (&left.kind, &right.kind) {
+            (K::Int(a), K::Int(b)) => a
+                .checked_add(*b)
+                .and_then(|n| n.checked_mul(checked_stride))
+                .is_some_and(|bytes| bytes <= byte_limit),
+            (_, K::Int(v)) => {
+                (*v == 0
+                    || (!wasm_limited_heap
+                        && v.checked_mul(checked_stride)
+                            .is_some_and(|extra| extra <= 16)))
+                    && is_safe_heap_fits_count(
+                        module,
+                        left,
+                        Some(checked_elem),
+                        wasm_limited_heap,
+                        wasm32,
+                        lookup,
+                        depth + 1,
+                    )
+            }
+            (K::Int(v), _) => {
+                (*v == 0
+                    || (!wasm_limited_heap
+                        && v.checked_mul(checked_stride)
+                            .is_some_and(|extra| extra <= 16)))
+                    && is_safe_heap_fits_count(
+                        module,
+                        right,
+                        Some(checked_elem),
+                        wasm_limited_heap,
+                        wasm32,
+                        lookup,
+                        depth + 1,
+                    )
+            }
+            _ => false,
+        },
+        K::Local(id) => lookup(*id).is_some_and(|bound| {
+            is_safe_heap_fits_count(
+                module,
+                bound,
+                Some(checked_elem),
+                wasm_limited_heap,
+                wasm32,
+                lookup,
+                depth + 1,
+            )
+        }),
+        _ => false,
     }
 }
 

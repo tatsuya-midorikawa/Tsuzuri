@@ -1,0 +1,53 @@
+export def first_empty :: i64 -> i64 = \n ->
+    let sums = new [i64] (n, \i -> {
+        let row = new [i64] (2 - i, \j -> j + 1);
+        let mut sum = 0;
+        for v in row do
+            sum = sum + v;
+        sum
+    })
+    let mut k = 0
+    for s in sums do
+        if s == 0 then break
+        k = k + 1
+    k
+
+export def div_before_row :: i64 -> i64 = \n ->
+    let t = new [i64] (n, \i -> 10 / (1 - i))
+    let mut acc = 0
+    for x in t do
+        let row = new [i64] (5 - x, \j -> j)
+        let mut sum = 0
+        for v in row do
+            sum = sum + v
+        acc = acc + sum
+    acc
+
+def wide :: i64 -> [i64] = \n ->
+    let bytes = new [byte] (n, \i -> (i % 7) as byte)
+    new [i64] (bytes.length, \i -> bytes[i] as i64)
+
+export def seek :: i64 -> i64 -> i64 = \n want ->
+    let t = wide n
+    for y in t do
+        if y == want then return 1
+    0
+
+export def seek_fixed :: i64 -> i64 = \want ->
+    let bytes = new [byte] (2500000, \i -> (i % 7) as byte)
+    let t = new [i64] (bytes.length, \i -> bytes[i] as i64)
+    for y in t do
+        if y == want then return 1
+    0
+
+export def seek_small :: i64 -> i64 = \want ->
+    let sums = new [i64] (2, \i -> {
+        let row = new [ubyte] (if i == 0 then 1 else 10000000, \j -> (j % 7) as ubyte);
+        let mut sum = 0;
+        for v in row do
+            sum = sum + (v as i64);
+        sum
+    })
+    for s in sums do
+        if s == want then return 1
+    0
