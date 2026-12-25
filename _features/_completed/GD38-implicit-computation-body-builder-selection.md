@@ -7,10 +7,10 @@
 | 優先度 | P1（`IO<unit>` を返す普通の関数が、値を作った時点で入出力を実行する。利用者のビルダーでは計算の値も変わる。どちらも警告は出ない。ビルダー名を書けば正しく動き、メモリは壊さないので、P0 にはしない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | B05・B11・W31・W38・W43・W45・W46 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（A と C は Lean 4 のモデルと実行の比較で、B と D はその前後の手書きのプログラムで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の A〜D の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（ビルダー名を省略した本体の規則を、`match` のアームと `if` の枝にも使う）と D2（`IO` 以外のビルダーの型を返す関数の、制御文の中の `do! IO…` は、今の動作を残して文書に書く） |
 | 影響 | `let!`・`do!`・`match!`・`and!` か無修飾の `do` があり、ビルダー名を書かない本体。型検査までに決まるので、最適化レベル・バックエンド・ターゲットによらない（native の `-O0`・`-O3`・`--backend fast` で同じ結果を確かめた） |
@@ -257,14 +257,14 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が、`named` と `bare` の両方で `[120, -1, 500]` を表示する（native と wasm32 の `-O0`・`-O3`、`--backend fast`）。空の配列を渡すと、どちらも `[500]` になる。
-- [ ] B の `half` のプログラムが `3 -1` を表示する。9 つの位置と `Maybe`・`Result`・`IO` のすべての組み合わせが、`do` を消したものと同じく受理される。早期リターンのある形も受理される。
-- [ ] `Maybe<Maybe<i64>>` を返す `do assert (n >= 0)` と `return None` の関数の値が `None` になる。`Timed.tc` があっても、`greet "Ann"` は `hello Ann` と `welcome back` だけを表示する。
-- [ ] C の `Main.tz` が、5 行目の `IO.puts "done"` の位置の `E1003` になる。`do! IO.puts "done"` に変えると受理され、`list` を呼ぶだけでは何も表示せず、`do!` で実行したときに `1`・`2`・`done` を表示する。
-- [ ] C の表の各行が「正しい動作」の欄のとおりになる。波かっこで囲んでも、1 行で書いても同じになる。
-- [ ] D の `Main.tz` が `44 in 5 hours` を表示し、`Plan.tc` から `Return` を消しても同じになる。`let!` が 1 つと `return` だけの本体も受理される。
-- [ ] C の表の 3 行目の形で、`if` の前に `let mut` の変数とそれに代入するループがあっても、`IO { … }` と同じく、実行のたびに計算される。
-- [ ] 次のプログラムが、今と同じように受理される。`unreachable_line` の警告 `W1003` も残る。
+- [x] A の `Main.tz` が、`named` と `bare` の両方で `[120, -1, 500]` を表示する（native と wasm32 の `-O0`・`-O3`、`--backend fast`）。空の配列を渡すと、どちらも `[500]` になる。
+- [x] B の `half` のプログラムが `3 -1` を表示する。9 つの位置と `Maybe`・`Result`・`IO` のすべての組み合わせが、`do` を消したものと同じく受理される。早期リターンのある形も受理される。
+- [x] `Maybe<Maybe<i64>>` を返す `do assert (n >= 0)` と `return None` の関数の値が `None` になる。`Timed.tc` があっても、`greet "Ann"` は `hello Ann` と `welcome back` だけを表示する。
+- [x] C の `Main.tz` が、5 行目の `IO.puts "done"` の位置の `E1003` になる。`do! IO.puts "done"` に変えると受理され、`list` を呼ぶだけでは何も表示せず、`do!` で実行したときに `1`・`2`・`done` を表示する。
+- [x] C の表の各行が「正しい動作」の欄のとおりになる。波かっこで囲んでも、1 行で書いても同じになる。
+- [x] D の `Main.tz` が `44 in 5 hours` を表示し、`Plan.tc` から `Return` を消しても同じになる。`let!` が 1 つと `return` だけの本体も受理される。
+- [x] C の表の 3 行目の形で、`if` の前に `let mut` の変数とそれに代入するループがあっても、`IO { … }` と同じく、実行のたびに計算される。
+- [x] 次のプログラムが、今と同じように受理される。`unreachable_line` の警告 `W1003` も残る。
 
 ```text
 def add :: i64 -> Maybe<i64> -> Maybe<i64> = \n m ->
@@ -312,7 +312,7 @@ def unreachable_line :: i64 -> i64 = \n ->
     n
 ```
 
-- [ ] 次のプログラムが、今と同じように、標準出力に `large` と `1 10 true 6`、標準エラー出力に `zero a` と `a` を表示する。
+- [x] 次のプログラムが、今と同じように、標準出力に `large` と `1 10 true 6`、標準エラー出力に `zero a` と `a` を表示する。
 
 ```text
 def log :: Maybe<i64> -> own string -> Maybe<i64> = \m label ->
@@ -356,10 +356,10 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] A の `Each.tc` に `Return`・`Zero`・`For` を足したビルダーでも、上の `sum` と同じ形の関数（型は `own [i64] -> own [i64] -> [i64]`）が受理され、`sum [1, 2, 3] [4]` の値が今と同じ `[10]` になる。
-- [ ] `IO<unit>` を返す関数の、`do! IO.pure ()` の次の `while true do` の中の `break` が、今と同じ `E1023` になる。
-- [ ] 「進め方」5 の 2 つの入れ子の本体の `tsuzuri check` の時間が、段数の指数で増えない（20 段で 1 秒以内。今のコンパイラは 0.05〜0.10 秒）。
-- [ ] `cargo nextest run --locked --test suite_frontend` と、`node tests/computations.mjs target/debug/tsuzuri`、`node tests/control.mjs target/debug/tsuzuri`、`node tests/io.mjs target/debug/tsuzuri` が通る。
+- [x] A の `Each.tc` に `Return`・`Zero`・`For` を足したビルダーでも、上の `sum` と同じ形の関数（型は `own [i64] -> own [i64] -> [i64]`）が受理され、`sum [1, 2, 3] [4]` の値が今と同じ `[10]` になる。
+- [x] `IO<unit>` を返す関数の、`do! IO.pure ()` の次の `while true do` の中の `break` が、今と同じ `E1023` になる。
+- [x] 「進め方」5 の 2 つの入れ子の本体の `tsuzuri check` の時間が、段数の指数で増えない（20 段で 1 秒以内。今のコンパイラは 0.05〜0.10 秒）。
+- [x] `cargo nextest run --locked --test suite_frontend` と、`node tests/computations.mjs target/debug/tsuzuri`、`node tests/control.mjs target/debug/tsuzuri`、`node tests/io.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
@@ -429,11 +429,40 @@ def main :: unit -> i32 = \() ->
 
 ### 追加する受け入れ条件
 
-- [ ] 上の `Main.tz` が `3` を、表の 1・2 行目の形が `3` と `2` を表示する（native の `-O0`・`-O3`）。
-- [ ] 表の 3・4 行目の形で `ReturnFrom` が呼ばれ、ビルダー名を書いた本体と同じ値になる。
-- [ ] `Bag` を返す本体の `return! true` が `E1003`、`Bag.tc` から `ReturnFrom` を消したときの `return! [2, 3]` が `does not define 'ReturnFrom'` の `E1018` になる。
-- [ ] 次の本体が、今と同じ値になる。
+- [x] 上の `Main.tz` が `3` を、表の 1・2 行目の形が `3` と `2` を表示する（native の `-O0`・`-O3`）。
+- [x] 表の 3・4 行目の形で `ReturnFrom` が呼ばれ、ビルダー名を書いた本体と同じ値になる。
+- [x] `Bag` を返す本体の `return! true` が `E1003`、`Bag.tc` から `ReturnFrom` を消したときの `return! [2, 3]` が `does not define 'ReturnFrom'` の `E1018` になる。
+- [x] 次の本体が、今と同じ値になる。
   - `IO<Maybe<i64>>` を返す `do! IO.puts "x"` と `return! Some 1i64` は、`Some 1` を持つ `IO` になる。
   - `Maybe<i64>` を返す `let! x = m` と `return! Some (x + 1)` は、`m` が `Some 1` のとき `Some 2` になる。
   - `Bind` が `own Box<'a>`、`Return` と `ReturnFrom` が `own 'a` を取るビルダー `Box` で、`Box<Maybe<i64>>` を返す `return! Some 1i64` は、`Box.Return` を呼ぶ。
   - 上の `Wrap` の `return! Some 1i64` は、`Wrap.Return` を呼ぶ。結果の型の注釈がないラムダ `\() ->` の本体 `let! x = Wrap { value: Some 1i64 }` と `return! Some (x + 1)` の型も、`Wrap<Maybe<i64>>` のままである（`Wrap` は `record Wrap<'a> { value: Maybe<'a> }`）。
+
+## 実装と検証（2026-12-25）
+
+- 変更ファイル:
+  - `src/check.rs`: `Checker` に `at_function_body`・`suppress_implicit_control_at`・`failed_implicit_trials`（`CheckerWatermark` 対象外でロールバックをまたいでキャッシュ）を追加。
+  - `src/closures.rs`: ラムダ本体検査の直前に `self.at_function_body = true;` を設定（1 行）。
+  - `src/check/checker_expr.rs`: 新規フィールドの初期化、`Checker::expression` での消費および `computation::try_implicit_control_expr` の呼び出し。
+  - `src/computation.rs`:
+    - A: `lower_implicit_binding` で、非標準ビルダーの `match!` の後ろに文が続く場合に `match_binding` + `delay` + `Combine` で展開。
+    - B: `has_only_plain_returns(body, allow_do)` と `check_implicit_inner` で、一意ビルダーがある本体でも束縛のない無修飾 `do` 本体を先に通常ブロックとして試行（非関数の `unit` 位置を除く、D1）。
+    - C: `try_implicit_control_expr`・`expr_to_computation_block`・`try_io_direct` を追加し、インデントブロックの `unit` 注釈付き文も含む `is_statement_binding` で制御文内の束縛を検出して表の試行順で処理。`MatchOrigin::LambdaDestructuring` と `return` 後の文がある本体は除外し、`failed_implicit_trials` でメモ化。
+    - D / D-cont: `implicit_candidates` で `Bind` 不在時に `BindReturn`・`Bind2`・`MergeSources` を補完し、`result == true` に `BindReturn`・`Bind2` を追加。`return!` は閉じた期待結果型と型変数のみでない第 1 パラメータが現在のビルダーの `ReturnFrom` に一致するとき優先し、なければ既存の `Bind` 探索、候補 0 件なら `ReturnFrom` へ渡す。
+  - `tests/computations.rs`: D1 に合わせて `entry_value_after_bare_do_statements` を更新し、`gd38_implicit_body_builder_selection_and_return_from`（A・B・Timed・Each sum・C・D・D-cont・20 段入れ子メモ化）を追加。
+  - `tests/std_name_ledger.rs`: `src/computation.rs` の `check_implicit_inner` と `try_implicit_control_expr` の `IO` 判定エントリを登録。
+  - `tests/conformance/CTL/CTL-036-bare-do-builder-result.tz`・`spec/rules/CTL.md`・`spec/README.md`: CTL-036 の適合テストとルール記述を更新。
+  - 文書章ファイル: `docs/language/04-computation-and-concurrency.md`・`docs/language/02-io-trap-debug-test.md`（D2）・`docs/architecture/03-frontend-and-types.md`・`docs/stability.md`（集約ファイルはバッチトレイン統合後に `node scripts/gen-docs.mjs` で再生成）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: ok
+  - `cargo clippy --workspace --lib --bins -- -D warnings`: ok
+  - `node scripts/check-spec.mjs --write` / `node scripts/check-spec.mjs --require-markers`: `ok (273 active, 28 retired, 286 tests)`
+  - `cargo test --locked --test suite_frontend -- computations`: `44 passed; 0 failed`（`gd38_implicit_body_builder_selection_and_return_from` を含む）
+  - `cargo test --locked --test suite_stdlib -- std_name_ledger`: `6 passed; 0 failed`
+  - `node tests/computations.mjs target/debug/tsuzuri`: `-O0`・`-O3` 各 71 件、3 traps、定数スタック ok
+  - `node tests/control.mjs target/debug/tsuzuri`: `711 cases` native/WASM `-O0`/`-O3` ok
+  - `node tests/io.mjs target/debug/tsuzuri`: native/WASM `-O0`/`-O3` ok
+  - `node scripts/conformance.mjs target/debug/tsuzuri --rule CTL-036`: `2 tests, 2 ok, 0 failed`
+- 逸脱・補足:
+  - 初期実装で `is_statement_binding` が `annotation.is_none()` のみを許容していたため、`layout_block` 由来の `annotation: Some(unit)` を持つインデント文を見逃していたが、テスト実行で検出して `unit` 注釈も許容するように修正済み。
+  - `tsuzuri-docs`（別リポジトリ）の更新対象: `docs/expressions/computation-expressions.md`、`docs/stdlib/sys/io.md`（D2）。

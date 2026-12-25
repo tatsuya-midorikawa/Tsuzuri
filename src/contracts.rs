@@ -269,6 +269,7 @@ impl Checker<'_> {
             }
         }
         let result = (|| {
+            self.at_function_body = true;
             let body = self.expression(&function.body, Some(expected))?;
             if !function
                 .contracts
