@@ -125,10 +125,12 @@ long tzpool_foundation_work(long rounds) {
     return;
   }
   BOOL *freed = calloc(1, sizeof(BOOL));
-  TzProbe *probe = [[TzProbe new] autorelease];
-  probe->freed = freed;
-  note();
-  puts(*freed ? "probe: freed" : "probe: alive");
+  @autoreleasepool {
+    TzProbe *probe = [[TzProbe new] autorelease];
+    probe->freed = freed;
+    note();
+    puts(*freed ? "probe: freed" : "probe: alive");
+  }
   free(freed);
 }
 - (void)dealloc {
