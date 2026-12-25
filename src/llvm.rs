@@ -10424,38 +10424,7 @@ fn emit_builtin(
                 )
             }
         }
-        Builtin::WasmHeapFits => {
-            let elem_ty = llvm_type(&instance.types[0], module);
-            let weights = globals.trap_branch_weights();
-            let heap_check = if globals.wasm_limited_heap {
-                "  %bytes = mul i64 %count, %sz\n\
-                   %empty = icmp eq i64 %count, 0\n\
-                   %req = select i1 %empty, i64 1, i64 %bytes\n\
-                   call void @tz.wasm.heap_fits(i64 %req)\n"
-            } else {
-                ""
-            };
-            format!(
-                "define internal i8 {symbol}(i64 %count) nounwind {{\n\
-                 entry:\n\
-                   %neg = icmp slt i64 %count, 0\n\
-                   br i1 %neg, label %trap, label %pos, !prof !{weights}\n\
-                 pos:\n\
-                   %raw_sz = ptrtoint ptr getelementptr ({elem_ty}, ptr null, i32 1) to i64\n\
-                   %zero_sz = icmp eq i64 %raw_sz, 0\n\
-                   %sz = select i1 %zero_sz, i64 1, i64 %raw_sz\n\
-                   %max = udiv i64 9223372036854775807, %sz\n\
-                   %fits = icmp ule i64 %count, %max\n\
-                   br i1 %fits, label %ok, label %trap, !prof !{weights}\n\
-                 trap:\n\
-                   call void @llvm.trap()\n\
-                   unreachable\n\
-                 ok:\n\
-                 {heap_check}\
-                   ret i8 0\n}}\n\n"
-            )
-        }
-        Builtin::Sqrt | Builtin::Floor | Builtin::Ceil | Builtin::Abs => {
+        Builtin::Sqrt | Builtin::Floor | Builtin::Ceil | Builtin::Abs | Builtin::WasmHeapFits => {
             emit_typed_builtin(instance, ty, module, intrinsics, globals)
         }
         _ => unreachable!("all builtins have a lowering"),
@@ -10488,9 +10457,12 @@ fn emit_typed_builtin(
                 if matches!(&callee.kind, TypedExprKind::Function(FunctionRef::Builtin(found)) if serves(found)))
         })
         .unwrap_or_else(|| {
-            // PR71/GB88: `fusion_law` synthesizes Vec builder builtins (both bounded and growing)
-            // even when the program contains no wrapper function for them.
-            if fusion_law::SYNTHESIZED_BUILTINS.contains(&instance.builtin) {
+            // PR71/GB88/GA77: `fusion_law` synthesizes `WasmHeapFits` and Vec builder builtins
+            // (both bounded and growing) even when the program contains no wrapper function for
+            // them.
+            if instance.builtin == Builtin::WasmHeapFits
+                || fusion_law::SYNTHESIZED_BUILTINS.contains(&instance.builtin)
+            {
                 (0, &module.functions[0])
             } else {
                 panic!("a builtin has its checked function wrapper");
@@ -10757,7 +10729,9 @@ fn emit_typed_builtin(
         emitter.fixed_builtin(instance, ty)
     } else if instance.builtin.name().starts_with("Rational.") {
         emitter.rational_builtin(instance, ty)
-    } else if instance.builtin.name().starts_with("Vec.") {
+    } else if instance.builtin.name().starts_with("Vec.")
+        || instance.builtin == Builtin::WasmHeapFits
+    {
         emitter.vector_builtin(instance, ty)
     } else if instance.builtin.is_bump_arena() {
         emitter.bump_arena_builtin(instance, ty)

@@ -512,7 +512,7 @@ test "skipped-branch producer traps" =
         .and_then(|s| s.split("\n}\n").next())
         .expect("missing @tz.builtin.$wasm.__heap_fits definition");
     assert!(
-        heap_fits_def.contains("icmp slt i64 %count, 0")
+        heap_fits_def.contains("icmp ule i64 %arg0,")
             && heap_fits_def.contains("udiv i64 9223372036854775807"),
         "native __heap_fits must validate negative length and byte-size overflow:\n{heap_fits_def}"
     );
@@ -2867,4 +2867,83 @@ test "GB88 preserved consumer_binding_local" =
     let _ = emit_test_ir(spread_source, false, llvm::Allocator::Counting, false);
     let _ = emit_test_ir(spread_source, true, llvm::Allocator::Host, false);
     run_all_modes(spread_source);
+}
+
+#[test]
+fn ga77_heap_fits_reports_allocation_size_kind_and_message() {
+    let source = r#"
+record Predecoded { code: i64 }
+record Preconcat { left: i64 }
+
+@inline(never)
+def neg_new :: i64 -> i64
+fn neg_new n =
+    let t = new [i64](n, \i -> i * 2)
+    let mut s = 0
+    for x in t do s = s + x
+    s
+
+@inline(never)
+def neg_new_kept :: i64 -> i64
+fn neg_new_kept n =
+    let t = new [i64](n, \i -> i * 2)
+    let mut s = 0
+    for x in t do s = s + x
+    s + t.length + t[0]
+
+@inline(never)
+def decoded_sum :: i64 -> i64
+fn decoded_sum n =
+    let t = new [Predecoded](n, \i -> Predecoded { code: i * 2 })
+    let mut s = 0
+    for x in t do s = s + x.code
+    s
+
+@inline(never)
+def concat_sum :: i64 -> i64
+fn concat_sum n =
+    let t = new [Preconcat](n, \i -> Preconcat { left: i * 2 })
+    let mut s = 0
+    for x in t do s = s + x.left
+    s
+
+@inline(never)
+def neg_cap :: i64 -> i64
+fn neg_cap n =
+    let t = {
+        let mut b = Vec.with_cap n;
+        for i in 0 ..< 3 do Vec.push_mut i (ref mut b);
+        Vec.to_array b
+    }
+    let mut s = 0
+    for x in t do s = s + x
+    s
+
+@inline(never)
+def neg_cap_flat :: i64 -> i64
+fn neg_cap_flat n =
+    let mut b = Vec.with_cap n
+    for i in 0 ..< 3 do Vec.push_mut i (ref mut b)
+    let t = Vec.to_array b
+    let mut s = 0
+    for x in t do s = s + x
+    s
+
+def check_alloc_size :: Result<i64, Domain.Failure> -> unit = \res ->
+    match res with
+    | Result.Ok _ -> assert false
+    | Result.Error err ->
+        Test.equal (ref 4i64) (ref err.kind)
+        Test.equal (ref "allocation size overflow") (ref err.message)
+
+test "GA77 heap_fits trap kind and message" =
+    check_alloc_size (Domain.run (\() -> neg_new (0 - 1)))
+    check_alloc_size (Domain.run (\() -> neg_new 4611686018427387904))
+    check_alloc_size (Domain.run (\() -> neg_new_kept (0 - 1)))
+    check_alloc_size (Domain.run (\() -> decoded_sum (0 - 1)))
+    check_alloc_size (Domain.run (\() -> concat_sum (0 - 1)))
+    check_alloc_size (Domain.run (\() -> neg_cap (0 - 1)))
+    check_alloc_size (Domain.run (\() -> neg_cap_flat (0 - 1)))
+"#;
+    run_native_modes(source);
 }

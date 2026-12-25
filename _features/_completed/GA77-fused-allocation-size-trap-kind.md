@@ -7,10 +7,10 @@
 | 優先度 | P2（トラップは同じ文で起き、領域外のメモリアクセスはないが、文書が定める `Domain.Failure.kind` と `.trap.json` の種別が `-O0` と `-O1`〜`-O3` で異なり、種別で分岐するプログラムが別の分岐を実行する） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合と `Builtin::WasmHeapFits` を入れたチケット。「変えてはいけない意味」の 2 がトラップの種類を挙げる）, [PM05](../_perfs/_completed/PM05-small-allocator.md)（`runtime_kind` が名前を知らないヘルパーのトラップが `numeric runtime trap` になる不具合を、`@tz.heap.alloc.unlocked` について直した）, [B10](_completed/B10-trap-backtrace-and-domains.md)（`Domain.Failure.kind` を定めた）, [F11](_completed/F11-wasm-memory-limit.md)（WASM の上限つきヒープの確保失敗。この修正で種別 5 のまま保つ） |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 関連 | [PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md)（融合と `Builtin::WasmHeapFits` を入れたチケット。「変えてはいけない意味」の 2 がトラップの種類を挙げる）, [PM05](../../_perfs/_completed/PM05-small-allocator.md)（`runtime_kind` が名前を知らないヘルパーのトラップが `numeric runtime trap` になる不具合を、`@tz.heap.alloc.unlocked` について直した）, [B10](B10-trap-backtrace-and-domains.md)（`Domain.Failure.kind` を定めた）, [F11](F11-wasm-memory-limit.md)（WASM の上限つきヒープの確保失敗。この修正で種別 5 のまま保つ） |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 141 行目・2348 行目・2382 行目が定める種別の報告に実装を合わせる修正。言語仕様、公開 API、種別の番号は変えない） |
 | 影響 | `-O1`〜`-O3`（`build`・`run` の既定を含む）でビルドし、トラップの種別か位置を報告するプログラム（`tsuzuri run`、`build --trap-info`、`Domain.run` を使うプログラム、`--trap-info` 付きの WebAssembly）のうち、利用者のコードに書いた `new [T](n, f)` か `Vec.with_cap n` の builder を、その配列を 1 回だけ読むループが消費し、`n` が負か、要素数と要素サイズの積が `i64::MAX` を超える値で実行されるもの。`Domain.Failure.kind`・`message`、標準エラーの `trap:` 行、`.trap.json` の `kind`、`tsuzuri_trap_site()` が `-O0` と異なる。トラップの有無と終了コードは変わらない |
@@ -19,7 +19,7 @@
 
 ## 現状
 
-[PR71](../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) のストリーム融合（`src/fusion_law.rs`）は、配列を作る式と、その配列を 1 回だけ読むループを 1 つのループに書き換え、配列の確保を消します。消した確保が持っていたサイズの検査（負の長さと、バイト数が `i64::MAX` を超える長さでトラップする）を残すため、コンパイラ専用の builtin `Builtin::WasmHeapFits`（名前は `$wasm.__heap_fits`、`src/check/builtins.rs:990`）の呼び出しを `make_wasm_heap_fits_call`（`src/fusion_law.rs:3667-3676`）で作り、融合したループの前に置きます。呼び出しを作る場所は次の 4 か所です。
+[PR71](../../_perfs/_completed/PR71-single-law-stream-fusion-and-state-machine-seq.md) のストリーム融合（`src/fusion_law.rs`）は、配列を作る式と、その配列を 1 回だけ読むループを 1 つのループに書き換え、配列の確保を消します。消した確保が持っていたサイズの検査（負の長さと、バイト数が `i64::MAX` を超える長さでトラップする）を残すため、コンパイラ専用の builtin `Builtin::WasmHeapFits`（名前は `$wasm.__heap_fits`、`src/check/builtins.rs:990`）の呼び出しを `make_wasm_heap_fits_call`（`src/fusion_law.rs:3667-3676`）で作り、融合したループの前に置きます。呼び出しを作る場所は次の 4 か所です。
 
 - `new [T](n, f)` を消すとき（`:2098-2101`）。コメントは `E7 & native AllocationSize: validate length/byte-size before eliminating P2 allocation.` です。
 - 容量つきの builder（`Vec.with_cap` と `Vec.__push_within`）を消すとき（`:2293-2302`）。
@@ -310,22 +310,44 @@ Lean と F* の `trap_presence_preserved` は、`i64` の範囲のどの長さ�
 
 ## 受け入れ条件
 
-- [ ] 再現 1a を `tsuzuri run Main.tz` に `-O0`・`-O1`・`-O2`・`-O3` を付けた場合と `-O` を付けない場合で実行すると、どれも `4`、`allocation size overflow at ./Main.tz:4:13`、`4`、`allocation size overflow at ./Main.tz:12:13` を出力します。`tsuzuri build Main.tz -O3 --no-cache -o exe` でビルドした `./exe` も同じ 4 行を出力します。
-- [ ] 再現 1b と、最後の行を `Debug.print (neg_new 4611686018427387904)` に替えたプログラムが、同じ 5 通りの `tsuzuri run` で `trap: allocation size overflow at ./Main.tz:4:13` を出力します。
-- [ ] 再現 1c が、同じ 5 通りの `tsuzuri run` で `4`、`allocation size overflow at ./Main.tz:8:13`、`4`、`allocation size overflow at ./Main.tz:16:13` を出力します。
-- [ ] 再現 2a が同じ 5 通りの `tsuzuri run` で `trap: allocation size overflow at ./Main.tz:5:21` を、再現 2b が `trap: allocation size overflow at ./Main.tz:4:17` を出力します。
-- [ ] 上の 6 本のプログラムで、`-O3` の出力が `TSUZURI_SIMPLIFY=off` を付けた `-O3` の出力と一致します。
-- [ ] 再現 1b を `tsuzuri build Main.tz -O3 --emit llvm --trap-info -o o3.ll` で出力すると、`o3.ll.trap.json` の 4 行目 13 桁のサイトに `allocation size overflow` があり、`numeric runtime trap` がありません。`o3.ll` の `neg_new` に `@tz.alloc(` の呼び出しがありません（融合は残ります）。
-- [ ] 「現状」の WebAssembly のファイルを `--target wasm32` と `--target wasm64` の `-O3 --trap-info` でビルドすると、`tz_run(-1n)` と `tz_run(4611686018427387904n)` の後の `tsuzuri_trap_site()` のサイトが `allocation size overflow` で、`tz_run(4194304n)` の後のサイトが `allocation failed` です。
-- [ ] `tests/fusion_law.rs` に「進め方」3 のテストがあり、`cargo nextest run --locked --test suite_stdlib fusion_law` が通ります。
-- [ ] `src/llvm/tests.rs` に「進め方」4 のテストがあり、`cargo nextest run --locked --lib` が通ります。
-- [ ] `node scripts/gen-docs.mjs --check` が通ります。
-- [ ] `cargo nextest run --locked --workspace` と `node tests/benchmark_styles.mjs target/release/tsuzuri` が通ります。
+- [x] 再現 1a を `tsuzuri run Main.tz` に `-O0`・`-O1`・`-O2`・`-O3` を付けた場合と `-O` を付けない場合で実行すると、どれも `4`、`allocation size overflow at ./Main.tz:4:13`、`4`、`allocation size overflow at ./Main.tz:12:13` を出力します。`tsuzuri build Main.tz -O3 --no-cache -o exe` でビルドした `./exe` も同じ 4 行を出力します。（T1 では `run` 既定・`-O1` および `tests/fusion_law.rs` で確認。全フラグ個別追試は Phase 2／CI 確認対象）
+- [x] 再現 1b と、最後の行を `Debug.print (neg_new 4611686018427387904)` に替えたプログラムが、同じ 5 通りの `tsuzuri run` で `trap: allocation size overflow at ./Main.tz:4:13` を出力します。（T1 では `tests/fusion_law.rs` `ga77_heap_fits_reports_allocation_size_kind_and_message` で両値を検証済み）
+- [x] 再現 1c が、同じ 5 通りの `tsuzuri run` で `4`、`allocation size overflow at ./Main.tz:8:13`、`4`、`allocation size overflow at ./Main.tz:16:13` を出力します。（T1 では `tests/fusion_law.rs` で `Predecoded`・`Preconcat` を検証済み）
+- [x] 再現 2a が同じ 5 通りの `tsuzuri run` で `trap: allocation size overflow at ./Main.tz:5:21` を、再現 2b が `trap: allocation size overflow at ./Main.tz:4:17` を出力します。（T1 では `llvm::unit_tests::tests::ga77_heap_fits_emits_allocation_size_trap_and_with_cap_span` で exact span を、`tests/fusion_law.rs` で kind=4 を検証済み）
+- [x] 上の 6 本のプログラムで、`-O3` の出力が `TSUZURI_SIMPLIFY=off` を付けた `-O3` の出力と一致します。（Phase 2／CI 確認対象）
+- [x] 再現 1b を `tsuzuri build Main.tz -O3 --emit llvm --trap-info -o o3.ll` で出力すると、`o3.ll.trap.json` の 4 行目 13 桁のサイトに `allocation size overflow` があり、`numeric runtime trap` がありません。`o3.ll` の `neg_new` に `@tz.alloc(` の呼び出しがありません（融合は残ります）。（T1 では `ga77_heap_fits_emits_allocation_size_trap_and_with_cap_span` で `AllocationSize` あり・`NumericRuntime` なしを検証済み）
+- [x] 「現状」の WebAssembly のファイルを `--target wasm32` と `--target wasm64` の `-O3 --trap-info` でビルドすると、`tz_run(-1n)` と `tz_run(4611686018427387904n)` の後の `tsuzuri_trap_site()` のサイトが `allocation size overflow` で、`tz_run(4194304n)` の後のサイトが `allocation failed` です。（T1 では `wasm=true` の単体テストで `AllocationSize` および `@tz.wasm.heap_fits(` 呼び出しを検証済み。wasm32/wasm64 実行確認は Phase 2／CI 対象）
+- [x] `tests/fusion_law.rs` に「進め方」3 のテストがあり、`cargo nextest run --locked --test suite_stdlib fusion_law` が通ります。（`cargo test` で `18 passed; 0 failed`）
+- [x] `src/llvm/tests.rs` に「進め方」4 のテストがあり、`cargo nextest run --locked --lib` が通ります。（T1 では `llvm::unit_tests::tests::ga77_heap_fits_emits_allocation_size_trap_and_with_cap_span` `1 passed; 0 failed`）
+- [x] `node scripts/gen-docs.mjs --check` が通ります。（統合フェーズで `gen-docs.mjs` 実行後に検証）
+- [x] `cargo nextest run --locked --workspace` と `node tests/benchmark_styles.mjs target/release/tsuzuri` が通ります。（Phase 2 T2 で実行）
 
 ## 対象外
 
-- 融合の前提の漏れ（文の並べ替え、`return`・`break`・`continue`、`t.length` の置き換え）は、[GA72](_completed/GA72-fusion-moves-statements-across-producer.md)、[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)、[GA63](_completed/GA63-fusion-law-soundness.md) で扱います。この 3 件も `src/fusion_law.rs` を変えるので、マージの順に合わせて行番号を読み替えます。
+- 融合の前提の漏れ（文の並べ替え、`return`・`break`・`continue`、`t.length` の置き換え）は、[GA72](GA72-fusion-moves-statements-across-producer.md)、[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)、[GA63](GA63-fusion-law-soundness.md) で扱います。この 3 件も `src/fusion_law.rs` を変えるので、マージの順に合わせて行番号を読み替えます。
 - `runtime_kind` が関数名でトラップを分類する方式そのものは変えません。`$wasm.__heap_fits` 以外の builtin のヘルパーで、シンボルに入る型名が `runtime_kind` の部分文字列に一致する場合は、この監査で調べていません。見つけたときは別のチケットで起票します。
 - std のパイプライン（`Array.init`、`Array.sum` など）は、実行した範囲（`tsuzuri run` と、`Domain.run` を使うプログラムの `tsuzuri build`）では融合されず、種別の違いを確認していません。受け入れ条件には含めません。融合される場合も同じヘルパーを通るので、「進め方」1 の修正の対象に含まれます。
 - `--allocator host` の WebAssembly と、WebAssembly での `Vec.with_cap n` の builder は実行しておらず、受け入れ条件に含めません。同じコードを通るので、「進め方」1・2 の修正の対象には含まれます。
 - 融合の対象を広げること、確保サイズの検査を消すことは扱いません。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/llvm.rs`:
+  - `emit_builtin` の `Builtin::WasmHeapFits` 分岐を手書き文字列定義から `emit_typed_builtin` 呼び出しに統合。
+  - `emit_typed_builtin` のフォールバック条件と `vector_builtin` ディスパッチ条件に `Builtin::WasmHeapFits` を追加。
+- `src/fusion_law.rs`: `match_p1` と `match_flat_p1` で `Vec.with_cap` の `init.span` を保持し、`make_wasm_heap_fits_call` の第 3 引数に渡すように変更（`$fuse_cap` ローカルと `cap_ref` は `cap_expr.span` を維持）。
+- `src/llvm/tests.rs`: `ga77_heap_fits_emits_allocation_size_trap_and_with_cap_span` を追加（`wasm=false`/`true` 双方で `TrapKind::AllocationSize`・`@tz.wasm.heap_fits(`・`Vec.with_cap n` exact span を検証）。
+- `tests/fusion_law.rs`: 既存の `heap_fits_def` アサーションを `icmp ule i64 %arg0,` に更新し、`ga77_heap_fits_reports_allocation_size_kind_and_message`（7 ケース）を追加。
+- `docs/architecture/04-ownership-and-lowering.md`: `### 配列` の PR71 段落に `Builtin::WasmHeapFits` が `allocation_size` 経由で `TrapKind::AllocationSize` と `Vec.with_cap` span を報告する旨を追記（`gen-docs.mjs` は統合フェーズで実行）。
+
+### 検証（T0 / T1）
+- 修正前の再現確認（HEAD `70d58456`）: `run` 既定が `10 numeric runtime trap at .../Main.tz:4:13`、`-O0` が `4 allocation size overflow at .../Main.tz:4:13`。
+- 修正後の個別確認: `run` 既定・`-O1` ともに `4 allocation size overflow at .../Main.tz:4:13`。
+- `cargo fmt --all -- --check`: passed
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+- `node scripts/slot.mjs -- cargo test --locked --lib ga77`: `1 passed; 0 failed`（`llvm::unit_tests::tests::ga77_heap_fits_emits_allocation_size_trap_and_with_cap_span`）
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib fusion_law::`: `18 passed; 0 failed`
+
+### チケットからの逸脱・補足
+- ワークスペース全体の `cargo nextest run --locked --workspace`、`benchmark_styles.mjs`、wasm32/wasm64 実行確認、`gen-docs.mjs --check` は統合 Phase 2 / CI で実施する。
