@@ -30,7 +30,11 @@ use crate::check::{
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
 use crate::syntax::{BinaryOp, InlineHint, Provenance, Visibility};
 
-use super::{call_specialization, ce_inline, cpu_kernel, escape};
+use super::{FunctionEmitter, call_specialization, ce_inline, cpu_kernel, escape};
+
+fn expr_may_jump(expr: &TypedExpr, caught: bool) -> bool {
+    FunctionEmitter::expr_contains_jump(expr) || (caught && ce_inline::raises(expr))
+}
 
 /// Environment variable selecting whether typed-AST simplification runs in driver builds.
 pub const ENVIRONMENT_VARIABLE: &str = "TSUZURI_SIMPLIFY";
@@ -2357,8 +2361,21 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         };
 
         let rewritten_head = self.rewrite_callee_head(head, state);
-        if let Some((head_hoist, known)) =
-            self.extract_known_with_block(&rewritten_head, state, true)
+        let lhs_needs_drop = match &rewritten_lhs.kind {
+            TypedExprKind::BorrowOperand(inner) => inner.ty.needs_drop(&self.module.types()),
+            TypedExprKind::Borrow(inner, _) if !inner.is_place() => {
+                inner.ty.needs_drop(&self.module.types())
+            }
+            _ => rewritten_lhs.ty.needs_drop(&self.module.types()),
+        };
+        let rhs_may_jump = lhs_needs_drop
+            && (expr_may_jump(&rewritten_head, state.caught)
+                || prefix_groups
+                    .iter()
+                    .any(|(args, _, _)| args.iter().any(|a| expr_may_jump(a, state.caught))));
+        if !rhs_may_jump
+            && let Some((head_hoist, known)) =
+                self.extract_known_with_block(&rewritten_head, state, true)
         {
             let arity = self.func(known.function).map_or(0, |f| f.parameters.len());
             let mut prefix_args: Vec<TypedExpr> = Vec::new();
@@ -3289,6 +3306,9 @@ impl<'a, 'g> Simplifier<'a, 'g> {
         for &arg_idx in eval_order {
             let param = &func.parameters[bound_len + arg_idx];
             let arg = arg_opts[arg_idx].take()?;
+            if drop_binding_count > 0 && expr_may_jump(&arg, state.caught) {
+                return None;
+            }
             let temp_check = match &arg.kind {
                 TypedExprKind::BorrowOperand(inner) => inner.as_ref(),
                 _ => &arg,

@@ -7,10 +7,10 @@
 | 優先度 | P2（`Drop` の本体が動く順が最適化レベルによって変わる。二重解放も解放の漏れもなく、起きるのは、`Drop` の要る引数の後ろの引数の中で `return`・`break`・`continue`・受け止められる例外で抜けるときに限る） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | PR70・PR64・GA70 |
-| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 親 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様に書いてある解放の順に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 型付き AST の簡約（PR70）が動く `-O1`〜`-O3`（既定を含む）の `run`・`build`。native と wasm32 の両方。`-O0`・`-Os`・`-Oz` と `--backend fast` は正しい |
@@ -85,10 +85,10 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` で `release 2`、`release 1`、`0` の順に表示する。
-- [ ] 「同じ原因のほかの形」の表の各形は、native と wasm32 の `-O0`・`-O3` のどれでも「正しい順」のログを返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。
-- [ ] 引数にジャンプのない呼び出しは、今と同じように展開される（`tests/simplify.rs`）。修正の前からある `tests/fixtures/simplify` の関数の `-O3 --emit llvm` の出力は、1 バイトも変わらない。
-- [ ] `cargo test --locked --lib llvm::simplify::` と `cargo nextest run --locked --test suite_codegen simplify::` が通る。
+- [x] `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` で `release 2`、`release 1`、`0` の順に表示する。
+- [x] 「同じ原因のほかの形」の表の各形は、native と wasm32 の `-O0`・`-O3` のどれでも「正しい順」のログを返す（`node tests/features.mjs target/debug/tsuzuri simplify`）。
+- [x] 引数にジャンプのない呼び出しは、今と同じように展開される（`tests/simplify.rs`）。修正の前からある `tests/fixtures/simplify` の関数の `-O3 --emit llvm` の出力は、1 バイトも変わらない。
+- [x] `cargo test --locked --lib llvm::simplify::` と `cargo nextest run --locked --test suite_codegen simplify::` が通る。
 
 ## 対象外
 
@@ -96,3 +96,26 @@ def main :: unit -> i32 = \() ->
 - 一時値を 2 つ以上貸す呼び出しが正常に終わったとき、解放の順が逆になること（GA70 の経路 4）。
 - 末尾呼び出しで解放の順が変わること（GB34）。
 - `src/llvm_simplify.rs` のほかの不具合。同じファイルを変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/llvm_simplify.rs` に `expr_may_jump(expr, caught)`（`FunctionEmitter::expr_contains_jump(expr) || (caught && ce_inline::raises(expr))`）を追加。
+  - `inline_call` の引数束縛ループの先頭で、`drop_binding_count > 0 && expr_may_jump(&arg, state.caught)` なら展開を中止（`None` を返す）。`known.bound` の `needs_drop` 引数も `drop_binding_count` に含まれる。
+  - `rewrite_pipe` で、左辺（`BorrowOperand` の内側および非 place `Borrow` の内側を含む）が `needs_drop` かつ右辺（`rewritten_head` または `prefix_groups` の引数）に `expr_may_jump` が真の式があるときは、`extract_known_with_block` / `apply_known_call` へ進まず元の `Pipe` のまま残す。
+  - `docs/architecture/04-ownership-and-lowering.md` の規則 A〜F の除外条件を更新（`docs/architecture.md` の再生成は統合ブランチでまとめて実行）。
+  - 回帰テストを `tests/fixtures/simplify/Main.tz`・`tests/features.mjs`（`simplify`、10 形）・`tests/simplify.rs`（`gb33_keeps_calls_with_later_jump_and_inlines_non_jumping_calls`）へ追加。
+- 確認した範囲と結果:
+  - 再現確認: 修正前の `target/debug/tsuzuri` で既定・`-O3` が `release 1` → `release 2` → `0`、`-O0` が `release 2` → `release 1` → `0`。
+  - `cargo fmt --all -- --check`: 通過。
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo build --locked`: 通過。
+  - `cargo test --locked --lib llvm::simplify::`: 17 passed。
+  - `cargo nextest run --locked --test suite_codegen simplify::`: 通過（`gb33_keeps_calls_with_later_jump_and_inlines_non_jumping_calls` を含む）。
+  - 再現プログラム: 既定・`-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` すべて `release 2` → `release 1` → `0`。
+  - `node tests/features.mjs target/debug/tsuzuri simplify`: native / wasm32 の `-O0`・`-O3` で 122 cases passed。
+  - 既存 fixture（`git show HEAD:tests/fixtures/simplify/Main.tz`）の `-O3 --emit llvm` 出力を修正前後で `diff -u`: 差分 0 バイト。
+- チケットから外れた判断・メモ:
+  - 明示的 `ref (token 1)` を左辺にしたパイプ（`gb33_pipe_ref_block`）は `-O0` と `-O3` の両方で `21` を返す（GD13 の対象外挙動）ため回帰テストからは除外し、`rewrite_pipe` 側の `BorrowOperand` / 非 place `Borrow` 判定は簡約器が別の並び替えを起こさないよう残した。
+  - 言語仕様は変えないため `tsuzuri-docs` の更新は不要。
+- 変更したファイル: `src/llvm_simplify.rs`, `docs/architecture/04-ownership-and-lowering.md`, `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`, `tests/simplify.rs`, `_features/_completed/GB33-simplifier-drop-order-when-a-later-argument-jumps.md`, `_features/_completed/GB33-appendix-model.md`。
