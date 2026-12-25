@@ -179,6 +179,29 @@ fn a_result_of_a_lock_holds_no_borrow_of_the_locked_value() {
         message.contains("RwMutex.with_read must be fully applied directly"),
         "{message}"
     );
+    // GD69 A: callbacks chosen in a branch lose `closed_result` for RwMutex and Cond too.
+    for (source, name) in [
+        (
+            "def first :: ref [i64] -> (unit -> i64) = \\v -> { let x = ref v[0]; \\() -> deref x }\ndef zero :: ref [i64] -> (unit -> i64) = \\_v -> { \\() -> 0 }\nlet lock = RwMutex.create [5i64]\nlet mut f = zero\nif 1 > 0 then f = first\nlet kept = RwMutex.with_read (ref lock) f\nkept ()",
+            "RwMutex.with_read",
+        ),
+        (
+            "def first :: ref mut [i64] -> (unit -> i64) = \\v -> { let x = ref (deref v)[0]; \\() -> deref x }\ndef zero :: ref mut [i64] -> (unit -> i64) = \\_v -> { \\() -> 0 }\nlet lock = RwMutex.create [5i64]\nlet mut f = zero\nif 1 > 0 then f = first\nlet kept = RwMutex.with_write (ref lock) f\nkept ()",
+            "RwMutex.with_write",
+        ),
+        (
+            "def first :: ref mut [i64] -> (unit -> i64) = \\v -> { let x = ref (deref v)[0]; \\() -> deref x }\ndef zero :: ref mut [i64] -> (unit -> i64) = \\_v -> { \\() -> 0 }\nlet lock = Mutex.create [5i64]\nlet cond = Cond.create ()\nlet mut f = zero\nif 1 > 0 then f = first\nlet kept = Cond.wait_with (ref cond) (ref lock) (\\_ -> true) f\nkept ()",
+            "Cond.wait_with",
+        ),
+    ] {
+        let message = rejects(source, "E1013");
+        assert!(
+            message.contains(&format!(
+                "{name} results must be proven free of borrowed environments"
+            )),
+            "{name}: {message}"
+        );
+    }
 }
 
 #[test]

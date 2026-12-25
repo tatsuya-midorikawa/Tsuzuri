@@ -30,6 +30,9 @@ impl<'a, 'run> Checker<'a, 'run> {
         if let E::Call(callee, arguments) = &expression.kind {
             return self.callback_returns_closed(callee, arity + arguments.len());
         }
+        if let E::Binary(BinaryOp::Pipe, _, right) = &expression.kind {
+            return self.callback_returns_closed(right, arity + 1);
+        }
         let (body, parameters, captures) = match &expression.kind {
             E::Lambda(lam) => (
                 lam.body.as_ref(),
@@ -73,6 +76,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             .collect();
         locals.extend(captures.iter().map(|capture| (capture.id, true)));
         closed(body, self.module, &self.facts.closed, &locals)
+            && all_early_returns_closed(body, self.module, &self.facts.closed, &locals)
     }
 
     /// The builtin that `callee` is, or that the generated function it names calls on its own
@@ -1663,6 +1667,12 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
         if matches!(usage, Use::MutBorrow | Use::Write) && !self.state.block_shares.is_empty() {
             self.forget_block_share(place.root);
+        }
+        // GD69 B: writes through an exclusive borrow cannot be tracked to their value here.
+        if usage == Use::MutBorrow
+            && let Some((_, value)) = self.state.locals.get_mut(&place.root)
+        {
+            value.closed_result = [false; 3];
         }
         if !self.handed.is_empty() && matches!(usage, Use::MutBorrow | Use::Write | Use::Consume) {
             self.overwrite_handed(place);
@@ -12103,6 +12113,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                         result.absorb(&callee);
                     }
                     result.regions = None;
+                    result.closed_result = std::array::from_fn(|index| {
+                        self.callback_returns_closed(expression, index + 1)
+                    });
                 } else if matches!(
                     operator,
                     BinaryOp::Add
@@ -12210,6 +12223,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 }
                 if expression.ty.carries_loans(&self.module.types()) {
                     result = value;
+                    result.closed_result = [false; 3];
                 }
             }
             E::NewLiteral(literal) => {
@@ -12373,6 +12387,13 @@ impl<'a, 'run> Checker<'a, 'run> {
         for (id, (_, value)) in &mut self.state.locals {
             if let Some((_, other_value)) = other.locals.get(id) {
                 value.non_direct_share |= other_value.non_direct_share;
+                for (slot, other_slot) in value
+                    .closed_result
+                    .iter_mut()
+                    .zip(other_value.closed_result)
+                {
+                    *slot &= other_slot;
+                }
                 value.absorb(other_value);
                 if value.regions != other_value.regions {
                     value.regions = None;
