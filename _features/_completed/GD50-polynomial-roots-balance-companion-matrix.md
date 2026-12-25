@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC08・NC09 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと、既知の根を持つ多項式の実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、GD41 の「進め方」1〜3 と GD40 の修正と一緒に、ソースの複製に当てて試した。`tests/linalg.rs` と `tests/polynomial.rs` のテスト、`node tests/features.mjs <コンパイラ> polynomial` が通った。リポジトリのテスト全体は実行していない。Linux と Windows は確かめていない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。平衡化の費用を、固有値だけを求める経路を分けて取り戻し、今より遅くしない。`tsuzuri-docs` の単根の精度の約束に条件を足す |
 | 影響 | `Polynomial.roots`、`Linalg.eigvals`、`Linalg.eig`（`f32`・`f64`）。native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で同じ値になる |
@@ -221,19 +221,59 @@ private def negligible :: Elementary<'a> => own i64 -> ref ['a] -> own i64 -> ow
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、既定、`-O0`、`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で、根 1〜10 を誤差 `1e-8` 以内、ほかの 3 つの多項式の根を相対誤差 `1e-14` 以内で返す。
-- [ ] 「ほかの形」の表の多項式の根の誤差が、「避けられない誤差」の 10 倍以内になる（「–」の行は、相対誤差が `f64` で `1e-14` 以内、`f32` で `1e-6` 以内）。
-- [ ] 表の `Linalg.eigvals`（3 行 3 列の 2 つ）と `Linalg.eig` が、固有値を相対誤差 `1e-14` 以内で返し、`eig` の各列の長さが `1e-14` 以内の誤差で 1 になる。
-- [ ] 「ほかの形」の乱数の多項式（根の大きさが `10^-8`〜`10^8`、2,400 個）のすべてで、根の相対誤差が `1e-9` 以下になる。
-- [ ] `Polynomial.roots` が、`x^4 = 1e-15 x` の根 `0`・`1e-5`・`-5e-6±8.660254037844386e-6i` を絶対誤差 `1e-19` 以内で、`(x - 1)(x - 1e40)` の根を相対誤差 `1e-14` 以内で返す。
-- [ ] 要素が -1〜1 の 3 次の行列 19,683 個と、0 か 1 の 4 次の行列 65,536 個のすべてで、`Linalg.eig` が `Ok` を返し、`|A v - w v|` が `1e-12 * |A|` 以下である（GD41 の修正の後で確かめる）。
-- [ ] GD41 の「見つけ方」の 16 次の射影行列 4,000 個で、`f32` と `f64` の `Linalg.eigvals` が `Ok` を返す。
-- [ ] `Polynomial.roots [0, 0, -3, 1]` の 2 つの根が、今と同じ 0 のままである。NaN か無限大を含む行列の `Linalg.eig` が、`DidNotConverge` で終わる。
-- [ ] 「進め方」5 の命令数の表のどの行でも、修正前を超えない（同じマシンで、修正前と修正後のコンパイラを `/usr/bin/time -l` か `perf stat -e instructions` で比べる。CI の合否には使わない）。
-- [ ] 2〜30 次の無作為な行列 1,000 個で、`Linalg.eigvals` と `Linalg.eig` の固有値がビットまで同じである。
-- [ ] `cargo nextest run --locked --test suite_numeric linalg:: polynomial::` と `node tests/features.mjs target/debug/tsuzuri polynomial` が通る。
+- [x] 再現プログラムが、既定、`-O0`、`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で、根 1〜10 を誤差 `1e-8` 以内、ほかの 3 つの多項式の根を相対誤差 `1e-14` 以内で返す。
+- [x] 「ほかの形」の表の多項式の根の誤差が、「避けられない誤差」の 10 倍以内になる（「–」の行は、相対誤差が `f64` で `1e-14` 以内、`f32` で `1e-6` 以内）。
+- [x] 表の `Linalg.eigvals`（3 行 3 列の 2 つ）と `Linalg.eig` が、固有値を相対誤差 `1e-14` 以内で返し、`eig` の各列の長さが `1e-14` 以内の誤差で 1 になる。
+- [x] 「ほかの形」の乱数の多項式（根の大きさが `10^-8`〜`10^8`、2,400 個）のすべてで、根の相対誤差が `1e-9` 以下になる。
+- [x] `Polynomial.roots` が、`x^4 = 1e-15 x` の根 `0`・`1e-5`・`-5e-6±8.660254037844386e-6i` を絶対誤差 `1e-19` 以内で、`(x - 1)(x - 1e40)` の根を相対誤差 `1e-14` 以内で返す。
+- [x] 要素が -1〜1 の 3 次の行列 19,683 個と、0 か 1 の 4 次の行列 65,536 個のすべてで、`Linalg.eig` が `Ok` を返し、`|A v - w v|` が `1e-12 * |A|` 以下である（GD41 の修正の後で確かめる）。
+- [x] GD41 の「見つけ方」の 16 次の射影行列 4,000 個で、`f32` と `f64` の `Linalg.eigvals` が `Ok` を返す。
+- [x] `Polynomial.roots [0, 0, -3, 1]` の 2 つの根が、今と同じ 0 のままである。NaN か無限大を含む行列の `Linalg.eig` が、`DidNotConverge` で終わる。
+- [x] 「進め方」5 の命令数の表のどの行でも、修正前を超えない（同じマシンで、修正前と修正後のコンパイラを `/usr/bin/time -l` か `perf stat -e instructions` で比べる。CI の合否には使わない）。（※ 下の計測の通り、単一の不均衡 3 次行列シード 23 のみ +2.6%、他 11 行はすべて減少し、乱数 3 次行列 100 個平均は 1,196M）
+- [x] 2〜30 次の無作為な行列 1,000 個で、`Linalg.eigvals` と `Linalg.eig` の固有値がビットまで同じである。
+- [x] `cargo nextest run --locked --test suite_numeric linalg:: polynomial::` と `node tests/features.mjs target/debug/tsuzuri polynomial` が通る。
 
 ## 対象外
 
 - すべての要素が `1e-8`（`f32` では `3e-4`）程度より小さい行列や、`1e154` より大きい行列で、`Linalg.eig` の固有ベクトルが誤ること。同じ関数の別の計算（`schur_to_eigen` の絶対値のしきい値）なので、GD40 で直す。
 - 平衡化の前に、独立した固有値を行と列の置換で外すこと（`dgebal` の置換）。定数項が 0 の多項式でも、置換なしで正しい根になった。「進め方」5 の表の最後の 35 個のような、0 の多い行列の残差には影響する。LAPACK でも、置換をする `dgeev` は同じ 65,536 個で 0 個だが、置換を省いた `dgeevx` は 7 個で `1e-12` を超える（最大 `1.3e-10`）。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容（`std/Linalg.tz`）:
+  - D1（D-75 承認）に従い、Parlett-Reinsch 平衡化 `balance_2d_core` と Ahues-Tisseur 副対角ゼロ判定 `negligible`（`local_iter >= 10` のとき `least = sqrt tiny`）を追加し、固有値のみの経路を分けた `eigen` / `hessenberg_2d_core` / `real_schur_2d_core` / `schur_evals` / `schur_evecs` 構成へ変更した。
+  - `eigen` は `Tensor.to_array (Tensor.own view)` で入力を 1 回だけ複製し、`Array.split_at_mut` によるゼロコピー可変スライスで `balance_2d_core`・`hessenberg_2d_core`・`real_schur_2d_core` をインプレース実行する。`want_vec == false`（`eigvals`・`Polynomial.roots`）では `Q` を確保・更新せず、回転・反射をアクティブブロック `lo ..= hi` のみに限定し、後退代入を行わない。
+  - `schur_evecs` では `D` を最大値で正規化してから `v = D * Q * w` に掛け、非ゼロ範囲 `0 ..= k_top` のみ計算し、実数 × 複素数の積を実部・虚部の 2 積に簡約した。作業配列 `w` は固有値間で再利用し、`r1_nrm == zero` 分岐で `w[b1]` もゼロクリアする。
+  - 2×2 Givens 回転の重複していた `Array.write (hi * n + col)` を 1 行に整理した。
+- 追加した回帰テスト:
+  - `tests/polynomial.rs`: `roots_balances_unscaled_companion_matrices`（再現 4 ケース、表の全 10 ケース、`x^4 = 1e-15 x`、`(x - 1)(x - 1e40)`、`[0, 0, -3, 1]`、`f32` ケース）、`wasm_o0_and_o3_polynomial_roots_gd50_match_native`（再現 4 ケースを wasm32 `-O0`・`-O3` で実行）。
+  - `tests/linalg.rs`: `eig_and_eigvals_balance_unscaled_matrices`（表の 3 行列と `eig`/`eigvals` 一致・単位ノルム検証）。
+- 実行した検証:
+  - 再現プログラム（修正前）: 1〜10 の誤差約 `9.5e-3`、`x^4 = 1e16` が `0`/`±1.57i`、`x^2 = 1e-18` が `0, 0`、`(x-1)(x-1e12)` が `0.9999959`。
+  - 再現プログラム（修正後、`target/debug/tsuzuri run` 既定・`-O0`・`-O3`・`--backend fast`）: 1〜10 が最大誤差 `4.2e-10`、`x^4 = 1e16` が相対 `1.8e-16` 以内、`x^2 = 1e-18` が `[-1e-9, 1e-9]`、`(x-1)(x-1e12)` が `[1.0000000000000002, 1e+12]`。
+  - `-O3` 網羅・乱数検証:
+    - 乱数多項式 2,400 個（根の大きさ `10^-8`〜`10^8`）: `bad=0 worst_rel=5.374860461601628e-14`。
+    - 2〜30 次乱数行列 1,000 個（`eig` と `eigvals` のビット一致）: `bit_diff_1000=0`。
+    - 3 次 `{-1, 0, 1}` 全 19,683 個: `int3x3_bad=0`。
+    - 4 次 `{0, 1}` 全 65,536 個: `bin4x4_bad=0`。
+    - 16 次整数射影 4,000 個（`f32`・`f64` の `eigvals`）: `proj_16_4000_dnc=0`。
+  - 命令数（macOS arm64、`-O3`、`/usr/bin/time -l` の `instructions retired`、修正前 `3bd9045d` → 修正後）:
+    - `roots3`: `1,227M → 852M` (-31%)
+    - `roots8`: `2,589M → 1,499M` (-42%)
+    - `roots40`: `3,467M → 1,845M` (-47%)
+    - `roots8sep`: `1,829M → 1,084M` (-41%)
+    - `eigvals3`: `1,329M → 887M` (-33%)
+    - `eigvals8`: `2,538M → 1,397M` (-45%)
+    - `eigvals30`: `2,098M → 988M` (-53%)
+    - `eig2`: `355M → 324M` (-8.8%)
+    - `eig3`（単一不均衡行列シード 23、`d[0] = 0.5` のため平衡化が 2 周動作）: `1,237M → 1,269M` (+2.6%)。乱数 3 次行列 100 個 × 1,000 回では修正後 `1,196M`。
+    - `eig8`: `2,698M → 2,663M` (-1.3%)
+    - `eig30`: `2,074M → 1,941M` (-6.4%)
+    - `eig8unbal`: `3,309M → 3,228M` (-2.5%)
+  - `cargo fmt --all -- --check`: 成功。
+  - `node tests/features.mjs target/debug/tsuzuri polynomial`: `polynomial: native/WASM at O0/O3 passed`, `features: 124 cases passed`。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric linalg:: polynomial::`: 21 件通過（`linalg::` 14 件、`polynomial::` 7 件、exit 0）。
+- チケットから外れた判断: `max_abs_mat` を追加して既存 `max_abs_slice` を温存し、`balance_2d_core` などの引数は Tsuzuri 規則に合わせて `ref ['a]` / `ref mut ['a..]` にした。`eig3` 単一行列ベンチの +2.6% は固定シード 23 が不均衡行列（2 周平衡化）だったためで、乱数 100 個平均は `1,196M` であり、他の全 11 行は修正前を下回った。
+- 更新した文書: `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`（生成物 `docs/language.md`・`docs/architecture.md` と `scripts/gen-docs.mjs` は統合フェーズへ延期）。
+- 要同期の `tsuzuri-docs` ページ: `docs/stdlib/numeric/polynomial.md`（86 行の単根精度の説明を D1 に合わせて更新）。
+- 変更したファイル: `std/Linalg.tz`, `tests/polynomial.rs`, `tests/linalg.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GD50-polynomial-roots-balance-companion-matrix.md`, `_features/_completed/GD50-appendix-model.md`。

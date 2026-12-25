@@ -452,3 +452,240 @@ fn linear_fit_converges_for_3_to_200_equispaced_points() {
 "#,
     );
 }
+
+#[test]
+fn roots_balances_unscaled_companion_matrices() {
+    run_tz_test(
+        r#"def nearest_dist :: own Complex<f64> -> ref [Complex<f64>] -> f64 = \target got ->
+    let mut best = 1e300
+    for i in 0i64 ..< got.length do
+        let d = Complex.sub (ref got[i]) (ref target)
+        let dist = Complex.abs (ref d)
+        if dist < best then best = dist
+    best
+
+def check_roots_abs :: ref [f64] -> ref [Complex<f64>] -> own f64 -> unit = \coeffs expected tol ->
+    match Polynomial.roots coeffs with
+    | Result.Ok got ->
+        assert (got.length == expected.length)
+        for i in 0i64 ..< expected.length do
+            assert (nearest_dist expected[i] (ref got) <= tol)
+    | Result.Error _ -> assert false
+
+def check_roots_rel :: ref [f64] -> ref [Complex<f64>] -> own f64 -> unit = \coeffs expected tol ->
+    match Polynomial.roots coeffs with
+    | Result.Ok got ->
+        assert (got.length == expected.length)
+        for i in 0i64 ..< expected.length do
+            let mag = Complex.abs (ref expected[i])
+            let err = nearest_dist expected[i] (ref got)
+            assert (err / mag <= tol)
+    | Result.Error _ -> assert false
+
+def real_roots_c :: ref [f64] -> [Complex<f64>] = \rs ->
+    new [Complex<f64>](rs.length, \i -> Complex.of rs[i] 0.0)
+
+test "roots solves unbalanced polynomials across wide coefficient scales" =
+    // Reproducer cases
+    let r10: [f64] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
+    let p10 = Polynomial.from_roots (ref r10)
+    check_roots_abs (ref p10) (ref (real_roots_c (ref r10))) 1e-8
+
+    let exp4 = [Complex.of (-10000.0) 0.0, Complex.of 0.0 (-10000.0), Complex.of 0.0 10000.0, Complex.of 10000.0 0.0]
+    check_roots_rel [-1e16, 0.0, 0.0, 0.0, 1.0] (ref exp4) 1e-14
+
+    let exp2 = [Complex.of (-1e-9) 0.0, Complex.of 1e-9 0.0]
+    check_roots_rel [-1e-18, 0.0, 1.0] (ref exp2) 1e-14
+
+    let exp_sep = [Complex.of 1.0 0.0, Complex.of 1e12 0.0]
+    check_roots_rel [1e12, -1000000000001.0, 1.0] (ref exp_sep) 1e-14
+
+    // Table cases: Wilkinson-like products and scaled roots
+    let r8: [f64] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    check_roots_abs (ref (Polynomial.from_roots (ref r8))) (ref (real_roots_c (ref r8))) 1.1e-9
+
+    let r12: [f64] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0]
+    check_roots_abs (ref (Polynomial.from_roots (ref r12))) (ref (real_roots_c (ref r12))) 1.3e-6
+
+    let r15: [f64] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0]
+    check_roots_abs (ref (Polynomial.from_roots (ref r15))) (ref (real_roots_c (ref r15))) 2.6e-4
+
+    let rk: [f64] = [1000.0, 2000.0, 3000.0, 4000.0]
+    check_roots_abs (ref (Polynomial.from_roots (ref rk))) (ref (real_roots_c (ref rk))) 8.4e-10
+
+    // 5th-order Butterworth denominator at w = 2000 * pi
+    let pi = Math.acos (-1.0)
+    let w = 2000.0 * pi
+    let s1 = Math.sin (pi / 10.0)
+    let s3 = Math.sin (3.0 * pi / 10.0)
+    let c1 = Math.cos (pi / 10.0)
+    let c3 = Math.cos (3.0 * pi / 10.0)
+    let q0 = [w, 1.0]
+    let q1 = [w * w, 2.0 * s1 * w, 1.0]
+    let q2 = [w * w, 2.0 * s3 * w, 1.0]
+    let b01 = Polynomial.mul (ref q0) (ref q1)
+    let bw = Polynomial.mul (ref b01) (ref q2)
+    let bw_roots = [
+        Complex.of (0.0 - w) 0.0,
+        Complex.of (0.0 - w * s1) (w * c1),
+        Complex.of (0.0 - w * s1) (0.0 - w * c1),
+        Complex.of (0.0 - w * s3) (w * c3),
+        Complex.of (0.0 - w * s3) (0.0 - w * c3),
+    ]
+    check_roots_rel (ref bw) (ref bw_roots) 7.6e-14
+
+    // x^8 = 1e11
+    let r8p = Math.pow 1e11 (1.0 / 8.0)
+    let exp8 = new [Complex<f64>](8, \k ->
+        let ang = (2.0 * pi * (k as f64)) / 8.0
+        Complex.of (r8p * Math.cos ang) (r8p * Math.sin ang))
+    check_roots_rel [-1e11, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] (ref exp8) 1e-14
+
+    // x^3 = 8e15
+    let s3r = Math.sqrt 3.0
+    let exp3 = [
+        Complex.of 200000.0 0.0,
+        Complex.of (-100000.0) (100000.0 * s3r),
+        Complex.of (-100000.0) (-100000.0 * s3r),
+    ]
+    check_roots_rel [-8e15, 0.0, 0.0, 1.0] (ref exp3) 1e-14
+
+    // 1e-300 x^2 + x + 1
+    let exp_tiny = [Complex.of (-1e300) 0.0, Complex.of (-1.0) 0.0]
+    check_roots_rel [1.0, 1.0, 1e-300] (ref exp_tiny) 1e-14
+
+    // x^4 = 1e-15 x
+    let exp_zero = [
+        Complex.of 0.0 0.0,
+        Complex.of 1e-5 0.0,
+        Complex.of (-5e-6) 8.660254037844386e-6,
+        Complex.of (-5e-6) (-8.660254037844386e-6),
+    ]
+    check_roots_abs [0.0, -1e-15, 0.0, 0.0, 1.0] (ref exp_zero) 1e-19
+
+    // (x - 1)(x - 1e40)
+    let exp_far = [Complex.of 1.0 0.0, Complex.of 1e40 0.0]
+    check_roots_rel [1e40, -1e40, 1.0] (ref exp_far) 1e-14
+
+    // Polynomial.roots [0, 0, -3, 1] preserves exact double zero root
+    match Polynomial.roots [0.0, 0.0, -3.0, 1.0] with
+    | Result.Ok got ->
+        assert (got.length == 3)
+        assert (got[0].re == 0.0 && got[0].im == 0.0)
+        assert (got[1].re == 0.0 && got[1].im == 0.0)
+        assert (Math.abs (got[2].re - 3.0) <= 1e-14 && got[2].im == 0.0)
+    | Result.Error _ -> assert false
+
+    // f32 cases: roots 100, 200, 300 and x^2 = 1e-8
+    let r32: [f32] = [100.0f32, 200.0f32, 300.0f32]
+    let p32 = Polynomial.from_roots (ref r32)
+    match Polynomial.roots (ref p32) with
+    | Result.Ok got ->
+        assert (got.length == 3)
+        for i in 0i64 ..< 3 do
+            let mut best = 1e30f32
+            for j in 0i64 ..< 3 do
+                let dist = Math.hypot (got[j].re - r32[i]) got[j].im
+                if dist < best then best = dist
+            assert (best / r32[i] <= 3.1e-5f32)
+    | Result.Error _ -> assert false
+
+    match Polynomial.roots [-1e-8f32, 0.0f32, 1.0f32] with
+    | Result.Ok got ->
+        assert (got.length == 2)
+        assert (Math.abs (got[0].re + 0.0001f32) / 0.0001f32 <= 1e-6f32)
+        assert (Math.abs (got[1].re - 0.0001f32) / 0.0001f32 <= 1e-6f32)
+    | Result.Error _ -> assert false
+"#,
+    );
+}
+
+#[test]
+fn wasm_o0_and_o3_polynomial_roots_gd50_match_native() {
+    let src = r#"def near :: own Complex<f64> -> ref [Complex<f64>] -> f64 = \target got ->
+    let mut best = 1e300
+    for i in 0i64 ..< got.length do
+        let d = Complex.sub (ref got[i]) (ref target)
+        let dist = Complex.abs (ref d)
+        if dist < best then best = dist
+    best
+
+export def verify_gd50_wasm :: own i64 -> i64
+fn verify_gd50_wasm seed =
+    let r10: [f64] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
+    let p10 = Polynomial.from_roots (ref r10)
+    let ok1 = match Polynomial.roots (ref p10) with
+        | Result.Error _ -> false
+        | Result.Ok got ->
+            let mut ok = got.length == 10
+            for i in 0i64 ..< 10 do
+                if near (Complex.of r10[i] 0.0) (ref got) > 1e-8 then ok = false
+            ok
+    let ok2 = match Polynomial.roots [-1e16, 0.0, 0.0, 0.0, 1.0] with
+        | Result.Error _ -> false
+        | Result.Ok got ->
+            got.length == 4
+            && near (Complex.of (-10000.0) 0.0) (ref got) / 10000.0 <= 1e-14
+            && near (Complex.of 10000.0 0.0) (ref got) / 10000.0 <= 1e-14
+            && near (Complex.of 0.0 10000.0) (ref got) / 10000.0 <= 1e-14
+            && near (Complex.of 0.0 (-10000.0)) (ref got) / 10000.0 <= 1e-14
+    let ok3 = match Polynomial.roots [-1e-18, 0.0, 1.0] with
+        | Result.Error _ -> false
+        | Result.Ok got ->
+            got.length == 2
+            && near (Complex.of (-1e-9) 0.0) (ref got) / 1e-9 <= 1e-14
+            && near (Complex.of 1e-9 0.0) (ref got) / 1e-9 <= 1e-14
+    let ok4 = match Polynomial.roots [1e12, -1000000000001.0, 1.0] with
+        | Result.Error _ -> false
+        | Result.Ok got ->
+            got.length == 2
+            && near (Complex.of 1.0 0.0) (ref got) <= 1e-14
+            && near (Complex.of 1e12 0.0) (ref got) / 1e12 <= 1e-14
+    if ok1 && ok2 && ok3 && ok4 then 50 + seed else 0
+
+0
+"#;
+    for opt in ["-O0", "-O3"] {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target/scratch/polynomial")
+            .join(format!("wasm-gd50-{}-{opt}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let src_path = root.join("Main.tz");
+        std::fs::write(&src_path, src).unwrap();
+        let wasm_path = root.join("out.wasm");
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                opt,
+                "--target",
+                "wasm32-unknown-unknown",
+                src_path.to_str().unwrap(),
+                "-o",
+                wasm_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let js = format!(
+            "const fs = require('node:fs');\n\
+             const bytes = fs.readFileSync({});\n\
+             const imports = {{ tsuzuri_trap: {{ trap: () => {{ throw new Error('wasm trap'); }} }} }};\n\
+             WebAssembly.instantiate(bytes, imports).then(({{ instance }}) => {{\n\
+               const res = instance.exports.tz_verify_gd50_wasm(0n);\n\
+               if (res !== 50n) throw new Error('unexpected result: ' + res);\n\
+             }});\n",
+            serde_json::to_string(wasm_path.to_str().unwrap()).unwrap()
+        );
+        let run = Command::new("node").args(["-e", &js]).output().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            run.status.success(),
+            "wasm run {opt} failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
