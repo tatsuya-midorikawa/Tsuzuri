@@ -522,3 +522,103 @@ export def both :: i64 -> i64 -> i64 = \\i n ->
         "both_of must still prove bounds checks across sibling lambdas:\n{both_ir}"
     );
 }
+
+#[test]
+fn ga76_depth_sweeps_and_cell_concat_emit_simplified() {
+    for count in 25..=40 {
+        let terms = std::iter::repeat_n("rd (ref q.x)", count)
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let source = format!(
+            "\
+record P {{ x: i64, y: i64 }}
+def rd :: ref i64 -> i64 = \\r -> deref r
+def app :: (i64 -> i64) -> P -> i64 = \\g q -> g 1 + {terms}
+export def run :: i64 -> i64 = \\v -> app (\\x -> x * 2) (P {{ x: v, y: 2 }})
+"
+        );
+        let module = analyze(&source).unwrap_or_else(|e| panic!("2a count={count}: {e:?}"));
+        llvm::emit_simplified(&module, options())
+            .unwrap_or_else(|e| panic!("2a emit count={count}: {e:?}"));
+    }
+
+    for count in 25..=40 {
+        let terms = std::iter::repeat_n("rd (ref q.p.x)", count)
+            .collect::<Vec<_>>()
+            .join(" + ");
+        let source = format!(
+            "\
+record P {{ x: i64, y: i64 }}
+record Q {{ p: P, z: i64 }}
+def rd :: ref i64 -> i64 = \\r -> deref r
+def app :: (i64 -> i64) -> Q -> i64 = \\g q -> g 1 + {terms}
+export def run :: i64 -> i64 = \\v -> app (\\x -> x * 2) (Q {{ p: P {{ x: v, y: 2 }}, z: 3 }})
+"
+        );
+        let module = analyze(&source).unwrap_or_else(|e| panic!("2d count={count}: {e:?}"));
+        llvm::emit_simplified(&module, options())
+            .unwrap_or_else(|e| panic!("2d emit count={count}: {e:?}"));
+    }
+
+    for depth in 25..=35 {
+        let mut chain = String::new();
+        for i in 1..=depth {
+            chain.push_str(&format!("if n == {i} then {i} else "));
+        }
+        let source = format!(
+            "\
+record P {{ x: i64, y: i64 }}
+def upd :: (i64 -> i64) -> i64 -> ref mut P -> i64 = \\g n r ->
+    {chain} {{ r.x = g r.x; r.x }}
+export def run :: i64 -> i64 = \\n ->
+    let mut p = P {{ x: n, y: 2 }}
+    upd (\\v -> v + 1000) n (ref mut p)
+"
+        );
+        let module =
+            tsuzuri::analyze_current(&source).unwrap_or_else(|e| panic!("2b depth={depth}: {e:?}"));
+        llvm::emit_simplified(&module, options())
+            .unwrap_or_else(|e| panic!("2b emit depth={depth}: {e:?}"));
+    }
+
+    for depth in 25..=35 {
+        let mut chain = String::from("if n == 1 then 1\n");
+        for i in 2..=depth {
+            chain.push_str(&format!("    elif n == {i} then {i}\n"));
+        }
+        let source = format!(
+            "\
+record P {{ x: i64, y: i64 }}
+def upd :: (i64 -> i64) -> i64 -> ref mut P -> i64 = \\g n r ->
+    {chain}    else\n        r.x = g r.x\n        r.x
+export def run :: i64 -> i64 = \\n ->
+    let mut p = P {{ x: n, y: 2 }}
+    upd (\\v -> v + 1000) n (ref mut p)
+"
+        );
+        let module =
+            tsuzuri::analyze_current(&source).unwrap_or_else(|e| panic!("2c depth={depth}: {e:?}"));
+        llvm::emit_simplified(&module, options())
+            .unwrap_or_else(|e| panic!("2c emit depth={depth}: {e:?}"));
+    }
+
+    for cols in 13..=24 {
+        let expr = (1..=cols)
+            .map(|k| format!("cell row {k}"))
+            .collect::<Vec<_>>()
+            .join(" + \",\" + ");
+        let source = format!(
+            "\
+record Row {{ name: string, first: i64 }}
+def label :: ref string -> i64 -> string = \\s k -> $\"{{s}}:{{k}}\"
+def run_row :: Row -> i64 = \\row ->
+    let cell: ref Row -> i64 -> string = \\r k -> label (ref r.name) (r.first + k)
+    ({expr}).length
+export def run :: i64 -> i64 = \\v -> run_row (Row {{ name: \"x\", first: v }})
+"
+        );
+        let module = analyze(&source).unwrap_or_else(|e| panic!("cell cols={cols}: {e:?}"));
+        llvm::emit_simplified(&module, options())
+            .unwrap_or_else(|e| panic!("cell emit cols={cols}: {e:?}"));
+    }
+}

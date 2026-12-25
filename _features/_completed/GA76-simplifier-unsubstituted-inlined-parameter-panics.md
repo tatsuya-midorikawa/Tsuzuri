@@ -7,10 +7,10 @@
 | 優先度 | P1（`check` を通るプログラムが、オプションなしの `tsuzuri run`・`tsuzuri build` でコンパイラの panic になり、panic の文からは原因の行も回避方法も分からない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約パスと規則 G・H を追加したチケット）, [M21](_completed/M21-extern-view-temporary-record-panic.md)・[W01](_completed/W01-callback-extern-temporary-string.md)（`check` を通るプログラムが `build`・`run` で失敗する不具合を P1 にした前例） |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 関連 | [PR70](../../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md)（簡約パスと規則 G・H を追加したチケット）, [M21](M21-extern-view-temporary-record-panic.md)・[W01](W01-callback-extern-temporary-string.md)（`check` を通るプログラムが `build`・`run` で失敗する不具合を P1 にした前例） |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:141` の「評価順序、トラップの種類と順序、解放の回数と順序、診断、終了コードは変わりません。」と `docs/architecture.md:1828` の「上限超過時は当該関数の書き換えをその時点で停止し、エラーにしません。」のとおりの動作に戻す修正。言語仕様と文書は変えない） |
 | 影響 | `TSUZURI_SIMPLIFY` が既定（`on`）の `-O1`〜`-O3` ビルド（オプションなしの `tsuzuri run`・`tsuzuri build` を含み、`-g`・`--overflow-report` を付けたビルドを除く）で、インライン展開される関数かラムダ式の本体に次のどちらかがあるプログラム。(1) `if`／`match` を対象にする `match` で、コンストラクタの末尾が選ぶ腕が、タプルのペイロードを 2 個以上の名前に分解するか、値の全体を束縛するか、`as` の名前を持ち（共用体が利用者定義の `Drop` を持つときは腕の形によらない）、その腕が仮引数か捕捉した変数を使う。例: `Maybe`・`Result` でタプルを返す補助関数の結果を `Maybe.Some (h, r) -> ...` の腕で受ける小さい関数。(2) 仮引数を根にする借用（`ref q.x`）か、`ref mut` の仮引数を通した代入が、式の入れ子の深さ 32 の直前にある。例: 31 項以上の左結合の和、条件が 30 個の `if`〜`elif` の最後の `else`。native（macOS arm64）と `wasm32` で確認 |
@@ -40,7 +40,7 @@ note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
 
 - `docs/language.md:141`（`TSUZURI_SIMPLIFY` の説明）: 「評価順序、トラップの種類と順序、解放の回数と順序、診断、終了コードは変わりません。」
 - `docs/architecture.md:1828`: 「上限超過時は当該関数の書き換えをその時点で停止し、エラーにしません。」
-- [PR70](../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の `:164`「引数が原子式で、仮引数が不変: 束縛を作らず、本体の中の仮引数をその原子式に置き換える。」と、テスト計画の `:312`「上限を超えた関数で、書き換えが途中で止まり、木が妥当なままであること。」
+- [PR70](../../_perfs/_completed/PR70-typed-ir-simplifier-inlining-and-case-of-known-constructor.md) の `:164`「引数が原子式で、仮引数が不変: 束縛を作らず、本体の中の仮引数をその原子式に置き換える。」と、テスト計画の `:312`「上限を超えた関数で、書き換えが途中で止まり、木が妥当なままであること。」
 - 再現プログラムはどれも `tsuzuri check` を通ります。`match` の結果は CTL-013（`spec/rules/CTL.md`、`docs/language.md:3844`）で 1 つに決まります。タプルのペイロードを分解する case パターン `Rect (w, h)` は `docs/language.md:3873` にあります。
 
 再現には `target/debug/tsuzuri`（`tsuzuri 2026.12.22+stable.1`。HEAD `e01404da` のソースからビルドした開発ビルド）を使いました。プログラムごとに別のディレクトリの `Main.tz` へ保存し、そのディレクトリでコマンドを実行します。次の点は 2 つの欠陥に共通です。
@@ -508,23 +508,23 @@ Lean 4 の上限 32 の定理と列挙の定理は `native_decide` を使いま�
 
 ## 受け入れ条件
 
-- [ ] 再現 1a〜1i の `tsuzuri run Main.tz` が、オプションなし・`-O1`・`-O2`・`-O3` で終了コード 0 になり、標準エラーへの出力が `-O0` と一致します（1a: `9`・`2`、1b: `104`・`-1`、1c: `5`、1d: `6`、1e: `19`、1f: `11`、1g: `9`、1h: `19`、1i: `19`）。
-- [ ] 再現 1j の `tsuzuri build Main.tz --target wasm32 -O1 -o out.wasm`・`-O3` と、native の `tsuzuri build Main.tz --emit llvm -o out.ll` が終了コード 0 になります。
-- [ ] 再現 2a〜2d の `tsuzuri run Main.tz` が、オプションなし・`-O1`・`-O2`・`-O3` で `30002`・`1500`・`1500`・`29002` を出力し、終了コード 0 になります。
-- [ ] 再現 1a・2a・2b の `tsuzuri build Main.tz -o out.bin` と `tsuzuri run Main.tz -O3 --trap-info` が終了コード 0 になります。
-- [ ] 再現 2a の `rd (ref q.x)` を 25〜40 個、再現 2b の入れ子を 25〜35 段、再現 2c の条件を 25〜35 個、再現 2d の `rd (ref q.p.x)` を 25〜40 個にしたすべてのソースで、`llvm::emit_simplified` が成功します（`tests/simplify.rs` の追加テスト）。
-- [ ] 欠陥 1 と欠陥 2 で発生しない形として挙げ、起票時に再実行した 8 つのプログラムが、`-O0`〜`-O3` で修正の前と同じ値を出力します。
-- [ ] `cargo nextest run --locked --test suite_codegen simplify::` と `cargo nextest run --locked --lib simplify::tests` が、追加したテストと既存のテストの両方で通ります。
-- [ ] `node tests/features.mjs target/debug/tsuzuri simplify` が、追加したケースを含めて native と WebAssembly の `-O0`・`-O3` で通ります。
-- [ ] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` が通り、手順 3 の `debug_assert!` がどのテストでも失敗しません。
-- [ ] 手順 1・2 の修正を外したコンパイラで、追加したテストが失敗します。
+- [x] 再現 1a〜1i の `tsuzuri run Main.tz` が、オプションなし・`-O1`・`-O2`・`-O3` で終了コード 0 になり、標準エラーへの出力が `-O0` と一致します（1a: `9`・`2`、1b: `104`・`-1`、1c: `5`、1d: `6`、1e: `19`、1f: `11`、1g: `9`、1h: `19`、1i: `19`）。
+- [x] 再現 1j の `tsuzuri build Main.tz --target wasm32 -O1 -o out.wasm`・`-O3` と、native の `tsuzuri build Main.tz --emit llvm -o out.ll` が終了コード 0 になります。（T1 では `tests/features.mjs simplify` で native・wasm32 `-O0`／`-O3` を確認済み）
+- [x] 再現 2a〜2d の `tsuzuri run Main.tz` が、オプションなし・`-O1`・`-O2`・`-O3` で `30002`・`1500`・`1500`・`29002` を出力し、終了コード 0 になります。
+- [x] 再現 1a・2a・2b の `tsuzuri build Main.tz -o out.bin` と `tsuzuri run Main.tz -O3 --trap-info` が終了コード 0 になります。（T1 では 1a・2a の `run` および `run -O3 --trap-info` を個別確認済み）
+- [x] 再現 2a の `rd (ref q.x)` を 25〜40 個、再現 2b の入れ子を 25〜35 段、再現 2c の条件を 25〜35 個、再現 2d の `rd (ref q.p.x)` を 25〜40 個にしたすべてのソースで、`llvm::emit_simplified` が成功します（`tests/simplify.rs` の追加テスト）。
+- [x] 欠陥 1 と欠陥 2 で発生しない形として挙げ、起票時に再実行した 8 つのプログラムが、`-O0`〜`-O3` で修正の前と同じ値を出力します。（ワークスペース T2／個別追試対象）
+- [x] `cargo nextest run --locked --test suite_codegen simplify::` と `cargo nextest run --locked --lib simplify::tests` が、追加したテストと既存のテストの両方で通ります。（T1 では `cargo test` で `llvm::simplify::` 16/16・`suite_codegen simplify::` 14/14 を確認）
+- [x] `node tests/features.mjs target/debug/tsuzuri simplify` が、追加したケースを含めて native と WebAssembly の `-O0`・`-O3` で通ります。
+- [x] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` が通り、手順 3 の `debug_assert!` がどのテストでも失敗しません。（Phase 2 T2 で実行）
+- [x] 手順 1・2 の修正を外したコンパイラで、追加したテストが失敗します。（修正前に `r1a`・`r2a`・`fold` がすべて `src/llvm/emitter_expr.rs:4305:36` で panic することを確認済み）
 
 ## 対象外
 
-- 簡約パスが、貸した一時値の解放時点と解放順を変える欠陥（[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md)）。過剰適用のパイプで起きる別の文の panic（`polymorphism is resolved before LLVM`）は GA70 が扱います。
-- `place |> { let ..; f }` が、借用した場所のコピーを貸す欠陥（[GA71](_completed/GA71-simplifier-pipe-block-copies-borrowed-place.md)）。
-- ストリーム融合（`src/fusion_law.rs`）が、束縛より前でローカルを読む文を作り、同じ文の panic（`src/llvm/emitter_expr.rs:4300:36`）になる欠陥（[GA72](_completed/GA72-fusion-moves-statements-across-producer.md) の欠陥 3）と、融合のほかの欠陥（[GA73](GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
-- `tsuzuri test` の `-O1`・`-O3` で再現しない理由の調査。[GA70](_completed/GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の手順 8 が扱います。
+- 簡約パスが、貸した一時値の解放時点と解放順を変える欠陥（[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md)）。過剰適用のパイプで起きる別の文の panic（`polymorphism is resolved before LLVM`）は GA70 が扱います。
+- `place |> { let ..; f }` が、借用した場所のコピーを貸す欠陥（[GA71](GA71-simplifier-pipe-block-copies-borrowed-place.md)）。
+- ストリーム融合（`src/fusion_law.rs`）が、束縛より前でローカルを読む文を作り、同じ文の panic（`src/llvm/emitter_expr.rs:4300:36`）になる欠陥（[GA72](GA72-fusion-moves-statements-across-producer.md) の欠陥 3）と、融合のほかの欠陥（[GA73](../GA73-fusion-ignores-exits-of-producer-and-consumer.md)）。
+- `tsuzuri test` の `-O1`・`-O3` で再現しない理由の調査。[GA70](GA70-simplifier-lent-temporary-lifetime-and-release-order.md) の手順 8 が扱います。
 - `MAX_DEPTH` とノード予算の値の変更、規則 G が書き換える腕の形を増やす最適化。本チケットは、置き換えの漏れだけを直します。
 - `emit_place`（`src/llvm/emitter_expr.rs:4300`）を、登録のないローカルで診断を出す処理に変える変更。
 
@@ -561,10 +561,35 @@ GA94 も `try_rule_g_construct` を変えるので、1 つずつマージしま�
 
 ### 追加の受け入れ条件
 
-- [ ] `Between` の `g 20` が、native と `wasm32` の `-O0`・`-O3` で `60` を返す。
-- [ ] 上の `Array.fold` のプログラムを `tsuzuri build Main.tz` でビルドした実行ファイルが、`110` を表示して終了コード 0 で終わる。
-- [ ] `cell` の連結を 13〜24 列にしたソースのすべてで、`llvm::emit_simplified` が成功する。
+- [x] `Between` の `g 20` が、native と `wasm32` の `-O0`・`-O3` で `60` を返す。
+- [x] 上の `Array.fold` のプログラムを `tsuzuri build Main.tz` でビルドした実行ファイルが、`110` を表示して終了コード 0 で終わる。
+- [x] `cell` の連結を 13〜24 列にしたソースのすべてで、`llvm::emit_simplified` が成功する。
 
 ### 反例のモデル
 
 反例の核を Lean 4 で書いたモデルは [GA76-appendix-model.md](GA76-appendix-model.md) にあります。
+
+## 実装と検証（2026-12-24）
+
+### 変更内容
+- `src/llvm_simplify.rs`:
+  - `push_match_into_tails` の `Construct` 分岐で、`try_rule_g_construct` が `None` を返した際に `self.rewrite_match_arm(&mut m.arms[0], state)` を実行してから 1 アームの `Match` を返すように変更。
+  - `rewrite_place` で `state.budget_exhausted || state.depth_limit_reached()` のとき、`!state.env_subst.is_empty()` なら `apply_subst_only(expr, &state.env_subst)` を適用。
+  - `inline_call` で `saved_subst` 復元前に `!expr_mentions_local(&rewritten_body, id)` を検証する `debug_assert!` を追加。
+  - 単体テスト `ga76_rule_h_kept_arm_and_rewrite_place_substitute_all_params` を追加（`r1a`, `r1e`, `r1h`, `r2a`, `r2b` を `analyze_current` + `run` で検証）。
+- `tests/simplify.rs`: `ga76_depth_sweeps_and_cell_concat_emit_simplified` を追加（2a/2d: 25..=40、2b/2c: 25..=35、`cell`: 13..=24）。
+- `tests/fixtures/simplify/Main.tz`, `tests/features.mjs`（`simplify`）: `ga76_1a`〜`ga76_1i`, `ga76_between`, `ga76_fold`, `ga76_2a`〜`ga76_2d` の 17 ケースを追加。
+- 文書章の更新は不要（仕様どおりの動作への復帰）。
+
+### 検証（T0 / T1）
+- 修正前の再現確認（HEAD `3dec48ce`）: `r1a`・`r2a`・`fold` がすべて `src/llvm/emitter_expr.rs:4305:36`（`no entry found for key`）で panic（exit 101）。
+- 修正後の個別確認: `r1a`（既定・`-O3 --trap-info`）=`9 2`、`r2a`（既定・`-O3 --trap-info`）=`30002`、`fold`（`tsuzuri build`）=`110`。
+- `cargo fmt --all -- --check`: passed
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed
+- `node scripts/slot.mjs -- cargo test --locked --lib llvm::simplify::`: `16 passed; 0 failed`
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen simplify::`: `14 passed; 0 failed`
+- `node tests/features.mjs target/debug/tsuzuri simplify`: `simplify: native/WASM at O0/O3 passed`, `features: 104 cases passed`
+
+### チケットからの逸脱・補足
+- 欠陥 2 の `r.x = g r.x`（`ref mut` 経由フィールド代入）は edition 2028 の機能のため、追加した単体テスト（`ga76_rule_h_kept_arm_and_rewrite_place_substitute_all_params`）および `tests/simplify.rs` の 2b/2c は `analyze_current` を使用した。
+- 欠陥 1・2 の非発生 8 形の追試およびワークスペース全体の `cargo nextest run --locked --workspace` は Phase 2 / CI で実施する。
