@@ -471,3 +471,43 @@ fn programs_without_domain_keep_their_ir() {
         .ir;
     assert!(!library.contains("tsuzuri_tracked_"));
 }
+
+#[test]
+fn domain_rejects_impure_pipe_and_comprehension_calls() {
+    let header = r#"def impure_fn :: i64 -> i64 = \x -> { Debug.print $"IMPURE({x})"; x + 1 }
+def audit_row :: i64 -> i64 = \row ->
+    let cells = Array.init 512 (\i -> i * row)
+    tzroutine {
+        do! IO.puts (str cells.length)
+    }
+    cells[row + 512]
+"#;
+    rejects(
+        &format!(
+            "{header}def b :: i64 -> Result<i64, Domain.Failure> = \\x -> Domain.run (\\() -> x |> impure_fn)\n"
+        ),
+        "domain_body_not_pure",
+        "must be pure: it prints debug output",
+    );
+    rejects(
+        &format!(
+            "{header}def b :: unit -> Result<i64, Domain.Failure> = \\() -> Domain.run (\\() -> 3i64 |> audit_row)\n"
+        ),
+        "domain_body_not_pure",
+        "must be pure: it starts or waits for a tzroutine",
+    );
+    rejects(
+        &format!(
+            "{header}def b :: i64 -> Result<[i64], Domain.Failure> = \\n -> Domain.run (\\() -> new [i64](n, \\i -> impure_fn i))\n"
+        ),
+        "domain_body_not_pure",
+        "must be pure: it prints debug output",
+    );
+    rejects(
+        &format!(
+            "{header}def b :: i64 -> Result<[|i64|], Domain.Failure> = \\n -> Domain.run (\\() -> new [|i64|](n, impure_fn))\n"
+        ),
+        "domain_body_not_pure",
+        "must be pure: it prints debug output",
+    );
+}

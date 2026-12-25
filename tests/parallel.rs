@@ -1261,3 +1261,30 @@ fn wasm_check n =
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ga64_pipe_and_new_impure_parallel_callbacks_skip_cutoff() {
+    let source = r#"def impure_fn :: i64 -> i64 = \x -> { Debug.print (ref x); x + 1 }
+
+export def pipe_debug_map :: ref [i64] -> i64
+fn pipe_debug_map xs = (Parallel.map (\x -> x |> Debug.trace) xs).length
+
+export def pipe_impure_init :: i64 -> i64
+fn pipe_impure_init n = (Parallel.init n (\i -> i |> impure_fn)).length
+
+export def new_array_impure_init :: i64 -> i64
+fn new_array_impure_init n = (Parallel.init n (\i -> (new [i64](1, \_ -> impure_fn i))[0])).length
+"#;
+    let module = analyze_with_edition(source, Edition::E2027)
+        .unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
+    let native = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+    assert_eq!(
+        native,
+        llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+    );
+    assert!(llvm::duplicate_declarations(&native).is_empty());
+    assert!(
+        !native.contains(", 512"),
+        "impure Parallel.* callbacks via pipe/new must never emit sequential cutoff:\n{native}"
+    );
+}
