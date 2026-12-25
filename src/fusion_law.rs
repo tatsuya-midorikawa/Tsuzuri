@@ -815,6 +815,12 @@ impl<'a> FusionCtx<'a> {
             let Some(producer) = self.match_producer(arg_expr, &elem_ty, aliases) else {
                 continue;
             };
+            let types = self.types();
+            if args.iter().enumerate().any(|(i, arg)| {
+                i != param_idx && arg_lends_inner_temporary(self.module, arg, &types)
+            }) {
+                continue;
+            }
 
             // Expand consumer body (peeling trivial forwarding wrappers).
             let orig_moved: Vec<bool> = self.module.functions[fn_id]
@@ -1100,6 +1106,13 @@ impl<'a> FusionCtx<'a> {
         aliases: &BTreeMap<usize, TypedExpr>,
         is_pipe: bool,
     ) -> Option<Producer> {
+        let types = self.types();
+        if args
+            .iter()
+            .any(|arg| arg_lends_inner_temporary(self.module, arg, &types))
+        {
+            return None;
+        }
         let orig_moved: Vec<bool> = self
             .module
             .functions
@@ -1778,6 +1791,14 @@ impl<'a> FusionCtx<'a> {
             None => return None,
         };
         let (fn_id, args, param_idx, is_pipe) = Self::extract_consumer_call(target_expr, t_id)?;
+        let types = self.types();
+        if args
+            .iter()
+            .enumerate()
+            .any(|(i, arg)| i != param_idx && arg_lends_inner_temporary(self.module, arg, &types))
+        {
+            return None;
+        }
         let orig_moved: Vec<bool> = self
             .module
             .functions
@@ -3708,6 +3729,22 @@ fn strip_builder_ops(expr: &mut TypedExpr, module: &CheckedModule) {
         strip_builder_ops(child, module);
         Ok(())
     });
+}
+
+fn arg_lends_inner_temporary(
+    module: &CheckedModule,
+    arg: &TypedExpr,
+    types: &TypeContext<'_>,
+) -> bool {
+    let expr = match &arg.kind {
+        TypedExprKind::BorrowOperand(inner) => inner.as_ref(),
+        _ => arg,
+    };
+    let check = match &expr.kind {
+        TypedExprKind::Borrow(inner, false) => inner.as_ref(),
+        _ => expr,
+    };
+    super::simplify::lends_temporary(module, check, types)
 }
 
 fn unborrow_operand(mut expr: TypedExpr) -> TypedExpr {

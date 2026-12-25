@@ -1226,7 +1226,9 @@ impl<'a> Simplifier<'a> {
         }
 
         if kept.is_empty() {
-            if self.is_live_place(&rewritten_result, state) {
+            if self.is_live_place(&rewritten_result, state)
+                || self.owns_statement_temporary(&rewritten_result)
+            {
                 if had_bindings {
                     state.changed = true;
                 }
@@ -1272,7 +1274,7 @@ impl<'a> Simplifier<'a> {
     }
 
     fn as_value(&self, expr: TypedExpr, state: &FnState) -> TypedExpr {
-        if self.is_live_place(&expr, state) {
+        if self.is_live_place(&expr, state) || self.owns_statement_temporary(&expr) {
             let ty = expr.ty.clone();
             let span = expr.span;
             TypedExpr {
@@ -1318,12 +1320,14 @@ impl<'a> Simplifier<'a> {
             return rewritten_result;
         }
         let init_is_live_place = self.is_live_place(last_init, state);
+        let init_lends_temp = self.owns_statement_temporary(last_init);
         let direct_match = matches!(
             &rewritten_result.kind,
             TypedExprKind::Match(m)
                 if matches!(m.value.kind, TypedExprKind::Local(id) if id == last_id)
                     && !match_arms_mention_local(&m.arms, last_id)
                     && m.local.id != last_id
+                    && !init_lends_temp
                     && (!init_is_live_place || self.is_guardless_non_drop_match(m))
         );
         if direct_match {
@@ -1357,6 +1361,7 @@ impl<'a> Simplifier<'a> {
                     if matches!(m.value.kind, TypedExprKind::Local(id) if id == last_id)
                         && !match_arms_mention_local(&m.arms, last_id)
                         && m.local.id != last_id
+                        && !init_lends_temp
                         && (!init_is_live_place || self.is_guardless_non_drop_match(m))
             )
         {
@@ -1412,6 +1417,7 @@ impl<'a> Simplifier<'a> {
             && bindings
                 .iter()
                 .all(|(l, _)| !l.ty.needs_drop(&self.module.types()))
+            && !self.owns_statement_temporary(&result)
             && (!self.is_live_place(&result, state) || self.is_guardless_non_drop_match(&matched))
         {
             state.changed = true;
@@ -1549,29 +1555,10 @@ impl<'a> Simplifier<'a> {
     }
 
     /// Whether `expr` creates a shared-borrow temporary whose lifetime belongs to the enclosing
-    /// statement and therefore must not move into a shorter `let` binding or be reordered.
+    /// statement and therefore must not move into a shorter `let` binding, escape its evaluation
+    /// unit, or be reordered.
     fn owns_statement_temporary(&self, expr: &TypedExpr) -> bool {
-        match &expr.kind {
-            TypedExprKind::Borrow(value, false)
-                if !matches!(value.kind, TypedExprKind::Static(_))
-                    && value.ty.needs_drop(&self.module.types())
-                    && (self.module.is_explicit_rvalue_borrow(expr, value)
-                        || !value.is_place()) =>
-            {
-                true
-            }
-            TypedExprKind::Block { .. }
-            | TypedExprKind::Closure(..)
-            | TypedExprKind::If { .. }
-            | TypedExprKind::Match(_)
-            | TypedExprKind::Try(_) => false,
-            TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, _) => false,
-            TypedExprKind::ForEach(fe) => self.owns_statement_temporary(&fe.source),
-            _ => expr
-                .children()
-                .into_iter()
-                .any(|child| self.owns_statement_temporary(child)),
-        }
+        lends_temporary(self.module, expr, &self.module.types())
     }
 
     fn try_rule_g_construct(
@@ -1756,7 +1743,13 @@ impl<'a> Simplifier<'a> {
         let types = self.module.types();
         let mut ctor_tails: Vec<usize> = Vec::new();
         let mut other_tails: usize = 0;
-        if !inspect_rule_h_tails(&matched.value, &types, &mut ctor_tails, &mut other_tails) {
+        if !inspect_rule_h_tails(
+            self.module,
+            &matched.value,
+            &types,
+            &mut ctor_tails,
+            &mut other_tails,
+        ) {
             return None;
         }
         if other_tails > 1 || ctor_tails.is_empty() {
@@ -4023,7 +4016,36 @@ fn select_simple_union_arm(
     None
 }
 
+/// Whether evaluating `expr` leaves a shared-borrow temporary in the enclosing evaluation unit.
+pub(super) fn lends_temporary(
+    module: &CheckedModule,
+    expr: &TypedExpr,
+    types: &TypeContext<'_>,
+) -> bool {
+    match &expr.kind {
+        TypedExprKind::Borrow(value, false)
+            if !matches!(value.kind, TypedExprKind::Static(_))
+                && value.ty.needs_drop(types)
+                && (module.is_explicit_rvalue_borrow(expr, value) || !value.is_place()) =>
+        {
+            true
+        }
+        TypedExprKind::Block { .. }
+        | TypedExprKind::Closure(..)
+        | TypedExprKind::If { .. }
+        | TypedExprKind::Match(_)
+        | TypedExprKind::Try(_) => false,
+        TypedExprKind::Binary(BinaryOp::And | BinaryOp::Or, _, _) => false,
+        TypedExprKind::ForEach(fe) => lends_temporary(module, &fe.source, types),
+        _ => expr
+            .children()
+            .into_iter()
+            .any(|child| lends_temporary(module, child, types)),
+    }
+}
+
 fn inspect_rule_h_tails(
+    module: &CheckedModule,
     expr: &TypedExpr,
     types: &TypeContext<'_>,
     ctor_tails: &mut Vec<usize>,
@@ -4034,15 +4056,15 @@ fn inspect_rule_h_tails(
             if bindings.iter().any(|(l, _)| l.ty.needs_drop(types)) {
                 return false;
             }
-            inspect_rule_h_tails(result, types, ctor_tails, other_tails)
+            inspect_rule_h_tails(module, result, types, ctor_tails, other_tails)
         }
         TypedExprKind::If {
             then_branch,
             else_branch,
             ..
         } => {
-            inspect_rule_h_tails(then_branch, types, ctor_tails, other_tails)
-                && inspect_rule_h_tails(else_branch, types, ctor_tails, other_tails)
+            inspect_rule_h_tails(module, then_branch, types, ctor_tails, other_tails)
+                && inspect_rule_h_tails(module, else_branch, types, ctor_tails, other_tails)
         }
         TypedExprKind::Match(m) => {
             if m.local.ty.needs_drop(types) || m.arms.is_empty() {
@@ -4061,12 +4083,13 @@ fn inspect_rule_h_tails(
                         return false;
                     }
                 }
-                if !inspect_rule_h_tails(&arm.body, types, ctor_tails, other_tails) {
+                if !inspect_rule_h_tails(module, &arm.body, types, ctor_tails, other_tails) {
                     return false;
                 }
             }
             true
         }
+        _ if lends_temporary(module, expr, types) => false,
         TypedExprKind::Construct { case_id, .. } => {
             ctor_tails.push(*case_id);
             true

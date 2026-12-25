@@ -506,3 +506,69 @@ export def item :: i64 -> i64 -> i64 = \i n ->
     let rec read = \k -> if k == 0 then TABLE[i] else skip (k - 1)
     and skip = \k -> if k == 0 then 0 else read (k - 1)
     if i >= 0 && i < TABLE.length then read n else skip n
+
+record Gb85Guard { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Gb85Guard> {
+    fn drop g =
+        let log = Arc.get (ref g.log)
+        Atomic.store log (Atomic.load log * 10 + g.id)
+}
+@inline(never)
+def gb85_look :: Maybe<ref Gb85Guard> -> Maybe<i64> = \guard ->
+    match guard with
+    | Maybe.Some guard -> Maybe.Some guard.id
+    | Maybe.None -> Maybe.None
+def gb85_work :: ref Arc<Atomic<i64>> -> i64 -> i64 = \log_ref n ->
+    let log = Arc.get log_ref
+    Atomic.store log (Atomic.load log * 10 + n)
+    n
+
+export def gb85_block :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let log_ref = ref log
+    let _ = { (ref (Gb85Guard { id: n, log: Arc.share log_ref })).id + 1 } + gb85_work log_ref 2
+    Atomic.load (Arc.get log_ref)
+
+export def gb85_lambda :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let log_ref = ref log
+    let read = \k -> (ref (Gb85Guard { id: k, log: Arc.share log_ref })).id
+    let _ = read n + gb85_work log_ref 2
+    Atomic.load (Arc.get log_ref)
+
+export def gb85_known :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let log_ref = ref log
+    let _ = (match Maybe.Some n with
+        | Maybe.Some _ -> (ref (Gb85Guard { id: n, log: Arc.share log_ref })).id + 1
+        | Maybe.None -> 0) + gb85_work log_ref 2
+    Atomic.load (Arc.get log_ref)
+
+export def gb85_branch :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let log_ref = ref log
+    let _ = match (if n > 0 then gb85_look (Maybe.Some (ref (Gb85Guard { id: n, log: Arc.share log_ref }))) else Maybe.None) with
+        | Maybe.Some _ -> gb85_work log_ref 2
+        | Maybe.None -> 0
+    Atomic.load (Arc.get log_ref)
+
+export def gb85_subject :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let log_ref = ref log
+    let _ = match { let k = n; gb85_look (Maybe.Some (ref (Gb85Guard { id: k, log: Arc.share log_ref }))) } with
+        | Maybe.Some _ -> gb85_work log_ref 2
+        | Maybe.None -> 0
+    Atomic.load (Arc.get log_ref)
+
+export def gb85_loop :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let log_ref = ref log
+    let _ = ({ for i in [(ref (Gb85Guard { id: n, log: Arc.share log_ref })).id] do ignore i }, gb85_work log_ref 2)
+    Atomic.load (Arc.get log_ref)
+
+record Gb85Row { id: i64, items: [i64] }
+def gb85_load :: i64 -> Gb85Row = \n -> Gb85Row { id: n, items: Array.init 40 (\i -> n + i) }
+def gb85_items_of :: ref Gb85Row -> ref [i64] = \row -> ref row.items
+
+export def gb85_fused :: i64 -> i64 = \n ->
+    Array.map (\x -> x + 1) (gb85_items_of (ref (gb85_load n))) |> Array.fold (\sum x -> sum + x) 0
