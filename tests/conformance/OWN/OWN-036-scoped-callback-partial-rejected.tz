@@ -1,0 +1,16 @@
+def numbers :: i64 -> [i64] = \first -> Array.init 20 (\i -> first + i)
+
+let mut stock = numbers 10
+let handlers = new [(unit -> i64) -> i64] (2, \id next ->
+    if id == 0 then
+        let first = ref stock[0]
+        let _ = next ()
+        let other = numbers 900
+        deref first + 0 * other[0]
+    else
+        stock = []
+        0)
+Debug.print (handlers[0] (\() -> handlers[1] (\() -> 0)))
+
+// rule: OWN-036
+// expect: check-error E1005 line=4 kind=capture_exclusive_in_reusable_function
