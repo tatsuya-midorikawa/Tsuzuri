@@ -7,10 +7,10 @@
 | 優先度 | P1（`d128`・`f128` の桁数付きの書式と、後のプレースホルダーの途中で抜けるコードの組み合わせに限られる。wasm32 では、既定の設定で 2,600 回抜けると 16 MiB の上限に達し、正しいプログラムがトラップする。native ではメモリが増え続ける） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | PM03（D18 に、この登録漏れを「直していない」と記録している）・PR04・D13・B11 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（一時値の一覧に登録されない確保を探して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正と 2 のテストは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに解放する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `$"…"` と `u8$"…"` の、書式のバッファが 512 バイトを超えるプレースホルダー。native と wasm32 の全最適化レベル、`--backend fast` |
@@ -150,14 +150,40 @@ def lost :: own (i64 -> i64) -> i64 -> i64 -> i64 = \f n expected ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run --allocator counting` の既定・`-O0`・`-O0 --backend fast` で実行すると、2 行目が `5: 0, allocated 1, freed 1` になり、1 行目は変わらない。
-- [ ] `stay` と `leave` のテストが、`tsuzuri test` の native と `--target wasm32` の両方で通る。
-- [ ] 表の 10 個の関数が、引数 `3` と `4` で表の値を返し、解放されない数がどれも 0 になる（`node tests/features.mjs target/debug/tsuzuri interpolation_temporaries`）。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] ジャンプもループもない関数の `$"{price:.2}"` の `-O0` の IR が、修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_frontend string_interpolation::` が通る。
+- [x] `Main.tz` を `tsuzuri run --allocator counting` の既定・`-O0`・`-O0 --backend fast` で実行すると、2 行目が `5: 0, allocated 1, freed 1` になり、1 行目は変わらない。
+- [x] `stay` と `leave` のテストが、`tsuzuri test` の native と `--target wasm32` の両方で通る。
+- [x] 表の 10 個の関数が、引数 `3` と `4` で表の値を返し、解放されない数がどれも 0 になる（`node tests/features.mjs target/debug/tsuzuri interpolation_temporaries`）。
+- [x] `tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] ジャンプもループもない関数の `$"{price:.2}"` の `-O0` の IR が、修正の前後で変わらない。
+- [x] `cargo nextest run --locked --test suite_frontend string_interpolation::` が通る（本レーンでは `cargo test --locked --test suite_frontend string_interpolation::` で検証、ワークスペース全体の T2 は Phase 2 で実行）。
 
 ## 対象外
 
 - コールバックを入れたレコードの引数が、同じ場面で二重に解放されるか漏れる不具合。GB01 で直す。
 - `format_capacity` の見積もりを小さくして、`d128`・`f128` のバッファをスタックに置くこと。確保の回数を減らす変更で、漏れの修正とは別に考える。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/llvm_display.rs`（`number_piece`）: `@tz.alloc` で作業バッファ（`capacity > 512`）を確保する分岐で、`self.can_jump_out()` が真のときに `%tz.array`（field 0: `ptr {buffer}`, field 1: `i64 {capacity}`）を `insertvalue` で構築し、`Type::Array(Box::new(Type::Integer(8, false)))` として `self.remember_temporary(&byte_array, &array, &[])` に登録するようにした。
+  - 補間末尾の `@tz.free` はそのまま残し、通常の完了経路では `expression_mode` が `self.temporaries` を元の長さへ戻すため二重解放は起きない。
+  - テスト: `tests/fixtures/interpolation_temporaries/Main.tz` に `gb10_by_return`, `gb10_by_raise`, `gb10_by_continue`, `gb10_by_break`, `gb10_two_buffers`, `gb10_inner_literal`, `gb10_utf8_literal`, `gb10_long_f64`, `gb10_long_d64`, `gb10_long_exponent`, `gb10_leave_loop` を追加し、`tests/features.mjs`（`interpolation_temporaries`）に全ケースを追加した。
+  - 文書: `docs/architecture/03-frontend-and-types.md`（「文字列補間と書式指定」）にヒープ領域の作業バッファ登録を追記した。`docs/architecture.md` と `node scripts/gen-docs.mjs` は統合フェーズへ遅延。言語仕様・`tsuzuri-docs` は修正後の動作と一致するため変更なし。
+- 検証コマンドと結果:
+  - 再現確認（修正前 `74bfa6c3`）: `tsuzuri run target/scratch/gb10/repro/Main.tz --allocator counting` -> `4: 9, allocated 1, freed 1` / `5: 0, allocated 1, freed 0`。
+  - `cargo fmt --all -- --check`: passed。
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: passed。
+  - `node scripts/slot.mjs -- cargo build --locked`: passed。
+  - `tsuzuri run target/scratch/gb10/repro/Main.tz`（既定 / `-O0` / `-O0 --backend fast`、`--allocator counting`）: すべて `4: 9, allocated 1, freed 1` / `5: 0, allocated 1, freed 1`。
+  - `tsuzuri test target/scratch/gb10/wasm/Main.tz`（native / `--target wasm32`）: どちらも `2 passed; 0 failed; 0 ignored`。
+  - `diff -u apps-before.ll apps-after.ll` / `diff -u nojump-before.ll nojump-after.ll`（`-O0 --emit llvm`）: 差分 0 バイト。
+  - `node tests/features.mjs target/debug/tsuzuri interpolation_temporaries`: `native/WASM at O0/O3 passed`、`features: 60 cases passed`。
+  - `cargo test --locked --test suite_frontend string_interpolation::`: `18 passed; 0 failed; 0 ignored`。
+- 変更ファイル:
+  - `src/llvm_display.rs`
+  - `tests/fixtures/interpolation_temporaries/Main.tz`
+  - `tests/features.mjs`
+  - `docs/architecture/03-frontend-and-types.md`
+  - `_features/_completed/GB10-jump-leaks-formatted-hole-buffer.md`
+  - `_features/_completed/GB10-appendix-model.md`
+- チケットからの逸脱: なし（`cargo nextest` の代わりに `cargo test --locked --test suite_frontend string_interpolation::` を実行。`gen-docs.mjs` とワークスペース全体 T2 は Phase 2 で実行）。
