@@ -14,8 +14,10 @@ const compiler = resolve(process.argv[2] ?? "target/release/tsuzuri");
 const objdump = process.env.TSUZURI_OBJDUMP ?? "llvm-objdump";
 const fixture = "tests/fixtures/stack";
 const depth = 10_000_000n;
-// 2 for even and odd, 3 for the cycle of ca, cb and cc.
-const guaranteedCalls = 5;
+const localStringDepth = 1_000_000n;
+const localStringDigits = 5_888_896n;
+// 2 for even and odd, 3 for the cycle of ca, cb and cc, 2 for stack_local_string, 1 for gb34_first -> gb34_second (GB34).
+const guaranteedCalls = 8;
 const root = mkdtempSync(join(tmpdir(), "tsuzuri-stack-"));
 const exe = process.platform === "win32" ? ".exe" : "";
 
@@ -64,7 +66,12 @@ function callExports(path) {
     (imports[space] ??= {})[name] = () => 0;
   }
   const { exports } = new WebAssembly.Instance(module, imports);
-  return { even: () => exports.tz_stack_even(depth), cycle: () => exports.tz_stack_cycle(depth) };
+  return {
+    even: () => exports.tz_stack_even(depth),
+    cycle: () => exports.tz_stack_cycle(depth),
+    localString: () => exports.tz_stack_local_string(localStringDepth),
+    gb34C: () => exports.tz_stack_gb34_c(1n),
+  };
 }
 
 try {
@@ -74,7 +81,7 @@ try {
   for (const optimization of ["-O0", "-O3"]) {
     for (const extra of [[], ["--trap-info"], ["-g"]]) {
       const program = build(`native${optimization}${extra.join("")}${exe}`, [optimization, ...extra]);
-      assert.equal(run(program, []).stdout.replaceAll("\r\n", "\n"), `1\n${depth}\n`, `native ${optimization} ${extra}`);
+      assert.equal(run(program, []).stdout.replaceAll("\r\n", "\n"), `1\n${depth}\n${localStringDigits}\n192\n`, `native ${optimization} ${extra}`);
     }
     console.log(`stack: native ${optimization} ran a depth of ${depth} in the default, --trap-info and -g builds`);
   }
@@ -89,7 +96,7 @@ try {
   if (fast.status === 0) {
     for (const extra of [[], ["--trap-info"], ["-g"]]) {
       const program = build(`fast${extra.join("")}${exe}`, ["--backend", "fast", "-O0", ...extra]);
-      assert.equal(run(program, []).stdout.replaceAll("\r\n", "\n"), `1\n${depth}\n`, `fast ${extra}`);
+      assert.equal(run(program, []).stdout.replaceAll("\r\n", "\n"), `1\n${depth}\n${localStringDigits}\n192\n`, `fast ${extra}`);
     }
     console.log("stack: native --backend fast -O0 ran the same depth in the default, --trap-info and -g builds");
   } else {
@@ -125,9 +132,11 @@ try {
       const bytes = readFileSync(module);
       assert.ok(WebAssembly.validate(bytes), label);
       if (optimization === "-O0") assert.ok(returnCalls(module) >= guaranteedCalls, `${label}: ${returnCalls(module)} return_call`);
-      const { even, cycle } = callExports(module);
+      const { even, cycle, localString, gb34C } = callExports(module);
       assert.equal(even(), 1n, label);
       assert.equal(cycle(), depth, label);
+      assert.equal(localString(), localStringDigits, label);
+      assert.equal(gb34C(), 192n, label);
     }
     const object = build(`tail${optimization}.o`, ["--target", "wasm32", "--emit", "object", optimization, "--wasm-feature", "tail-call"]);
     assert.ok(wasmFeatures(readFileSync(object)).includes("+tail-call"), `tail-call ${optimization}`);

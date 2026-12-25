@@ -7,10 +7,10 @@
 | 優先度 | P1（1 回ごとに文字列などを作る末尾再帰のローカル関数が、約 100,000 回でスタックオーバーフローになる。仕様は 1,000,000 回でもスタックを使わないと約束している。関数値を介した再帰では、`Drop` の本体が、仕様と違う時点で動く） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | PR70・PM09・GA30・B09・PR69 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様に書いてある末尾呼び出しの扱いに戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 型付き AST の簡約（PR70）が動く `-O1`〜`-O3`（既定を含む）の `run`・`build`。`-O0`・`-Os`・`-Oz` と `--backend fast` は正しい |
@@ -52,7 +52,7 @@ def main :: unit -> i32 = \() ->
 
 - 期待する結果と根拠: `docs/language/06-numerics-recursion-abi.md` の「ローカルな `let rec`」は、同じ回数を約束しています。
   - 「グループを定義した本体からクロージャとして呼んだときも最初の反復からループになり、各反復のローカルは次の反復へ進む前に解放されます。`-O0` でも変わらず、深さ 1,000,000 の再帰もスタックを使いません。」
-  - 「グループのほかのメンバーへの末尾呼び出しは、グループが何も捕捉しないとき（上の `parity`）に限り、トップレベルの関数と同じく[保証された末尾呼び出し](../docs/language/06-numerics-recursion-abi.md#再帰とスタック)です。」
+  - 「グループのほかのメンバーへの末尾呼び出しは、グループが何も捕捉しないとき（上の `parity`）に限り、トップレベルの関数と同じく[保証された末尾呼び出し](../../docs/language/06-numerics-recursion-abi.md#再帰とスタック)です。」
 
 - 原因: ローカルな `let rec` の関数は、`$lambda` のモジュールの関数に持ち上げられ、自分自身への呼び出しは名前での呼び出し（`Function(User(id))`）になります。簡約器の `apply_known_call`（`src/llvm_simplify.rs`、2291 行）は、展開しない呼び出しを `materialize`（744 行）で作り直します。`materialize` は、捕捉のない `$lambda` の関数を、元の呼び先が名前でも `Closure(id, [])` と書きます（756〜763 行）。
   ループを作る判定（`src/self_tail.rs` の `is_self_callee`、233 行）は `Function(User(id))` だけを自分自身への呼び出しと見なすので、ループが作られません。相互再帰のグループを数える `tail_groups`（`src/llvm_escape.rs`、573 行）もクロージャを数えないので、グループのほかのメンバーへの呼び出しから `musttail` がなくなります。
@@ -177,17 +177,59 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` で `5888896` を表示する。
-- [ ] A の `count` は、wasm32 の `-O0`・`-O3` でも 1,000,000 回を終える（`node tests/features.mjs target/debug/tsuzuri local_recursion`）。
-- [ ] 文字列を作るローカルな相互再帰のグループは、1,000,000 回を native の `-O0`・`-O3`・`-O0 --backend fast` と、wasm32 の `--wasm-feature tail-call` の `-O0`・`-O3` で終える（`node tests/stack.mjs target/debug/tsuzuri`）。
-- [ ] ローカルな `down 3` のプログラムは、上の 6 通りで `leave 3`、`leave 2`、`leave 1`、`0` の順に表示する。
-- [ ] B の `Main.tz` は、上の 6 通りで `leave 0`、`leave 1`、`leave 2`、`0` の順に表示する。表の各形も `-O0` と同じ順になり、`Maybe.bind` の形は `tsuzuri run` と `tsuzuri build` の結果が同じになる。
-- [ ] C の `Main.tz` は、上の 6 通りで `release 1`、`second`、`2` の順に表示する。
-- [ ] 再帰しない関数へ関数値を渡す呼び出しと、`step (\k -> walk k) (n - 1)` のようにラムダを渡す呼び出しは、今と同じように展開される。修正の前からある `tests/fixtures/simplify` の関数の `-O3 --emit llvm` の出力は、1 バイトも変わらない。
-- [ ] `cargo test --locked --lib llvm::simplify::`、`cargo nextest run --locked --test suite_codegen`、`cargo nextest run --locked --test suite_frontend local_recursion::`、`node tests/stack.mjs target/debug/tsuzuri` が通る。
+- [x] A の `Main.tz` は、`tsuzuri run` の既定・`-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` で `5888896` を表示する。
+- [x] A の `count` は、wasm32 の `-O0`・`-O3` でも 1,000,000 回を終える（`node tests/features.mjs target/debug/tsuzuri local_recursion`）。
+- [x] 文字列を作るローカルな相互再帰のグループは、1,000,000 回を native の `-O0`・`-O3`・`-O0 --backend fast` と、wasm32 の `--wasm-feature tail-call` の `-O0`・`-O3` で終える（`node tests/stack.mjs target/debug/tsuzuri`）。
+- [x] ローカルな `down 3` のプログラムは、上の 6 通りで `leave 3`、`leave 2`、`leave 1`、`0` の順に表示する。
+- [x] B の `Main.tz` は、上の 6 通りで `leave 0`、`leave 1`、`leave 2`、`0` の順に表示する。表の各形も `-O0` と同じ順になり、`Maybe.bind` の形は `tsuzuri run` と `tsuzuri build` の結果が同じになる。
+- [x] C の `Main.tz` は、上の 6 通りで `release 1`、`second`、`2` の順に表示する。
+- [x] 再帰しない関数へ関数値を渡す呼び出しと、`step (\k -> walk k) (n - 1)` のようにラムダを渡す呼び出しは、今と同じように展開される。修正の前からある `tests/fixtures/simplify` の関数の `-O3 --emit llvm` の出力は、1 バイトも変わらない。
+- [x] `cargo test --locked --lib llvm::simplify::`、`cargo nextest run --locked --test suite_codegen`、`cargo nextest run --locked --test suite_frontend local_recursion::`、`node tests/stack.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - `Maybe { }`・`Result { }` の最後の `return!` が、自分自身への末尾呼び出しになること（GB45）。簡約器より前の別のパスで起きる。
 - 引数の解放の順（GA70 と GB33）と、保証された末尾呼び出しの条件の誤り（GD04）。
 - `src/llvm_simplify.rs` のほかの不具合。同じファイルを変えるので、1 つずつマージする。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/llvm.rs`: `lower_std_builders` で `io_direct::run_direct_io` の直後・最初の `simplify::run` の前に `escape::tail_groups` を計算し、簡約器とコード生成（`emit_program_in_sections`）の両方へ渡すよう変更。`simplify::run` が新規作成した `$lambda` には `tail_groups.len()..simplified.functions.len()` の単独グループ番号を追加し、再計算による相互再帰グループの消失（C）を防止。`emit_program_in` / `emit_program_in_sections` のテスト呼び出し（`src/llvm/tests.rs`）には `None` を渡すよう更新。
+- `src/llvm_simplify.rs`: `run` に `tail_groups: &[usize]` パラメータを追加（`Simplifier<'a, 'g>` で戻り値のライフタイム `'a` から分離）、`simplify_function` で `self.current_fn = id` を記録し、`is_known_fn_allowed` で `self.tail_group(id) == self.tail_group(self.current_fn)` のとき `false` を返すよう変更。捕捉のないローカル `let rec` の名前呼び出し保持（A）と、関数値経由の再帰呼び出しの直接化防止（B）を実現。モジュール内の 3 つのユニットテスト呼び出しも `&escape::tail_groups(...)` を渡すよう更新。
+- `docs/architecture/04-ownership-and-lowering.md`: 簡約の規則 A〜F の段落に、`escape::tail_groups` の計算時点・新規 `$lambda` の単独グループ付与・同一グループの `is_known_fn_allowed` 除外を追記（`docs/architecture.md` の再生成は Phase 2 統合時に実施）。
+- 回帰テスト:
+  - `tests/fixtures/local_recursion/Main.tz`, `tests/features.mjs` (`local_recursion`): `digit_sum`（`1000000` -> `5888896`）を追加。
+  - `tests/fixtures/stack/Main.tz`, `tests/stack.mjs`: 文字列生成を行うローカル相互再帰 `stack_local_string`（`1000000` -> `5888896`）および C の回帰 `stack_gb34_c`（`1` -> `192`）を追加し、`guaranteedCalls` を `5` から `8` へ更新（既定 WASM は保証された末尾呼び出しを持たないため C は `stack` に配置）。
+  - `tests/fixtures/simplify/Main.tz`, `tests/features.mjs` (`simplify`): `gb34_down`（`3210`）および B の全 7 形式（`gb34_b_step`, `gb34_b_local`, `gb34_b_pipe`, `gb34_b_field`, `gb34_b_comp`, `gb34_b_mutual`, `gb34_b_maybe`、すべて `1230`）を `Gb84Token` の解放ログで追加。
+  - `tests/simplify.rs`: `gb34_preserves_tail_call_kinds_and_still_inlines_lambda_wrappers` を追加し、A の自己末尾ループ化（`br label %loop`、自己 `call` なし）、ローカル相互再帰の `musttail call` 保持（2 件）、`step walk_direct` の非ループ化、`step (\k -> walk_lambda k)` の展開維持、C の `musttail call` 保持を検証。
+
+### 検証結果
+- `tests/fixtures/simplify` の修正前後 `-O3 --emit llvm` diff: バイト単位で完全一致（`BYTE-FOR-BYTE IDENTICAL`、20,219 行）。
+- 再現プログラム（A, `down`, B, C, `b_local`, `b_pipe`, `b_field`, `b_comp`, `b_mutual`, `b_maybe`）を既定・`-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast`（`b_maybe` は `build -O3` も含む）で実行し、全件期待出力を確認。
+- `cargo fmt --all -- --check`: 成功。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 警告 0 で成功。
+- `node scripts/slot.mjs -- cargo test --locked --lib llvm::simplify::`: `16 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_codegen`: 終了コード 0。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_codegen -- simplify`: `15 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_frontend local_recursion::`: 終了コード 0。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_frontend -- local_recursion::`: `15 passed; 0 failed`。
+- `node tests/features.mjs target/debug/tsuzuri local_recursion simplify`: `local_recursion` 133 件・`simplify` 112 件すべて通過（native/WASM の `-O0`/`-O3`）。
+- `TSUZURI_OBJDUMP=/opt/homebrew/Cellar/llvm/23.1.7_1/bin/llvm-objdump node tests/stack.mjs target/debug/tsuzuri`: 全項目通過（native `-O0`/`-O3`/`--backend fast -O0`、wasm32 既定、wasm32 `--wasm-feature tail-call` `-O0`/`-O3`、キャッシュ分離、無効オプション拒否）。
+
+### チケットからの差分・Phase 2 への引き継ぎ
+- C の実行時テストは、既定の WASM ビルドが保証された末尾呼び出しを持たないため（`simplify` fixture の WASM `-O0` で `912` になる）、`tests/fixtures/stack/Main.tz`（`stack_gb34_c`）と `tests/stack.mjs` に配置した。IR 検証は `tests/simplify.rs` にも追加した。
+- `docs/architecture.md` の再生成（`node scripts/gen-docs.mjs`）、`_features/README.md` 更新、フルワークスペース T2 検証は Phase 2 統合時に実施する。
+
+### 変更ファイル
+- `src/llvm.rs`
+- `src/llvm_simplify.rs`
+- `src/llvm/tests.rs`
+- `docs/architecture/04-ownership-and-lowering.md`
+- `tests/fixtures/local_recursion/Main.tz`
+- `tests/fixtures/stack/Main.tz`
+- `tests/fixtures/simplify/Main.tz`
+- `tests/features.mjs`
+- `tests/stack.mjs`
+- `tests/simplify.rs`
+- `_features/_completed/GB34-simplifier-keeps-tail-call-kinds.md`

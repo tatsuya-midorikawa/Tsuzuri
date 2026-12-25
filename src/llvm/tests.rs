@@ -2649,6 +2649,7 @@ def unused :: i64 -> i64 = \\x ->\n\
             },
             concurrency,
             Drain::InRequestOrder,
+            None,
             &mut stats,
         )
         .unwrap();
@@ -2668,6 +2669,7 @@ def unused :: i64 -> i64 = \\x ->\n\
                 },
                 concurrency,
                 Drain::DepthFirst,
+                None,
                 &mut stats,
             )
             .unwrap();

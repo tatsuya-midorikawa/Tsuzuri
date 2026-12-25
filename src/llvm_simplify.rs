@@ -212,11 +212,16 @@ impl Known {
 }
 
 /// Simplifies `module` when any rule applies; returns `Cow::Borrowed(module)` otherwise.
-pub(super) fn run(module: &CheckedModule, options: Options) -> Cow<'_, CheckedModule> {
+pub(super) fn run<'a>(
+    module: &'a CheckedModule,
+    options: Options,
+    tail_groups: &[usize],
+) -> Cow<'a, CheckedModule> {
     if module.functions.is_empty() {
         return Cow::Borrowed(module);
     }
-    let mut simplifier = Simplifier::new(module, options);
+    debug_assert_eq!(tail_groups.len(), module.functions.len());
+    let mut simplifier = Simplifier::new(module, options, tail_groups);
     let mut new_bodies: Vec<Option<TypedExpr>> = Vec::with_capacity(module.functions.len());
     for id in 0..module.functions.len() {
         let rewritten = simplifier.simplify_function(id);
@@ -301,19 +306,21 @@ impl FnState {
     }
 }
 
-pub(super) struct Simplifier<'a> {
+pub(super) struct Simplifier<'a, 'g> {
     module: &'a CheckedModule,
     original_len: usize,
     new_lambdas: Vec<CheckedFunction>,
     recursive: Vec<bool>,
+    tail_groups: &'g [usize],
+    current_fn: usize,
     body_nodes: Vec<usize>,
     options: Options,
     next_local: usize,
     changed: bool,
 }
 
-impl<'a> Simplifier<'a> {
-    fn new(module: &'a CheckedModule, options: Options) -> Self {
+impl<'a, 'g> Simplifier<'a, 'g> {
+    fn new(module: &'a CheckedModule, options: Options, tail_groups: &'g [usize]) -> Self {
         let original_len = module.functions.len();
         let recursive = escape::recursive_functions(module);
         let body_nodes = module
@@ -327,6 +334,8 @@ impl<'a> Simplifier<'a> {
             original_len,
             new_lambdas: Vec::new(),
             recursive,
+            tail_groups,
+            current_fn: 0,
             body_nodes,
             options,
             next_local,
@@ -356,6 +365,10 @@ impl<'a> Simplifier<'a> {
         self.recursive.get(id).copied().unwrap_or(false)
     }
 
+    fn tail_group(&self, id: usize) -> usize {
+        self.tail_groups.get(id).copied().unwrap_or(id)
+    }
+
     fn func_nodes(&self, id: usize) -> usize {
         if id < self.original_len {
             self.body_nodes[id]
@@ -367,6 +380,7 @@ impl<'a> Simplifier<'a> {
     }
 
     fn simplify_function(&mut self, id: usize) -> Option<TypedExpr> {
+        self.current_fn = id;
         let func = &self.module.functions[id];
         let base_nodes = self.body_nodes[id];
         let saved_lambdas = self.new_lambdas.len();
@@ -393,6 +407,9 @@ impl<'a> Simplifier<'a> {
     }
 
     fn is_known_fn_allowed(&self, id: usize) -> bool {
+        if self.tail_group(id) == self.tail_group(self.current_fn) {
+            return false;
+        }
         let Some(f) = self.func(id) else {
             return false;
         };
@@ -1969,7 +1986,7 @@ impl<'a> Simplifier<'a> {
         saved_fields: &mut Vec<SavedFieldEntry>,
     ) {
         fn walk(
-            simplifier: &Simplifier<'_>,
+            simplifier: &Simplifier<'_, '_>,
             root_local: usize,
             expr: &TypedExpr,
             path: &mut Vec<usize>,
@@ -4260,7 +4277,8 @@ mod tests {
 
     fn simplify_source(source: &str, options: Options) -> (CheckedModule, Cow<'_, CheckedModule>) {
         let module = crate::analyze(source).expect("source must analyze");
-        let simplified = run(&module, options);
+        let groups = escape::tail_groups(&module);
+        let simplified = run(&module, options, &groups);
         // Boxed/leaked not possible; return owned copy for inspection.
         let owned_sim = Cow::Owned(simplified.into_owned());
         (module, owned_sim)
@@ -4431,7 +4449,7 @@ def inc :: i64 -> i64 = \\x -> x + 1
 def mk :: unit -> (i64 -> i64) = \\() -> triple >> inc
 ";
         let (orig, sim1) = simplify_source(source, Options::default());
-        let sim2 = run(&orig, Options::default());
+        let sim2 = run(&orig, Options::default(), &escape::tail_groups(&orig));
         let mk1 = sim1.functions.iter().find(|f| f.name == "mk").unwrap();
         let mk2 = sim2.functions.iter().find(|f| f.name == "mk").unwrap();
         assert_eq!(format!("{:?}", mk1.body), format!("{:?}", mk2.body));
@@ -4811,7 +4829,7 @@ def run2b :: i64 -> i64 = \\n ->
 "
         );
         let module = crate::analyze_current(&source).expect("ga76 source must analyze");
-        let sim = run(&module, Options::default());
+        let sim = run(&module, Options::default(), &escape::tail_groups(&module));
         assert!(sim.functions.iter().any(|f| f.name == "run1a"));
         assert!(sim.functions.iter().any(|f| f.name == "run2b"));
     }
@@ -4846,7 +4864,7 @@ def run_case :: bool -> i64 -> i64 = \flag n ->
     log
 "#;
         let module = crate::analyze_current(source).expect("gb85 match subject source");
-        let sim = run(&module, Options::default());
+        let sim = run(&module, Options::default(), &escape::tail_groups(&module));
         let run_fn = sim
             .functions
             .iter()

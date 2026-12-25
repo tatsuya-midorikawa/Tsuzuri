@@ -858,3 +858,100 @@ export def ga76_2c :: i64 -> i64 = \n ->
 
 def ga76_app2d :: (i64 -> i64) -> Ga76Q -> i64 = \g q -> g 1 + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x) + ga76_rd (ref q.p.x)
 export def ga76_2d :: i64 -> i64 = \v -> ga76_app2d (\x -> x * 2) (Ga76Q { p: Ga76P { x: v, y: 2 }, z: 3 })
+
+// GB34: simplification preserves tail-call kind for local `let rec`, indirect recursive calls, and mutual recursion.
+def gb34_step :: (Arc<Atomic<i64>> -> i64 -> i64) -> own Arc<Atomic<i64>> -> i64 -> i64 = \next log n ->
+    next log n
+
+def gb34_step_own :: own (Arc<Atomic<i64>> -> i64 -> i64) -> own Arc<Atomic<i64>> -> i64 -> i64 = \next log n ->
+    next log n
+
+record Gb34Rule { apply: Arc<Atomic<i64>> -> i64 -> i64 }
+
+def gb34_dec_pair :: own (Arc<Atomic<i64>> * i64) -> (Arc<Atomic<i64>> * i64) = \(log, n) ->
+    (log, n - 1)
+
+def gb34_read_log :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    Atomic.load (Arc.get log)
+
+export def gb34_down :: i64 -> i64 = \start ->
+    let log = Arc.new (Atomic.create 0)
+    let rec down = \n ->
+        if n == 0 then 0
+        else
+            let _level = Gb84Token { digit: n, log: Arc.share (ref log) }
+            down (n - 1)
+    let r = down start
+    gb34_read_log (ref log) * 10 + r
+
+def rec gb34_walk_step :: own Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let _level = Gb84Token { digit: n + 1, log: Arc.share (ref log) }
+    if n == 0 then 0 else gb34_step gb34_walk_step (Arc.share (ref log)) (n - 1)
+
+export def gb34_b_step :: i64 -> i64 = \start ->
+    let log = Arc.new (Atomic.create 0)
+    let r = gb34_walk_step (Arc.share (ref log)) start
+    gb34_read_log (ref log) * 10 + r
+
+def rec gb34_walk_local :: own Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let _level = Gb84Token { digit: n + 1, log: Arc.share (ref log) }
+    if n == 0 then 0
+    else
+        let next = gb34_walk_local
+        next (Arc.share (ref log)) (n - 1)
+
+export def gb34_b_local :: i64 -> i64 = \start ->
+    let log = Arc.new (Atomic.create 0)
+    let r = gb34_walk_local (Arc.share (ref log)) start
+    gb34_read_log (ref log) * 10 + r
+
+def rec gb34_walk_pipe :: own Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let _level = Gb84Token { digit: n + 1, log: Arc.share (ref log) }
+    if n == 0 then 0 else (n - 1) |> gb34_step_own gb34_walk_pipe (Arc.share (ref log))
+
+export def gb34_b_pipe :: i64 -> i64 = \start ->
+    let log = Arc.new (Atomic.create 0)
+    let r = gb34_walk_pipe (Arc.share (ref log)) start
+    gb34_read_log (ref log) * 10 + r
+
+def rec gb34_walk_field :: own Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let _level = Gb84Token { digit: n + 1, log: Arc.share (ref log) }
+    if n == 0 then 0
+    else
+        let rule = Gb34Rule { apply: gb34_walk_field }
+        rule.apply (Arc.share (ref log)) (n - 1)
+
+export def gb34_b_field :: i64 -> i64 = \start ->
+    let log = Arc.new (Atomic.create 0)
+    let r = gb34_walk_field (Arc.share (ref log)) start
+    gb34_read_log (ref log) * 10 + r
+
+def rec gb34_walk_comp :: own (Arc<Atomic<i64>> * i64) -> i64 = \(log, n) ->
+    let _level = Gb84Token { digit: n + 1, log: Arc.share (ref log) }
+    if n == 0 then 0 else (gb34_dec_pair >> gb34_walk_comp) (Arc.share (ref log), n)
+
+export def gb34_b_comp :: i64 -> i64 = \start ->
+    let log = Arc.new (Atomic.create 0)
+    let r = gb34_walk_comp (Arc.share (ref log), start)
+    gb34_read_log (ref log) * 10 + r
+
+def rec gb34_even :: own Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let _level = Gb84Token { digit: n + 1, log: Arc.share (ref log) }
+    if n == 0 then 0 else gb34_step gb34_odd (Arc.share (ref log)) (n - 1)
+and gb34_odd :: own Arc<Atomic<i64>> -> i64 -> i64 = \log n ->
+    let _level = Gb84Token { digit: n + 1, log: Arc.share (ref log) }
+    if n == 0 then 1 else gb34_step gb34_even (Arc.share (ref log)) (n - 1)
+
+export def gb34_b_mutual :: i64 -> i64 = \start ->
+    let log = Arc.new (Atomic.create 0)
+    let r = gb34_even (Arc.share (ref log)) start
+    gb34_read_log (ref log) * 10 + r
+
+def rec gb34_walk_maybe :: own (Arc<Atomic<i64>> * i64) -> Maybe<i64> = \(log, n) ->
+    let _level = Gb84Token { digit: n + 1, log: Arc.share (ref log) }
+    if n == 0 then Some 0 else Some (Arc.share (ref log), n - 1) |> Maybe.bind gb34_walk_maybe
+
+export def gb34_b_maybe :: i64 -> i64 = \start ->
+    let log = Arc.new (Atomic.create 0)
+    let r = Maybe.or (-1) (gb34_walk_maybe (Arc.share (ref log), start))
+    gb34_read_log (ref log) * 10 + r

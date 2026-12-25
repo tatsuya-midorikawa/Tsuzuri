@@ -16,6 +16,48 @@ fn rec ca n acc = if n == 0 then acc else cb (n - 1) (acc + 1)
 and cb n acc = if n == 0 then acc else cc (n - 1) (acc + 1)
 and cc n acc = if n == 0 then acc else ca (n - 1) (acc + 1)
 
+// GB34 A: a local mutual-recursion group with no captures that allocates a string per call keeps
+// guaranteed tail calls, so 1,000,000 iterations run in constant stack.
+export def stack_local_string :: own i64 -> i64
+fn stack_local_string limit =
+    let rec step_a = \n total ->
+        if n == 0 then total
+        else
+            let text = $"{n}"
+            step_b (n - 1) (total + text.length)
+    and step_b = \n total ->
+        if n == 0 then total
+        else
+            let text = $"{n}"
+            step_a (n - 1) (total + text.length)
+    step_a limit 0
+
+// GB34 C: removing `Again -> first log n` during simplification must not drop the mutual-recursion
+// group shared with `first`, so `_part` still drops before `second` writes digit 9 (expected: 192).
+record PartToken { digit: i64, log: Arc<Atomic<i64>> }
+instance Drop<PartToken> {
+    fn drop token =
+        let cell = Arc.get (ref token.log)
+        Atomic.store cell (Atomic.load cell * 10 + token.digit)
+}
+union Gb34Mode = Gb34Once | Gb34Again
+def rec gb34_first :: own Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let _part = PartToken { digit: n, log: Arc.share (ref log) }
+    gb34_second log (n + 1)
+and gb34_second :: own Arc<Atomic<i64>> -> own i64 -> i64 = \log n ->
+    let cell = Arc.get (ref log)
+    Atomic.store cell (Atomic.load cell * 10 + 9)
+    let mode = Gb34Once
+    match mode with
+    | Gb34Once -> n
+    | Gb34Again -> gb34_first log n
+
+export def stack_gb34_c :: own i64 -> i64
+fn stack_gb34_c start =
+    let log = Arc.new (Atomic.create 0)
+    let r = gb34_first (Arc.share (ref log)) start
+    Atomic.load (Arc.get (ref log)) * 10 + r
+
 export def stack_even :: own i64 -> i64
 fn stack_even n = if even n then 1 else 0
 
@@ -25,4 +67,6 @@ fn stack_cycle n = ca n 0
 def main :: own unit -> i32 = \() ->
     do! IO.puts (stack_even 10000000)
     do! IO.puts (stack_cycle 10000000)
+    do! IO.puts (stack_local_string 1000000)
+    do! IO.puts (stack_gb34_c 1)
     0

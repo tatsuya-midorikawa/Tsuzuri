@@ -2350,6 +2350,7 @@ const suites = {
       // The members of a group in the body of a computation are bound together.
       ...[0n, 1n, 10n, 7n, 1000n].map((n) => ["task_group", [n], n % 2n === 0n ? 1n : 0n]),
       ...[0n, 1n, 10n, 7n, 1000n].map((n) => ["task_group_after_bind", [n], n % 2n === 0n ? 1n : 0n]),
+      ...[[0n, 0n], [10n, 11n], [1000000n, 5888896n]].map(([n, expected]) => ["digit_sum", [n], expected]),
     ],
     inspect(ir) {
       const lifted = ir.split("\ndefine ").filter((body) => /^internal (?:fastcc )?\S+ @tz\.fn\.\$lambda\.\d+\(/.test(body));
@@ -4147,6 +4148,14 @@ const suites = {
       ["ga76_2b", [500n], 1500n],
       ["ga76_2c", [500n], 1500n],
       ["ga76_2d", [1000n], 29002n],
+      ["gb34_down", [3n], 3210n],
+      ["gb34_b_step", [2n], 1230n],
+      ["gb34_b_local", [2n], 1230n],
+      ["gb34_b_pipe", [2n], 1230n],
+      ["gb34_b_field", [2n], 1230n],
+      ["gb34_b_comp", [2n], 1230n],
+      ["gb34_b_mutual", [2n], 1230n],
+      ["gb34_b_maybe", [2n], 1230n],
     ],
     traps: [
       ["trap_second_arg", []],

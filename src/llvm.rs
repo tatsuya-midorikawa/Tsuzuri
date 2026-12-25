@@ -3004,10 +3004,10 @@ fn lower_std_builders<'a>(
     module: &'a CheckedModule,
     instrumentation: Instrumentation<'_>,
     wasm: bool,
-) -> std::borrow::Cow<'a, CheckedModule> {
+) -> (std::borrow::Cow<'a, CheckedModule>, Option<Vec<usize>>) {
     let module = ce_inline::inline_std_sync_ces(module);
     if instrumentation.coverage.is_some() {
-        return module;
+        return (module, None);
     }
     let module = io_direct::run_direct_io(module);
     let mut current = module;
@@ -3015,6 +3015,8 @@ fn lower_std_builders<'a>(
         && instrumentation.debug.is_none()
         && crate::overflow::active().is_none()
     {
+        // Compute mutual-recursion groups before simplification removes calls or rewrites callees (GB34).
+        let mut tail_groups = escape::tail_groups(&current);
         let opts = simplify::Options {
             traps: instrumentation.traps,
             wasm,
@@ -3022,12 +3024,13 @@ fn lower_std_builders<'a>(
         };
         for _ in 0..12 {
             let simplified = match current {
-                std::borrow::Cow::Borrowed(m) => simplify::run(m, opts),
-                std::borrow::Cow::Owned(m) => match simplify::run(&m, opts) {
+                std::borrow::Cow::Borrowed(m) => simplify::run(m, opts, &tail_groups),
+                std::borrow::Cow::Owned(m) => match simplify::run(&m, opts, &tail_groups) {
                     std::borrow::Cow::Borrowed(_) => std::borrow::Cow::Owned(m),
                     std::borrow::Cow::Owned(s) => std::borrow::Cow::Owned(s),
                 },
             };
+            tail_groups.extend(tail_groups.len()..simplified.functions.len());
             let (next, fused) = match simplified {
                 std::borrow::Cow::Borrowed(m) => {
                     let out = fusion_law::run(m, opts);
@@ -3044,8 +3047,9 @@ fn lower_std_builders<'a>(
                 break;
             }
         }
+        return (current, Some(tail_groups));
     }
-    current
+    (current, None)
 }
 
 pub fn specialization_report(module: &CheckedModule) -> Result<SpecializationStats, Diagnostic> {
@@ -3102,7 +3106,7 @@ fn emit_program_tracked_with_reachability_stats(
     debug_output: bool,
     instrumentation: Instrumentation<'_>,
 ) -> Result<(EmittedWithReachability, SpecializationStats), Diagnostic> {
-    let inlined_module = lower_std_builders(module, instrumentation, wasm);
+    let (inlined_module, tail_groups) = lower_std_builders(module, instrumentation, wasm);
     let module = inlined_module.as_ref();
     // Layouts that depend on the target (the null-pointer niche) read it while the program is
     // emitted, in both passes.
@@ -3118,6 +3122,7 @@ fn emit_program_tracked_with_reachability_stats(
         instrumentation,
         concurrency,
         Drain::InRequestOrder,
+        tail_groups.as_deref(),
         &mut stats,
     )?;
     let (output, marks, symbols, function_names, plan) = if !stats.exhausted {
@@ -3137,6 +3142,7 @@ fn emit_program_tracked_with_reachability_stats(
             instrumentation,
             concurrency,
             Drain::DepthFirst,
+            tail_groups.as_deref(),
             &mut stats,
         )?
     };
@@ -3584,6 +3590,7 @@ fn emit_program_in(
     instrumentation: Instrumentation<'_>,
     concurrency: ConcurrencyTraits,
     drain: Drain,
+    precomputed_tail_groups: Option<&[usize]>,
     stats: &mut SpecializationStats,
 ) -> Result<EmittedPass, Diagnostic> {
     emit_program_in_sections(
@@ -3595,6 +3602,7 @@ fn emit_program_in(
         instrumentation,
         concurrency,
         drain,
+        precomputed_tail_groups,
         stats,
         None,
     )
@@ -3610,6 +3618,7 @@ fn emit_program_in_sections(
     instrumentation: Instrumentation<'_>,
     concurrency: ConcurrencyTraits,
     drain: Drain,
+    precomputed_tail_groups: Option<&[usize]>,
     stats: &mut SpecializationStats,
     mut sections_out: Option<&mut Vec<String>>,
 ) -> Result<EmittedPass, Diagnostic> {
@@ -3835,7 +3844,10 @@ fn emit_program_in_sections(
     let entry_facts: std::sync::Arc<crate::ranges::EntryTable> =
         std::sync::Arc::new(crate::ranges::entry_table(module));
     let tail_groups: std::sync::Arc<[usize]> = if tail_calls {
-        escape::tail_groups(module).into()
+        match precomputed_tail_groups {
+            Some(groups) => std::sync::Arc::from(groups),
+            None => escape::tail_groups(module).into(),
+        }
     } else {
         std::sync::Arc::new([])
     };
@@ -5719,7 +5731,7 @@ fn emit_program_sections_direct(
 ) -> Result<Option<(Vec<String>, crate::runtime_cache::RuntimeSymbols)>, Diagnostic> {
     // Apply the same builder lowering to structured-section codegen-unit emission as
     // `emit_program_tracked_with_reachability`.
-    let inlined_module = lower_std_builders(module, instrumentation, wasm);
+    let (inlined_module, tail_groups) = lower_std_builders(module, instrumentation, wasm);
     let module = inlined_module.as_ref();
     let mut sections = Vec::new();
     let (_, _, syms, _, _) = emit_program_in_sections(
@@ -5731,6 +5743,7 @@ fn emit_program_sections_direct(
         instrumentation,
         concurrency,
         Drain::InRequestOrder,
+        tail_groups.as_deref(),
         stats,
         Some(&mut sections),
     )?;
