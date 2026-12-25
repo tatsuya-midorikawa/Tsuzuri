@@ -147,3 +147,55 @@ fn owned_loop count =
         total = total + text.length
         index = index + 1
     total
+
+// GB10: heap-allocated numeric formatting buffers (> 512 bytes) must be freed when a later hole
+// exits via `return`, `break`, `continue`, or a caught exception.
+export def gb10_by_return :: i64 -> i64
+fn gb10_by_return n = ($"{12.5qm:.2} {({ if n % 2 == 1 then return 0; n })}").length
+
+export def gb10_by_raise :: i64 -> i64
+fn gb10_by_raise n =
+    match (try $"{12.5qm:.2} {@checked (n % 2 * 4611686018427387904 * 2)}" with | e -> e) with
+    | Ok text -> text.length
+    | Error _ -> 0
+
+export def gb10_by_continue :: i64 -> i64
+fn gb10_by_continue n =
+    let mut sum = 0
+    for i in 0 ..< 10 do
+        sum = sum + ($"{12.5qm:.2} {({ if n % 2 == 1 then continue; i })}").length
+    sum
+
+export def gb10_by_break :: i64 -> i64
+fn gb10_by_break n =
+    let mut sum = 0
+    for i in 0 ..< 10 do
+        sum = sum + ($"{12.5qm:.2} {({ if n % 2 == 1 then break; i })}").length
+    sum
+
+export def gb10_two_buffers :: i64 -> i64
+fn gb10_two_buffers n =
+    let wide: f128 = 1.5
+    ($"{12.5qm:.2} {wide:.3f} {({ if n % 2 == 1 then return 0; n })}").length
+
+export def gb10_inner_literal :: i64 -> i64
+fn gb10_inner_literal n = ($"{12.5qm:.2} {$"{12.5qm:.3} {({ if n % 2 == 1 then return 0; n })}"}").length
+
+export def gb10_utf8_literal :: i64 -> i64
+fn gb10_utf8_literal n = (u8$"{12.5qm:.2} {({ if n % 2 == 1 then return 0; n })}").length
+
+export def gb10_long_f64 :: i64 -> i64
+fn gb10_long_f64 n = ($"{1.5:.188} {({ if n % 2 == 1 then return 0; n })}").length
+
+export def gb10_long_d64 :: i64 -> i64
+fn gb10_long_d64 n = ($"{1.5m:.112} {({ if n % 2 == 1 then return 0; n })}").length
+
+export def gb10_long_exponent :: i64 -> i64
+fn gb10_long_exponent n = ($"{1.5:.489e} {({ if n % 2 == 1 then return 0; n })}").length
+
+export def gb10_leave_loop :: i64 -> i64
+fn gb10_leave_loop rounds =
+    let mut sum = 0
+    for _ in 0 ..< rounds do
+        sum = sum + gb10_by_return 3
+    sum
