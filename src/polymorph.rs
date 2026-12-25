@@ -3008,10 +3008,16 @@ impl Checker<'_> {
                 span,
             ));
         }
-        if builtin == Builtin::WasmHeapFits {
+        if matches!(
+            builtin,
+            Builtin::WasmHeapFits
+                | Builtin::VecTryCapacity
+                | Builtin::VecCapMissing
+                | Builtin::VecCapFailed
+        ) {
             return Err(Diagnostic::of(
                 DiagnosticKind::PrivateStdPrimitive,
-                "$wasm.__heap_fits is internal to the compiler",
+                "this builtin is internal to the compiler",
                 span,
             ));
         }

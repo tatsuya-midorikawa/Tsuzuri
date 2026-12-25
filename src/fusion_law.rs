@@ -1269,7 +1269,11 @@ impl<'a> FusionCtx<'a> {
             if bindings.iter().any(|(_, init)| {
                 matches!(
                     match_builtin_call(init, self.module),
-                    Some((Builtin::VecWithCapacity | Builtin::VecEmpty, _, _))
+                    Some((
+                        Builtin::VecWithCapacity | Builtin::VecTryCapacity | Builtin::VecEmpty,
+                        _,
+                        _
+                    ))
                 )
             }) {
                 break (bindings, result);
@@ -1283,18 +1287,21 @@ impl<'a> FusionCtx<'a> {
         // Locate builder init `let mut b = Vec.with_cap n` or `Vec.empty()`.
         let mut found = None;
         for (idx, (local, init)) in bindings.iter().enumerate() {
-            let Some((builtin, _types, args)) = match_builtin_call(init, self.module) else {
+            let Some((builtin, types, args)) = match_builtin_call(init, self.module) else {
                 continue;
             };
-            let cap = match (builtin, args) {
-                (Builtin::VecWithCapacity, [n]) => Some((n.clone(), init.span)),
-                (Builtin::VecEmpty, []) => None,
+            let (cap, prior_try_elem) = match (builtin, args) {
+                (Builtin::VecWithCapacity, [n]) => (Some((n.clone(), init.span)), None),
+                (Builtin::VecTryCapacity, [n]) => {
+                    (Some((n.clone(), init.span)), types.get(1).cloned())
+                }
+                (Builtin::VecEmpty, []) => (None, None),
                 _ => continue,
             };
-            found = Some((idx, local.id, cap));
+            found = Some((idx, local.id, cap, prior_try_elem));
             break;
         }
-        let (b_idx, b_id, cap) = found?;
+        let (b_idx, b_id, cap, prior_try_elem) = found?;
         let bounded = cap.is_some();
 
         // Check `result` is a valid finish over `b_id` (allow a single-use trailing alias).
@@ -1353,6 +1360,7 @@ impl<'a> FusionCtx<'a> {
         if push_count == 0 {
             return None;
         }
+        let cap_span = cap.as_ref().map(|(_, s)| *s);
         let effective_cap = if bounded && !saw_growing_push {
             cap.map(|(c, _)| c)
         } else {
@@ -1385,6 +1393,8 @@ impl<'a> FusionCtx<'a> {
             prefix_bindings,
             builder_id: b_id,
             cap: effective_cap,
+            prior_try_elem,
+            cap_span,
             body_bindings,
             elem_ty: elem_ty.clone(),
             is_list: finish_is_list,
@@ -1408,20 +1418,23 @@ impl<'a> FusionCtx<'a> {
         }
         let mut found = None;
         for (idx, (local, init)) in preceding.iter().enumerate() {
-            let Some((builtin, _types, args)) = match_builtin_call(init, self.module) else {
+            let Some((builtin, types, args)) = match_builtin_call(init, self.module) else {
                 continue;
             };
-            let cap = match (builtin, args) {
-                (Builtin::VecWithCapacity, [n]) => Some((n.clone(), init.span)),
-                (Builtin::VecEmpty, []) => None,
+            let (cap, prior_try_elem) = match (builtin, args) {
+                (Builtin::VecWithCapacity, [n]) => (Some((n.clone(), init.span)), None),
+                (Builtin::VecTryCapacity, [n]) => {
+                    (Some((n.clone(), init.span)), types.get(1).cloned())
+                }
+                (Builtin::VecEmpty, []) => (None, None),
                 _ => continue,
             };
             if let Some(is_list) = match_builder_finish(finish_expr, local.id, self.module) {
-                found = Some((idx, local.id, cap, is_list));
+                found = Some((idx, local.id, cap, prior_try_elem, is_list));
                 break;
             }
         }
-        let (b_idx, b_id, cap, finish_is_list) = found?;
+        let (b_idx, b_id, cap, prior_try_elem, finish_is_list) = found?;
         let bounded = cap.is_some();
         if cap
             .as_ref()
@@ -1467,6 +1480,7 @@ impl<'a> FusionCtx<'a> {
         if push_count == 0 {
             return None;
         }
+        let cap_span = cap.as_ref().map(|(_, s)| *s);
         let mut prefix_bindings = Vec::new();
         let effective_cap = if bounded && !saw_growing_push {
             cap.map(|(c, _)| c)
@@ -1495,6 +1509,8 @@ impl<'a> FusionCtx<'a> {
                 prefix_bindings,
                 builder_id: b_id,
                 cap: effective_cap,
+                prior_try_elem,
+                cap_span,
                 body_bindings,
                 elem_ty: elem_ty.clone(),
                 is_list: finish_is_list,
@@ -2461,7 +2477,24 @@ impl<'a> FusionCtx<'a> {
         // because the fused loop reads the pushed element directly without bounds indexing.
         // When P is silent, residual `WasmHeapFits` checks in `between_bindings`/K are stripped
         // before E3 because they cannot overtake a trap or early exit in P (GB89).
-        let mut c_check_bindings = plan.between_bindings.clone();
+        // When P is not silent, direct `WasmHeapFits` checks in `between_bindings` are deferred
+        // past the fused loop (GD14), so only their count expression is checked here.
+        let mut c_check_bindings: Vec<(Local, TypedExpr)> = if p_is_silent {
+            plan.between_bindings.clone()
+        } else {
+            plan.between_bindings
+                .iter()
+                .map(|(l, e)| {
+                    if let Some((Builtin::WasmHeapFits, _, [cap_arg])) =
+                        match_builtin_call(e, self.module)
+                    {
+                        (l.clone(), cap_arg.clone())
+                    } else {
+                        (l.clone(), e.clone())
+                    }
+                })
+                .collect()
+        };
         let mut c_check_body = plan.consumer.body_expr().clone();
         match &plan.consumer {
             Consumer::ForRange { idx_local, .. } | Consumer::NewArray { idx_local, .. } => {
@@ -2499,7 +2532,8 @@ impl<'a> FusionCtx<'a> {
 
         // All checks passed! Construct the fused expression.
         let mut out_bindings: Vec<(Local, TypedExpr)> = outer_prefix.to_vec();
-        let mut trailing_heap_check: Option<TypedExpr> = None;
+        let mut trailing_heap_checks: Vec<TypedExpr> = Vec::new();
+        let mut deferred_between_checks: Vec<TypedExpr> = Vec::new();
 
         // For P2, replace any other `t.length` references in between/tail/result with `n`.
         let n_expr_for_replace = match &producer {
@@ -2556,8 +2590,17 @@ impl<'a> FusionCtx<'a> {
                 let u = self.fresh_local("$fuse_wf", Type::Unit, false, p_span);
                 out_bindings.push((u, check));
 
-                // Move `between_bindings` before the fused loop.
-                out_bindings.extend(plan.between_bindings);
+                // Move `between_bindings` before the fused loop, deferring direct `WasmHeapFits`
+                // checks past the loop when P is not silent (GD14).
+                if p_is_silent {
+                    out_bindings.extend(plan.between_bindings);
+                } else {
+                    self.emit_between_deferring_heap_fits(
+                        plan.between_bindings,
+                        &mut out_bindings,
+                        &mut deferred_between_checks,
+                    );
+                }
 
                 match plan.consumer {
                     Consumer::NewArray {
@@ -2596,10 +2639,19 @@ impl<'a> FusionCtx<'a> {
                             true,
                             c_span,
                         );
-                        out_bindings.push((
-                            b_local.clone(),
-                            make_vec_with_cap(out_elem_ty.clone(), n_ref.clone(), c_span),
-                        ));
+                        let out_cap = if out_elem_ty == elem_ty {
+                            make_vec_with_cap(out_elem_ty.clone(), n_ref.clone(), p_span)
+                        } else if p_is_silent {
+                            make_vec_with_cap(out_elem_ty.clone(), n_ref.clone(), c_span)
+                        } else {
+                            make_vec_try_cap(
+                                out_elem_ty.clone(),
+                                elem_ty.clone(),
+                                n_ref.clone(),
+                                c_span,
+                            )
+                        };
+                        out_bindings.push((b_local.clone(), out_cap));
                         let elem_tmp =
                             self.fresh_local("$fuse_v", out_elem_ty.clone(), false, c_span);
                         let push_call = make_vec_push_within(
@@ -2725,6 +2777,8 @@ impl<'a> FusionCtx<'a> {
                 prefix_bindings,
                 builder_id,
                 cap,
+                prior_try_elem,
+                cap_span,
                 mut body_bindings,
                 elem_ty,
                 is_list: _,
@@ -2741,14 +2795,22 @@ impl<'a> FusionCtx<'a> {
                 if let Some(cap_expr) = cap.clone() {
                     let check = make_wasm_heap_fits_call(elem_ty.clone(), cap_expr, p_span);
                     if has_prior_heap_check && !p_is_silent {
-                        trailing_heap_check = Some(check);
+                        trailing_heap_checks.push(check);
                     } else {
                         let u = self.fresh_local("$fuse_wf", Type::Unit, false, p_span);
                         out_bindings.push((u, check));
                     }
                 }
 
-                out_bindings.extend(plan.between_bindings);
+                if p_is_silent {
+                    out_bindings.extend(plan.between_bindings);
+                } else {
+                    self.emit_between_deferring_heap_fits(
+                        plan.between_bindings,
+                        &mut out_bindings,
+                        &mut deferred_between_checks,
+                    );
+                }
 
                 // For C3 over P1, allocate the rebuilt output builder right before P1's loop.
                 let out_builder = if let Consumer::NewArray {
@@ -2765,8 +2827,23 @@ impl<'a> FusionCtx<'a> {
                         true,
                         *c_span,
                     );
+                    let first_elem = prior_try_elem.as_ref().unwrap_or(&elem_ty);
+                    let first_span = cap_span.unwrap_or(p_span);
                     let init = match &cap {
-                        Some(n) => make_vec_with_cap(out_elem_ty.clone(), n.clone(), *c_span),
+                        Some(n) => {
+                            if out_elem_ty == first_elem {
+                                make_vec_with_cap(out_elem_ty.clone(), n.clone(), first_span)
+                            } else if p_is_silent {
+                                make_vec_with_cap(out_elem_ty.clone(), n.clone(), *c_span)
+                            } else {
+                                make_vec_try_cap(
+                                    out_elem_ty.clone(),
+                                    first_elem.clone(),
+                                    n.clone(),
+                                    *c_span,
+                                )
+                            }
+                        }
                         None => make_vec_empty(out_elem_ty.clone(), *c_span),
                     };
                     out_bindings.push((ob.clone(), init));
@@ -2820,11 +2897,14 @@ impl<'a> FusionCtx<'a> {
             }
         };
 
-        if let Some(check) = trailing_heap_check {
+        trailing_heap_checks.extend(deferred_between_checks);
+        if !trailing_heap_checks.is_empty() {
             if let Some(c_local) = plan.consumer_binding_local {
                 out_bindings.push((c_local, fused_expr));
-                let u = self.fresh_local("$fuse_wf2", Type::Unit, false, block_span);
-                out_bindings.push((u, check));
+                for check in trailing_heap_checks {
+                    let u = self.fresh_local("$fuse_wf2", Type::Unit, false, block_span);
+                    out_bindings.push((u, check));
+                }
                 out_bindings.extend(plan.tail_bindings);
                 let result = plan.result.unwrap_or(TypedExpr {
                     kind: TypedExprKind::Unit,
@@ -2843,8 +2923,10 @@ impl<'a> FusionCtx<'a> {
                 let res_local =
                     self.fresh_local("$fuse_res", fused_expr.ty.clone(), false, block_span);
                 out_bindings.push((res_local.clone(), fused_expr));
-                let u = self.fresh_local("$fuse_wf2", Type::Unit, false, block_span);
-                out_bindings.push((u, check));
+                for check in trailing_heap_checks {
+                    let u = self.fresh_local("$fuse_wf2", Type::Unit, false, block_span);
+                    out_bindings.push((u, check));
+                }
                 return Some(TypedExpr {
                     kind: TypedExprKind::Block {
                         bindings: out_bindings,
@@ -2887,6 +2969,42 @@ impl<'a> FusionCtx<'a> {
                 ty: block_ty.clone(),
                 span: block_span,
             })
+        }
+    }
+
+    fn emit_between_deferring_heap_fits(
+        &mut self,
+        between: Vec<(Local, TypedExpr)>,
+        out_bindings: &mut Vec<(Local, TypedExpr)>,
+        deferred: &mut Vec<TypedExpr>,
+    ) {
+        for (local, init) in between {
+            if let Some((Builtin::WasmHeapFits, types, [cap_arg])) =
+                match_builtin_call(&init, self.module)
+                && let Some(elem_ty) = types.first().cloned()
+            {
+                let cap_span = cap_arg.span;
+                let cap_expr = cap_arg.clone();
+                let check_span = init.span;
+                let cap_local = self.fresh_local("$fuse_wf_cap", Type::I64, false, cap_span);
+                let cap_ref = TypedExpr {
+                    kind: TypedExprKind::Local(cap_local.id),
+                    ty: Type::I64,
+                    span: cap_span,
+                };
+                out_bindings.push((cap_local, cap_expr));
+                out_bindings.push((
+                    local,
+                    TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::Unit,
+                        span: check_span,
+                    },
+                ));
+                deferred.push(make_wasm_heap_fits_call(elem_ty, cap_ref, check_span));
+            } else {
+                out_bindings.push((local, init));
+            }
         }
     }
 
@@ -3177,6 +3295,8 @@ enum Producer {
         prefix_bindings: Vec<(Local, TypedExpr)>,
         builder_id: usize,
         cap: Option<TypedExpr>,
+        prior_try_elem: Option<Type>,
+        cap_span: Option<Span>,
         body_bindings: Vec<(Local, TypedExpr)>,
         elem_ty: Type,
         #[allow(dead_code)]
@@ -3435,7 +3555,10 @@ fn has_fusion_candidate(func: &CheckedFunction, module: &CheckedModule) -> bool 
             | TypedExprKind::NewList(..) => return true,
             TypedExprKind::Call(callee, args) => {
                 if let Some((b, _, _)) = match_builtin_call(expr, module)
-                    && matches!(b, Builtin::VecWithCapacity | Builtin::VecEmpty)
+                    && matches!(
+                        b,
+                        Builtin::VecWithCapacity | Builtin::VecTryCapacity | Builtin::VecEmpty
+                    )
                 {
                     return true;
                 }
@@ -4401,6 +4524,9 @@ fn int_lit(val: u128, span: Span) -> TypedExpr {
 /// Builtins synthesized directly by `fusion_law` (covered by `emit_typed_builtin`'s fallback).
 pub(super) const SYNTHESIZED_BUILTINS: &[Builtin] = &[
     Builtin::VecWithCapacity,
+    Builtin::VecTryCapacity,
+    Builtin::VecCapMissing,
+    Builtin::VecCapFailed,
     Builtin::VecPushWithinStd,
     Builtin::VecIntoArray,
     Builtin::VecEmpty,
@@ -4459,6 +4585,451 @@ fn make_vec_with_cap(elem_ty: Type, cap: TypedExpr, span: Span) -> TypedExpr {
         vec![cap],
         span,
     )
+}
+
+fn make_vec_try_cap(elem_ty: Type, first_elem_ty: Type, cap: TypedExpr, span: Span) -> TypedExpr {
+    let vec_ty = Type::Vec(Box::new(elem_ty.clone()));
+    make_builtin_call(
+        Builtin::VecTryCapacity,
+        vec![elem_ty, first_elem_ty],
+        vec![Type::I64],
+        vec_ty,
+        vec![cap],
+        span,
+    )
+}
+
+fn make_vec_cap_missing(
+    elem_ty: Type,
+    first_elem_ty: Type,
+    vec_local: &Local,
+    span: Span,
+) -> TypedExpr {
+    let vec_ty = Type::Vec(Box::new(elem_ty.clone()));
+    let ref_ty = Type::Reference(Box::new(vec_ty.clone()), false);
+    let borrow = TypedExpr {
+        kind: TypedExprKind::Borrow(
+            Box::new(TypedExpr {
+                kind: TypedExprKind::Local(vec_local.id),
+                ty: vec_ty,
+                span,
+            }),
+            false,
+        ),
+        ty: ref_ty.clone(),
+        span,
+    };
+    make_builtin_call(
+        Builtin::VecCapMissing,
+        vec![elem_ty, first_elem_ty],
+        vec![ref_ty],
+        Type::Bool,
+        vec![borrow],
+        span,
+    )
+}
+
+fn make_vec_cap_failed(elem_ty: Type, cap: TypedExpr, span: Span) -> TypedExpr {
+    make_builtin_call(
+        Builtin::VecCapFailed,
+        vec![elem_ty],
+        vec![Type::I64],
+        Type::Unit,
+        vec![cap],
+        span,
+    )
+}
+
+/// GD14: inserts `if Vec.__cap_missing (ref out) then <push-free cloned loop>; <trailing
+/// WasmHeapFits>; Vec.__cap_failed n` immediately after each surviving `Vec.__try_cap` binding so
+/// traps in the producer loop fire before a deferred output allocation failure.
+pub(super) fn recover_allocations(module: Cow<'_, CheckedModule>) -> Cow<'_, CheckedModule> {
+    if !module
+        .functions
+        .iter()
+        .any(|f| expr_has_try_cap(&f.body, &module))
+    {
+        return module;
+    }
+    let mut next_local = ce_inline::max_local_id_in_module(&module).saturating_add(1);
+    let mut owned = module.into_owned();
+    let snapshot = owned.clone();
+    for func in &mut owned.functions {
+        if expr_has_try_cap(&func.body, &snapshot) {
+            recover_expr(&mut func.body, &[], &snapshot, &mut next_local);
+        }
+    }
+    Cow::Owned(owned)
+}
+
+fn expr_has_try_cap(expr: &TypedExpr, module: &CheckedModule) -> bool {
+    if matches!(
+        match_builtin_call(expr, module),
+        Some((Builtin::VecTryCapacity, _, _))
+    ) {
+        return true;
+    }
+    expr.children()
+        .into_iter()
+        .any(|c| expr_has_try_cap(c, module))
+}
+
+fn fresh_recovery_local(
+    next_local: &mut usize,
+    name: &str,
+    ty: Type,
+    mutable: bool,
+    span: Span,
+) -> Local {
+    let id = *next_local;
+    *next_local = next_local.saturating_add(1);
+    Local {
+        id,
+        ty,
+        name: name.to_string(),
+        mutable,
+        span,
+        provenance: Provenance::Generated,
+    }
+}
+
+fn recover_expr(
+    expr: &mut TypedExpr,
+    trailing_checks: &[TypedExpr],
+    module: &CheckedModule,
+    next_local: &mut usize,
+) {
+    if let TypedExprKind::Block { bindings, result } = &mut expr.kind {
+        let old = std::mem::take(bindings);
+        let mut out: Vec<(Local, TypedExpr)> = Vec::with_capacity(old.len() + 2);
+        let mut i = 0;
+        while i < old.len() {
+            let (local, mut init) = old[i].clone();
+            if let Some((Builtin::VecTryCapacity, types, args)) = match_builtin_call(&init, module)
+                && types.len() == 2
+                && args.len() == 1
+            {
+                let out_elem = types[0].clone();
+                let first_elem = types[1].clone();
+                let call_span = init.span;
+                let cap_expr = args[0].clone();
+                let cap_ref = if matches!(
+                    cap_expr.kind,
+                    TypedExprKind::Local(_) | TypedExprKind::Int(_)
+                ) {
+                    cap_expr
+                } else {
+                    let cap_span = cap_expr.span;
+                    let cap_local =
+                        fresh_recovery_local(next_local, "$fuse_rcap", Type::I64, false, cap_span);
+                    let r = TypedExpr {
+                        kind: TypedExprKind::Local(cap_local.id),
+                        ty: Type::I64,
+                        span: cap_span,
+                    };
+                    if let TypedExprKind::Call(_, call_args) = &mut init.kind {
+                        call_args[0] = r.clone();
+                    }
+                    out.push((cap_local, cap_expr));
+                    r
+                };
+                // Collect bindings through the last reference to `local.id`, plus any immediately
+                // following `WasmHeapFits` checks inside this block.
+                let mut last_use = i;
+                for (j, (_, bj)) in old.iter().enumerate().skip(i + 1) {
+                    if expr_mentions_local(bj, local.id) {
+                        last_use = j;
+                    }
+                }
+                let mut extra_checks: Vec<TypedExpr> = Vec::new();
+                let mut k = last_use + 1;
+                while k < old.len() && is_wasm_heap_fits_call(&old[k].1, module) {
+                    extra_checks.push(old[k].1.clone());
+                    k += 1;
+                }
+                let mut cloned: Vec<(Local, TypedExpr)> = old[i + 1..=last_use]
+                    .iter()
+                    .map(|(l, e)| {
+                        let mut stripped = e.clone();
+                        strip_builder_pushes_for(&mut stripped, local.id, module, next_local);
+                        (l.clone(), stripped)
+                    })
+                    .collect();
+                let mut remap = BTreeMap::new();
+                for (l, e) in &mut cloned {
+                    freshen_expr(e, &mut remap, next_local);
+                    let new_id = *next_local;
+                    *next_local = next_local.saturating_add(1);
+                    remap.insert(l.id, new_id);
+                    l.id = new_id;
+                }
+                for check in extra_checks
+                    .into_iter()
+                    .chain(trailing_checks.iter().cloned())
+                {
+                    let mut check = check;
+                    freshen_expr(&mut check, &mut remap, next_local);
+                    let u = fresh_recovery_local(
+                        next_local,
+                        "$fuse_rwf",
+                        Type::Unit,
+                        false,
+                        check.span,
+                    );
+                    cloned.push((u, check));
+                }
+                let failed = make_vec_cap_failed(out_elem.clone(), cap_ref, call_span);
+                let then_branch = TypedExpr {
+                    kind: TypedExprKind::Block {
+                        bindings: cloned,
+                        result: Box::new(failed),
+                    },
+                    ty: Type::Unit,
+                    span: call_span,
+                };
+                let cond = make_vec_cap_missing(out_elem, first_elem, &local, call_span);
+                let chk_local =
+                    fresh_recovery_local(next_local, "$fuse_rchk", Type::Unit, false, call_span);
+                let recovery = TypedExpr {
+                    kind: TypedExprKind::If {
+                        condition: Box::new(cond),
+                        then_branch: Box::new(then_branch),
+                        else_branch: Box::new(TypedExpr {
+                            kind: TypedExprKind::Unit,
+                            ty: Type::Unit,
+                            span: call_span,
+                        }),
+                    },
+                    ty: Type::Unit,
+                    span: call_span,
+                };
+                out.push((local, init));
+                out.push((chk_local, recovery));
+                i += 1;
+                continue;
+            }
+            // If `init` wraps a `Vec.__try_cap` block, pass any immediately following
+            // `WasmHeapFits` bindings down so they also run before `Vec.__cap_failed`.
+            let mut sub_checks = Vec::new();
+            if expr_has_try_cap(&init, module) {
+                let mut k = i + 1;
+                while k < old.len() && is_wasm_heap_fits_call(&old[k].1, module) {
+                    sub_checks.push(old[k].1.clone());
+                    k += 1;
+                }
+                if k == old.len() {
+                    sub_checks.extend(trailing_checks.iter().cloned());
+                }
+            }
+            recover_expr(&mut init, &sub_checks, module, next_local);
+            out.push((local, init));
+            i += 1;
+        }
+        *bindings = out;
+        recover_expr(result, trailing_checks, module, next_local);
+        return;
+    }
+    let _ = expr.try_for_each_child_mut(&mut |child| {
+        recover_expr(child, &[], module, next_local);
+        Ok(())
+    });
+}
+
+fn strip_builder_pushes_for(
+    expr: &mut TypedExpr,
+    target_id: usize,
+    module: &CheckedModule,
+    next_local: &mut usize,
+) {
+    if let Some((b, _, args)) = match_builtin_call(expr, module)
+        && matches!(
+            b,
+            Builtin::VecPushWithinStd | Builtin::VecPushMut | Builtin::VecPushMutStd
+        )
+        && let [val_arg, ref_arg] = args
+        && matches!(
+            &ref_arg.kind,
+            TypedExprKind::Borrow(inner, true)
+                if matches!(inner.kind, TypedExprKind::Local(id) if id == target_id)
+        )
+    {
+        let mut val = val_arg.clone();
+        strip_builder_pushes_for(&mut val, target_id, module, next_local);
+        let span = expr.span;
+        if val.ty == Type::Unit {
+            *expr = val;
+        } else {
+            let tmp = fresh_recovery_local(next_local, "$fuse_drop", val.ty.clone(), false, span);
+            *expr = TypedExpr {
+                kind: TypedExprKind::Block {
+                    bindings: vec![(tmp, val)],
+                    result: Box::new(TypedExpr {
+                        kind: TypedExprKind::Unit,
+                        ty: Type::Unit,
+                        span,
+                    }),
+                },
+                ty: Type::Unit,
+                span,
+            };
+        }
+        return;
+    }
+    let _ = expr.try_for_each_child_mut(&mut |child| {
+        strip_builder_pushes_for(child, target_id, module, next_local);
+        Ok(())
+    });
+}
+
+fn freshen_expr(expr: &mut TypedExpr, remap: &mut BTreeMap<usize, usize>, next_local: &mut usize) {
+    let fresh = |id: &mut usize, remap: &mut BTreeMap<usize, usize>, next_local: &mut usize| {
+        let new_id = *next_local;
+        *next_local = next_local.saturating_add(1);
+        remap.insert(*id, new_id);
+        *id = new_id;
+    };
+    match &mut expr.kind {
+        TypedExprKind::Local(id) => {
+            if let Some(&mapped) = remap.get(id) {
+                *id = mapped;
+            }
+        }
+        TypedExprKind::Block { bindings, result } => {
+            let mut saved = Vec::new();
+            for (local, init) in bindings.iter_mut() {
+                freshen_expr(init, remap, next_local);
+                let prev = remap.get(&local.id).copied();
+                saved.push((local.id, prev));
+                fresh(&mut local.id, remap, next_local);
+            }
+            freshen_expr(result, remap, next_local);
+            for (orig, prev) in saved.into_iter().rev() {
+                match prev {
+                    Some(p) => {
+                        remap.insert(orig, p);
+                    }
+                    None => {
+                        remap.remove(&orig);
+                    }
+                }
+            }
+        }
+        TypedExprKind::ForRange(fr) => {
+            freshen_expr(&mut fr.start, remap, next_local);
+            freshen_expr(&mut fr.step, remap, next_local);
+            freshen_expr(&mut fr.finish, remap, next_local);
+            let orig = fr.local.id;
+            let prev = remap.get(&orig).copied();
+            fresh(&mut fr.local.id, remap, next_local);
+            freshen_expr(&mut fr.body, remap, next_local);
+            match prev {
+                Some(p) => {
+                    remap.insert(orig, p);
+                }
+                None => {
+                    remap.remove(&orig);
+                }
+            }
+        }
+        TypedExprKind::ForEach(fe) => {
+            freshen_expr(&mut fe.source, remap, next_local);
+            let orig_owner = fe.owner.id;
+            let prev_owner = remap.get(&orig_owner).copied();
+            fresh(&mut fe.owner.id, remap, next_local);
+            let orig_local = fe.local.id;
+            let prev_local = remap.get(&orig_local).copied();
+            fresh(&mut fe.local.id, remap, next_local);
+            freshen_expr(&mut fe.body, remap, next_local);
+            match prev_local {
+                Some(p) => {
+                    remap.insert(orig_local, p);
+                }
+                None => {
+                    remap.remove(&orig_local);
+                }
+            }
+            match prev_owner {
+                Some(p) => {
+                    remap.insert(orig_owner, p);
+                }
+                None => {
+                    remap.remove(&orig_owner);
+                }
+            }
+        }
+        TypedExprKind::Match(m) => {
+            freshen_expr(&mut m.value, remap, next_local);
+            let orig_m = m.local.id;
+            let prev_m = remap.get(&orig_m).copied();
+            fresh(&mut m.local.id, remap, next_local);
+            for arm in &mut m.arms {
+                let mut saved = Vec::new();
+                let mut arm_bound: BTreeMap<usize, usize> = BTreeMap::new();
+                for alt in &mut arm.alternatives {
+                    for step in &mut alt.steps {
+                        match step {
+                            crate::check::PatternStep::Test(e) => {
+                                freshen_expr(e, remap, next_local)
+                            }
+                            crate::check::PatternStep::Bind(l, e) => {
+                                freshen_expr(e, remap, next_local);
+                                let new_id = *arm_bound.entry(l.id).or_insert_with(|| {
+                                    let id = *next_local;
+                                    *next_local = next_local.saturating_add(1);
+                                    saved.push((l.id, remap.insert(l.id, id)));
+                                    id
+                                });
+                                l.id = new_id;
+                            }
+                        }
+                    }
+                    for (l, e) in &mut alt.bindings {
+                        freshen_expr(e, remap, next_local);
+                        let new_id = *arm_bound.entry(l.id).or_insert_with(|| {
+                            let id = *next_local;
+                            *next_local = next_local.saturating_add(1);
+                            saved.push((l.id, remap.insert(l.id, id)));
+                            id
+                        });
+                        l.id = new_id;
+                    }
+                }
+                arm.borrowed = arm
+                    .borrowed
+                    .iter()
+                    .map(|id| remap.get(id).copied().unwrap_or(*id))
+                    .collect();
+                if let Some(g) = &mut arm.guard {
+                    freshen_expr(g, remap, next_local);
+                }
+                freshen_expr(&mut arm.body, remap, next_local);
+                for (orig, prev) in saved.into_iter().rev() {
+                    match prev {
+                        Some(p) => {
+                            remap.insert(orig, p);
+                        }
+                        None => {
+                            remap.remove(&orig);
+                        }
+                    }
+                }
+            }
+            match prev_m {
+                Some(p) => {
+                    remap.insert(orig_m, p);
+                }
+                None => {
+                    remap.remove(&orig_m);
+                }
+            }
+        }
+        _ => {
+            let _ = expr.try_for_each_child_mut(&mut |child| {
+                freshen_expr(child, remap, next_local);
+                Ok(())
+            });
+        }
+    }
 }
 
 fn make_vec_empty(elem_ty: Type, span: Span) -> TypedExpr {

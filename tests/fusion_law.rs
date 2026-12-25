@@ -3151,3 +3151,131 @@ test "GB89 ZST collection length is not exempted" =
         );
     }
 }
+
+#[test]
+fn gd14_deferred_output_allocation_keeps_fusion_and_counts() {
+    let source = r#"
+@inline(never)
+def widen :: i64 -> i64 = \n ->
+    let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
+    let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
+    wide[n - 1]
+
+@inline(never)
+def widen_len :: i64 -> i64 = \n ->
+    let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
+    let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
+    wide.length
+
+@inline(never)
+def silent :: i64 -> i64 = \n ->
+    let small = new [i32] (n, \i -> i as i32)
+    let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
+    wide[n - 1]
+
+@inline(never)
+def same :: i64 -> i64 = \n ->
+    let first = new [i64] (n, \i -> 10 / (5 - i))
+    let second = new [i64] (first.length, \i -> first[i] + 1)
+    second[n - 1]
+
+@inline(never)
+def chained :: i64 -> i64 = \n ->
+    let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
+    let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
+    let mut sum = 0
+    for x in wide do
+        sum = sum + x
+    sum
+
+@inline(never)
+def mapped :: i64 -> i64 = \n ->
+    let xs = new [ubyte] (n, \i -> i as ubyte)
+    let wide = ref xs |> Array.map (\x -> (10 / (5 - (x as i64))) as i32) |> Array.map (\x -> x as i64)
+    wide[0]
+
+@inline(never)
+def scanned :: i64 -> i64 = \n ->
+    let xs = new [ubyte] (n, \i -> i as ubyte)
+    let wide = ref xs |> Array.scan (\state x -> state + (10 / (5 - (x as i64))) as i32) 0 |> Array.map (\x -> x as i64)
+    wide[0]
+
+@inline(never)
+def live :: i64 -> i64 = \n ->
+    let keep = new [ubyte] (8000000, \i -> i as ubyte)
+    let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
+    let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
+    wide[n - 1] + (keep[n % 100] as i64)
+
+@inline(never)
+def add2 :: i64 -> i64 -> i64 = \n k ->
+    let xs = new [i32] (n, \i -> i as i32)
+    let ys = new [i32] (k, \i -> (i * 3) as i32)
+    let zs = Array.map2 (\x y -> x + y) (ref xs) (ref ys) |> Array.map (\x -> x as i64)
+    zs[n - 1]
+
+test "GD14 runtime values" =
+    Test.equal (ref 6i64) (ref (widen 4))
+    Test.equal (ref 0i64) (ref (widen_len 0))
+    Test.equal (ref 4i64) (ref (silent 4))
+    Test.equal (ref 6i64) (ref (same 4))
+    Test.equal (ref 16i64) (ref (chained 4))
+    Test.equal (ref 2i64) (ref (mapped 4))
+    Test.equal (ref 0i64) (ref (scanned 4))
+    Test.equal (ref 10i64) (ref (live 4))
+    Test.equal (ref 12i64) (ref (add2 4 4))
+"#;
+    let expected_allocs = [
+        ("widen", 0),
+        ("silent", 0),
+        ("same", 0),
+        ("chained", 0),
+        ("mapped", 1),
+        ("scanned", 1),
+        ("live", 1),
+        ("add2", 2),
+    ];
+    for wasm in [false, true] {
+        let ir = emit_test_ir(source, wasm, llvm::Allocator::System, false);
+        for (name, count) in expected_allocs {
+            let body = fn_body(&ir, name);
+            let actual = body.matches("@tz.alloc(").count();
+            assert_eq!(
+                actual, count,
+                "wasm={wasm} {name}: expected {count} @tz.alloc( calls, got {actual}:\n{body}"
+            );
+        }
+        for name in ["silent", "same", "chained"] {
+            let body = fn_body(&ir, name);
+            assert!(
+                !body.contains("Vec.__cap_failed"),
+                "wasm={wasm} {name} must not call Vec.__cap_failed:\n{body}"
+            );
+        }
+    }
+    run_native_modes(source);
+
+    // On wasm32, `ref i32` is 4 bytes while `i64` is 8 bytes, so `Vec.__try_cap` must emit
+    // `@tz.alloc.try` rather than treating the mapping as non-expanding.
+    let widen_ref_source = r#"
+@inline(never)
+def widen_ref_with :: ref i32 -> i64 -> i64 = \slot n ->
+    let refs = new [ref i32] (n, \i -> { let _ = 10 / (5 - i); slot })
+    let wide = new [i64] (refs.length, \i -> (deref refs[i]) as i64 + 1)
+    wide[n - 1]
+
+@inline(never)
+def widen_ref :: i64 -> i64 = \n ->
+    let slot = 42i32
+    widen_ref_with (ref slot) n
+
+test "GD14 widen_ref" =
+    Test.equal (ref 43i64) (ref (widen_ref 4))
+"#;
+    let wasm_ir = emit_test_ir(widen_ref_source, true, llvm::Allocator::System, false);
+    assert!(
+        wasm_ir.contains("call ptr @tz.alloc.try("),
+        "wasm32 widen_ref must emit @tz.alloc.try:\n{}",
+        fn_body(&wasm_ir, "widen_ref_with")
+    );
+}

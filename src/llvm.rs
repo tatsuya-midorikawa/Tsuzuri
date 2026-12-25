@@ -2246,8 +2246,11 @@ fn inline_small_alloc_fast_paths(ir: &mut String) {
     for line in ir.split_inclusive('\n') {
         if line.starts_with("define ") {
             eligible = !line.contains("@tz.alloc(")
+                && !line.contains("@tz.alloc.try(")
                 && !line.contains("@tz.alloc.fast(")
+                && !line.contains("@tz.alloc.fast.try(")
                 && !line.contains("@tz.alloc.slow(")
+                && !line.contains("@tz.alloc.slow.try(")
                 && !line.contains("@tz.calloc(")
                 && !line.contains("@tz.env.")
                 && !line.contains("@tz.apply.")
@@ -2260,6 +2263,12 @@ fn inline_small_alloc_fast_paths(ir: &mut String) {
         {
             changed = true;
             out.push_str(&line.replace(" ptr @tz.alloc(", " ptr @tz.alloc.fast("));
+        } else if eligible
+            && line.contains(" ptr @tz.alloc.try(")
+            && !line.contains("call ptr @tz.alloc.try(i64 ptrtoint ")
+        {
+            changed = true;
+            out.push_str(&line.replace(" ptr @tz.alloc.try(", " ptr @tz.alloc.fast.try("));
         } else {
             out.push_str(line);
         }
@@ -2267,6 +2276,89 @@ fn inline_small_alloc_fast_paths(ir: &mut String) {
     if changed {
         *ir = out;
     }
+}
+
+/// GD14: clones the active heap's `@tz.alloc` (and any heap-runtime callees that transitively trap,
+/// plus `@tz.alloc.fast` when inlining small allocations) into `.try` variants returning `null`
+/// instead of trapping, so `Vec.__try_cap` never overtakes traps from the producer loop.
+fn clone_try_alloc(sources: &str, allocator: Allocator, include_fast: bool) -> String {
+    let mut defs: BTreeMap<String, String> = BTreeMap::new();
+    let mut current_name: Option<String> = None;
+    let mut current_body = String::new();
+    for line in sources.split_inclusive('\n') {
+        if let Some(name) = &current_name {
+            current_body.push_str(line);
+            if line == "}\n" || line == "}" {
+                defs.insert(name.clone(), std::mem::take(&mut current_body));
+                current_name = None;
+            }
+        } else if line.starts_with("define ")
+            && let Some(at) = line.find('@')
+            && let Some(paren) = line[at..].find('(')
+        {
+            current_name = Some(line[at + 1..at + paren].to_owned());
+            current_body.push_str(line);
+        }
+    }
+    let mut traps: BTreeSet<String> = defs
+        .iter()
+        .filter(|(_, body)| body.contains("call void @llvm.trap()"))
+        .map(|(name, _)| name.clone())
+        .collect();
+    loop {
+        let mut added = false;
+        for (name, body) in &defs {
+            if !traps.contains(name) && traps.iter().any(|t| body.contains(&format!("@{t}("))) {
+                traps.insert(name.clone());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    let mut needed: BTreeSet<String> = BTreeSet::new();
+    let mut queue = std::collections::VecDeque::new();
+    queue.push_back("tz.alloc".to_owned());
+    if include_fast && defs.contains_key("tz.alloc.fast") {
+        queue.push_back("tz.alloc.fast".to_owned());
+    }
+    while let Some(name) = queue.pop_front() {
+        if !needed.contains(&name)
+            && traps.contains(&name)
+            && let Some(body) = defs.get(&name)
+        {
+            needed.insert(name.clone());
+            for callee in defs.keys() {
+                if traps.contains(callee)
+                    && !needed.contains(callee)
+                    && body.contains(&format!("@{callee}("))
+                {
+                    queue.push_back(callee.clone());
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    for name in &needed {
+        let mut body = defs[name].clone();
+        for target in &needed {
+            body = body.replace(&format!("@{target}("), &format!("@{target}.try("));
+        }
+        body = body.replace(
+            "  call void @llvm.trap()\n  unreachable\n",
+            "  ret ptr null\n",
+        );
+        if allocator == Allocator::Counting && name == "tz.alloc" {
+            let before = "  %base = call ptr @tz.alloc.base.try(i64 %total)\n  store i64 %size, ptr %base, align 16\n";
+            let after = "  %base = call ptr @tz.alloc.base.try(i64 %total)\n  %missing = icmp eq ptr %base, null\n  br i1 %missing, label %fail, label %record\nrecord:\n  store i64 %size, ptr %base, align 16\n";
+            debug_assert!(body.contains(before), "counting @tz.alloc layout changed");
+            body = body.replace(before, after);
+        }
+        out.push('\n');
+        out.push_str(&body);
+    }
+    out
 }
 
 /// On-demand `@tz.calloc(i64 %size)` runtime helper (PR13): uses libc `calloc(1, size)` on native
@@ -3048,6 +3140,7 @@ fn lower_std_builders<'a>(
                 break;
             }
         }
+        current = fusion_law::recover_allocations(current);
         return (current, Some(tail_groups));
     }
     (current, None)
@@ -4994,16 +5087,22 @@ go:\n\
             runtime_symbols.append(&mut output, include_str!("runtime/checksum_scalar.ll"));
         }
     }
-    if instrumentation.wasm_threads {
+    let threads_range = if instrumentation.wasm_threads {
+        let start = output.len();
         let threads = include_str!("runtime/heap-wasm-threads.ll");
         if allocator == Allocator::Counting {
             runtime_symbols.append(&mut output, &counted_base(threads));
         } else {
             runtime_symbols.append(&mut output, threads);
         }
-    }
+        Some(start..output.len())
+    } else {
+        None
+    };
     let needs_calloc = runtime_symbols.contains("tz.calloc");
     let needs_wasm_heap_fits = runtime_symbols.contains("tz.wasm.heap_fits");
+    let needs_try_alloc =
+        runtime_symbols.contains("tz.alloc.try") || runtime_symbols.contains("tz.alloc.fast.try");
     if runtime_symbols.prefix("tz.string.")
         || reads_counters
         || runtime_symbols.prefix("tz.utf8string.")
@@ -5107,6 +5206,7 @@ go:\n\
         } else {
             include_str!("runtime/heap-native.ll").into()
         };
+        let heap_start = output.len();
         match allocator {
             Allocator::System => output.push_str(&heap),
             Allocator::Host if wasm => output.push_str(&heap_host_wasm()),
@@ -5141,6 +5241,20 @@ go:\n\
                 }
                 output.push_str(include_str!("runtime/heap-counting.ll"));
             }
+        }
+        if needs_try_alloc {
+            let heap_end = output.len();
+            let mut sources = String::new();
+            if let Some(range) = threads_range {
+                sources.push_str(&output[range]);
+            }
+            sources.push_str(&output[heap_start..heap_end]);
+            let try_runtime = clone_try_alloc(
+                &sources,
+                allocator,
+                allocator == Allocator::Small && instrumentation.inline_small_allocator,
+            );
+            output.push_str(&try_runtime);
         }
         if needs_calloc {
             let has_extern_calloc = module.functions.iter().any(|function| {

@@ -175,20 +175,22 @@ fn runtime_kind(function: &str) -> TrapKind {
         TrapKind::Assert
     } else if function.contains("builtin.unreachable") {
         TrapKind::MatchFailure
-    } else if matches!(
-        function,
-        "@tz.alloc"
-            | "@tz.alloc.slow"
-            | "@tz.calloc"
-            | "@tz.realloc"
-            | "@tz.alloc.base"
-            | "@tz.calloc.base"
-            | "@tz.realloc.base"
-            | "@tz.heap.alloc.unlocked"
-            | "@tz.heap.realloc.unlocked"
-            | "@tz.string.latin1_fits"
-            | "@tz.wasm.heap_fits"
-    ) {
+    } else if function.contains("builtin.Vec.__cap_failed")
+        || matches!(
+            function,
+            "@tz.alloc"
+                | "@tz.alloc.slow"
+                | "@tz.calloc"
+                | "@tz.realloc"
+                | "@tz.alloc.base"
+                | "@tz.calloc.base"
+                | "@tz.realloc.base"
+                | "@tz.heap.alloc.unlocked"
+                | "@tz.heap.realloc.unlocked"
+                | "@tz.string.latin1_fits"
+                | "@tz.wasm.heap_fits"
+        )
+    {
         TrapKind::AllocationFailure
     } else if function.contains("concat") || function.ends_with(".append") {
         TrapKind::StringConcatOverflow

@@ -33,12 +33,40 @@ export def seek :: i64 -> i64 -> i64 = \n want ->
         if y == want then return 1
     0
 
+export def widen :: i64 -> i64 = \n ->
+    let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
+    let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
+    wide[n - 1]
+
+export def live :: i64 -> i64 = \n ->
+    let keep = new [ubyte] (8000000, \i -> i as ubyte)
+    let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
+    let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
+    wide[n - 1] + (keep[n % 100] as i64)
+
+export def chained :: i64 -> i64 = \n ->
+    let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
+    let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
+    let mut sum = 0
+    for x in wide do
+        sum = sum + x
+    sum
+
 export def seek_fixed :: i64 -> i64 = \want ->
     let bytes = new [byte] (2500000, \i -> (i % 7) as byte)
     let t = new [i64] (bytes.length, \i -> bytes[i] as i64)
     for y in t do
         if y == want then return 1
     0
+
+def widen_ref_with :: ref i32 -> i64 -> i64 = \slot n ->
+    let refs = new [ref i32] (n, \i -> { let _ = 10 / (5 - i); slot })
+    let wide = new [i64] (refs.length, \i -> (deref refs[i]) as i64 + 1)
+    wide[n - 1]
+
+export def widen_ref :: i64 -> i64 = \n ->
+    let slot = 42i32
+    widen_ref_with (ref slot) n
 
 export def seek_small :: i64 -> i64 = \want ->
     let sums = new [i64] (2, \i -> {
@@ -51,3 +79,8 @@ export def seek_small :: i64 -> i64 = \want ->
     for s in sums do
         if s == want then return 1
     0
+
+export def widen_len :: i64 -> i64 = \n ->
+    let small = new [i32] (n, \i -> (10 / (5 - i)) as i32)
+    let wide = new [i64] (small.length, \i -> small[i] as i64 + 1)
+    wide.length

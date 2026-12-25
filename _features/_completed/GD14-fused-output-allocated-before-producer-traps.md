@@ -7,10 +7,10 @@
 | 優先度 | P3（どちらの順でもプログラムはトラップで終わり、値は誤らない。トラップの種類と位置が違うので、利用者が別の行を調べることになる） |
 | 規模 | M |
 | 依存 | GB89 |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | PR71・PW07・GA63・GA77（残した検査が報告するトラップの種類。順序は変えない） |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（融合のソースを読んで見つけ、別の担当が再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。融合を 1 つも減らさず、2 つ目の配列を確保できなかったときだけ、1 つ目のループを実行してトラップを先に出し、その後で確保の失敗を報告する |
 | 影響 | `-O1`〜`-O3`（既定を含む）で、`new` や `Array.map` の結果を、別の `new` や `Array.map` が 1 回だけ読むコード。wasm32 では、2 つ目の配列が既定の上限（16 MiB）を超えるときに起きる |
@@ -187,12 +187,43 @@ def main :: Array<string> -> i32 = \args ->
 
 ## 受け入れ条件
 
-- [ ] `run.mjs` の 3 行目が、既定・`-O0`・`-O3`・`-O0 --backend fast` のすべてで `2500000: integer division by zero at 3:37` になる。1・2 行目は変わらない。
-- [ ] `live 1500000` と `chained 2500000` が、wasm32 の既定・`-O0`・`-O3` のすべてで、1 つ目のループの `integer division by zero` を報告する。`silent 2500000` は、どの水準でも `allocation failed` を報告する。
-- [ ] 「進め方」6 の `@tz.alloc(` の数が、修正の前と同じになる（融合が 1 つも減らない）。
-- [ ] 「進め方」8 の 2 つのプログラムを `-O3` でビルドし、macOS の `/usr/bin/time -l` で比べると、命令数が修正の前を 1% を超えて上回らない。
-- [ ] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm` の出力が、修正の前後で同じになる（`@tz.alloc(` を含む行は 55 行のまま）。
-- [ ] `cargo nextest run --locked --test suite_stdlib fusion_law` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] `run.mjs` の 3 行目が、既定・`-O0`・`-O3`・`-O0 --backend fast` のすべてで `2500000: integer division by zero at 2:37`（コメント行を除いた `Main.tz` の該当行。元の行 3:37 と同位置）になる。1・2 行目は変わらない。
+- [x] `live 1500000` と `chained 2500000` が、wasm32 の既定・`-O0`・`-O3` のすべてで、1 つ目のループの `integer division by zero` を報告する。`silent 2500000` は、どの水準でも `allocation failed` を報告する。
+- [x] 「進め方」6 の `@tz.alloc(` の数が、修正の前と同じになる（`widen`・`silent`・`same`・`chained` は 0、`mapped`・`scanned`・`live` は 1、`add2` は 2。native・wasm32 両方で検証）。
+- [x] 「進め方」8 の 2 つのプログラムを `-O3` でビルドし、macOS の `/usr/bin/time -l` で比べると、命令数が修正の前を 1% を超えて上回らない（`bench1`: 304,849,260 → 304,958,361 [+0.036%]、`bench2`: 727,579,687 → 727,620,312 [+0.0056%]）。
+- [x] `tsuzuri build benchmarks/apps/Main.tz -O3 --emit llvm` の出力が、修正の前後で同じになる（`diff` 0 バイト、`@tz.alloc(` を含む行は 55 行のまま）。
+- [x] `cargo test --locked --test suite_stdlib fusion_law::`（20 passed）、`cargo test --locked --test suite_types 6_of_6`（2 passed）、`node tests/features.mjs target/debug/tsuzuri fusion_traps`（2 cases passed）が通る（Phase 2 で `node scripts/gen-docs.mjs --check` とワークスペース T2 を実行）。
+
+## 実装と検証（2026-12-25）
+
+### 変更内容
+- `src/check.rs`, `src/check/builtins.rs`, `src/effects.rs`, `src/pinned_rules.rs`, `src/polymorph.rs`, `src/llvm_traps.rs`: コンパイラ専用組み込み関数 `VecTryCapacity`（`Vec.__try_cap`）・`VecCapMissing`（`Vec.__cap_missing`）・`VecCapFailed`（`Vec.__cap_failed`）を `Builtin::ALL` 外に追加。`effects.rs` で確保/トラップ属性を設定し、`llvm_traps.rs::runtime_kind` で `builtin.Vec.__cap_failed` を `TrapKind::AllocationFailure` に分類。
+- `src/llvm_bulk.rs`: `vector_builtin` に 3 組み込み関数のローワリングを追加。`storage_layout`（0 バイトは 1 バイト扱い）で出力要素サイズ <= 最初の消去配列要素サイズのときは `Vec.with_cap` と定数 `false` へ縮退。拡大時は 0 長さに非 null 番兵（16）を返し、オーバーフロー・確保失敗時は `null` を返す（`Vec.__cap_failed` は `allocation_size` 検査後に `TrapKind::AllocationFailure` でトラップ）。
+- `src/llvm.rs`: `lower_std_builders` の不動点ループ後に `fusion_law::recover_allocations` を 1 回実行。`inline_small_alloc_fast_paths` を `@tz.alloc.try` → `@tz.alloc.fast.try` にも対応。`clone_try_alloc` を追加し、`@tz.alloc.try` または `@tz.alloc.fast.try` が参照される場合のみ選択ヒープの `@tz.alloc`（および推移的にトラップするヒープ内呼び出し先、threads ロック版、small の fast/slow）を複製し、トラップを `ret ptr null` へ置換（`counting` では `%base == null` を検査）。
+- `src/fusion_law.rs`: 3 組み込み関数を `SYNTHESIZED_BUILTINS` に追加（GB88 の `emit_typed_builtin` フォールバックと `make_builtin_call` の `debug_assert!` を共用）。`match_p1`・`match_flat_p1`・`has_fusion_candidate` が `Vec.__try_cap` を認識し、`prior_try_elem` と `cap_span` を保持。`try_execute_fusion` で出力要素型 == 最初の消去要素型なら `Vec.with_cap`（最初の配列の span）、`P` が無音なら `Vec.with_cap`、それ以外は `Vec.__try_cap` を選択。`P` が無音でないとき間の文の直接の `WasmHeapFits` は個数式を元の位置で束縛して検査をループ後へ移動（`emit_between_deferring_heap_fits`）。`recover_allocations`（`recover_expr`・`strip_builder_pushes_for`・`freshen_expr`）で `if Vec.__cap_missing (ref out) then <push 除去ループ>; <後置 WasmHeapFits>; Vec.__cap_failed n` を挿入。
+- `docs/architecture/04-ownership-and-lowering.md`: `### 配列` の PR71 段落に `Vec.__try_cap`／`Vec.__cap_missing`／`Vec.__cap_failed` と間の文の検査後置を追記（`docs/architecture.md` の再生成は Phase 2 へ保留）。
+- `tests/fusion_law.rs`, `tests/fixtures/fusion_traps/Main.tz`, `tests/features.mjs`: `gd14_deferred_output_allocation_keeps_fusion_and_counts`（8 関数の native/wasm32 `@tz.alloc(` 件数、`silent`/`same`/`chained` での `Vec.__cap_failed` 不在、値検証）および `fusion_traps.wasmTraps` への `widen 2500000`・`live 1500000`・`chained 2500000` を追加。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: 通過。
+- `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過（警告 0 件）。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_stdlib fusion_law::`: `20 passed; 0 failed`。
+- `node scripts/slot.mjs -- cargo test --locked --test suite_types 6_of_6`: `2 passed; 0 failed`（`fusion_traps` フィクスチャ更新後の確認）。
+- `node scripts/slot.mjs -- cargo build --locked && node tests/features.mjs target/debug/tsuzuri fusion_traps`: `fusion_traps: native/WASM at O0/O3 passed`（`features: 2 cases passed`）。
+- wasm32 `--trap-info` 検証:
+  - `widen`（既定・`-O0`・`-O3`・`-O0 --backend fast`）: `4: 6`、`1500000: integer division by zero at 2:37`、`2500000: integer division by zero at 2:37`。
+  - `live 1500000`（既定・`-O3`・`-O0`）: `integer division by zero at 8:37`。
+  - `chained 2500000`（既定・`-O3`・`-O0`）: `integer division by zero at 13:37`。
+  - `silent 2500000`（既定・`-O3`・`-O0`）: `allocation failed at 3:16`。
+- `--allocator counting` / `--allocator small -O3` IR 確認: `@tz.alloc.try`・`@tz.alloc.base.try`（`%missing = icmp eq ptr %base, null`）、`@tz.alloc.fast.try`・`@tz.alloc.slow.try` の生成を確認。
+- `benchmarks/apps/Main.tz -O3 --emit llvm`: 修正前後で差分 0 バイト、`@tz.alloc(` 55 行（不変）。
+- Step 8 性能確認（macOS arm64 `-O3`、`/usr/bin/time -l` instructions retired）:
+  - `100,000 × 2,000`: 304,849,260 → 304,958,361（+0.036%）。
+  - `8 × 5,000,000`: 727,579,687 → 727,620,312（+0.0056%）。
+
+### チケットからの差異・備考
+- GB88 との連携: 3 組み込み関数を `fusion_law::SYNTHESIZED_BUILTINS` に登録したため、`src/llvm.rs::emit_typed_builtin` のフォールバックと `make_builtin_call` の `debug_assert!` に別分岐を追加せずに共用できた。
+- `node scripts/gen-docs.mjs --check` とワークスペース T2 はバッチ統合 Phase 2 で実行する。
 
 ## 対象外
 

@@ -2343,6 +2343,11 @@ pub enum Builtin {
     /// Internal marker emitted only by `fusion_law` for WASM limited-heap accounting of eliminated
     /// bounded allocations (`@tz.wasm.heap_fits`). Never callable from source code.
     WasmHeapFits,
+    /// Internal compiler-only primitives emitted by `fusion_law` (GD14) so a fused output buffer
+    /// allocation never overtakes traps in the producer loop. Never callable from source code.
+    VecTryCapacity,
+    VecCapMissing,
+    VecCapFailed,
     /// C20 internal `Vec` primitives restricted to compiler-synthesized `<Name>Soa` methods.
     VecGrowOneMut,
     VecPushUnchecked,

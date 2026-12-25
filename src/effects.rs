@@ -762,6 +762,10 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         // GB89: `WasmHeapFits` traps on negative lengths, byte-size overflow, and WASM heap-limit
         // violations, and does not allocate.
         WasmHeapFits => facts(None, false, true, false, false, false, None),
+        // GD14: compiler-only fallible allocation, null test, and deferred failure trap.
+        VecTryCapacity => facts(None, true, false, false, false, false, None),
+        VecCapMissing => facts(None, false, false, false, false, false, None),
+        VecCapFailed => facts(None, true, true, false, false, false, None),
         // NC11: the range of the bytes is checked, and the std module checks it first.
         TensorCodecOfBytes => facts(None, true, true, false, false, false, None),
         // D19: the range of the bytes is checked, and the std module checks it first.
