@@ -4895,14 +4895,14 @@ fn build_complete_keyed(
             llvm::single_thread_public_allocator_in_place(tail, runtime_symbols.as_mut());
         }
     }
+    if options.emit == Emit::Shared && options.target == Target::Native {
+        text = llvm::with_exported_allocator(text, platform.windows());
+    }
     if platform.windows()
         && options.target == Target::Native
         && !(options.emit == Emit::Header || options.emit.is_kernel())
     {
         runtime_symbols = None;
-        if options.emit == Emit::Shared {
-            text = llvm::with_exported_allocator(text);
-        }
         text = llvm::windows_abi(text, module, options.emit == Emit::Executable);
         let clang_tool = tool("TSUZURI_CLANG", "clang");
         if options.debug_info && codeview_for(platform, &clang_tool) {
@@ -7216,6 +7216,7 @@ fn link_shared(
             script.push(&list);
             linker
                 .arg("-shared")
+                .arg("-Wl,-Bsymbolic")
                 .arg(script)
                 .arg(format!("-Wl,-soname,{file_name}"))
                 .arg("-Wl,--no-undefined");

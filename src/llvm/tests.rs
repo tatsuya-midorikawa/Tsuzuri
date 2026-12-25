@@ -1871,7 +1871,7 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
         ] {
             assert!(raw.lines().any(|line| line.starts_with(WEAK_ALLOC_HEADER)));
             assert!(raw.lines().any(|line| line.starts_with(WEAK_FREE_HEADER)));
-            let exported = with_exported_allocator(raw.clone());
+            let exported = with_exported_allocator(raw.clone(), true);
             assert!(exported.contains("define dllexport ptr @tsuzuri_alloc(i64 %size) nounwind {"));
             assert!(
                 exported.contains("define dllexport void @tsuzuri_free(ptr %value) nounwind {")
@@ -1880,6 +1880,15 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
             assert!(!exported.contains("define weak void @tsuzuri_free("));
             if raw.contains("@tsuzuri_trap_hooks = weak ") {
                 assert!(exported.contains("@tsuzuri_trap_hooks = weak "));
+            }
+            let posix_exported = with_exported_allocator(raw.clone(), false);
+            assert!(posix_exported.contains("define ptr @tsuzuri_alloc(i64 %size) nounwind {"));
+            assert!(posix_exported.contains("define void @tsuzuri_free(ptr %value) nounwind {"));
+            assert!(!posix_exported.contains("dllexport"));
+            assert!(!posix_exported.contains("define weak ptr @tsuzuri_alloc("));
+            assert!(!posix_exported.contains("define weak void @tsuzuri_free("));
+            if raw.contains("@tsuzuri_trap_hooks = weak ") {
+                assert!(posix_exported.contains("@tsuzuri_trap_hooks = weak "));
             }
         }
 
@@ -1910,7 +1919,7 @@ def main :: unit -> i32 = \\() ->\n    let _r = c_atexit bye\n    0\n";
         assert!(
             win_obj.contains("@tsuzuri_free = weak alias void (ptr), ptr @tz.weak.tsuzuri_free")
         );
-        let win_dll = windows_abi(with_exported_allocator(base), &module, false);
+        let win_dll = windows_abi(with_exported_allocator(base, true), &module, false);
         assert!(
             win_dll.contains("define dllexport ptr @tsuzuri_alloc(i64 %size) nounwind uwtable {")
         );
