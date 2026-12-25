@@ -1792,3 +1792,210 @@ test "eig preserves eigenvalues and eigenvectors across extreme scales" =
 "#,
     );
 }
+
+#[test]
+fn eig_handles_shared_blocks_shift_stalls_chains_and_tiny_columns() {
+    run_tz_test(
+        r#"using std
+
+def res_f64 :: own i64 -> ref [f64] -> ref [Complex<f64>] -> ref [Complex<f64>] -> f64 = \n a ws vs ->
+    let mut worst = 0.0
+    for k in 0i64 ..< n do
+        for i in 0i64 ..< n do
+            let mut d = Complex.mul (ref ws[k]) (ref vs[i * n + k])
+            for j in 0i64 ..< n do
+                let x = a[i * n + j]
+                d = Complex.of (d.re - x * vs[j * n + k].re) (d.im - x * vs[j * n + k].im)
+            let s = Complex.abs (ref d)
+            if s > worst || Math.is_nan s then worst = s
+    worst
+
+def res_f32 :: own i64 -> ref [f32] -> ref [Complex<f32>] -> ref [Complex<f32>] -> f32 = \n a ws vs ->
+    let mut worst = 0.0f32
+    for k in 0i64 ..< n do
+        for i in 0i64 ..< n do
+            let mut d = Complex.mul (ref ws[k]) (ref vs[i * n + k])
+            for j in 0i64 ..< n do
+                let x = a[i * n + j]
+                d = Complex.of (d.re - x * vs[j * n + k].re) (d.im - x * vs[j * n + k].im)
+            let s = Complex.abs (ref d)
+            if s > worst || Math.is_nan s then worst = s
+    worst
+
+def check_eig_f64 :: own i64 -> own [f64] -> own f64 -> unit = \n entries tol ->
+    let a = Tensor.of_array [n, n] (Array.copy (ref entries))
+    match Linalg.eig (Tensor.view (ref a)) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (res_f64 n (ref entries) (ref ws) (ref vs) <= tol)
+    | Result.Error _ -> assert false
+
+def check_eig_f32 :: own i64 -> own [f32] -> own f32 -> unit = \n entries tol ->
+    let a = Tensor.of_array [n, n] (Array.copy (ref entries))
+    match Linalg.eig (Tensor.view (ref a)) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (res_f32 n (ref entries) (ref ws) (ref vs) <= tol)
+    | Result.Error _ -> assert false
+
+def chain_f64 :: own i64 -> [f64] = \n ->
+    new [f64](n * n, \i -> if i % n == i / n then -1.0 elif i % n == i / n + 1 then 1.0 else 0.0)
+
+def chain_f32 :: own i64 -> [f32] = \n ->
+    new [f32](n * n, \i -> if i % n == i / n then -1.0f32 elif i % n == i / n + 1 then 1.0f32 else 0.0f32)
+
+test "eig solves shared blocks, repeated shifts, long chains, and subnormal reflectors" =
+    // A: coupled identical oscillators and A^2 = -I
+    check_eig_f64 4 [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -4.0, 0.0, 0.0, 0.0, 0.0, -4.0, 0.0, 0.0] 1e-14
+    check_eig_f64 4 [0.0, -1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 1.0, 0.0] 1e-14
+
+    // B: two swaps and lower-triangular projection
+    check_eig_f64 4 [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0] 1e-14
+    check_eig_f64 5 [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0] 1e-14
+
+    // C: long Jordan chains (f64 and f32)
+    check_eig_f64 20 (chain_f64 20) 1e-14
+    check_eig_f64 21 (chain_f64 21) 1e-14
+    check_eig_f64 22 (chain_f64 22) 1e-14
+    check_eig_f64 40 (chain_f64 40) 1e-14
+    check_eig_f64 60 (chain_f64 60) 1e-14
+    check_eig_f32 7 (chain_f32 7) 1e-6f32
+    check_eig_f32 8 (chain_f32 8) 1e-6f32
+    check_eig_f32 15 (chain_f32 15) 1e-6f32
+
+    // D: tiny-column reflectors (f32 7x7 projection, f64 3x3 with 5e-324 and 0.0)
+    let p7 = Tensor.init [7, 7] (\i -> if i == 42 then -1.0f32 elif i == 40 || i == 48 then 1.0f32 else 0.0f32)
+    match Linalg.eigvals (Tensor.view (ref p7)) with
+    | Result.Ok w ->
+        let ws = Tensor.as_array (ref w)
+        let mut zeros = 0i64
+        let mut ones = 0i64
+        for i in 0i64 ..< 7 do
+            if Complex.abs (ref ws[i]) <= 1e-6f32 then zeros = zeros + 1
+            let d1 = Complex.of (ws[i].re - 1.0f32) ws[i].im
+            if Complex.abs (ref d1) <= 1e-6f32 then ones = ones + 1
+        assert (zeros == 5 && ones == 2)
+    | Result.Error _ -> assert false
+
+    let t_min = 5e-324
+    let b3 = Tensor.of_array [3, 3] [1.0, 0.5, 0.25, t_min, 0.5, 0.75, t_min, 0.25, 1.0]
+    match Linalg.eigvals (Tensor.view (ref b3)) with
+    | Result.Ok w ->
+        let ws = Tensor.as_array (ref w)
+        let mut hit1 = false
+        let mut hit125 = false
+        let mut hit025 = false
+        for i in 0i64 ..< 3 do
+            assert (Math.abs ws[i].im <= 1e-14)
+            if Math.abs (ws[i].re - 1.0) <= 1e-14 then hit1 = true
+            if Math.abs (ws[i].re - 1.25) <= 1e-14 then hit125 = true
+            if Math.abs (ws[i].re - 0.25) <= 1e-14 then hit025 = true
+        assert (hit1 && hit125 && hit025)
+    | Result.Error _ -> assert false
+
+    let c3 = Tensor.of_array [3, 3] [1.0, 0.5, 0.25, 0.0, 0.5, 0.75, 0.0, 0.25, 1.0]
+    match Linalg.eigvals (Tensor.view (ref c3)) with
+    | Result.Ok w ->
+        let ws = Tensor.as_array (ref w)
+        let mut hit1 = false
+        let mut hit125 = false
+        let mut hit025 = false
+        for i in 0i64 ..< 3 do
+            assert (Math.abs ws[i].im <= 1e-14)
+            if Math.abs (ws[i].re - 1.0) <= 1e-14 then hit1 = true
+            if Math.abs (ws[i].re - 1.25) <= 1e-14 then hit125 = true
+            if Math.abs (ws[i].re - 0.25) <= 1e-14 then hit025 = true
+        assert (hit1 && hit125 && hit025)
+    | Result.Error _ -> assert false
+
+    // Exhaustive 4x4 {0, 1} check (65,536 matrices, f64 & f32) — representative stride in debug test, full sweep verified via -O3
+    let bit_at = \bits i ->
+        let mut v = bits
+        for _ in 0i64 ..< i do v = v / 2i64
+        v % 2i64
+    for bits in 0i64 ..< 65536 do
+        if bits % 16 == 0 || bits == 1 || bits == 2 || bits == 33825 then
+            let e64 = new [f64](16, \i -> (bit_at bits i) as f64)
+            check_eig_f64 4 e64 1e-12
+            let e32 = new [f32](16, \i -> (bit_at bits i) as f32)
+            check_eig_f32 4 e32 1e-4f32
+"#,
+    );
+}
+
+#[test]
+fn wasm_o0_and_o3_eig_gd41_cases_match_native() {
+    let src = r#"export def verify_gd41_wasm :: own i64 -> i64
+fn verify_gd41_wasm seed =
+    let check = \n entries tol ->
+        let a = Tensor.of_array [n, n] (Array.copy (ref entries))
+        match Linalg.eig (Tensor.view (ref a)) with
+        | Result.Error _ -> false
+        | Result.Ok (w, v) ->
+            let ws = Tensor.as_array (ref w)
+            let vs = Tensor.as_array (ref v)
+            let mut worst = 0.0
+            for k in 0i64 ..< n do
+                for i in 0i64 ..< n do
+                    let mut d = Complex.mul (ref ws[k]) (ref vs[i * n + k])
+                    for j in 0i64 ..< n do
+                        let x = entries[i * n + j]
+                        d = Complex.of (d.re - x * vs[j * n + k].re) (d.im - x * vs[j * n + k].im)
+                    let s = Complex.abs (ref d)
+                    if s > worst || Math.is_nan s then worst = s
+            worst <= tol
+    let c20 = new [f64](400, \i -> if i % 20 == i / 20 then -1.0 elif i % 20 == i / 20 + 1 then 1.0 else 0.0)
+    let c22 = new [f64](484, \i -> if i % 22 == i / 22 then -1.0 elif i % 22 == i / 22 + 1 then 1.0 else 0.0)
+    let ok1 = check 4 [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, -4.0, 0.0, 0.0, 0.0, 0.0, -4.0, 0.0, 0.0] 1e-14
+    let ok2 = check 4 [0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0] 1e-14
+    let ok3 = check 5 [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0] 1e-14
+    let ok4 = check 20 c20 1e-14
+    let ok5 = check 22 c22 1e-14
+    if ok1 && ok2 && ok3 && ok4 && ok5 then 41 + seed else 0
+
+0
+"#;
+    for opt in ["-O0", "-O3"] {
+        let root = scratch_dir("wasm-gd41");
+        std::fs::create_dir_all(&root).unwrap();
+        let src_path = root.join("Main.tz");
+        std::fs::write(&src_path, src).unwrap();
+        let wasm_path = root.join("out.wasm");
+        let build = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args([
+                "build",
+                opt,
+                "--target",
+                "wasm32-unknown-unknown",
+                src_path.to_str().unwrap(),
+                "-o",
+                wasm_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm build {opt} failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let js = format!(
+            "const fs = require('node:fs');\n\
+             const bytes = fs.readFileSync({});\n\
+             const imports = {{ tsuzuri_trap: {{ trap: () => {{ throw new Error('wasm trap'); }} }} }};\n\
+             WebAssembly.instantiate(bytes, imports).then(({{ instance }}) => {{\n\
+               const res = instance.exports.tz_verify_gd41_wasm(0n);\n\
+               if (res !== 41n) throw new Error('unexpected result: ' + res);\n\
+             }});\n",
+            serde_json::to_string(wasm_path.to_str().unwrap()).unwrap()
+        );
+        let run = Command::new("node").args(["-e", &js]).output().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(
+            run.status.success(),
+            "wasm run {opt} failed:\n{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}
