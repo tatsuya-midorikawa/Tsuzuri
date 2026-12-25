@@ -1764,6 +1764,114 @@ def main :: unit -> i32 = \() ->
 /// and a replacement of the owner while a pinned window or element borrow is alive, are
 /// `E1014`; a conflict with the pin itself names the key.
 #[test]
+fn gd72_reborrows_exclusive_references_in_index_mut_and_compound_assign() {
+    let base_src = r#"
+record Grid { cells: [i64] }
+instance IndexMut<Grid, i64, i64> {
+    fn index_mut key value self = self.cells[deref key] = value
+}
+instance Index<Grid, i64, i64> {
+    fn index key self = self.cells[deref key]
+}
+instance AddAssign<Grid, i64> {
+    fn add_assign rhs self = self.cells[0] = self.cells[0] + deref rhs
+}
+record Held {r} { grid: ref mut {r} Grid, tag: i64 }
+
+def writes :: ref mut Grid -> ref mut Grid = \g ->
+    g[0] = 9
+    g[1] += 3
+    1@[g] = g[0] + g[1]
+    for i in 0 ..< 2 do g[i] += 1
+    deref g += 5
+    g
+
+def same :: ref mut Held -> ref mut Held = \h -> h
+
+def held :: ref mut Held -> unit = \h ->
+    h.grid[0] = 4
+    h.grid[1] += 2
+    deref h.grid += 1
+    let q = same h
+    deref q.grid += 1
+
+def rows :: ref mut Tensor<i64> -> i64 = \t ->
+    t[0, 0] = 1
+    t[0, ..] += 10
+    let mut top = ref mut t[0, ..]
+    top[1] = 20
+    let mut low = ref mut t[1, ..]
+    low[0] = 30
+    deref t += 1
+    t[0, 0] + t[0, 1] + t[1, 0] + t[1, 1]
+"#;
+    let main_src = format!(
+        "{base_src}
+def main :: unit -> i32 = \\() ->
+    let mut grid = Grid {{ cells: [1i64, 2] }}
+    let kept = writes (ref mut grid)
+    kept[1] += 1
+    do! IO.puts $\"{{grid.cells[0]}} {{grid.cells[1]}}\"
+    let mut h = Held {{ grid: ref mut grid, tag: 1 }}
+    held (ref mut h)
+    do! IO.puts $\"{{grid.cells[0]}} {{grid.cells[1]}}\"
+    let mut slot = Some (ref mut grid)
+    match ref mut slot with
+    | Some g -> {{ 0@[g] = 6; (ref mut g)[0] += 1; g[1] += 1; (g[1], _) = (g[1] * 2, 0i64) }}
+    | None -> ()
+    do! IO.puts $\"{{grid.cells[0]}} {{grid.cells[1]}}\"
+    let mut t = Tensor.of_array [2, 2] [0i64, 0, 0, 0]
+    do! IO.puts $\"{{rows (ref mut t)}}\"
+    let mut cell = Some (ref mut t)
+    match ref mut cell with
+    | Some u -> {{ u[0, 0] = 5; u[1, ..] += 2 }}
+    | None -> ()
+    do! IO.puts $\"{{t[0, 0]}} {{t[1, 0]}} {{t[1, 1]}}\"
+    0
+"
+    );
+    let out = run_main("gd72", &main_src);
+    assert_eq!(out, "15 16\n6 18\n7 38\n65\n5 33 3\n");
+
+    // Rejections (must use `Edition::LATEST` so element assignment reaches borrow checking).
+    for (extra, expected_code) in [
+        (
+            "def alive :: ref mut Grid -> i64 = \\g ->\n    let v = ref g.cells\n    g[0] = 9\n    v[0]\n",
+            "E1014",
+        ),
+        (
+            "def reborrowed :: ref mut Grid -> unit = \\g ->\n    let v = ref mut g\n    g[0] += 9\n    v[0] = 1\n",
+            "E1014",
+        ),
+        (
+            "def moved :: ref mut Grid -> unit = \\g ->\n    let v = g\n    g[0] = 9\n    v[0] = 1\n",
+            "E1012",
+        ),
+        (
+            "def shared :: ref Grid -> unit = \\g -> g[0] = 9\n",
+            "E1014",
+        ),
+        (
+            "def shared_inside :: ref mut Maybe<ref Grid> -> unit = \\slot ->\n    match slot with\n    | Some g -> g[0] = 9\n    | None -> ()\n",
+            "E1014",
+        ),
+        (
+            "def two_rows :: ref mut Tensor<i64> -> unit = \\t ->\n    let mut a = ref mut t[0, ..]\n    let mut b = ref mut t[1, ..]\n    a[0] = 1\n    b[0] = 2\n",
+            "E1014",
+        ),
+        (
+            "def held_call :: ref mut Held -> unit = \\h ->\n    deref (same h).grid += 1\n",
+            "E1014",
+        ),
+    ] {
+        let src = format!("{base_src}\n{extra}\n0\n");
+        let err =
+            tsuzuri::analyze_with_edition(&src, tsuzuri::syntax::Edition::LATEST).expect_err(extra);
+        assert_eq!(err.code, expected_code, "{extra}\n{}", err.message);
+    }
+}
+
+#[test]
 fn pinned_index_mut_base_keeps_the_loan_of_its_old_target() {
     let foo = "record Foo { v: i64 }
 instance Index<Foo, i64, i64> {
