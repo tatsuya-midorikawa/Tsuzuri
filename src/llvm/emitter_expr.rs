@@ -5884,6 +5884,14 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         if let Some(result) = self.try_emit_direct_output(callee, arguments) {
             return result;
         }
+        // W25 / GD26: the built-ins of `Com` lower inline at their call sites, including when
+        // `Com.clone` or `Com.cast` receives a temporary `BorrowOperand`.
+        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
+            && instance.builtin.is_com()
+        {
+            let result = callee.ty.after_arguments(arguments.len());
+            return self.com_builtin(instance, arguments, &result);
+        }
         if arguments
             .iter()
             .any(|argument| matches!(argument.kind, TypedExprKind::BorrowOperand(_)))
@@ -5921,13 +5929,6 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 let result = callee.ty.after_arguments(1);
                 return self.objc_builtin(instance, argument, &result);
             }
-        }
-        // W25: the built-ins of `Com` lower inline at their call sites.
-        if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind
-            && instance.builtin.is_com()
-        {
-            let result = callee.ty.after_arguments(arguments.len());
-            return self.com_builtin(instance, arguments, &result);
         }
         // W22: `FnPtr.of target` produces the static C callback wrapper address of `target`.
         if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &callee.kind

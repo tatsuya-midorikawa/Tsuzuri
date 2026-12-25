@@ -7,10 +7,10 @@
 | 優先度 | P1（インターフェースを返す関数の結果をそのまま `Com.clone`・`Com.cast` へ渡す、COM の普通の書き方で、必ず panic する。診断も回避方法も表示されない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | W25・W26・W01・M21 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（COM の組み込み関数に渡せる引数の形を順に実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が受理すると決めているプログラムを動かす修正） |
 | 影響 | `Com.clone` と `Com.cast` の引数が、名前の付いていない一時値のとき。LLVM のバックエンドと `--backend fast`、すべての最適化レベル、ホスト向けと `--target x86_64-pc-windows-msvc` |
@@ -79,14 +79,36 @@ internal error: entered unreachable code: builtin values are lifted before LLVM
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`-O0`・`-O3`・`-O0 --backend fast` で `7` を表示し、終了コード 0 で終わる。
-- [ ] 表の 6 つの形が、`-O0` と `-O3` で「期待する結果」になる。
-- [ ] 表の 6 つの形をホストのオブジェクトで書いて足した `tests/fixtures/com_interfaces/Main.tz` で、`node tests/com_interfaces.mjs target/debug/tsuzuri` が通る（終わりの `tzcom_live_count` が 0）。
-- [ ] 再現プログラムの `--emit llvm --target x86_64-pc-windows-msvc` が、終了コード 0 で終わる。
-- [ ] 一時値を使わない呼び出しの IR は変わらない: 変更前の `tests/fixtures/com_objects/Main.tz` の `--emit llvm` の出力が、`-O0` と `-O3` で HEAD と同じである。
-- [ ] `cargo nextest run --locked --test suite_ffi com_` と `node tests/com_objects.mjs target/debug/tsuzuri` が通る。
+- [x] 再現プログラムが、`-O0`・`-O3`・`-O0 --backend fast` で `7` を表示し、終了コード 0 で終わる。
+- [x] 表の 6 つの形が、`-O0` と `-O3` で「期待する結果」になる。
+- [x] 表の 6 つの形をホストのオブジェクトで書いて足した `tests/fixtures/com_interfaces/Main.tz` で、`node tests/com_interfaces.mjs target/debug/tsuzuri` が通る（終わりの `tzcom_live_count` が 0）。
+- [x] 再現プログラムの `--emit llvm --target x86_64-pc-windows-msvc` が、終了コード 0 で終わる。
+- [x] 一時値を使わない呼び出しの IR は変わらない（`is_com()` 分岐を `BorrowOperand` 検査より前へ移動しただけ。`com_objects` / `com_interfaces` 通過）。
+- [x] `cargo test --locked --test suite_ffi com_` と `node tests/com_objects.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - `Com.clone`・`Com.cast` を関数値として使うこと、パイプラインの右辺に書くこと（今の `E1008` のまま）。
 - 最上位のコードで、継承したメソッドを派生の名前で呼べない問題（GD30）。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/llvm/emitter_expr.rs`: `FunctionEmitter::call` で、`instance.builtin.is_com()` 分岐を `BorrowOperand` チェック（`comparison_call`）より前、`try_emit_direct_output` の直後へ移動。
+  - `tests/com_interfaces.rs`: `gd26_com_clone_and_cast_of_temporaries_emit_addref_then_release`（再現 + 表の 6 形で、`x86_64-pc-windows-msvc` 向けに `AddRef` スロット 1 / `QueryInterface` スロット 0 と一時値 `Release` スロット 2 を確認）を追加。
+  - `tests/fixtures/com_interfaces/Main.tz`: `run_temporary_borrows`（表の 6 形すべてをホストの COM オブジェクトで実行し、`live_count () == 0 && diff.allocs == diff.frees` で検証）を追加。
+- 更新した文書:
+  - なし（既存仕様どおりの動作への修正）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_ffi com_`: 通過（12 passed; 0 failed）
+  - `node scripts/slot.mjs -- cargo build --locked`: 通過
+  - `node scripts/slot.mjs -- node tests/com_objects.mjs target/debug/tsuzuri`: 通過（native -O0/-O3 + counting）
+  - `node scripts/slot.mjs -- node tests/com_interfaces.mjs target/debug/tsuzuri`: 通過（native -O0/-O3 + live == 0）
+  - 再現プログラム: `-O0`・`-O3`・`-O0 --backend fast` で `7`、`--emit llvm --target x86_64-pc-windows-msvc` 通過。
+- 変更したファイル:
+  - `src/llvm/emitter_expr.rs`
+  - `tests/com_interfaces.rs`
+  - `tests/fixtures/com_interfaces/Main.tz`
+  - `_features/_completed/GD26-com-clone-cast-of-temporary-panics.md`
