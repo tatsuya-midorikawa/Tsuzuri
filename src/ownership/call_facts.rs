@@ -2115,7 +2115,7 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
                             && (source.target
                                 || (may_pass_fn
                                     && may_reach_store_beside_code(&bound[*parameter].ty, &types)))
-                    })
+                    }) || source.reaches.iter().any(|parameter| *parameter < count)
                 })
             });
         let owns = sink

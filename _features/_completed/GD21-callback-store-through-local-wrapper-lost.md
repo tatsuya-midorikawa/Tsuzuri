@@ -7,10 +7,10 @@
 | 優先度 | P1（書き込み先を包んだレコードをコールバックに貸す、`with_…` の形の普通の関数で、安全なコードが検査を通り、既定の設定で解放後の使用になる。コールバックが借用を書き込まなければ起きない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A31 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 値で受け取った引数か、引数を入れたローカル変数の参照を、コールバックに渡す関数と、その呼び出し元。型検査が作るアダプターの関数も含む。検査の誤りなので、native と wasm32 のすべての最適化レベルと `--backend fast` で起きる |
@@ -151,15 +151,37 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 「現状」のプログラムの `tsuzuri check` が、16 行 5 列（`prices = []`）の `E1014` で失敗する。
-- [ ] 部分適用に替えた形、レコードを値で受け取る形、`relay`、`with_cell`、`source.each` の 5 つの形が、`prices = []` の行の `E1014` で失敗する（`relay` は 18 行 5 列、`source.each` は 21 行 5 列）。
-- [ ] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で `10 20` を表示する。
+- [x] 「現状」のプログラムの `tsuzuri check` が、16 行 5 列（`prices = []`）の `E1014` で失敗する。
+- [x] 部分適用に替えた形、レコードを値で受け取る形、`relay`、`with_cell`、`source.each` の 5 つの形が、`prices = []` の行の `E1014` で失敗する（`relay` は 18 行 5 列、`source.each` は 21 行 5 列）。
+- [x] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で `10 20` を表示する。
   - 「現状」のプログラムの `let mut prices` を `let prices` に替え、`prices = []` を消したもの
   - `source.each` のプログラムを同じように替えたもの
-- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_ownership` が通る。
+- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。（Phase 2 統合時に確認）
+- [ ] `cargo nextest run --locked --test suite_ownership` が通る。（T1 で `mutable_slices` 26 件通過。全件は Phase 2 統合時に確認）
 
 ## 対象外
 
 - 本体が見えない関数値が、自分のローカル変数の借用を渡す誤り。GD22 で直す。
 - コールバックが、貸されたレコードの中の借用を読んで残す形（`\b -> keep rseen b.price`）。今は `E1013` で拒否される。安全なプログラムも拒否するが、判定は変えない。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/ownership.rs`: `Source` に `reaches: BTreeSet<usize>`、`Arg` に `reach: Value`、`StoreArgKey` に `reach: Vec<usize>` を追加。
+  - `src/ownership/checker_body.rs`:
+    - `store_key` で `reach` を網羅的に分解してキーへ格納。
+    - `record_higher` で `reaches_of` を追加し、`apply_store_within` と同じ順序でローカル変数のオーナーをたどって `self.parameter_roots` に届く仮引数番号を記録（`own_cell` と自己借用サイクルを除外）。
+    - `apply_facts_once` の高階呼び出し構築と `apply_higher_once` の `bound` で、`may_reach_store` の型の値に沿って `Arg::reach` を収集。
+    - `Arg::reach` を `apply_facts_once` の格納ループ・一時値検査・ローカル借用検査（`from != to`）、`apply_opaque` の `reached`・`environment`・ローカル借用検査（別オペランド同士、`callee` 側は `sink` 時のみ）・ロック検査へ接続。
+  - `src/ownership/call_facts.rs`: `sink_flags` の `site` に `source.reaches.iter().any(|parameter| *parameter < count)` を追加。
+  - `docs/architecture/04-ownership-and-lowering.md`: A31 の高階事実記述に `Source::reaches` / `Arg::reach` を追記。
+  - `tests/mutable_slices.rs`: `gd21_callback_store_through_local_wrapper_keeps_borrow` を追加（拒否 6 件・受理 2 件を Edition 2026/2027/2028 で検証）。
+- 検証（T0/T1）:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- mutable_slices`: `26 passed; 0 failed`
+  - `./target/debug/tsuzuri run -O0 / -O3` で受け入れ条件の正しいプログラム 2 件を実行: ともに `10 20`
+- 備考:
+  - 言語仕様書・`tsuzuri-docs` は既存記述と整合するため変更不要。
+  - 統合時の全ワークスペース検証（`suite_ownership` 全件・`examples/`/`benchmarks/`/`tests/fixtures/` 比較・`gen-docs.mjs`）は Phase 2 統合時に実施。
+- 変更ファイル: `src/ownership.rs`, `src/ownership/checker_body.rs`, `src/ownership/call_facts.rs`, `docs/architecture/04-ownership-and-lowering.md`, `tests/mutable_slices.rs`, `_features/_completed/GD21-callback-store-through-local-wrapper-lost.md`, `_features/_completed/GD21-appendix-model.md`。

@@ -2091,6 +2091,9 @@ struct Source {
     /// mutable reference or cell local, a closure whose facts write into its environment or pass
     /// an argument to another function value, or an unseen function value).
     keeps: bool,
+    /// GD21: parameter indices reachable by following loans through local variables from this
+    /// argument's store-target loans (as `Checker::apply_store_within` does).
+    reaches: BTreeSet<usize>,
 }
 
 /// A31: a call of the function-valued parameter `callee` of a body with `arguments`; with a
@@ -2681,6 +2684,7 @@ struct StoreArgKey {
     part: Option<(usize, Vec<usize>)>,
     level: usize,
     keeps: Option<usize>,
+    reach: Vec<usize>,
     flags: u16,
 }
 
@@ -2771,6 +2775,10 @@ struct Arg<'e> {
     /// GD23: depth of the outermost body whose local variable a write through this argument may
     /// reach (`None` when it cannot reach any substituted callee's local variable).
     keeps: Option<usize>,
+    /// GD21: caller loans reachable through local variables in a substituted callee
+    /// (`Source::reaches`); used only as store targets, never as stored values. Only `loans` is
+    /// populated (via `hold`).
+    reach: Value,
 }
 
 impl<'e> Arg<'e> {
@@ -2800,6 +2808,7 @@ impl<'e> Arg<'e> {
             pointing: false,
             level: 0,
             keeps: None,
+            reach: Value::default(),
         }
     }
 }

@@ -1703,3 +1703,209 @@ def main :: unit -> i32 = \\() ->
         }
     }
 }
+
+#[test]
+fn gd21_callback_store_through_local_wrapper_keeps_borrow() {
+    let main_tz = "\
+record Sink { r } { slots: ref mut { r } [ref i64..], used: i64 }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def with_sink :: ref mut [ref i64..] -> (ref mut Sink -> unit) -> unit = \\slots fill ->
+    let mut sink = Sink { slots: slots, used: 0 }
+    fill (ref mut sink)
+
+def main :: unit -> i32 = \\() ->
+    let mut prices = numbers 10
+    let first = ref prices[0]
+    let zero = 0i64
+    let mut seen = [ref zero]
+    with_sink (ref mut seen[0..]) (\\sink -> Array.write 0 first sink.slots)
+    prices = []
+    let other = numbers 900
+    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    0
+";
+    let partial_fill = "\
+record Sink { r } { slots: ref mut { r } [ref i64..], used: i64 }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def fill :: ref i64 -> ref mut Sink -> unit = \\price sink -> Array.write 0 price sink.slots
+
+def with_sink :: ref mut [ref i64..] -> (ref mut Sink -> unit) -> unit = \\slots cb ->
+    let mut sink = Sink { slots: slots, used: 0 }
+    cb (ref mut sink)
+
+def main :: unit -> i32 = \\() ->
+    let mut prices = numbers 10
+    let first = ref prices[0]
+    let zero = 0i64
+    let mut seen = [ref zero]
+    with_sink (ref mut seen[0..]) (fill first)
+    prices = []
+    let other = numbers 900
+    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    0
+";
+    let by_value_sink = "\
+record Sink { r } { slots: ref mut { r } [ref i64..], used: i64 }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def with_sink :: own Sink -> (ref mut Sink -> unit) -> unit = \\given fill ->
+    let mut sink = given
+    fill (ref mut sink)
+
+def main :: unit -> i32 = \\() ->
+    let mut prices = numbers 10
+    let first = ref prices[0]
+    let zero = 0i64
+    let mut seen = [ref zero]
+    with_sink (Sink { slots: ref mut seen[0..], used: 0 }) (\\sink -> Array.write 0 first sink.slots)
+    prices = []
+    let other = numbers 900
+    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    0
+";
+    let relay = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def relay :: own (ref i64 -> unit) -> (ref (ref i64 -> unit) -> unit) -> unit = \\k g -> g (ref k)
+
+def main :: unit -> i32 = \\() ->
+    let mut prices = numbers 10
+    let first = ref prices[0]
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    relay (\\price -> keep rseen price) (\\k -> (deref k) first)
+    prices = []
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let with_cell = "\
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def with_cell :: own Arc<Mutex<[unit -> i64]>> -> (ref Arc<Mutex<[unit -> i64]>> -> unit) -> unit = \\cell use -> use (ref cell)
+
+def main :: unit -> i32 = \\() ->
+    let mut prices = numbers 10
+    let first = ref prices[0]
+    let seen = Arc.new (Mutex.create [zero])
+    with_cell (Arc.share (ref seen)) (\\cell -> keep (Arc.get cell) first)
+    prices = []
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (Arc.get (ref seen)) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    let source_each = "\
+record Source { each: (ref i64 -> unit) -> i64 -> unit }
+
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+
+def zero :: unit -> i64 = \\() -> 0
+
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+
+def feed :: ref i64 -> (ref i64 -> unit) -> i64 -> unit = \\price use _times -> use price
+
+def main :: unit -> i32 = \\() ->
+    let mut prices = numbers 10
+    let first = ref prices[0]
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let store = \\(price: ref i64) -> keep rseen price
+    let source = Source { each: feed first }
+    source.each store 1
+    prices = []
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    for (source, at) in [
+        (main_tz, (15, 5)),
+        (partial_fill, (17, 5)),
+        (by_value_sink, (15, 5)),
+        (relay, (16, 5)),
+        (with_cell, (15, 5)),
+        (source_each, (20, 5)),
+    ] {
+        for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+            let error = analyze_with_edition(source, edition).expect_err(source);
+            assert_eq!(
+                (error.code, error.kind),
+                ("E1014", Some("borrow_conflict")),
+                "edition {edition}\n{source}\n{}",
+                error.message
+            );
+            assert_eq!(
+                position(source, error.span.start),
+                at,
+                "edition {edition}\n{source}\n{}",
+                error.message
+            );
+        }
+    }
+    let ok_sink = "\
+record Sink { r } { slots: ref mut { r } [ref i64..], used: i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def with_sink :: ref mut [ref i64..] -> (ref mut Sink -> unit) -> unit = \\slots fill ->
+    let mut sink = Sink { slots: slots, used: 0 }
+    fill (ref mut sink)
+def main :: unit -> i32 = \\() ->
+    let prices = numbers 10
+    let first = ref prices[0]
+    let zero = 0i64
+    let mut seen = [ref zero]
+    with_sink (ref mut seen[0..]) (\\sink -> Array.write 0 first sink.slots)
+    let other = numbers 900
+    do! IO.puts $\"{deref seen[0]} {other.length}\"
+    0
+";
+    let ok_source_each = "\
+record Source { each: (ref i64 -> unit) -> i64 -> unit }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def zero :: unit -> i64 = \\() -> 0
+def keep :: ref Mutex<[unit -> i64]> -> ref i64 -> unit = \\seen price ->
+    Mutex.with_lock seen (\\slot -> Array.write 0 (\\() -> deref price) slot)
+def feed :: ref i64 -> (ref i64 -> unit) -> i64 -> unit = \\price use _times -> use price
+def main :: unit -> i32 = \\() ->
+    let prices = numbers 10
+    let first = ref prices[0]
+    let seen = Mutex.create [zero]
+    let rseen = ref seen
+    let store = \\(price: ref i64) -> keep rseen price
+    let source = Source { each: feed first }
+    source.each store 1
+    let other = numbers 900
+    do! IO.puts $\"{Mutex.with_lock (ref seen) (\\slot -> slot[0] ())} {other.length}\"
+    0
+";
+    for source in [ok_sink, ok_source_each] {
+        for edition in [Edition::E2026, Edition::E2027, Edition::E2028] {
+            let module = analyze_with_edition(source, edition).unwrap_or_else(|error| {
+                panic!(
+                    "edition {edition}\n{source}\n{}: {}",
+                    error.code, error.message
+                )
+            });
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+            );
+        }
+    }
+}
