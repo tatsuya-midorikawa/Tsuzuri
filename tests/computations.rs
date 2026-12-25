@@ -3330,3 +3330,180 @@ if true { do! IO.puts "top"; } else { do! IO.puts "no"; };
 "#;
     analyze_modules(&[("Main.tz", extra)]).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
 }
+
+#[test]
+fn gb45_std_maybe_result_blocks_inline_owners_and_drop_timing() {
+    use std::process::Command;
+    use tsuzuri::driver::{BuildOptions, Emit, OptLevel, Project, Target};
+
+    let dir = std::env::temp_dir().join(format!("tz-gb45-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let lib_source = r#"
+record Level { depth: i64, log: Arc<Atomic<i64>> }
+instance Drop<Level> {
+    fn drop level =
+        let log = Arc.get (ref level.log)
+        Atomic.store log (Atomic.load log * 10 + level.depth)
+}
+
+record Holder { item: Maybe<i64> }
+
+def count_owned :: own Arc<i64> -> i64 = \v -> Arc.strong_count (ref v)
+def drop_level_arc :: own Arc<Level> -> unit = \_ -> ()
+def take_maybe :: own Maybe<i64> -> i64 = \m -> Maybe.or (-1) m
+
+export def with_block :: i64 -> i64 = \x0 ->
+    let shared = Arc.new 5i64
+    let r = Maybe {
+        let! x = Some x0
+        return (match Arc.try_unwrap shared with | Ok value -> value + x | Error _ -> 0)
+    }
+    Maybe.or 100 r
+
+export def with_call :: i64 -> i64 = \x0 ->
+    let shared = Arc.new 5i64
+    let r = Maybe.map (\x -> match Arc.try_unwrap shared with | Ok value -> value + x | Error _ -> 0) (Some x0)
+    Maybe.or 100 r
+
+def rec descend_inner :: ref Arc<Atomic<i64>> -> i64 -> Maybe<i64> = \log n -> Maybe {
+    let! x = if n == 0 then None else Some n
+    let level = Level { depth: x, log: Arc.share log }
+    return! descend_inner log (level.depth - 1)
+}
+
+export def descend_order :: i64 -> i64 = \n ->
+    let log = Arc.new (Atomic.create 0)
+    let none = Maybe.is_none (descend_inner (ref log) n)
+    Atomic.load (Arc.get (ref log)) * 10 + (if none then 1 else 0)
+
+export def maybe_one_move :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    Maybe.or (-1) (Maybe { let! _x = Some 1i64; return count_owned shared })
+
+export def maybe_two_move :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    Maybe.or (-1) (Maybe { let! _x = Some 1i64; let! _y = Some 2i64; return count_owned shared })
+
+export def maybe_one_borrow :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    Maybe.or (-1) (Maybe { let! _x = Some 1i64; return Arc.strong_count (ref shared) })
+
+export def maybe_if_branch :: i64 -> i64 = \flag ->
+    let shared = Arc.new 5i64
+    let m = if flag > 0 then Maybe { let! _x = Some 1i64; return count_owned shared } else None
+    Maybe.or (-1) m
+
+export def maybe_match_result :: i64 -> i64 = \flag ->
+    let shared = Arc.new 5i64
+    let m = match flag > 0 with
+        | true -> Maybe { let! _x = Some 1i64; return count_owned shared }
+        | false -> None
+    Maybe.or (-1) m
+
+export def maybe_record_field :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    let h = Holder { item: Maybe { let! _x = Some 1i64; return count_owned shared } }
+    Maybe.or (-1) h.item
+
+export def maybe_own_arg :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    take_maybe (Maybe { let! _x = Some 1i64; return count_owned shared })
+
+export def result_one_move :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    let r: Result<i64, string> = Result { let! _x = Ok 1i64; return count_owned shared }
+    Result.or (-1) r
+
+export def result_two_move :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    let r: Result<i64, string> = Result { let! _x = Ok 1i64; let! _y = Ok 2i64; return count_owned shared }
+    Result.or (-1) r
+
+export def result_one_borrow :: i64 -> i64 = \v ->
+    let shared = Arc.new v
+    let r: Result<i64, string> = Result { let! _x = Ok 1i64; return Arc.strong_count (ref shared) }
+    Result.or (-1) r
+
+export def arc_drop_mid_body :: i64 -> i64 = \v ->
+    let log = Arc.new (Atomic.create 0)
+    let log_in = Arc.share (ref log)
+    let held = Arc.new (Level { depth: v, log: Arc.share (ref log) })
+    let r = Maybe {
+        let! _x = Some 1i64
+        drop_level_arc held
+        let after_move = Atomic.load (Arc.get (ref log_in))
+        return after_move
+    }
+    Maybe.or (-1) r * 10 + Atomic.load (Arc.get (ref log))
+
+def rec tail_arc_loop :: i64 -> Maybe<i64> = \n -> Maybe {
+    let! x = Some n
+    let held = Arc.new x
+    if Arc.strong_count (ref held) != 1 then return (-1)
+    elif x == 0 then return 0
+    else return! tail_arc_loop (x - 1)
+}
+
+export def tail_arc :: i64 -> i64 = \n ->
+    Maybe.or 99 (tail_arc_loop n)
+"#;
+    let main_src = format!(
+        "{lib_source}\nlet out = $\"{{with_block 1}} {{with_call 1}} {{descend_order 2}} {{maybe_one_move 5}} {{maybe_two_move 5}} {{maybe_one_borrow 5}} {{maybe_if_branch 1}} {{maybe_match_result 1}} {{maybe_record_field 5}} {{maybe_own_arg 5}} {{result_one_move 5}} {{result_two_move 5}} {{result_one_borrow 5}} {{arc_drop_mid_body 7}} {{tail_arc 1000000}}\"\nout\n"
+    );
+    std::fs::write(dir.join("Main.tz"), &main_src).unwrap();
+    let project = Project::load(&dir.join("Main.tz")).unwrap();
+    let checked = project.analyze().unwrap();
+    let ir = llvm::emit_target(&checked, llvm::Entry::Library, false).unwrap();
+    assert!(
+        !ir.contains("@tz.fn.Maybe.Bind"),
+        "Maybe blocks with Arc/Drop must inline Bind:\n{ir}"
+    );
+    assert!(
+        !ir.contains("@tz.fn.Result.Bind"),
+        "Result blocks with Arc/Drop must inline Bind:\n{ir}"
+    );
+
+    let expected_native = "6 0 211 1 1 1 1 1 1 1 1 1 1 77 0";
+    let expected_wasm = "6 0 211 1 1 1 1 1 1 1 1 1 1 77";
+    for opt in [OptLevel::O0, OptLevel::O3] {
+        let exe = dir.join(format!("gb45-{opt:?}"));
+        tsuzuri::driver::build(
+            &checked,
+            &project,
+            &exe,
+            BuildOptions {
+                target: Target::Native,
+                emit: Emit::Executable,
+                optimization: opt,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+        let out = Command::new(&exe).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected_native);
+
+        let wasm_out = dir.join(format!("gb45-{opt:?}.wasm"));
+        tsuzuri::driver::build(
+            &checked,
+            &project,
+            &wasm_out,
+            BuildOptions {
+                target: Target::Wasm32,
+                emit: Emit::Wasm,
+                optimization: opt,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+        let script = format!(
+            "const fs=require('fs'); WebAssembly.instantiate(fs.readFileSync({:?})).then(({{instance}})=>{{ const e=instance.exports; const vals=[e.tz_with_block(1n),e.tz_with_call(1n),e.tz_descend_order(2n),e.tz_maybe_one_move(5n),e.tz_maybe_two_move(5n),e.tz_maybe_one_borrow(5n),e.tz_maybe_if_branch(1n),e.tz_maybe_match_result(1n),e.tz_maybe_record_field(5n),e.tz_maybe_own_arg(5n),e.tz_result_one_move(5n),e.tz_result_two_move(5n),e.tz_result_one_borrow(5n),e.tz_arc_drop_mid_body(7n)]; console.log(vals.map(v=>v.toString()).join(' ')); }});",
+            wasm_out
+        );
+        let node = Command::new("node").args(["-e", &script]).output().unwrap();
+        assert!(node.status.success(), "{node:?}");
+        assert_eq!(String::from_utf8_lossy(&node.stdout).trim(), expected_wasm);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
