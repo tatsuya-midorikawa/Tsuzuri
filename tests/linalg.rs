@@ -878,3 +878,174 @@ test "bit-exact parallel B-packing on transposed views across KC=256 and NC=512 
         }
     }
 }
+
+#[test]
+fn pivot_scaling() {
+    run_tz_test(
+        r#"using std
+
+def close_rel :: own f64 -> own f64 -> own f64 -> bool = \actual expected tol ->
+    Math.abs (actual - expected) <= tol * Math.abs expected
+
+test "pivot_scaling_repro_and_variants" =
+    // Reproducer: covariance matrix with mixed units (det = 100)
+    let a = Tensor.of_array [2, 2] [1e10, 0.0, 0.0, 1e-8]
+    let b = Tensor.of_array [2] [1.0, 1.0]
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+
+    match Linalg.det (ref va) with
+    | Result.Ok d -> assert ((Tensor.as_array (ref d))[0] == 100.0)
+    | Result.Error _ -> assert false
+
+    match Linalg.inv (ref va) with
+    | Result.Ok inv_a ->
+        let xs = Tensor.as_array (ref inv_a)
+        assert (xs == [1e-10, 0.0, 0.0, 1e8])
+    | Result.Error _ -> assert false
+
+    match Linalg.solve (ref va) (ref vb) with
+    | Result.Ok sol -> assert (Tensor.as_array (ref sol) == [1e-10, 1e8])
+    | Result.Error _ -> assert false
+
+    match Linalg.slogdet (ref va) with
+    | Result.Ok (sgn, logd) ->
+        assert ((Tensor.as_array (ref sgn))[0] == 1.0)
+        assert (close_rel (Tensor.as_array (ref logd))[0] (Math.log 100.0) 1e-14)
+    | Result.Error _ -> assert false
+
+    // f32 affine transform (det = 0.0001)
+    let map = Tensor.of_array [3, 3] [0.01f, 0.0f, 30000.0f, 0.0f, 0.01f, 20000.0f, 0.0f, 0.0f, 1.0f]
+    let vmap = Tensor.view (ref map)
+    match Linalg.det (ref vmap) with
+    | Result.Ok d ->
+        let got = (Tensor.as_array (ref d))[0] as f64
+        assert (close_rel got 0.0001 1e-6)
+    | Result.Error _ -> assert false
+
+    // Unread upper entry 1e20 and NaN must not affect Lower solve_triangular
+    let low = Tensor.of_array [2, 2] [1.0, 1e20, 1.0, 1.0]
+    let vlow = Tensor.view (ref low)
+    match Linalg.solve_triangular Linalg.Triangle.Lower false (ref vlow) (ref vb) with
+    | Result.Ok sol -> assert (Tensor.as_array (ref sol) == [1.0, 0.0])
+    | Result.Error _ -> assert false
+
+    let low_nan_unread = Tensor.of_array [2, 2] [1.0, 0.0 / 0.0, 1.0, 1.0]
+    let vlow_nu = Tensor.view (ref low_nan_unread)
+    match Linalg.solve_triangular Linalg.Triangle.Lower true (ref vlow_nu) (ref vb) with
+    | Result.Ok sol -> assert (Tensor.as_array (ref sol) == [1.0, 0.0])
+    | Result.Error _ -> assert false
+
+    let low_nan_diag_unit = Tensor.of_array [2, 2] [0.0 / 0.0, 0.0, 1.0, 0.0 / 0.0]
+    let vlow_ndu = Tensor.view (ref low_nan_diag_unit)
+    match Linalg.solve_triangular Linalg.Triangle.Lower true (ref vlow_ndu) (ref vb) with
+    | Result.Ok sol -> assert (Tensor.as_array (ref sol) == [1.0, 0.0])
+    | Result.Error _ -> assert false
+
+    let low_nan_read = Tensor.of_array [2, 2] [1.0, 0.0, 0.0 / 0.0, 1.0]
+    let vlow_nr = Tensor.view (ref low_nan_read)
+    match Linalg.solve_triangular Linalg.Triangle.Lower true (ref vlow_nr) (ref vb) with
+    | Result.Error Linalg.Error.SingularMatrix -> ()
+    | _ -> assert false
+
+    let inf_val = 1.0 / 0.0
+    let inf_det = Tensor.of_array [2, 2] [inf_val, 0.0, 0.0, 1.0]
+    let vinf_det = Tensor.view (ref inf_det)
+    match Linalg.det (ref vinf_det) with
+    | Result.Ok d -> assert ((Tensor.as_array (ref d))[0] == inf_val)
+    | Result.Error _ -> assert false
+
+    // Other forms of the same bug
+    match Linalg.matrix_power (-1) (ref va) with
+    | Result.Ok mp -> assert (Tensor.as_array (ref mp) == [1e-10, 0.0, 0.0, 1e8])
+    | Result.Error _ -> assert false
+
+    match Linalg.cond Linalg.MatrixNorm.Frobenius (ref va) with
+    | Result.Ok c -> assert (close_rel (Tensor.as_array (ref c))[0] 1e18 1e-15)
+    | Result.Error _ -> assert false
+
+    match Linalg.cholesky_solve (ref va) (ref vb) with
+    | Result.Ok sol ->
+        let xs = Tensor.as_array (ref sol)
+        assert (close_rel xs[0] 1e-20 1e-15)
+        assert (close_rel xs[1] 1e16 1e-15)
+    | Result.Error _ -> assert false
+
+    let m_big = Tensor.of_array [2, 2] [1e20, 1.0, 1.0, 1.0]
+    let vm_big = Tensor.view (ref m_big)
+    match Linalg.det (ref vm_big) with
+    | Result.Ok d -> assert ((Tensor.as_array (ref d))[0] == 1e20)
+    | Result.Error _ -> assert false
+    match Linalg.solve (ref vm_big) (ref vb) with
+    | Result.Ok sol -> assert (Tensor.as_array (ref sol) == [0.0, 1.0])
+    | Result.Error _ -> assert false
+
+    // Near-singular integer matrix keeps SingularMatrix for solve/inv and small residual det
+    let m_sing = Tensor.of_array [3, 3] [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    let vm_sing = Tensor.view (ref m_sing)
+    let rhs3 = Tensor.of_array [3] [1.0, 2.0, 3.0]
+    let vrhs3 = Tensor.view (ref rhs3)
+    match Linalg.solve (ref vm_sing) (ref vrhs3) with
+    | Result.Error Linalg.Error.SingularMatrix -> ()
+    | _ -> assert false
+    match Linalg.inv (ref vm_sing) with
+    | Result.Error Linalg.Error.SingularMatrix -> ()
+    | _ -> assert false
+    match Linalg.det (ref vm_sing) with
+    | Result.Ok d -> assert (Math.abs (Tensor.as_array (ref d))[0] <= 1e-14)
+    | Result.Error _ -> assert false
+
+    // NaN matrix keeps SingularMatrix for solve and NaN for det
+    let m_nan = Tensor.of_array [2, 2] [1.0, 0.0 / 0.0, 0.0, 1.0]
+    let vm_nan = Tensor.view (ref m_nan)
+    match Linalg.solve (ref vm_nan) (ref vb) with
+    | Result.Error Linalg.Error.SingularMatrix -> ()
+    | _ -> assert false
+    match Linalg.det (ref vm_nan) with
+    | Result.Ok d -> assert (Math.is_nan (Tensor.as_array (ref d))[0])
+    | Result.Error _ -> assert false
+
+test "pivot_scaling_exhaustive_3x3_0_to_3" =
+    let s0_a = 1.0
+    let s1_a = 1.0
+    let s2_a = 1.0
+    let s0_b = 8589934592.0   // 2^33
+    let s1_b = 1.0
+    let s2_b = 1.0 / 134217728.0 // 2^-27
+    let rhs = Tensor.of_array [3] [1.0, 1.0, 1.0]
+    let vrhs = Tensor.view (ref rhs)
+    let mut e = new [i64](9, \_ -> 0i64)
+    for code in 0i64 ..< 262144i64 do
+        let mut t = code
+        for idx in 0i64 ..< 9i64 do
+            Array.write idx (t % 4) (ref mut e)
+            t = t / 4
+        let det_int =
+            e[0] * (e[4] * e[8] - e[5] * e[7]) -
+            e[1] * (e[3] * e[8] - e[5] * e[6]) +
+            e[2] * (e[3] * e[7] - e[4] * e[6])
+        let nonsing = det_int != 0
+        for pass in 0i64 ..< 2i64 do
+            let s0 = if pass == 0 then s0_a else s0_b
+            let s1 = if pass == 0 then s1_a else s1_b
+            let s2 = if pass == 0 then s2_a else s2_b
+            let m = Tensor.of_array [3, 3] [
+                (e[0] as f64) * s0, (e[1] as f64) * s0, (e[2] as f64) * s0,
+                (e[3] as f64) * s1, (e[4] as f64) * s1, (e[5] as f64) * s1,
+                (e[6] as f64) * s2, (e[7] as f64) * s2, (e[8] as f64) * s2
+            ]
+            let vm = Tensor.view (ref m)
+            match Linalg.solve (ref vm) (ref vrhs) with
+            | Result.Ok _ -> assert nonsing
+            | Result.Error Linalg.Error.SingularMatrix -> assert (!nonsing)
+            | Result.Error _ -> assert false
+            if nonsing then
+                let exact_det = (det_int as f64) * s0 * s1 * s2
+                match Linalg.det (ref vm) with
+                | Result.Ok d ->
+                    let got = (Tensor.as_array (ref d))[0]
+                    assert (Math.abs (got - exact_det) <= 1e-12 * Math.abs exact_det)
+                | Result.Error _ -> assert false
+"#,
+    );
+}

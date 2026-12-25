@@ -2110,41 +2110,54 @@ private def solve_tri_2d_core :: Elementary<'a> => own Triangle -> own bool -> o
     let one: 'a = 1i64 as 'a
     if n == 0 || nrhs == 0 then Result.Ok []
     else
-        let eps = machine_eps ()
-        let scale = max_abs_slice t_mat
-        let tol = eps * ((if n > 1 then n else 1) as 'a) * scale
         let mut x = Array.copy rhs
-        let mut ok = !(Math.is_nan scale)
+        let mut ok = true
         match tri with
         | Triangle.Lower ->
             for i in 0i64 ..< n do
                 if ok then
                     let diag = if unit_diag then one else t_mat[i * n + i]
-                    if !unit_diag && (Math.abs diag <= tol || diag == zero || Math.is_nan diag) then
+                    if !unit_diag && (diag == zero || Math.is_nan diag) then
                         ok = false
                     else
-                        for col in 0i64 ..< nrhs do
-                            let mut s = x[i * nrhs + col]
-                            for k in 0i64 ..< i do
-                                s = s - t_mat[i * n + k] * x[k * nrhs + col]
-                            let val = if unit_diag then s else s / diag
-                            Array.write (i * nrhs + col) val (ref mut x)
+                        for k in 0i64 ..< i do
+                            if Math.is_nan t_mat[i * n + k] then ok = false
+                        if ok then
+                            for col in 0i64 ..< nrhs do
+                                let mut s = x[i * nrhs + col]
+                                for k in 0i64 ..< i do
+                                    s = s - t_mat[i * n + k] * x[k * nrhs + col]
+                                let val = if unit_diag then s else s / diag
+                                Array.write (i * nrhs + col) val (ref mut x)
         | Triangle.Upper ->
             let mut step = n
             while step > 0 && ok do
                 step = step - 1
                 let i = step
                 let diag = if unit_diag then one else t_mat[i * n + i]
-                if !unit_diag && (Math.abs diag <= tol || diag == zero || Math.is_nan diag) then
+                if !unit_diag && (diag == zero || Math.is_nan diag) then
                     ok = false
                 else
-                    for col in 0i64 ..< nrhs do
-                        let mut s = x[i * nrhs + col]
-                        for k in (i + 1) ..< n do
-                            s = s - t_mat[i * n + k] * x[k * nrhs + col]
-                        let val = if unit_diag then s else s / diag
-                        Array.write (i * nrhs + col) val (ref mut x)
+                    for k in (i + 1) ..< n do
+                        if Math.is_nan t_mat[i * n + k] then ok = false
+                    if ok then
+                        for col in 0i64 ..< nrhs do
+                            let mut s = x[i * nrhs + col]
+                            for k in (i + 1) ..< n do
+                                s = s - t_mat[i * n + k] * x[k * nrhs + col]
+                            let val = if unit_diag then s else s / diag
+                            Array.write (i * nrhs + col) val (ref mut x)
         if ok then Result.Ok x else Result.Error Error.SingularMatrix
+
+// Whether some pivot `U[k, k]` is not larger than `4 * n * eps * (|L| * |U|)[k, k]`, a multiple of its own rounding error.
+private def lost_pivot :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] -> bool = \n l u ->
+    let tol = machine_eps () * ((4 * n) as 'a)
+    let mut lost = false
+    for k in 0i64 ..< n do
+        let mut size = Math.abs u[k * n + k]
+        for j in 0i64 ..< k do size = size + Math.abs l[k * n + j] * Math.abs u[j * n + k]
+        if !(Math.abs u[k * n + k] > tol * size) then lost = true
+    lost
 
 // Normalizes RHS `b` against square `[batch_a..., n, n]` into `(bcast_batch, nrhs, is_vec_1d, a_bcast_data, b_bcast_data)`.
 private def prepare_batched_rhs :: Copy<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> Result<([i64] * i64 * i64 * bool * ['a] * ['a]), Error> = \a_view b_view ->
@@ -2183,6 +2196,7 @@ private def prepare_batched_rhs :: Copy<'a> => ref Tensor.View<'a> -> ref Tensor
 
 /// Solves a triangular linear system `T * X = B` (`Lower` or `Upper`, optional `unit_diagonal`),
 /// supporting 1-D vector `rhs` (`[..., n]`) and 2-D/batched multi-RHS `rhs` (`[..., n, nrhs]`).
+/// Returns `SingularMatrix` when a read diagonal entry is exact zero or any read triangular entry is `NaN`.
 ///
 /// ```tsuzuri run=[2,%203]
 /// let l = Tensor.of_array [2, 2] [2.0, 0.0, 1.0, 3.0]
@@ -2220,6 +2234,7 @@ def solve_triangular :: Elementary<'a> => own Triangle -> own bool -> ref Tensor
             | Maybe.None -> Result.Ok (Tensor.of_array out_sh out)
 
 /// Reuses pre-factored `(L, U, pivots)` from `Linalg.lu` to solve `A * X = B` without refactoring `A`.
+/// Returns `SingularMatrix` when any pivot satisfies `|U[k, k]| <= 4 * n * eps * (|L| * |U|)[k, k]` (including `NaN`/`Inf`).
 ///
 /// ```tsuzuri run=[1,%202]
 /// let a = Tensor.of_array [2, 2] [3.0, 1.0, 1.0, 2.0]
@@ -2282,14 +2297,17 @@ def lu_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'a> -> 
                                     let row = idx / nrhs
                                     let col = idx % nrhs
                                     b_data[b * n * nrhs + p_sub[row] * nrhs + col])
-                                match solve_tri_2d_core Triangle.Lower true n nrhs (ref l_sub) (ref pb) with
-                                | Result.Error e -> err = Maybe.Some e
-                                | Result.Ok y ->
-                                    match solve_tri_2d_core Triangle.Upper false n nrhs (ref u_sub) (ref y) with
+                                if lost_pivot n (ref l_sub) (ref u_sub) then
+                                    err = Maybe.Some Error.SingularMatrix
+                                else
+                                    match solve_tri_2d_core Triangle.Lower true n nrhs (ref l_sub) (ref pb) with
                                     | Result.Error e -> err = Maybe.Some e
-                                    | Result.Ok xb ->
-                                        for i in 0i64 ..< (n * nrhs) do
-                                            Array.write (b * n * nrhs + i) xb[i] (ref mut out)
+                                    | Result.Ok y ->
+                                        match solve_tri_2d_core Triangle.Upper false n nrhs (ref u_sub) (ref y) with
+                                        | Result.Error e -> err = Maybe.Some e
+                                        | Result.Ok xb ->
+                                            for i in 0i64 ..< (n * nrhs) do
+                                                Array.write (b * n * nrhs + i) xb[i] (ref mut out)
                         match err with
                         | Maybe.Some e -> Result.Error e
                         | Maybe.None -> Result.Ok (Tensor.of_array out_sh out)
@@ -2323,7 +2341,7 @@ def cholesky_solve :: Elementary<'a> => ref Tensor.View<'a> -> ref Tensor.View<'
         let yv = Tensor.view (ref y)
         solve_triangular Triangle.Upper false (ref lt_view) (ref yv)
 
-/// Solves a square linear system `A * X = B` (`np.linalg.solve`), returning `SingularMatrix` when `A` is singular.
+/// Solves a square linear system `A * X = B` (`np.linalg.solve`), returning `SingularMatrix` when any LU pivot satisfies `|U[k, k]| <= 4 * n * eps * (|L| * |U|)[k, k]` (including `NaN`/`Inf`).
 /// A 1-D `rhs` `[n]` yields `[..., n]`; a 2-D+ `rhs` `[..., n, nrhs]` yields `[..., n, nrhs]`.
 ///
 /// ```tsuzuri run=[1,%202]
@@ -2369,6 +2387,7 @@ def inv :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = 
         solve view (ref id_v)
 
 /// Signed log-determinant `(sign, logabsdet)` of square `[..., n, n]` matrices (`np.linalg.slogdet`).
+/// Uses no pivot tolerance: returns `(0, -inf)` only when an LU diagonal pivot is exact zero.
 ///
 /// ```tsuzuri run=1%20true
 /// let a = Tensor.of_array [2, 2] [2.0, 1.0, 1.0, 3.0]
@@ -2395,7 +2414,6 @@ def slogdet :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Ten
             let zero: 'a = 0i64 as 'a
             let one: 'a = 1i64 as 'a
             let neg_inf: 'a = (zero - one) / zero
-            let eps = machine_eps ()
             let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let mut signs = new ['a](batch_n, \_ -> one)
@@ -2403,8 +2421,6 @@ def slogdet :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Ten
             for b in 0i64 ..< batch_n do
                 if n > 0 then
                     let sub = Array.sub (b * n * n) (n * n) pd
-                    let scale = max_abs_slice (ref sub)
-                    let tol = eps * (n as 'a) * scale
                     let (_, _, u_mat, _, swaps) = lu_2d_core n n (ref sub)
                     let mut sgn: 'a = if swaps % 2 == 0 then one else zero - one
                     let mut log_acc = zero
@@ -2413,7 +2429,7 @@ def slogdet :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Ten
                         if Math.is_nan d then
                             sgn = zero / zero
                             log_acc = zero / zero
-                        elif Math.abs d <= tol || d == zero then
+                        elif d == zero then
                             sgn = zero
                             log_acc = neg_inf
                         else
@@ -2424,6 +2440,7 @@ def slogdet :: Elementary<'a> => ref Tensor.View<'a> -> Result<(Tensor<'a> * Ten
             Result.Ok (Tensor.of_array (Array.copy (ref batch_sh)) signs, Tensor.of_array batch_sh logs)
 
 /// Determinant of square `[..., n, n]` matrices (`np.linalg.det`; 0-D tensor for 2-D inputs).
+/// Multiplies the LU diagonal pivots directly without a pivot tolerance.
 ///
 /// ```tsuzuri run=[5]
 /// let a = Tensor.of_array [2, 2] [2.0, 1.0, 1.0, 3.0]
@@ -2445,21 +2462,16 @@ def det :: Elementary<'a> => ref Tensor.View<'a> -> Result<Tensor<'a>, Error> = 
         else
             let zero: 'a = 0i64 as 'a
             let one: 'a = 1i64 as 'a
-            let eps = machine_eps ()
             let packed = Tensor.own view
             let pd = Tensor.as_array (ref packed)
             let out = new ['a](batch_n, \b ->
                 if n == 0 then one
                 else
                     let sub = Array.sub (b * n * n) (n * n) pd
-                    let scale = max_abs_slice (ref sub)
-                    let tol = eps * (n as 'a) * scale
                     let (_, _, u_mat, _, swaps) = lu_2d_core n n (ref sub)
                     let mut prod = if swaps % 2 == 0 then one else zero - one
                     for i in 0i64 ..< n do
-                        let d = u_mat[i * n + i]
-                        if !(Math.is_nan d) && Math.abs d <= tol then prod = zero
-                        else prod = prod * d
+                        prod = prod * u_mat[i * n + i]
                     prod)
             Result.Ok (Tensor.of_array batch_sh out)
 
