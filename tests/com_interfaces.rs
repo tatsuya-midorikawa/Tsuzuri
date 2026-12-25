@@ -725,3 +725,75 @@ fn formats_diffs_and_audits_extern_interfaces() {
     assert_eq!(iface_row.symbol, "{6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011}");
     assert_eq!(iface_row.used, 2);
 }
+
+#[test]
+fn gd26_com_clone_and_cast_of_temporaries_emit_addref_then_release() {
+    let header = r#"
+extern interface ICounter : Com.IUnknown "7d3a11c0-5b0e-4f4d-9a61-0c3b2a190001" {
+    value :: unit -> i32
+}
+record Box { it: ICounter }
+def value_impl :: ref ICounter -> i64 -> i32 = \_self token -> token as i32
+def make :: i64 -> ICounter = \n -> Com.object n (ICounter.Methods { value: FnPtr.of value_impl })
+def box_ :: i64 -> Box = \n -> Box { it: make n }
+"#;
+    let cases = [
+        (
+            "clone_bare",
+            "let copy = Com.clone (make 7)\n    ICounter.value (ref copy)",
+        ),
+        (
+            "clone_ref",
+            "let copy = Com.clone (ref (make 7))\n    ICounter.value (ref copy)",
+        ),
+        (
+            "clone_nested",
+            "let first = make 7\n    let copy = Com.clone (Com.clone (ref first))\n    ICounter.value (ref copy)",
+        ),
+        (
+            "clone_field",
+            "let copy = Com.clone (ref (box_ 7).it)\n    ICounter.value (ref copy)",
+        ),
+        (
+            "clone_if",
+            "let copy = Com.clone (if args.length < 9 then make 7 else make 8)\n    ICounter.value (ref copy)",
+        ),
+        (
+            "cast_bare",
+            "let r: Result<Com.IUnknown, i32> = Com.cast (make 7)\n    if Result.is_ok (ref r) then 7i32 else 0i32",
+        ),
+        (
+            "cast_ref",
+            "let r: Result<Com.IUnknown, i32> = Com.cast (ref (make 7))\n    if Result.is_ok (ref r) then 7i32 else 0i32",
+        ),
+    ];
+    for (name, body) in cases {
+        let source = format!("{header}def main :: Array<string> -> i32 = \\args ->\n    {body}\n");
+        let module =
+            analyze(&source).unwrap_or_else(|e| panic!("{name}: {}: {}", e.code, e.message));
+        let _plat = tsuzuri::target::PlatformScope::enter(tsuzuri::target::Platform::new(Some(
+            tsuzuri::target::Triple::X86_64WindowsMsvc,
+        )));
+        let ir = tsuzuri::llvm::emit(&module, tsuzuri::llvm::Entry::Console)
+            .unwrap_or_else(|e| panic!("{name}: {}: {}", e.code, e.message));
+        if name.starts_with("clone_") {
+            // Slot 1 is AddRef; slot 2 is Release of the temporary.
+            let addref = ir
+                .find(", i64 1")
+                .unwrap_or_else(|| panic!("{name}: missing AddRef slot 1:\n{ir}"));
+            let release = ir[addref..]
+                .find(", i64 2")
+                .unwrap_or_else(|| panic!("{name}: missing Release slot 2 after AddRef:\n{ir}"));
+            assert!(release > 0, "{name}");
+        } else {
+            assert!(
+                ir.contains(", i64 0"),
+                "{name}: missing QueryInterface slot 0:\n{ir}"
+            );
+            assert!(
+                ir.contains(", i64 2"),
+                "{name}: missing Release slot 2:\n{ir}"
+            );
+        }
+    }
+}
