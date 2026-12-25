@@ -1864,6 +1864,118 @@ test "large aggregate extractvalue and const-def pattern lengths" =
 }
 
 #[test]
+fn gc24_type_level_const_comparisons_default_to_i32() {
+    use std::process::Command;
+
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch")
+        .join(format!("gc24-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let config_src = r#"const BIG: bool = 65536 * 65536 > 0
+const WIDE: bool = 1 + 1 == 2
+"#;
+    let main_src = r#"const A: i64 = 5
+const BASE: i64 = 65536
+const SMALL: i32 = 65536
+const POWER: bool = 2 ** 40 > 1000
+const BIG: bool = 65536 * 65536 > 0
+const N: i64 = if 65536 * 65536 > 0 then 3 else 5
+const LOCAL: bool = 65536 * 65536 > 0
+type Row = [i64; (if LOCAL then 3 else 5)]
+
+const B1: bool = 2 ** 40 > 1000
+const B2: bool = 1 <<< 32 == 1
+const B3: bool = -65536 * 65536 < 0
+const B4: bool = 2147483647 + 1 > 0
+const B5: bool = (if A > 3 then 65536 else 1) * 65536 > 0
+const B6: bool = A > 0 && 2 ** 40 > 1000
+const B7: bool = POWER
+const B8: bool = if 65536 * 65536 > 0 then A > 100 else A > 3
+const B9: bool = (A > 3) == (65536 * 65536 > 0)
+const ONE: bool = 2 ** (0 - 65536 * 65536) == 1
+
+const I1: bool = 65536 * 65536 > 0i64
+const I2: bool = BASE * 65536 > 0
+const I3: bool = 2 ** A > 1000
+const I4: bool = 1 <<< 32i64 == 1
+const I5: bool = (if A > 3 then 1 else 0i64) * 65536 * 65536 > 0
+const D1: bool = not (65536 * 65536 <= 0)
+const D2: bool = SMALL * 65536 > 0
+
+def pick_i64<const FLAG: bool> :: unit -> i64
+fn pick_i64 _unit = if FLAG then 1 else 0
+
+def pick<const FLAG: bool> :: unit -> bool
+fn pick _unit = FLAG
+
+def main :: unit -> i32 = \() ->
+    let xs: [i64; N] = FixedArray.init (\i -> i)
+    let row: Row = FixedArray.init (\i -> i)
+    assert (not BIG && pick_i64::<BIG> () == 0)
+    assert (N == 5 && xs.length == 5 && row.length == 5)
+    assert (pick::<B1> () == B1 && not B1)
+    assert (pick::<B2> () == B2 && B2)
+    assert (pick::<B3> () == B3 && not B3)
+    assert (pick::<B4> () == B4 && not B4)
+    assert (pick::<B5> () == B5 && not B5)
+    assert (pick::<B6> () == B6 && not B6)
+    assert (pick::<B7> () == B7 && not B7)
+    assert (pick::<B8> () == B8 && B8)
+    assert (pick::<B9> () == B9 && not B9)
+    assert (pick::<Config.BIG> () == Config.BIG && not Config.BIG)
+    assert (pick::<Config.WIDE> () == Config.WIDE && Config.WIDE)
+    assert (pick::<ONE> () == ONE && ONE)
+    assert (pick::<I1> () == I1 && I1)
+    assert (pick::<I2> () == I2 && I2)
+    assert (pick::<I3> () == I3 && not I3)
+    assert (pick::<I4> () == I4 && not I4)
+    assert (pick::<I5> () == I5 && I5)
+    assert (pick::<D1> () == D1 && not D1)
+    assert (pick::<D2> () == D2 && not D2)
+    do! IO.puts $"BIG={BIG},pick={pick_i64::<BIG> ()},N={N},len={xs.length},ONE={ONE},{pick::<ONE> ()}"
+    0
+"#;
+    std::fs::write(dir.join("Config.tz"), config_src).unwrap();
+    std::fs::write(dir.join("Main.tz"), main_src).unwrap();
+    let bin = env!("CARGO_BIN_EXE_tsuzuri");
+
+    for args in [
+        vec!["run", "--no-cache"],
+        vec!["run", "--no-cache", "-O0"],
+        vec!["run", "--no-cache", "--backend", "fast"],
+    ] {
+        let out = Command::new(bin).args(&args).arg(&dir).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "BIG=false,pick=0,N=5,len=5,ONE=true,true",
+            "{args:?}"
+        );
+    }
+
+    let wasm_out = dir.join("gc24.wasm");
+    let build = Command::new(bin)
+        .args(["build", "--no-cache", "--target", "wasm32", "-o"])
+        .arg(&wasm_out)
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "wasm build:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn pb46_direct_and_pipe_init_lower_inline_with_memset_and_direct_binding() {
     use tsuzuri::trap::TrapSource;
 
