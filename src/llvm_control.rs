@@ -1903,7 +1903,9 @@ impl FunctionEmitter<'_, '_> {
                         self.unmarked_frames += alternatives;
                         let (value, arm_frames) = self.frame_inner(&arm.body);
                         self.unmarked_frames -= alternatives;
-                        frames.extend(arm_frames);
+                        if self.ty(&arm.body.ty) == self.ty(result_type) {
+                            frames.extend(arm_frames);
+                        }
                         value
                     }
                     Arms::Store {

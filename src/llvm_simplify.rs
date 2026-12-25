@@ -1585,11 +1585,12 @@ impl<'a> Simplifier<'a> {
         let alt = &arm.alternatives[0];
         let m_id = matched.local.id;
         let body_mentions_m = expr_mentions_local(&arm.body, m_id);
+        let leaves = arm.body.ty != *ty;
         let payload_owns_temp = payload
             .as_deref()
             .is_some_and(|p| self.owns_statement_temporary(p));
 
-        if !payload_owns_temp && alt.bindings.is_empty() && !body_mentions_m {
+        if !leaves && !payload_owns_temp && alt.bindings.is_empty() && !body_mentions_m {
             state.changed = true;
             let mut body = arm.body.clone();
             state.depth += 1;
@@ -1628,7 +1629,8 @@ impl<'a> Simplifier<'a> {
             });
         }
 
-        if !payload_owns_temp
+        if !leaves
+            && !payload_owns_temp
             && alt.bindings.len() == 1
             && !body_mentions_m
             && let Some(payload_expr) = payload
@@ -1702,7 +1704,7 @@ impl<'a> Simplifier<'a> {
             });
         }
 
-        if matched.arms.len() > 1 {
+        if leaves || matched.arms.len() > 1 {
             state.changed = true;
             let mut kept_arm = arm.clone();
             self.rewrite_match_arm(&mut kept_arm, state);
@@ -4095,7 +4097,10 @@ fn inspect_rule_h_tails(
                 && inspect_rule_h_tails(module, else_branch, types, ctor_tails, other_tails)
         }
         TypedExprKind::Match(m) => {
-            if m.local.ty.needs_drop(types) || m.arms.is_empty() {
+            if m.local.ty.needs_drop(types)
+                || m.arms.is_empty()
+                || m.arms.iter().any(|arm| arm.body.ty != expr.ty)
+            {
                 return false;
             }
             for arm in &m.arms {
@@ -4670,6 +4675,75 @@ def by_three :: i64 -> i64 = \\n -> init_outer double n
                 func.name,
                 func.body
             );
+        }
+    }
+
+    #[test]
+    fn ga94_non_returning_let_else_arms_stay_inside_match() {
+        let source = "\
+def find :: i64 -> Maybe<i64> = \\id -> if id % 3 == 0 then None else Some (id * 15)
+def price :: i64 -> Maybe<f64> = \\id -> if id % 3 == 0 then None else Some (id as f64 * 1.5)
+
+def labels :: i64 -> i64 = \\n ->
+    let mut text = \"\"
+    for id in 1 ..= n do
+        let label = { let Some p = find id else { break }; $\"<{p}\" }
+        text = text + label
+    text.length
+
+def nested :: i64 -> i64 = \\n ->
+    let mut sum = 0i64
+    let mut skipped = 0i64
+    for id in 1 ..= n do
+        let cost = { let Some p = find id else { skipped = skipped + 1; if id > 5 then break else continue }; p * 2 }
+        sum = sum + cost
+    sum * 10 + skipped
+
+def inside :: i64 -> f64 = \\n ->
+    let mut sum = 0.0
+    for id in 1 ..= n do
+        let cost = match { let Some p = price id else { continue }; if p > 3.0 then Some p else None } with
+            | Some v -> v
+            | None -> 0.5
+        sum = sum + cost
+    sum
+
+def after :: i64 -> f64 = \\n ->
+    let mut sum = 0.0
+    for id in 1 ..= n do
+        let cost = { let Some p = price id else { continue; \"never\" }; p * 2.0 }
+        sum = sum + cost
+    sum
+";
+        fn assert_exits_guarded(expr: &TypedExpr, in_mismatched_arm: bool, fn_name: &str) {
+            match &expr.kind {
+                TypedExprKind::Break | TypedExprKind::Continue => {
+                    assert!(
+                        in_mismatched_arm,
+                        "GA94: Break/Continue escaped mismatched match arm in {fn_name}: {expr:?}"
+                    );
+                }
+                TypedExprKind::Match(m) => {
+                    assert_exits_guarded(&m.value, in_mismatched_arm, fn_name);
+                    for arm in &m.arms {
+                        let mismatched = arm.body.ty != expr.ty;
+                        if let Some(guard) = &arm.guard {
+                            assert_exits_guarded(guard, in_mismatched_arm, fn_name);
+                        }
+                        assert_exits_guarded(&arm.body, in_mismatched_arm || mismatched, fn_name);
+                    }
+                }
+                _ => {
+                    for child in expr.children() {
+                        assert_exits_guarded(child, in_mismatched_arm, fn_name);
+                    }
+                }
+            }
+        }
+        let (_orig, sim) = simplify_source(source, Options::default());
+        for name in ["labels", "nested", "inside", "after"] {
+            let func = sim.functions.iter().find(|f| f.name == name).unwrap();
+            assert_exits_guarded(&func.body, false, name);
         }
     }
 
