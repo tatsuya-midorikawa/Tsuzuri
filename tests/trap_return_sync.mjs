@@ -213,11 +213,20 @@ int64_t tsuzuri_host_Main_host_step(int64_t divisor) {
     return tsuzuri_try_divide(&trap, &result, 7, divisor);
 }
 
+static pthread_mutex_t sync_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t sync_cond = PTHREAD_COND_INITIALIZER;
+static int child_done = 0;
+static int parent_done = 0;
+
 static void *trapped(void *unused) {
     tsuzuri_trap_info trap;
     int64_t result;
     dprintf(1, "spread: status %d\\n", tsuzuri_try_spread(&trap, &result, 0));
-    usleep(200000);
+    pthread_mutex_lock(&sync_lock);
+    child_done = 1;
+    pthread_cond_signal(&sync_cond);
+    while (!parent_done) pthread_cond_wait(&sync_cond, &sync_lock);
+    pthread_mutex_unlock(&sync_lock);
     return unused;
 }
 
@@ -241,10 +250,24 @@ int main(int argc, char **argv) {
         tsuzuri_trap_info trap;
         int64_t result;
         pthread_t thread;
-        if (divisor == 0) pthread_create(&thread, NULL, trapped, NULL);
-        usleep(150000);
+        if (divisor == 0) {
+            pthread_mutex_lock(&sync_lock);
+            child_done = 0;
+            parent_done = 0;
+            pthread_mutex_unlock(&sync_lock);
+            pthread_create(&thread, NULL, trapped, NULL);
+            pthread_mutex_lock(&sync_lock);
+            while (!child_done) pthread_cond_wait(&sync_cond, &sync_lock);
+            pthread_mutex_unlock(&sync_lock);
+        }
         dprintf(1, "stuck: status %d\\n", tsuzuri_try_stuck(&trap, &result));
-        if (divisor == 0) pthread_join(thread, NULL);
+        if (divisor == 0) {
+            pthread_mutex_lock(&sync_lock);
+            parent_done = 1;
+            pthread_cond_signal(&sync_cond);
+            pthread_mutex_unlock(&sync_lock);
+            pthread_join(thread, NULL);
+        }
     }
     if (!strcmp(argv[1], "leak")) {
         tsuzuri_trap_info trap;
