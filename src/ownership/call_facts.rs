@@ -2094,21 +2094,28 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
         let bound: Vec<&TypedExpr> = bound.collect();
         let facts = &stores[id];
         let count = bound.len();
-        // A bound value that a call of a function value gets counts only when a store may reach
-        // through it other than by its own code (`Source::target`): the function value stores
-        // what it gets where its own arguments reach or where its environment does, and the latter
-        // is a site of its own; a bound function value is stored into only by its own code, which
-        // is a site of its own too, and this value holds it (the holders below).
+        // A bound value that a call of a function value gets counts when a store may reach through
+        // it other than by its own code (`Source::target`), or when the passed value may hold a
+        // function value (`Source::ty` satisfies `hides_environment`, or is unknown) and the
+        // bound value's type satisfies `may_reach_store_beside_code` (for example a closure created
+        // from a captured cell or exclusive reference). A bound function value alone stays excluded
+        // here because only its own code stores into its environment, and the holders below carry
+        // its type.
         let sink = facts.top
             || !facts.hidden.is_empty()
             || facts.stores.iter().any(|(_, _, to)| *to < count)
             || facts.calls.iter().any(|call| {
                 call.arguments.iter().any(|source| {
-                    source.target
-                        && source
-                            .parameters
-                            .iter()
-                            .any(|(parameter, _)| *parameter < count)
+                    let may_pass_fn = source
+                        .ty
+                        .as_ref()
+                        .is_none_or(|ty| hides_environment(&without_views(ty), &types));
+                    source.parameters.iter().any(|(parameter, _)| {
+                        *parameter < count
+                            && (source.target
+                                || (may_pass_fn
+                                    && may_reach_store_beside_code(&bound[*parameter].ty, &types)))
+                    })
                 })
             });
         let owns = sink

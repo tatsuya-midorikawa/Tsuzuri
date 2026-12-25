@@ -7,10 +7,10 @@
 | 優先度 | P1（書き込み用の関数をコールバックに渡すレコードで、安全なコードが検査を通り、既定の設定で解放後の使用になる。同じモジュールに、環境へ直接書き込む同じ型の関数値がなければ起きる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 後続 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 関連 | A31 |
-| 親 | [PW15](../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 状態 | todo |
+| 親 | [PW15](../../_perfs/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに拒否する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 捕捉した `Mutex` などのセルに書き込む関数を、本体の中で作って、受け取った関数に渡す関数値と、その呼び出し元。検査の誤りなので、native と wasm32 のすべての最適化レベルと `--backend fast` で起きる |
@@ -127,9 +127,9 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 「現状」のプログラムの `tsuzuri check` が、20 行 5 列（`prices = []`）の `E1014` で失敗する。`unused` を足しても足さなくても、結果が変わらない。
-- [ ] `use (keep seen)` に替えたプログラムが 20 行 5 列、`let w = writer seen` のプログラムが 22 行 5 列の `E1014` で失敗する。
-- [ ] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で正しい値を表示する。
+- [x] 「現状」のプログラムの `tsuzuri check` が、20 行 5 列（`prices = []`）の `E1014` で失敗する。`unused` を足しても足さなくても、結果が変わらない。
+- [x] `use (keep seen)` に替えたプログラムが 20 行 5 列、`let w = writer seen` のプログラムが 22 行 5 列の `E1014` で失敗する。
+- [x] 次の正しいプログラムは、今と同じように受理され、`-O0` と `-O3` で正しい値を表示する。
   - 「現状」の `let mut prices` を `let prices` に替え、`prices = []` を消したもの（`10 20`）
   - 次のプログラム（`7 20`）。`with_writer` が渡す関数は、借用ではなく、読んだ値を残す
 
@@ -156,7 +156,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 次の正しいプログラムも、今と同じように受理され、`-O0` と `-O3` で `7 20` を表示する。`each` は、`Mutex` を持つ `slots` を捕捉しているが、`use` に渡すのは数の借用だけなので、`hooks` に何も残らない。
+- [x] 次の正しいプログラムも、今と同じように受理され、`-O0` と `-O3` で `7 20` を表示する。`each` は、`Mutex` を持つ `slots` を捕捉しているが、`use` に渡すのは数の借用だけなので、`hooks` に何も残らない。
 
 ```text
 record Slots { hooks: Mutex<[unit -> i64]>, names: [i64] }
@@ -187,9 +187,26 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --test suite_ownership` が通る。
+- [ ] `examples/`・`benchmarks/`・`tests/fixtures/` のすべての `Main.tz` で、`tsuzuri check` の終了コードと診断が修正の前後で変わらない。（Phase 2 統合時に確認）
+- [ ] `cargo nextest run --locked --test suite_ownership` が通る。（T1 で `mutable_slices` 25 件通過。全件は Phase 2 統合時に確認）
 
 ## 対象外
 
 - 本体が見えない関数値が、自分のローカル変数の借用を渡す誤り。GD22 で直す。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/ownership/call_facts.rs`: `sink_flags` の `site` で、高階の呼び出しに渡す値の型（`Source::ty`、不明なときは持ちうると見なす）が `hides_environment(&without_views(ty), &types)` を満たし、捕捉した値の型（`bound[*parameter].ty`）が `may_reach_store_beside_code` を満たす場合も `sink` に計上。
+  - `docs/language/03-types-and-memory.md`: 「関数の結果が持つ借用」の書き込みの事実（A31）に、捕捉したセルか排他参照から作った関数を渡すものを数える旨を追記。
+  - `docs/architecture/04-ownership-and-lowering.md`: `sink_flags` の `site` 説明を更新。
+  - `tests/mutable_slices.rs`: `gd24_function_value_handing_out_writer_counts_as_sink` を追加（拒否 4 件・受理 3 件を Edition 2026/2027/2028 で検証）。
+- 検証（T0/T1）:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_ownership -- mutable_slices`: `25 passed; 0 failed`
+  - `./target/debug/tsuzuri run -O0 / -O3` で受け入れ条件の正しいプログラム 3 件を実行: それぞれ `10 20` / `7 20` / `7 20`
+- 備考:
+  - `tsuzuri-docs` はこの走査の説明を持たないため変更不要。
+  - 統合時の全ワークスペース検証（`suite_ownership` 全件・`examples/`/`benchmarks/`/`tests/fixtures/` 比較・`gen-docs.mjs`）は Phase 2 統合時に実施。
+- 変更ファイル: `src/ownership/call_facts.rs`, `docs/language/03-types-and-memory.md`, `docs/architecture/04-ownership-and-lowering.md`, `tests/mutable_slices.rs`, `_features/_completed/GD24-function-value-handing-out-writer-is-no-sink.md`, `_features/_completed/GD24-appendix-model.md`。
