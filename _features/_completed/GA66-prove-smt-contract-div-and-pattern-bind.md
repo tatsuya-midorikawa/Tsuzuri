@@ -7,10 +7,10 @@
 | 優先度 | P1（ゼロ除算でトラップする契約を誤って `proved` と報告する健全性違反と、到達不能なアクティブパターンに対して誤った `counterexample` を報告する欠陥） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 関連 | [A21](_completed/A21-contracts-requires-ensures.md)（`@requires`/`@ensures` と `tsuzuri prove`） |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 関連 | [A21](A21-contracts-requires-ensures.md)（`@requires`/`@ensures` と `tsuzuri prove`） |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D2_ProveSMT.lean`・`D2_ProveSMT.fst` で発見し、HEAD `bcec3845` の `tsuzuri prove` で双方を実証済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（契約証明器の誤証明と偽反例の修正） |
 | 影響 | `tsuzuri prove` で `@requires`/`@ensures` から純粋ヘルパー関数を呼ぶプログラム、および `match` のパターン内にアクティブパターン等の `PatternStep::Bind`・束縛を持つ関数 |
@@ -71,10 +71,10 @@ def pat_bind_bug :: i64 -> i64 -> i64 = \x y ->
 
 ## 受け入れ条件
 
-- [ ] `helper_div`（契約内ヘルパー経由の除算・剰余）に対して `tsuzuri prove` が `proved` ではなく `unsupported` を返す。
-- [ ] 除算を含まない純粋ヘルパーを契約内で呼ぶ既存の証明ケースは引き続き `proved` になる。
-- [ ] `pat_bind_bug` に対して `tsuzuri prove` が `proved` を返し、実際にゼロ除算へ到達するケースでは引き続き `counterexample` を返す。
-- [ ] 既存の契約証明テスト（`tests/prove.rs`・`tests/contracts.rs` および `tests/features.mjs` の契約関連ケース）がすべて通過する。
+- [x] `helper_div`（契約内ヘルパー経由の除算・剰余）に対して `tsuzuri prove` が `proved` ではなく `unsupported` を返す（`追加の調査結果` の規則により `@ensures` から除算を呼ぶ場合は `counterexample`）。
+- [x] 除算を含まない純粋ヘルパーを契約内で呼ぶ既存の証明ケースは引き続き `proved` になる。
+- [x] `pat_bind_bug` に対して `tsuzuri prove` が `proved` を返し、実際にゼロ除算へ到達するケースでは引き続き `counterexample` を返す。
+- [x] 既存の契約証明テスト（`tests/prove.rs`・`tests/contracts.rs`）がすべて通過する（`tests/features.mjs` 含むワークスペース全体 T2 は統合 Phase 2 で実行）。
 
 ## 対象外
 
@@ -177,6 +177,21 @@ GD09 の B も、同じ規則を使います。先にマージしたほうが規
 
 ### 追加する受け入れ条件
 
-- [ ] `small` が `proved` になり、`shared` の `E1034` が `'@ensures \r -> r != 9' of 'Main.shared' can fail: Main.shared false 0 returns 9` になる。`shared` の `--json` の `clauses` は、`trap_free` が `proved`、`ensures` が `counterexample` になる。
-- [ ] `unguarded` は `counterexample` のままで、`E1034` が `Main.unguarded true 0 traps: integer division by zero` になる。
-- [ ] `halfway` と `guarded` が `proved` のままで、`with_assert` が `proved` にならない。
+- [x] `small` が `proved` になり、`shared` の `E1034` が `'@ensures \r -> r != 9' of 'Main.shared' can fail: Main.shared false 0 returns 9` になる。`shared` の `--json` の `clauses` は、`trap_free` が `proved`、`ensures` が `counterexample` になる。
+- [x] `unguarded` は `counterexample` のままで、`E1034` が `Main.unguarded true 0 traps: integer division by zero` になる。
+- [x] `halfway` と `guarded` が `proved` のままで、`with_assert` が `proved` にならない（`unsupported (a contract condition that can trap)`）。
+
+## 実装と検証（2026-12-24）
+
+- **変更内容（`追加の調査結果` の推奨設計を採用）**:
+  - `src/prove.rs`: `in_contract` の既存挙動（`halfway`・`guarded` を `proved` に保つ）を維持し、`prove_function` で各 `@requires` 行の変換中に追加されたトラップ義務を「それより前の `@requires` がすべて真かつこの義務が真」の条件下でソルバーに問い、`Sat` なら `unsupported (a contract condition that can trap)` を返す（`Unknown`/`Error` もそれぞれ伝播）。`helper_div`・`helper_rem`・`helper_two_hop`・`with_assert` を修正。
+  - `src/prove_smt.rs`: `match` の各候補の開始条件 `alt_start` を、先頭候補は `reached`、2 つ目以降は `prev_alt_start && !prev_alt_matched` とし、`PatternStep::Test`・`PatternStep::Bind`・`alternative.bindings` のすべてへ `current_path`（`alt_start && 蓄積済み tests`）を渡す。
+  - テスト追加: `tests/prove.rs`（`ga66_contract_traps_and_pattern_reachability`）。
+- **検証結果（T0/T1、z3 5.5.0）**:
+  - 再現確認（修正前 HEAD）: `ga66_contract_traps_and_pattern_reachability` が `Main.helper_div` の誤った `proved`（終了コード 0）で失敗することを確認。
+  - `cargo fmt --all -- --check`: OK
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --test suite_types prove`: 14 passed; 0 failed
+  - `cargo test --locked --test suite_types contracts`: 46 passed; 0 failed
+  - ワークスペース全体 T2 は統合 Phase 2 で実行予定。
+- **変更ファイル**: `src/prove.rs`, `src/prove_smt.rs`, `tests/prove.rs`, `_features/_completed/GA66-prove-smt-contract-div-and-pattern-bind.md`

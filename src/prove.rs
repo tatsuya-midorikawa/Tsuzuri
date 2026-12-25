@@ -434,12 +434,22 @@ fn prove_function(
         _ => None,
     };
     let mut premises = Vec::new();
+    let mut requires_obligations = Vec::new();
     let mut result_value = smt::Value::Unit;
     let mut ensures = Vec::new();
     let translated = (|| -> Result<(), smt::Unsupported> {
         for (_, value) in &bindings[..requires] {
             if let Some(condition) = condition_of(value) {
-                premises.push(translator.condition(&condition, "true")?);
+                let before = translator.obligations.len();
+                let term = translator.condition(&condition, "true")?;
+                let added: Vec<String> = translator.obligations[before..]
+                    .iter()
+                    .map(|obligation| obligation.name.clone())
+                    .collect();
+                if !added.is_empty() {
+                    requires_obligations.push((premises.clone(), added, value.span));
+                }
+                premises.push(term);
             }
         }
         for (local, value) in &bindings[requires..requires + olds] {
@@ -515,6 +525,56 @@ fn prove_function(
         }
         text
     };
+    for (prior, added, span) in &requires_obligations {
+        let mut req_script = String::from("(set-logic QF_BV)\n");
+        let trap = if added.len() == 1 {
+            added[0].clone()
+        } else {
+            format!("(or {})", added.join(" "))
+        };
+        let mut assertions: Vec<String> = translator
+            .premises
+            .iter()
+            .chain(prior)
+            .map(|premise| format!("(assert {premise})"))
+            .collect();
+        assertions.dedup();
+        assertions.push(format!("(assert {trap})"));
+        for line in translator
+            .declarations
+            .iter()
+            .chain(&translator.definitions)
+            .chain(&assertions)
+        {
+            req_script.push_str(line);
+            req_script.push('\n');
+        }
+        req_script.push_str("(check-sat)\n");
+        match ask(solver, &req_script, options.timeout_seconds) {
+            Answer::Unsat => {}
+            Answer::Sat(_) => {
+                return unsupported_report("a contract condition that can trap".into(), *span);
+            }
+            Answer::Unknown => {
+                return Report {
+                    function: name.clone(),
+                    verdict: Verdict::Unknown,
+                    detail: None,
+                    clauses: Vec::new(),
+                    diagnostics: vec![unknown(&name, options.timeout_seconds, *span)],
+                };
+            }
+            Answer::Error(detail) => {
+                return Report {
+                    function: name.clone(),
+                    verdict: Verdict::Error,
+                    detail: Some(detail.clone()),
+                    clauses: Vec::new(),
+                    diagnostics: vec![solver_error(&solver.0, &detail, *span)],
+                };
+            }
+        }
+    }
     let traps = match obligations.len() {
         0 => None,
         1 => Some(obligations[0].clone()),
