@@ -2911,6 +2911,186 @@ fn signature_types(
     types
 }
 
+fn objc_narrow_stack_pair(mapper: &Mapper<'_>, parameters: &[String]) -> Option<usize> {
+    let params: Vec<crate::bindgen::AbiParam> = parameters
+        .iter()
+        .map(|parameter| {
+            parse_type(parameter)
+                .map(|ty| objc_abi_param(mapper, &ty, 0))
+                .unwrap_or(crate::bindgen::AbiParam::Int {
+                    count: 1,
+                    narrow: false,
+                })
+        })
+        .collect();
+    crate::bindgen::narrow_stack_pair(&params)
+}
+
+fn scalar_abi_param(name: &str) -> crate::bindgen::AbiParam {
+    match name {
+        "bool" | "i8" | "i8u" | "i16" | "i16u" => crate::bindgen::AbiParam::Int {
+            count: 1,
+            narrow: true,
+        },
+        "f32" | "f64" => crate::bindgen::AbiParam::Float { count: 1 },
+        _ => crate::bindgen::AbiParam::Int {
+            count: 1,
+            narrow: false,
+        },
+    }
+}
+
+fn objc_abi_param(mapper: &Mapper<'_>, ty: &QType, depth: usize) -> crate::bindgen::AbiParam {
+    if depth > MAX_TYPEDEF_DEPTH {
+        return crate::bindgen::AbiParam::Int {
+            count: 1,
+            narrow: false,
+        };
+    }
+    match &ty.base {
+        Base::Builtin(name) => scalar_abi_param(name),
+        Base::Named(name) => {
+            if bool_name(name) {
+                return scalar_abi_param("bool");
+            }
+            if let Some(scalar) = known_scalar(name) {
+                return scalar_abi_param(scalar);
+            }
+            mapper
+                .typedef_target(name)
+                .map(|target| objc_abi_param(mapper, &target, depth + 1))
+                .unwrap_or(crate::bindgen::AbiParam::Int {
+                    count: 1,
+                    narrow: false,
+                })
+        }
+        Base::Enum(tag) => {
+            mapper
+                .enum_scalar(tag)
+                .map(scalar_abi_param)
+                .unwrap_or(crate::bindgen::AbiParam::Int {
+                    count: 1,
+                    narrow: false,
+                })
+        }
+        Base::Struct(tag) => {
+            if let Some((float_kind, count)) = objc_hfa(mapper, tag, 0)
+                && let Some(_) = float_kind
+                && (1..=4).contains(&count)
+            {
+                return crate::bindgen::AbiParam::Float { count };
+            }
+            match objc_struct_layout(mapper, tag, 0) {
+                Some((size, _)) if size <= 16 => crate::bindgen::AbiParam::Int {
+                    count: size.div_ceil(8).max(1) as u8,
+                    narrow: false,
+                },
+                _ => crate::bindgen::AbiParam::Int {
+                    count: 1,
+                    narrow: false,
+                },
+            }
+        }
+        _ => crate::bindgen::AbiParam::Int {
+            count: 1,
+            narrow: false,
+        },
+    }
+}
+
+fn objc_hfa(mapper: &Mapper<'_>, tag: &str, depth: usize) -> Option<(Option<&'static str>, u8)> {
+    if depth > MAX_TYPEDEF_DEPTH {
+        return None;
+    }
+    let fields = mapper.model.records.get(tag)?.fields.as_ref()?;
+    let mut kind: Option<&'static str> = None;
+    let mut count = 0u8;
+    for field in fields {
+        let ty = parse_type(&field.ty)?;
+        let (fk, fc) = objc_field_hfa(mapper, &ty, depth + 1)?;
+        if let Some(prev) = kind {
+            if fk != Some(prev) {
+                return None;
+            }
+        } else {
+            kind = fk;
+        }
+        count = count.saturating_add(fc);
+        if count > 4 {
+            return None;
+        }
+    }
+    Some((kind, count))
+}
+
+fn objc_field_hfa(
+    mapper: &Mapper<'_>,
+    ty: &QType,
+    depth: usize,
+) -> Option<(Option<&'static str>, u8)> {
+    if depth > MAX_TYPEDEF_DEPTH {
+        return None;
+    }
+    match &ty.base {
+        Base::Builtin("f32") => Some((Some("f32"), 1)),
+        Base::Builtin("f64") => Some((Some("f64"), 1)),
+        Base::Named(name) => match known_scalar(name) {
+            Some("f32") => Some((Some("f32"), 1)),
+            Some("f64") => Some((Some("f64"), 1)),
+            Some(_) => None,
+            None => objc_field_hfa(mapper, &mapper.typedef_target(name)?, depth + 1),
+        },
+        Base::Struct(tag) => objc_hfa(mapper, tag, depth + 1),
+        _ => None,
+    }
+}
+
+fn objc_struct_layout(mapper: &Mapper<'_>, tag: &str, depth: usize) -> Option<(usize, usize)> {
+    if depth > MAX_TYPEDEF_DEPTH {
+        return None;
+    }
+    let fields = mapper.model.records.get(tag)?.fields.as_ref()?;
+    let mut size = 0usize;
+    let mut align = 1usize;
+    for field in fields {
+        let ty = parse_type(&field.ty)?;
+        let (fsize, falign) = objc_field_layout(mapper, &ty, depth + 1)?;
+        align = align.max(falign);
+        size = size.next_multiple_of(falign) + fsize;
+    }
+    Some((size.next_multiple_of(align), align))
+}
+
+fn objc_field_layout(mapper: &Mapper<'_>, ty: &QType, depth: usize) -> Option<(usize, usize)> {
+    if depth > MAX_TYPEDEF_DEPTH {
+        return None;
+    }
+    match &ty.base {
+        Base::Builtin(name) => Some(scalar_size_align(name)),
+        Base::Named(name) => {
+            if bool_name(name) {
+                return Some((1, 1));
+            }
+            if let Some(scalar) = known_scalar(name) {
+                return Some(scalar_size_align(scalar));
+            }
+            objc_field_layout(mapper, &mapper.typedef_target(name)?, depth + 1)
+        }
+        Base::Enum(tag) => Some(scalar_size_align(mapper.enum_scalar(tag)?)),
+        Base::Struct(tag) => objc_struct_layout(mapper, tag, depth + 1),
+        _ => Some((8, 8)),
+    }
+}
+
+fn scalar_size_align(name: &str) -> (usize, usize) {
+    match name {
+        "bool" | "i8" | "i8u" => (1, 1),
+        "i16" | "i16u" => (2, 2),
+        "i32" | "i32u" | "f32" => (4, 4),
+        _ => (8, 8),
+    }
+}
+
 fn function_types(mapper: &Mapper<'_>, function: &Function) -> Vec<Result<Tz, Skip>> {
     let mut types = Vec::new();
     for parameter in &function.parameters {
@@ -3929,6 +4109,10 @@ impl<'m> Renderer<'m> {
             Some("unavailable on macOS".to_owned())
         } else if let Some(reason) = types.iter().find_map(|ty| ty.as_ref().err().cloned()) {
             Some(reason)
+        } else if let Some(number) = objc_narrow_stack_pair(self.mapper, &function.parameters) {
+            Some(format!(
+                "parameter {number} is a bool or 8-/16-bit integer packed on the stack on Apple arm64"
+            ))
         } else if !self.module(&module).values_taken.insert(tsuzuri.clone()) {
             Some("name collision".to_owned())
         } else {

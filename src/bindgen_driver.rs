@@ -134,9 +134,15 @@ pub fn bindgen(arguments: &Arguments) -> Result<(String, Vec<Diagnostic>), Sourc
         .skipped
         .iter()
         .map(|skipped| {
-            Diagnostic::of(DiagnosticKind::BindgenSkippedDeclaration,
+            let advice = if skipped.reason.contains("packed on the stack") {
+                "wrap it in a C function with a supported signature"
+            } else {
+                "declare it by hand or wrap it in a C function with a supported signature"
+            };
+            Diagnostic::of(
+                DiagnosticKind::BindgenSkippedDeclaration,
                 format!(
-                    "skipped C declaration '{}': {}; declare it by hand or wrap it in a C function with a supported signature",
+                    "skipped C declaration '{}': {}; {advice}",
                     skipped.name, skipped.reason
                 ),
                 Span::new(skipped.offset, skipped.offset + skipped.length),
@@ -1002,13 +1008,18 @@ pub fn bindgen_objc(
                 skipped.position.offset + skipped.position.length,
             )
         };
+        let advice = if skipped.reason.contains("packed on the stack") {
+            "wrap it in a C function with a supported signature"
+        } else {
+            "declare it by hand if you need it"
+        };
         warnings.push(HeaderWarning {
             path: PathBuf::from(path),
             source,
             diagnostic: Diagnostic::of(
                 DiagnosticKind::BindgenSkippedDeclaration,
                 format!(
-                    "skipped Objective-C declaration '{}': {}; declare it by hand if you need it",
+                    "skipped Objective-C declaration '{}': {}; {advice}",
                     skipped.name, skipped.reason
                 ),
                 span,

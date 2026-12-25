@@ -255,6 +255,54 @@ int main(int count, char **args) {
   // A new directory for the output is created.
   execute(compiler, ["bindgen", header, "-o", join(fresh, "new", "Sample.tz")]);
   assert.equal(readFileSync(join(fresh, "new", "Sample.tz"), "utf8"), basic.text);
+
+  // GB03: accepted single narrow / separated stack arguments match C on Apple arm64, while
+  // adjacent narrow stack arguments are skipped with W2002 without "declare it by hand".
+  const abiDir = join(root, "gb03_abi");
+  mkdirSync(abiDir);
+  const abiH = join(abiDir, "abi.h");
+  const abiC = join(abiDir, "abi.c");
+  writeFileSync(abiH, [
+    "long style(long canvas, int x, int y, int width, int height, int size, int color, int align, _Bool bold, _Bool italic, _Bool underline);",
+    "long each_pixel(long (*cb)(long, long, long, long, long, long, long, long, unsigned char, unsigned char));",
+    "long last(long a, long b, long c, long d, long e, long f, long g, long h, _Bool i);",
+    "long then_int(long a, long b, long c, long d, long e, long f, long g, long h, _Bool i, int j, unsigned char k);",
+    "long eight(unsigned char a, unsigned char b, unsigned char c, unsigned char d, unsigned char e, unsigned char f, unsigned char g, unsigned char h, int i);",
+    "long apart(long a, long b, long c, long d, long e, long f, long g, long h, signed char i, long j, short k, float l);",
+    "",
+  ].join("\n"));
+  writeFileSync(abiC, [
+    '#include "abi.h"',
+    "long style(long canvas, int x, int y, int width, int height, int size, int color, int align, _Bool bold, _Bool italic, _Bool underline) { return bold * 100 + italic * 10 + underline; }",
+    "long last(long a, long b, long c, long d, long e, long f, long g, long h, _Bool i) { return h * 10 + i; }",
+    "long then_int(long a, long b, long c, long d, long e, long f, long g, long h, _Bool i, int j, unsigned char k) { return i * 1000 + j * 10 + k; }",
+    "long eight(unsigned char a, unsigned char b, unsigned char c, unsigned char d, unsigned char e, unsigned char f, unsigned char g, unsigned char h, int i) { return a + h + i * 100; }",
+    "long apart(long a, long b, long c, long d, long e, long f, long g, long h, signed char i, long j, short k, float l) { return i * 1000 + j * 100 + k * 10 + (long)l; }",
+    "",
+  ].join("\n"));
+  const abiRun = execute(compiler, ["bindgen", abiH, "-o", join(abiDir, "Abi.tz")]);
+  const abiText = readFileSync(join(abiDir, "Abi.tz"), "utf8");
+  if (process.platform === "darwin" && process.arch === "arm64") {
+    assert.match(abiText, /\/\/ skipped style:/);
+    assert.match(abiText, /\/\/ skipped each_pixel:.*packed on the stack/);
+    assert.match(abiRun.stderr, /W2002.*style/s);
+    assert.match(abiRun.stderr, /W2002.*each_pixel.*packed on the stack/s);
+    assert.doesNotMatch(abiRun.stderr, /declare it by hand/);
+  }
+  writeFileSync(join(abiDir, "Main.tz"), [
+    "let a = Abi.last 1 2 3 4 5 6 7 8 true",
+    "let b = Abi.then_int 1 2 3 4 5 6 7 8 true 23 4",
+    "let c = Abi.eight 1 2 3 4 5 6 7 8 9",
+    "let d = Abi.apart 1 2 3 4 5 6 7 8 (-2) 3 4 5.0f32",
+    "$\"{a} {b} {c} {d}\"",
+    "",
+  ].join("\n"));
+  const abiObj = join(abiDir, "abi.o");
+  execute(clang, ["-O2", "-c", abiC, "-o", abiObj]);
+  const abiExe = join(abiDir, "abi_app");
+  execute(compiler, ["build", abiDir, "-O3", "--link", abiObj, "-o", abiExe]);
+  assert.equal(execute(abiExe, []).stdout.trim(), "81 1234 909 -1655");
+
   console.log("bindgen: command line and output protection passed");
 } finally {
   rmSync(root, { recursive: true, force: true });

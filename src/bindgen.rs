@@ -394,6 +394,80 @@ pub struct Generated {
     pub skipped: Vec<Skipped>,
 }
 
+/// Classification of a C parameter for Apple Arm64 (AAPCS64) register vs stack placement (GB03).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AbiParam {
+    /// Uses `count` general-purpose registers (integer or pointer); `narrow` marks `_Bool` / 8- / 16-bit scalars.
+    Int { count: u8, narrow: bool },
+    /// Uses `count` floating-point/SIMD registers (`float`, `double`, or HFA of 1..=4 floats/doubles).
+    Float { count: u8 },
+}
+
+pub(crate) fn is_apple_arm64(target: &str) -> bool {
+    (target.contains("apple") || target.contains("darwin"))
+        && (target.starts_with("arm64") || target.starts_with("aarch64"))
+}
+
+/// Returns the 1-based index of the first `_Bool` or 8-/16-bit integer parameter placed on the
+/// stack immediately after another such parameter on Apple Arm64 (GB03).
+pub(crate) fn narrow_stack_pair(params: &[AbiParam]) -> Option<usize> {
+    let mut gpr = 0u8;
+    let mut fpr = 0u8;
+    let mut prev_stack_narrow = false;
+    for (index, param) in params.iter().copied().enumerate() {
+        let on_stack = match param {
+            AbiParam::Int { count, .. } => {
+                if gpr + count <= 8 {
+                    gpr += count;
+                    false
+                } else {
+                    gpr = 8;
+                    true
+                }
+            }
+            AbiParam::Float { count } => {
+                if fpr + count <= 8 {
+                    fpr += count;
+                    false
+                } else {
+                    fpr = 8;
+                    true
+                }
+            }
+        };
+        if on_stack {
+            let narrow = matches!(param, AbiParam::Int { narrow: true, .. });
+            if prev_stack_narrow && narrow {
+                return Some(index + 1);
+            }
+            prev_stack_narrow = narrow;
+        }
+    }
+    None
+}
+
+fn c_abi_param(ty: &CType) -> AbiParam {
+    match ty {
+        CType::Named(name) => match Scalar::of(name) {
+            Some(Scalar::Bool | Scalar::I8 | Scalar::I8u | Scalar::I16 | Scalar::I16u) => {
+                AbiParam::Int {
+                    count: 1,
+                    narrow: true,
+                }
+            }
+            Some(Scalar::F32 | Scalar::F64) => AbiParam::Float { count: 1 },
+            _ => AbiParam::Int {
+                count: 1,
+                narrow: false,
+            },
+        },
+        _ => AbiParam::Int {
+            count: 1,
+            narrow: false,
+        },
+    }
+}
+
 /// Whether bindgen accepts Clang's target triple: LP64 x86-64/ARM64, excluding
 /// Intel macOS, Windows (LLP64), and the ILP32 ABIs.
 pub fn lp64_target(triple: &str) -> bool {
@@ -1977,6 +2051,8 @@ struct Emitter<'t, 'a> {
     tables: &'t Tables<'a>,
     /// The prefix the object format adds to C symbols (`_` on Mach-O).
     symbol_prefix: &'static str,
+    /// Apple Arm64 packs narrow stack arguments tighter than Tsuzuri's 32-bit host ABI (GB03).
+    apple_arm64: bool,
     header_text: &'t [u8],
     buffers: &'t [BufferAnnotation],
     consumes: &'t [ConsumeAnnotation],
@@ -2074,6 +2150,7 @@ impl<'t, 'a> Emitter<'t, 'a> {
             } else {
                 ""
             },
+            apple_arm64: is_apple_arm64(target),
             header_text: extras.header_text,
             buffers: extras.buffers,
             consumes: extras.consumes,
@@ -2680,15 +2757,29 @@ impl<'t, 'a> Emitter<'t, 'a> {
             let param_attr_nonnull =
                 attr_nonnull_params[index] || has_attribute(parameter, &["NonNullAttr"]);
             match plan.parameters[index] {
-                Annotated::Plain => converted.push(
-                    self.value_type(
-                        &self.tables.c_type(spelled).0,
-                        Role::Parameter,
-                        plan.nonnull_parameters[index],
-                        param_attr_nonnull,
-                    )
-                    .ok_or_else(unsupported)?,
-                ),
+                Annotated::Plain => {
+                    let c_ty = self.tables.c_type(spelled).0;
+                    if self.apple_arm64
+                        && let CType::Pointer(pointee, _, _) = &c_ty
+                        && let CType::Function(_, cb_params) = pointee.as_ref()
+                    {
+                        let abi_params: Vec<AbiParam> = cb_params.iter().map(c_abi_param).collect();
+                        if let Some(cb_number) = narrow_stack_pair(&abi_params) {
+                            return Err(format!(
+                                "parameter {number} is a callback whose parameter {cb_number} is a bool or 8-/16-bit integer packed on the stack on Apple arm64"
+                            ));
+                        }
+                    }
+                    converted.push(
+                        self.value_type(
+                            &c_ty,
+                            Role::Parameter,
+                            plan.nonnull_parameters[index],
+                            param_attr_nonnull,
+                        )
+                        .ok_or_else(unsupported)?,
+                    );
+                }
                 Annotated::Consumed => converted.push(
                     self.consumed(
                         spelled,
@@ -2704,6 +2795,17 @@ impl<'t, 'a> Emitter<'t, 'a> {
                 Annotated::Pointer(length) => converted.push(self.buffer(parameters, index, length)?),
                 // Passed together with its pointer.
                 Annotated::Length => {}
+            }
+        }
+        if self.apple_arm64 {
+            let abi_params: Vec<AbiParam> = parameters
+                .iter()
+                .map(|parameter| c_abi_param(&self.tables.c_type(node_type(parameter)).0))
+                .collect();
+            if let Some(number) = narrow_stack_pair(&abi_params) {
+                return Err(format!(
+                    "parameter {number} is a bool or 8-/16-bit integer packed on the stack on Apple arm64"
+                ));
             }
         }
         let result = match &shape.result {
