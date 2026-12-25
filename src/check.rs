@@ -3341,6 +3341,10 @@ pub struct GenericDeclaration {
     pub qualified_name: String,
     pub span: Span,
     pub origin: FunctionOrigin,
+    /// Contract clauses declared on the function (GB06).
+    pub contracts: contracts::ContractShape,
+    /// Specialized function indices and their type/const arguments (GB06).
+    pub specializations: Vec<(usize, Vec<Type>)>,
 }
 
 /// The value of a constant that the program keeps once, as read-only static data (D11 Phase 2).
@@ -5692,7 +5696,7 @@ pub(crate) fn spec_text(spec: &FormatSpec) -> String {
     text
 }
 
-fn display_function_name(module: &str, name: &str) -> String {
+pub(crate) fn display_function_name(module: &str, name: &str) -> String {
     if let Some((soa_name, member)) = name
         .strip_prefix("$soa$")
         .and_then(|rest| rest.split_once('$'))

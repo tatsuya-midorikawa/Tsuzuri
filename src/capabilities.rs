@@ -1580,17 +1580,21 @@ pub fn analyze_with_limits(
                 && function.origin.provenance == crate::syntax::Provenance::User
         })
         .map(|(id, function)| (declared_name_key(function), source_of(id), function.origin));
-    let generic = module.generic_declarations.iter().map(|declaration| {
-        let source = declaration
-            .span
-            .source
-            .and_then(|source| sources.get(source));
-        (
-            declaration.qualified_name.clone(),
-            source,
-            declaration.origin,
-        )
-    });
+    let generic = module
+        .generic_declarations
+        .iter()
+        .filter(|declaration| declaration.origin.provenance == crate::syntax::Provenance::User)
+        .map(|declaration| {
+            let source = declaration
+                .span
+                .source
+                .and_then(|source| sources.get(source));
+            (
+                declaration.qualified_name.clone(),
+                source,
+                declaration.origin,
+            )
+        });
     let mut seen = BTreeSet::new();
     let mut declared: BTreeMap<Option<PackageId>, Declared> = BTreeMap::new();
     for (name, source, origin) in written.chain(generic) {

@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 
 use crate::check::{CheckedFunction, CheckedModule, ModuleOrigin, Type, TypedExprKind};
 use crate::diagnostic::{Diagnostic, DiagnosticKind, Span};
-use crate::syntax::Provenance;
 
 pub use smt::{binary_term, literal};
 
@@ -142,6 +141,25 @@ impl Outcome {
         ));
         out
     }
+}
+
+fn declaration_module_and_display(qualified_name: &str) -> (&str, String) {
+    if let Some((module, rest)) = qualified_name.split_once(".$active.") {
+        return (
+            module,
+            crate::check::display_function_name(module, &format!("$active.{rest}")),
+        );
+    }
+    if let Some((module, rest)) = qualified_name.split_once(".$soa$") {
+        return (
+            module,
+            crate::check::display_function_name(module, &format!("$soa${rest}")),
+        );
+    }
+    let module = qualified_name
+        .rsplit_once('.')
+        .map_or(qualified_name, |(module, _)| module);
+    (module, qualified_name.to_owned())
 }
 
 fn shown(function: &CheckedFunction) -> String {
@@ -364,7 +382,18 @@ fn render(
             let union = &module.unions[*id];
             union.cases.get(*tag as usize).map_or_else(
                 || term.clone(),
-                |(case, _)| format!("{}.{case}", union.module()),
+                |(case, _)| {
+                    if union
+                        .name
+                        .split('.')
+                        .next_back()
+                        .is_some_and(|name| name.starts_with("Active$active$"))
+                    {
+                        case.rsplit('$').next().unwrap_or(case).to_owned()
+                    } else {
+                        format!("{}.{case}", union.module())
+                    }
+                },
             )
         }
         (smt::Value::Tuple(values), Type::Tuple(types_)) => format!(
@@ -402,11 +431,11 @@ fn render(
 fn prove_function(
     module: &CheckedModule,
     function: &CheckedFunction,
+    name: String,
     solver: &(String, bool),
     options: &ProveOptions,
     clause_texts: &[String],
 ) -> Report {
-    let name = shown(function);
     let shape = function.contracts;
     let unsupported_report = |reason: String, span: Span| Report {
         function: name.clone(),
@@ -721,22 +750,90 @@ pub fn run(
     options: &ProveOptions,
     clauses: &BTreeMap<String, Vec<String>>,
 ) -> Outcome {
-    let eligible: Vec<&CheckedFunction> = module
-        .functions
-        .iter()
-        .filter(|function| {
-            !function.contracts.is_empty()
-                && function.origin.module == ModuleOrigin::User
-                && function.origin.provenance == Provenance::User
-                && function.origin.test.is_none()
-        })
-        .collect();
+    run_with_root(module, options, clauses, |_| true)
+}
+
+/// Like [`run`], but skips uninstantiated generic declarations outside the root package unless
+/// `--function` explicitly names them (GB06).
+pub fn run_with_root(
+    module: &CheckedModule,
+    options: &ProveOptions,
+    clauses: &BTreeMap<String, Vec<String>>,
+    is_root: impl Fn(Span) -> bool,
+) -> Outcome {
+    enum TargetKind<'a> {
+        Function(&'a CheckedFunction),
+        Uninstantiated,
+    }
+    struct Target<'a> {
+        base: String,
+        display: String,
+        clause_key: String,
+        span: Span,
+        module: &'a str,
+        kind: TargetKind<'a>,
+    }
+    let mut type_args_by_function: BTreeMap<usize, &[Type]> = BTreeMap::new();
+    for declaration in &module.generic_declarations {
+        for (function_id, args) in &declaration.specializations {
+            type_args_by_function.insert(*function_id, args.as_slice());
+        }
+    }
+    let types = module.types();
+    let mut eligible: Vec<Target<'_>> = Vec::new();
+    for (id, function) in module.functions.iter().enumerate() {
+        if !function.contracts.is_empty()
+            && function.origin.module == ModuleOrigin::User
+            && function.origin.test.is_none()
+        {
+            let clause_key = shown(function);
+            let raw_name = function.name.split(".$mono.").next().unwrap();
+            let base = crate::check::display_function_name(&function.module, raw_name);
+            let display = match type_args_by_function.get(&id) {
+                Some(args) if !args.is_empty() => format!(
+                    "{base}::<{}>",
+                    args.iter()
+                        .map(|ty| ty.display(&types))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+                _ => base.clone(),
+            };
+            eligible.push(Target {
+                base,
+                display,
+                clause_key,
+                span: function.span,
+                module: &function.module,
+                kind: TargetKind::Function(function),
+            });
+        }
+    }
+    for declaration in &module.generic_declarations {
+        if !declaration.contracts.is_empty()
+            && declaration.origin.test.is_none()
+            && declaration.specializations.is_empty()
+        {
+            let (module_name, base) = declaration_module_and_display(&declaration.qualified_name);
+            if !is_root(declaration.span) && !options.functions.contains(&base) {
+                continue;
+            }
+            eligible.push(Target {
+                base: base.clone(),
+                display: base,
+                clause_key: declaration.qualified_name.clone(),
+                span: declaration.span,
+                module: module_name,
+                kind: TargetKind::Uninstantiated,
+            });
+        }
+    }
     // A name that `--function` gives must name a function with contract lines: a typo would
     // otherwise prove nothing and succeed.
     let unmatched: Vec<&str> = options
         .functions
         .iter()
-        .filter(|name| !eligible.iter().any(|function| &shown(function) == *name))
+        .filter(|name| !eligible.iter().any(|target| &target.base == *name))
         .map(String::as_str)
         .collect();
     if !unmatched.is_empty() {
@@ -761,18 +858,16 @@ pub fn run(
             ),
         };
     }
-    let mut selected: Vec<&CheckedFunction> = eligible
+    let mut selected: Vec<Target<'_>> = eligible
         .into_iter()
-        .filter(|function| {
-            options.functions.is_empty() || options.functions.contains(&shown(function))
-        })
+        .filter(|target| options.functions.is_empty() || options.functions.contains(&target.base))
         .collect();
-    selected.sort_by_key(|function| {
+    selected.sort_by_key(|target| {
         (
-            function.module.clone(),
-            function.span.source.unwrap_or(usize::MAX),
-            function.span.start,
-            function.name.clone(),
+            target.module,
+            target.span.source.unwrap_or(usize::MAX),
+            target.span.start,
+            target.display.clone(),
         )
     });
     if selected.is_empty() {
@@ -781,21 +876,58 @@ pub fn run(
             error: None,
         };
     }
-    let solver = match solver() {
-        Ok(solver) => solver,
-        Err(error) => {
-            return Outcome {
-                reports: Vec::new(),
-                error: Some(error),
-            };
+    let needs_solver = selected
+        .iter()
+        .any(|target| matches!(target.kind, TargetKind::Function(_)));
+    let solver = if needs_solver {
+        match solver() {
+            Ok(solver) => Some(solver),
+            Err(error) => {
+                return Outcome {
+                    reports: Vec::new(),
+                    error: Some(error),
+                };
+            }
         }
+    } else {
+        None
     };
     let empty = Vec::new();
     let reports = selected
         .into_iter()
-        .map(|function| {
-            let lines = clauses.get(&shown(function)).unwrap_or(&empty);
-            prove_function(module, function, &solver, options, lines)
+        .map(|target| match target.kind {
+            TargetKind::Function(function) => {
+                let lines = clauses.get(&target.clause_key).unwrap_or(&empty);
+                prove_function(
+                    module,
+                    function,
+                    target.display,
+                    solver.as_ref().unwrap(),
+                    options,
+                    lines,
+                )
+            }
+            TargetKind::Uninstantiated => {
+                let reason = "a generic function that nothing instantiates".to_owned();
+                let diagnostic = Diagnostic::of(
+                    DiagnosticKind::ProveUnsupported,
+                    format!(
+                        "cannot prove '{}': {reason}; see 'Prove' in the language reference for the supported subset",
+                        target.display
+                    ),
+                    target.span,
+                )
+                .with_help(
+                    "call it from a function or a 'test' block so it is specialized at concrete types, then run 'tsuzuri prove' again",
+                );
+                Report {
+                    function: target.display,
+                    verdict: Verdict::Unsupported,
+                    detail: Some(reason),
+                    clauses: Vec::new(),
+                    diagnostics: vec![diagnostic],
+                }
+            }
         })
         .collect();
     Outcome {

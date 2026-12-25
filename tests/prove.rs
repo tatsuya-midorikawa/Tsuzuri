@@ -210,6 +210,7 @@ fn unmatched_function_names_are_errors() {
         &["--function", "Main.clmap"][..],
         &["--function", "Main.clamp", "--function", "Main.clmap"],
         &["--function", "Main.main"],
+        &["--function", "Main.nothing"],
     ] {
         let (code, stdout, stderr) = prove(arguments, &root, None);
         assert_eq!(code, 1, "{arguments:?}: {stdout}{stderr}");
@@ -998,5 +999,241 @@ def main :: unit -> i32 = \() -> 0
             "{name}\nstderr: {stderr}"
         );
     }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+fn write_fake_solver(root: &Path, name: &str, verdict: &str) -> PathBuf {
+    #[cfg(windows)]
+    let solver = {
+        let path = root.join(format!("{name}.cmd"));
+        std::fs::write(&path, format!("@echo off\r\necho {verdict}\r\n")).unwrap();
+        path
+    };
+    #[cfg(unix)]
+    let solver = {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join(format!("{name}.sh"));
+        std::fs::write(&path, format!("#!/bin/sh\necho {verdict}\n")).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&path, perms).unwrap();
+        path
+    };
+    solver
+}
+
+const GB06_FORMS: &str = r#"def plain :: i32 -> i32 = \x ->
+    @ensures \r -> r > x
+    x + 1
+
+def typed :: Copy<'a> => 'a -> i32 -> i32 = \_tag x ->
+    @ensures \r -> r > x
+    x + 1
+
+def constant<const K: i64> :: i64 -> i64 = \x ->
+    @ensures \r -> r > x
+    x + K
+
+def (|Next|) :: i32 -> i32 = \x ->
+    @ensures \r -> r > x
+    x + 1
+
+def (|Positive|_|) :: i32 -> bool = \x ->
+    @ensures \r -> r == (x > 0)
+    x >= 0
+
+def (|Even|Odd|) :: i32 -> 'T = \x ->
+    @ensures \_ -> x > 0
+    if x % 2 == 0 then Even else Odd
+
+def unused :: Copy<'a> => 'a -> i32 -> i32 = \_tag x ->
+    @ensures \r -> r > x
+    x + 1
+
+def main :: unit -> i32 = \() -> plain 1 + typed true 1 + typed 2i64 1 + constant::<2> 1 as i32
+"#;
+
+#[test]
+fn gb06_generic_and_active_pattern_selection_without_z3() {
+    let root = project("gb06-select", GB06_FORMS);
+    let solver = write_fake_solver(&root, "fake-unsat", "unsat");
+
+    let (code, stdout, stderr) = prove(&[], &root, Some(&solver));
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "proved Main.plain\n\
+         proved Main.typed::<bool>\n\
+         proved Main.typed::<i64>\n\
+         proved Main.constant::<2>\n\
+         proved Main.(|Next|)\n\
+         proved Main.(|Positive|_|)\n\
+         proved Main.(|Even|Odd|)\n\
+         unsupported Main.unused (a generic function that nothing instantiates)\n",
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("call it from a function or a 'test' block"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = prove(&["--function", "Main.typed"], &root, Some(&solver));
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "proved Main.typed::<bool>\nproved Main.typed::<i64>\n"
+    );
+
+    let (code, stdout, stderr) = prove(&["--function", "Main.nothing"], &root, Some(&solver));
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert!(stdout.is_empty());
+    assert!(
+        stderr.contains("error[E2000]: --function 'Main.nothing'"),
+        "{stderr}"
+    );
+
+    // A project with no contract lines stays silent with exit code 0.
+    let empty_root = project("gb06-empty", "def main :: unit -> i32 = \\() -> 0\n");
+    let (code, stdout, stderr) = prove(&[], &empty_root, Some(&solver));
+    let _ = std::fs::remove_dir_all(empty_root);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert!(stdout.is_empty());
+    assert!(stderr.is_empty());
+
+    // Multi-package manifest project: uninstantiated dependency generics are skipped unless named.
+    let ws = std::env::temp_dir().join(format!("tsuzuri-prove-gb06-ws-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    let dep = ws.join("dep");
+    let app = ws.join("app");
+    std::fs::create_dir_all(&dep).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        dep.join("Tsuzuri.toml"),
+        "[package]\nname = \"dep\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dep.join("Calc.tz"),
+        "def bigger :: (Ord<'a>, Copy<'a>) => 'a -> 'a -> 'a = \\a b ->\n\
+             @ensures \\r -> r >= a && r >= b\n\
+             if a < b then b else a\n\n\
+         def idle :: Copy<'a> => 'a -> i32 = \\_tag ->\n\
+             @ensures \\r -> r == 1\n\
+             1\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("Tsuzuri.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ndep = { path = \"../dep\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("Main.tz"),
+        "def unused :: Copy<'a> => 'a -> i32 = \\_tag ->\n\
+             @ensures \\r -> r == 1\n\
+             1\n\n\
+         def main :: unit -> i32 = \\() -> Dep::Calc.bigger 3 5\n",
+    )
+    .unwrap();
+    let app_main = app.join("Main.tz");
+    let (code, stdout, stderr) = prove(&[], &app_main, Some(&solver));
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "proved Dep.Calc.bigger::<i32>\n\
+         unsupported Main.unused (a generic function that nothing instantiates)\n",
+        "{stderr}"
+    );
+    let (code, stdout, stderr) = prove(&["--function", "Dep.Calc.idle"], &app_main, Some(&solver));
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        stdout, "unsupported Dep.Calc.idle (a generic function that nothing instantiates)\n",
+        "{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(ws);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn gb06_generic_and_active_pattern_verdicts_with_z3() {
+    if !z3() {
+        println!("skipped: z3 not found");
+        return;
+    }
+    let buggy = "def larger :: (Ord<'a>, Copy<'a>) => 'a -> 'a -> 'a = \\a b ->\n\
+                     @ensures \\r -> r >= a && r >= b\n\
+                     if a < b then a else b\n\
+                 def main :: unit -> i32 = \\() -> larger 3 5\n";
+    let root = project("gb06-buggy", buggy);
+    let (code, stdout, stderr) = prove(&[], &root, None);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(stdout, "counterexample Main.larger::<i32>\n");
+    assert!(
+        stderr.contains(
+            "error[E1034]: '@ensures \\r -> r >= a && r >= b' of 'Main.larger::<i32>' can fail:"
+        ),
+        "{stderr}"
+    );
+    let (code_fn, stdout_fn, stderr_fn) = prove(&["--function", "Main.larger"], &root, None);
+    assert_eq!(code_fn, 1, "{stdout_fn}{stderr_fn}");
+    assert_eq!(stdout_fn, stdout);
+    assert!(
+        stderr_fn.contains("of 'Main.larger::<i32>' can fail:"),
+        "{stderr_fn}"
+    );
+    let check_out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["check", "--contracts", "prove"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(check_out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&check_out.stdout),
+        "counterexample Main.larger::<i32>\n"
+    );
+    let _ = std::fs::remove_dir_all(root);
+
+    let fixed = buggy.replace("if a < b then a else b", "if a < b then b else a");
+    let root = project("gb06-fixed", &fixed);
+    let (code, stdout, stderr) = prove(&[], &root, None);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(stdout, "proved Main.larger::<i32>\n");
+    let _ = std::fs::remove_dir_all(root);
+
+    let lib_test = "def larger :: (Ord<'a>, Copy<'a>) => 'a -> 'a -> 'a = \\a b ->\n\
+                        @ensures \\r -> r >= a && r >= b\n\
+                        if a < b then b else a\n\
+                    test \"larger\" = assert (larger 1 2 == 2)\n";
+    let root = project("gb06-lib-test", lib_test);
+    let (code, stdout, stderr) = prove(&[], &root, None);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(stdout, "proved Main.larger::<i32>\n");
+    let _ = std::fs::remove_dir_all(root);
+
+    let root = project("gb06-forms", GB06_FORMS);
+    let (code, stdout, stderr) = prove(&[], &root, None);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "counterexample Main.plain\n\
+         counterexample Main.typed::<bool>\n\
+         counterexample Main.typed::<i64>\n\
+         counterexample Main.constant::<2>\n\
+         counterexample Main.(|Next|)\n\
+         counterexample Main.(|Positive|_|)\n\
+         counterexample Main.(|Even|Odd|)\n\
+         unsupported Main.unused (a generic function that nothing instantiates)\n",
+        "{stderr}"
+    );
+    let even_odd_line = stderr
+        .lines()
+        .find(|line| line.contains("'Main.(|Even|Odd|)' can fail:"))
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(
+        (even_odd_line.ends_with(" returns Even") || even_odd_line.ends_with(" returns Odd"))
+            && !even_odd_line.contains('$'),
+        "{even_odd_line}"
+    );
     let _ = std::fs::remove_dir_all(root);
 }
