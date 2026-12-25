@@ -3580,7 +3580,16 @@ fn validate_builder_uses(
         TypedExprKind::Match(m) => {
             validate_builder_uses(&m.value, b_id, module, push_count, saw_growing_push)
                 && m.arms.iter().all(|arm| {
-                    arm.guard
+                    arm.alternatives.iter().all(|alt| {
+                        alt.steps
+                            .iter()
+                            .all(|step| !expr_mentions_local(step.expression(), b_id))
+                            && alt
+                                .bindings
+                                .iter()
+                                .all(|(_, v)| !expr_mentions_local(v, b_id))
+                    }) && arm
+                        .guard
                         .as_ref()
                         .is_none_or(|g| !expr_mentions_local(g, b_id))
                         && validate_builder_uses(
@@ -3599,9 +3608,25 @@ fn validate_builder_uses(
     }
 }
 
+fn pushing_loop_body<'a>(expr: &'a TypedExpr, module: &CheckedModule) -> Option<&'a TypedExpr> {
+    match &expr.kind {
+        TypedExprKind::ForEach(fe) => {
+            (!contains_builder_push(&fe.source, module)).then_some(&fe.body)
+        }
+        TypedExprKind::ForRange(fr) => (!contains_builder_push(&fr.start, module)
+            && !contains_builder_push(&fr.step, module)
+            && !contains_builder_push(&fr.finish, module))
+        .then_some(&fr.body),
+        TypedExprKind::While { condition, body } => {
+            (!contains_builder_push(condition, module)).then_some(body)
+        }
+        _ => None,
+    }
+}
+
 fn builder_allows_early_exit(body_bindings: &[(Local, TypedExpr)], module: &CheckedModule) -> bool {
     // Allow zero or more non-push bindings before a single outermost loop; no pushes outside the
-    // loop, no pushes inside nested loops, and no bindings after that loop.
+    // loop, no pushes in loop headers or nested loops, and no bindings after that loop (GD68).
     let mut loop_idx = None;
     for (i, (_, e)) in body_bindings.iter().enumerate() {
         let is_loop = matches!(
@@ -3623,11 +3648,8 @@ fn builder_allows_early_exit(body_bindings: &[(Local, TypedExpr)], module: &Chec
     let Some(i) = loop_idx else {
         return false;
     };
-    let loop_body = match &body_bindings[i].1.kind {
-        TypedExprKind::ForEach(fe) => &fe.body,
-        TypedExprKind::ForRange(fr) => &fr.body,
-        TypedExprKind::While { body, .. } => body,
-        _ => unreachable!(),
+    let Some(loop_body) = pushing_loop_body(&body_bindings[i].1, module) else {
+        return false;
     };
     !contains_push_in_nested_loop(loop_body, false, module)
 }
@@ -3655,7 +3677,12 @@ fn contains_push_in_nested_loop(expr: &TypedExpr, nested: bool, module: &Checked
             contains_push_in_nested_loop(&fe.source, nested, module)
                 || contains_push_in_nested_loop(&fe.body, true, module)
         }
-        TypedExprKind::ForRange(fr) => contains_push_in_nested_loop(&fr.body, true, module),
+        TypedExprKind::ForRange(fr) => {
+            contains_push_in_nested_loop(&fr.start, nested, module)
+                || contains_push_in_nested_loop(&fr.step, nested, module)
+                || contains_push_in_nested_loop(&fr.finish, nested, module)
+                || contains_push_in_nested_loop(&fr.body, true, module)
+        }
         TypedExprKind::While { condition, body } => {
             contains_push_in_nested_loop(condition, nested, module)
                 || contains_push_in_nested_loop(body, true, module)
@@ -3680,17 +3707,8 @@ fn expr_allows_continue(expr: &TypedExpr, module: &CheckedModule) -> bool {
         return true;
     }
     match &expr.kind {
-        TypedExprKind::ForEach(fe) => {
-            !contains_builder_push(&fe.source, module) && pushes_only_at_tail(&fe.body, module)
-        }
-        TypedExprKind::ForRange(fr) => {
-            !contains_builder_push(&fr.start, module)
-                && !contains_builder_push(&fr.step, module)
-                && !contains_builder_push(&fr.finish, module)
-                && pushes_only_at_tail(&fr.body, module)
-        }
-        TypedExprKind::While { condition, body } => {
-            !contains_builder_push(condition, module) && pushes_only_at_tail(body, module)
+        TypedExprKind::ForEach(_) | TypedExprKind::ForRange(_) | TypedExprKind::While { .. } => {
+            pushing_loop_body(expr, module).is_some_and(|body| pushes_only_at_tail(body, module))
         }
         TypedExprKind::If {
             condition,

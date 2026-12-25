@@ -487,7 +487,7 @@ def rounds :: i64 -> i64 = \n ->
 
 間の文に `if n > 1000000 then return -1` があり、P がトラップしない形は、融合されなくなります。「対象外」に書かれているとおりです。
 
-欠陥 2・3 と、K の範囲の端の脱出のモデルは、[GD68-appendix-model.md](../GD68-appendix-model.md) にあります（`c_return`・`d_state`・`a_exit_in_bound`）。`while` の条件や `for` の対象の式の中に push を持つ builder（「対象外」の最後から 2 つ目の項目）は、GD68 で扱います。
+欠陥 2・3 と、K の範囲の端の脱出のモデルは、[GD68-appendix-model.md](GD68-appendix-model.md) にあります（`c_return`・`d_state`・`a_exit_in_bound`）。`while` の条件や `for` の対象の式の中に push を持つ builder（「対象外」の最後から 2 つ目の項目）は、GD68 で扱います。
 
 ### 追加する受け入れ条件
 
