@@ -1,0 +1,5 @@
+using Shop
+
+def forge :: i64 -> i64 = \n ->
+    let s = Vault.Secret { code: n }
+    s.code * 2

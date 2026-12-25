@@ -1247,3 +1247,73 @@ export def read_tag :: i64 = \\() ->
     );
     assert_eq!(apple_ir(public_only), apple_ir(&with_private));
 }
+
+#[test]
+fn gd83_dotted_category_lookup_respects_module_scope_and_canonical_paths() {
+    let vault_priv = "\
+@trusted
+extern class NSObject : ObjC.Object {
+    \"hash\" hash :: unit -> i64u
+}
+@trusted
+private extern category Extras : NSObject {
+    \"description\" description :: unit -> i64
+}
+";
+    let vault_pub = "\
+@trusted
+extern class NSObject : ObjC.Object {
+    \"hash\" hash :: unit -> i64u
+}
+@trusted
+extern category Extras : NSObject {
+    \"description\" description :: unit -> i64
+}
+";
+
+    // Repro 5: Shop.tz must not reach Shop/Vault.tz's private category via `Vault.Extras`.
+    let err = analyze_modules(&[
+        ("Shop/Vault.tz", vault_priv),
+        (
+            "Shop.tz",
+            "def peek :: ref Shop::Vault.NSObject -> i64 = \\o -> Vault.Extras.description o\n",
+        ),
+        ("Main.tz", "0\n"),
+    ])
+    .expect_err("Vault.Extras in Shop.tz must not reach private Shop/Vault.tz category");
+    assert_eq!(err.code, "E1002", "{}", err.message);
+
+    // Public category resolves via canonical `Shop::Vault.Extras` and `using Shop` + `Vault.Extras`
+    // in both Shop.tz and Cafe.tz.
+    analyze_modules(&[
+        ("Shop/Vault.tz", vault_pub),
+        (
+            "Shop.tz",
+            "using Shop\n\
+             def peek_qual :: ref Shop::Vault.NSObject -> i64 = \\o -> Shop::Vault.Extras.description o\n\
+             def peek_using :: ref Shop::Vault.NSObject -> i64 = \\o -> Vault.Extras.description o\n",
+        ),
+        (
+            "Cafe.tz",
+            "using Shop\n\
+             def peek_qual :: ref Shop::Vault.NSObject -> i64 = \\o -> Shop::Vault.Extras.description o\n\
+             def peek_using :: ref Shop::Vault.NSObject -> i64 = \\o -> Vault.Extras.description o\n",
+        ),
+        ("Main.tz", "0\n"),
+    ])
+    .unwrap_or_else(|e| panic!("public category canonical: {}: {}", e.code, e.message));
+
+    // A6: Module's own private extern category remains callable bare as `Extras.description`.
+    analyze_modules(&[
+        (
+            "Shop.tz",
+            "@trusted\n\
+             extern class NSObject : ObjC.Object { \"hash\" hash :: unit -> i64u }\n\
+             @trusted\n\
+             private extern category Extras : NSObject { \"description\" description :: unit -> i64 }\n\
+             def peek :: ref NSObject -> i64 = \\o -> Extras.description o\n",
+        ),
+        ("Main.tz", "0\n"),
+    ])
+    .unwrap_or_else(|e| panic!("A6 own private category: {}: {}", e.code, e.message));
+}
