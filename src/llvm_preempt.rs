@@ -65,7 +65,7 @@ done:\n\
 
 /// The C library's allocator and the allocators of `--allocator host` and of the trap boundaries:
 /// bounded calls that never wait.
-const LIGHT: [&str; 11] = [
+const LIGHT: [&str; 14] = [
     "@malloc",
     "@calloc",
     "@realloc",
@@ -77,6 +77,9 @@ const LIGHT: [&str; 11] = [
     "@tsuzuri_tracked_malloc",
     "@tsuzuri_tracked_realloc",
     "@tsuzuri_tracked_free",
+    "@tsuzuri_tracked_disown",
+    "@tsuzuri_tracked_adopt",
+    "@tsuzuri_tracked_release",
 ];
 
 /// A symbol without its `@` and the quotes of `@"name"`: the versions of a `@cpu` function are

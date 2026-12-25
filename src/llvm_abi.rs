@@ -1074,8 +1074,16 @@ pub(super) fn has_recursion(ir: &str) -> bool {
     false
 }
 
+const PLAIN_ALLOCATOR: &str = "\ndefine weak ptr @tsuzuri_alloc(i64 %size) nounwind {\nentry:\n  %valid = icmp sge i64 %size, 0\n  br i1 %valid, label %allocate, label %bad\nbad:\n  call void @llvm.trap()\n  unreachable\nallocate:\n  %empty = icmp eq i64 %size, 0\n  %bytes = select i1 %empty, i64 1, i64 %size\n  %value = call ptr @tz.alloc(i64 %bytes)\n  ret ptr %value\n}\ndefine weak void @tsuzuri_free(ptr %value) nounwind {\nentry:\n  call void @tz.free(ptr %value)\n  ret void\n}\n";
+
 pub(super) fn allocator() -> &'static str {
-    "\ndefine weak ptr @tsuzuri_alloc(i64 %size) nounwind {\nentry:\n  %valid = icmp sge i64 %size, 0\n  br i1 %valid, label %allocate, label %bad\nbad:\n  call void @llvm.trap()\n  unreachable\nallocate:\n  %empty = icmp eq i64 %size, 0\n  %bytes = select i1 %empty, i64 1, i64 %size\n  %value = call ptr @tz.alloc(i64 %bytes)\n  ret ptr %value\n}\ndefine weak void @tsuzuri_free(ptr %value) nounwind {\nentry:\n  call void @tz.free(ptr %value)\n  ret void\n}\n"
+    "\ndefine weak ptr @tsuzuri_alloc(i64 %size) nounwind {\nentry:\n  %valid = icmp sge i64 %size, 0\n  br i1 %valid, label %allocate, label %bad\nbad:\n  call void @llvm.trap()\n  unreachable\nallocate:\n  %empty = icmp eq i64 %size, 0\n  %bytes = select i1 %empty, i64 1, i64 %size\n  %value = call ptr @tz.alloc(i64 %bytes)\n  ret ptr %value\n}\ndefine weak void @tsuzuri_free(ptr %value) nounwind {\nentry:\n  call void @tz.free(ptr %value)\n  ret void\n}\ndefine internal void @tz.abi.take(ptr %value) nounwind alwaysinline {\nentry:\n  ret void\n}\n"
+}
+
+pub(super) fn trap_return_allocator() -> &'static str {
+    "\ndeclare void @tsuzuri_tracked_release(ptr)\n\
+     declare i32 @tsuzuri_tracked_adopt(ptr)\n\
+     define weak ptr @tsuzuri_alloc(i64 %size) nounwind {\nentry:\n  %valid = icmp sge i64 %size, 0\n  br i1 %valid, label %allocate, label %bad\nbad:\n  call void @llvm.trap()\n  unreachable\nallocate:\n  %empty = icmp eq i64 %size, 0\n  %bytes = select i1 %empty, i64 1, i64 %size\n  %value = call ptr @tz.alloc(i64 %bytes)\n  ret ptr %value\n}\ndefine weak void @tsuzuri_free(ptr %value) nounwind {\nentry:\n  call void @tsuzuri_tracked_release(ptr %value)\n  ret void\n}\ndefine internal void @tz.abi.take(ptr %value) nounwind {\nentry:\n  %ok = call i32 @tsuzuri_tracked_adopt(ptr %value)\n  %failed = icmp eq i32 %ok, 0\n  br i1 %failed, label %fail, label %done\nfail:\n  call void @llvm.trap()\n  unreachable\ndone:\n  ret void\n}\n"
 }
 
 /// The functions a host defines for `--allocator host` (F13).
@@ -1094,7 +1102,7 @@ typedef struct tsuzuri_allocation_stats {\n    uint64_t allocations;\n    uint64
 void tsuzuri_alloc_stats(tsuzuri_allocation_stats *stats);\n";
 
 pub(super) fn native_allocator() -> String {
-    let mut output = allocator()
+    let mut output = PLAIN_ALLOCATOR
         .replace("call ptr @tz.alloc(", "call ptr @tz.abi.alloc(")
         .replace("call void @tz.free(", "call void @tz.abi.free(");
     output.push_str(
@@ -1116,7 +1124,14 @@ pub(super) fn native_allocator() -> String {
                      %tracked = icmp ne ptr %release, null\n\
                      br i1 %tracked, label %boundary, label %ordinary\n\
                  boundary:\n  call void %release(ptr %value)\n  ret void\n\
-                 ordinary:\n  call void @tz.free(ptr %value)\n  ret void\n}\n",
+                 ordinary:\n  call void @tz.free(ptr %value)\n  ret void\n}\n\
+                 define internal void @tz.abi.take(ptr %value) nounwind {\nentry:\n\
+                     %slot = getelementptr inbounds [5 x ptr], ptr @tsuzuri_trap_hooks, i32 0, i32 1\n\
+                     %disown = load ptr, ptr %slot\n\
+                     %tracked = icmp ne ptr %disown, null\n\
+                     br i1 %tracked, label %boundary, label %done\n\
+                 boundary:\n  call void %disown(ptr %value)\n  br label %done\n\
+                 done:\n  ret void\n}\n",
         );
     output
 }

@@ -19,6 +19,7 @@
 #endif
 #include <windows.h>
 typedef SRWLOCK tz_lock;
+#define TZ_LOCK_STATIC_INIT SRWLOCK_INIT
 #define TZ_LOCK_INIT(lock) InitializeSRWLock(lock)
 #define TZ_LOCK_DESTROY(lock) ((void)(lock))
 #define TZ_LOCK(lock) AcquireSRWLockExclusive(lock)
@@ -26,6 +27,7 @@ typedef SRWLOCK tz_lock;
 #else
 #include <pthread.h>
 typedef pthread_mutex_t tz_lock;
+#define TZ_LOCK_STATIC_INIT PTHREAD_MUTEX_INITIALIZER
 #define TZ_LOCK_INIT(lock) pthread_mutex_init(lock, NULL)
 #define TZ_LOCK_DESTROY(lock) pthread_mutex_destroy(lock)
 #define TZ_LOCK(lock) pthread_mutex_lock(lock)
@@ -92,11 +94,13 @@ typedef struct {
 #define TSUZURI_TRAP_HOOKS_DEFINED
 #define TZ_TRAP_HOOKS_PRESENT 1
 /* Five pointers, as the IR of the host ABI reads them (`[5 x ptr]`, src/llvm_abi.rs): the public
-   tsuzuri_alloc and tsuzuri_free call `allocate` and `release` when they are set. The two reserved
-   slots were the item and resume hooks of the task pool, which TZ12 removed. */
+   tsuzuri_alloc and tsuzuri_free call `allocate` and `release` when they are set, and `@tz.abi.take`
+   in an ordinary native object calls `disown` when a buffer crosses into code outside the boundary
+   (GC80). Slot 2 was the second hook of the task pool, which TZ12 removed. */
 struct tz_trap_hooks {
     void *(*owner)(void);
-    void *reserved[2];
+    void (*disown)(void *);
+    void *reserved;
     void *(*allocate)(size_t);
     void (*release)(void *);
 };
@@ -142,7 +146,62 @@ struct tz_boundary {
     struct tz_block **volatile buckets;
     size_t capacity;
     size_t count;
+    int is_boundary;
+    int registered;
+    size_t shard;
+    struct tz_boundary *active_prev;
+    struct tz_boundary *active_next;
 };
+
+/* GC80: active boundaries (never `Domain.run` domains, whose bodies cannot call externs) are
+   registered here on their first tracked block so `tsuzuri_tracked_release`, `disown`, and `adopt`
+   on another thread can untrack blocks before freeing them. Lock order: shard lock, then owner lock. */
+#define TZ_ACTIVE_SHARDS 64
+struct tz_active_shard {
+    tz_lock lock;
+    struct tz_boundary *head;
+    _Atomic(size_t) count;
+};
+#define TZ_SHARD_INIT { TZ_LOCK_STATIC_INIT, NULL, 0 }
+#define TZ_SHARD_INIT8 TZ_SHARD_INIT, TZ_SHARD_INIT, TZ_SHARD_INIT, TZ_SHARD_INIT, TZ_SHARD_INIT, TZ_SHARD_INIT, TZ_SHARD_INIT, TZ_SHARD_INIT
+static struct tz_active_shard tz_active[TZ_ACTIVE_SHARDS] = {
+    TZ_SHARD_INIT8, TZ_SHARD_INIT8, TZ_SHARD_INIT8, TZ_SHARD_INIT8,
+    TZ_SHARD_INIT8, TZ_SHARD_INIT8, TZ_SHARD_INIT8, TZ_SHARD_INIT8,
+};
+
+static size_t tz_active_shard_index(const struct tz_boundary *boundary) {
+    uintptr_t bits = (uintptr_t)boundary >> 6;
+    return (size_t)(bits ^ (bits >> 6)) & (TZ_ACTIVE_SHARDS - 1);
+}
+
+static void tz_boundary_ensure_registered(struct tz_boundary *boundary) {
+    if (!boundary->is_boundary || boundary->registered) return;
+    size_t index = tz_active_shard_index(boundary);
+    struct tz_active_shard *shard = &tz_active[index];
+    TZ_LOCK(&shard->lock);
+    boundary->shard = index;
+    boundary->active_prev = NULL;
+    boundary->active_next = shard->head;
+    if (shard->head) shard->head->active_prev = boundary;
+    shard->head = boundary;
+    boundary->registered = 1;
+    atomic_fetch_add_explicit(&shard->count, 1, memory_order_release);
+    TZ_UNLOCK(&shard->lock);
+}
+
+static void tz_boundary_unregister(struct tz_boundary *boundary) {
+    if (!boundary->registered) return;
+    struct tz_active_shard *shard = &tz_active[boundary->shard];
+    TZ_LOCK(&shard->lock);
+    if (boundary->active_prev) boundary->active_prev->active_next = boundary->active_next;
+    else shard->head = boundary->active_next;
+    if (boundary->active_next) boundary->active_next->active_prev = boundary->active_prev;
+    boundary->active_prev = NULL;
+    boundary->active_next = NULL;
+    boundary->registered = 0;
+    atomic_fetch_sub_explicit(&shard->count, 1, memory_order_release);
+    TZ_UNLOCK(&shard->lock);
+}
 
 struct tz_block {
     struct tz_block *prev;
@@ -204,6 +263,11 @@ int32_t tsuzuri_boundary_run(void (*thunk)(void *), void *argument, tsuzuri_trap
     boundary->buckets = NULL;
     boundary->capacity = 0;
     boundary->count = 0;
+    boundary->is_boundary = 1;
+    boundary->registered = 0;
+    boundary->shard = 0;
+    boundary->active_prev = NULL;
+    boundary->active_next = NULL;
     tsuzuri_boundary_state saved = { NULL, 0, 0, 0, 0, 1 };
     void (*enter)(tsuzuri_boundary_state *) =
         atomic_load_explicit(&tsuzuri_boundary_hooks.enter, memory_order_acquire);
@@ -224,6 +288,7 @@ int32_t tsuzuri_boundary_run(void (*thunk)(void *), void *argument, tsuzuri_trap
         if (abandon) abandon(&saved);
     }
     /* A finished call hands what is left (results the host owns) over; a trapped one drops it all. */
+    tz_boundary_unregister(boundary);
     tz_boundary_release(boundary, trapped);
     TZ_LOCK_DESTROY(&boundary->lock);
     TZ_TRAP_STATE_FREE(boundary);
@@ -330,6 +395,11 @@ int32_t tsuzuri_domain_run(void (*thunk)(void *), void *argument, tsuzuri_trap_i
     domain->buckets = NULL;
     domain->capacity = 0;
     domain->count = 0;
+    domain->is_boundary = 0;
+    domain->registered = 0;
+    domain->shard = 0;
+    domain->active_prev = NULL;
+    domain->active_next = NULL;
     struct tz_frame frame;
     frame.owner = domain;
     frame.outer = tz_frame;
@@ -357,6 +427,7 @@ void *tsuzuri_tracked_malloc(size_t size) {
     if (!pointer) return NULL;
     struct tz_boundary *owner = tz_frame ? tz_frame->owner : NULL;
     if (owner) {
+        tz_boundary_ensure_registered(owner);
         TZ_LOCK(&owner->lock);
         struct tz_block *block = tz_block_track(owner, pointer);
         TZ_UNLOCK(&owner->lock);
@@ -380,11 +451,78 @@ static struct tz_block *tz_untrack_chain(void *pointer) {
     return NULL;
 }
 
+static struct tz_block *tz_untrack_elsewhere(void *pointer, struct tz_boundary *skip) {
+    for (size_t index = 0; index < TZ_ACTIVE_SHARDS; ++index) {
+        struct tz_active_shard *shard = &tz_active[index];
+        if (atomic_load_explicit(&shard->count, memory_order_acquire) == 0) continue;
+        TZ_LOCK(&shard->lock);
+        for (struct tz_boundary *owner = shard->head; owner; owner = owner->active_next) {
+            if (owner == skip) continue;
+            TZ_LOCK(&owner->lock);
+            struct tz_block *block = tz_block_untrack(owner, pointer);
+            TZ_UNLOCK(&owner->lock);
+            if (block) {
+                TZ_UNLOCK(&shard->lock);
+                return block;
+            }
+        }
+        TZ_UNLOCK(&shard->lock);
+    }
+    return NULL;
+}
+
+static struct tz_block *tz_untrack_any(void *pointer) {
+    struct tz_block *block = tz_untrack_chain(pointer);
+    if (block) return block;
+    return tz_untrack_elsewhere(pointer, tz_frame ? tz_frame->owner : NULL);
+}
+
 TZ_TRAP_API
 void tsuzuri_tracked_free(void *pointer) {
     if (!pointer) return;
     if (tz_frame) TZ_TRAP_FREE(tz_untrack_chain(pointer));
     TZ_TRAP_FREE(pointer);
+}
+
+/* GC80: removes `pointer` from whichever active boundary tracks it without freeing it. */
+TZ_TRAP_API
+void tsuzuri_tracked_disown(void *pointer) {
+    if (!pointer) return;
+    TZ_TRAP_FREE(tz_untrack_any(pointer));
+}
+
+/* GC80: public `tsuzuri_free` path — untracks from any thread's boundary before freeing. */
+TZ_TRAP_API
+void tsuzuri_tracked_release(void *pointer) {
+    if (!pointer) return;
+    TZ_TRAP_FREE(tz_untrack_any(pointer));
+    TZ_TRAP_FREE(pointer);
+}
+
+/* GC80: moves `pointer` from any other boundary into the current thread's innermost frame.
+   Returns 0 after freeing `pointer` if tracking metadata allocation fails. */
+TZ_TRAP_API
+int32_t tsuzuri_tracked_adopt(void *pointer) {
+    if (!pointer) return 1;
+    struct tz_boundary *owner = tz_frame ? tz_frame->owner : NULL;
+    if (!owner) {
+        TZ_TRAP_FREE(tz_untrack_any(pointer));
+        return 1;
+    }
+    TZ_LOCK(&owner->lock);
+    int present = owner->capacity != 0 && *tz_block_slot(owner, pointer) != NULL;
+    TZ_UNLOCK(&owner->lock);
+    if (present) return 1;
+    TZ_TRAP_FREE(tz_untrack_any(pointer));
+    tz_boundary_ensure_registered(owner);
+    TZ_LOCK(&owner->lock);
+    struct tz_block *block = tz_block_track(owner, pointer);
+    TZ_UNLOCK(&owner->lock);
+    if (!block) {
+        TZ_TRAP_FREE(pointer);
+        return 0;
+    }
+    return 1;
 }
 
 static void *tz_trap_realloc_raw(void *pointer, size_t size) {
@@ -413,15 +551,18 @@ void *tsuzuri_tracked_realloc(void *pointer, size_t size) {
     struct tz_boundary *owner = tz_frame ? tz_frame->owner : NULL;
     if (!owner) return tz_trap_realloc_raw(pointer, size);
     /* B10: the block belongs to the innermost owner that tracks it; one that nobody tracks joins the innermost. */
+    int found_tracked = 0;
     for (struct tz_frame *frame = tz_frame; frame; frame = frame->outer) {
         TZ_LOCK(&frame->owner->lock);
         int tracked = frame->owner->capacity != 0 && *tz_block_slot(frame->owner, pointer) != NULL;
         TZ_UNLOCK(&frame->owner->lock);
         if (tracked) {
             owner = frame->owner;
+            found_tracked = 1;
             break;
         }
     }
+    if (!found_tracked) tz_boundary_ensure_registered(owner);
     TZ_LOCK(&owner->lock);
     struct tz_block *block = owner->capacity ? *tz_block_slot(owner, pointer) : NULL;
     int added = block == NULL;
@@ -449,7 +590,8 @@ __attribute__((constructor))
 static void tz_boundary_install(void) {
     tsuzuri_trap_hooks = (struct tz_trap_hooks) {
         .owner = tsuzuri_boundary_owner,
+        .disown = tsuzuri_tracked_disown,
         .allocate = tsuzuri_tracked_malloc,
-        .release = tsuzuri_tracked_free,
+        .release = tsuzuri_tracked_release,
     };
 }

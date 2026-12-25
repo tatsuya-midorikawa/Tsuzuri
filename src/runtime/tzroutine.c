@@ -411,7 +411,8 @@ __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_net_close_hoo
 #define TZ_TRAP_HOOKS_PRESENT (&tsuzuri_trap_hooks != NULL)
 struct tz_trap_hooks {
     void *(*owner)(void);
-    void *reserved[2];
+    void (*disown)(void *);
+    void *reserved;
     void *(*allocate)(size_t);
     void (*release)(void *);
 };
@@ -441,11 +442,13 @@ extern __attribute__((weak)) struct tz_boundary_hooks tsuzuri_boundary_hooks;
 #ifndef TSUZURI_TRAP_HOOKS_DEFINED
 #define TSUZURI_TRAP_HOOKS_DEFINED
 /* Five pointers, as the IR of the host ABI reads them (`[5 x ptr]`, src/llvm_abi.rs): the public
-   tsuzuri_alloc and tsuzuri_free call `allocate` and `release` when they are set. The two reserved
-   slots were the item and resume hooks of the task pool, which TZ12 removed. */
+   tsuzuri_alloc and tsuzuri_free call `allocate` and `release` when they are set, and `@tz.abi.take`
+   in an ordinary native object calls `disown` when a buffer crosses into code outside the boundary
+   (GC80). Slot 2 was the second hook of the task pool, which TZ12 removed. */
 struct tz_trap_hooks {
     void *(*owner)(void);
-    void *reserved[2];
+    void (*disown)(void *);
+    void *reserved;
     void *(*allocate)(size_t);
     void (*release)(void *);
 };
