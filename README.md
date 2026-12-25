@@ -714,7 +714,7 @@ it: i64 = 36
 > :quit
 ```
 
-1 行で完結しない入力は空行で終えます。同じ名前の再定義は元の位置で置き換え、セッション全体を検査し直します。実行中の値は持ち越さず、評価のたびに受け付けた `let` を実行し直します。コマンドは `:type`、`:load`、`:list`、`:reset`、`:quit` です。詳細は [コンパイラの使い方](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/cli.md) を参照してください。
+1 行で完結しない入力は空行で終えます。同じ名前の再定義は元の位置で置き換え（同じファイルを `:load` し直すと、そのファイルから入れた無名文を含む全項目を置き換えます）、セッション全体を検査し直します。実行中の値は持ち越さず、評価のたびに受け付けた `let` を実行し直します。コマンドは `:type`、`:load`、`:list`、`:reset`、`:quit` です。詳細は [コンパイラの使い方](https://github.com/tatsuya-midorikawa/tsuzuri-docs/blob/main/docs/compiler/cli.md) を参照してください。
 
 ### スクリプト実行 (`tsuzuri script`)
 
