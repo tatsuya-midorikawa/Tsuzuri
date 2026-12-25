@@ -1165,3 +1165,129 @@ fn nested_function_values_are_substituted_once() {
     );
     accepts_in_both(&source);
 }
+
+#[test]
+fn gd20_exclusive_arguments_and_holders_conflict_with_kept_shared_borrows() {
+    let base = "\
+record Doc { prices: [i64], rev: i64 }
+record Cursor { r } { doc: ref mut { r } Doc, at: i64 }
+def numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)
+def note :: ref mut Doc -> ref mut [ref i64..] -> unit = \\doc seen -> Array.write 0 (ref doc.prices[0]) seen
+def finish :: own Cursor -> unit = \\c -> c.doc.prices = []
+";
+    for (source, at) in [
+        // Main.tz
+        (
+            format!("{base}let mut doc = Doc {{ prices: numbers 10, rev: 0 }}\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = Cursor {{ doc: ref mut doc, at: 0 }}\nnote c.doc (ref mut seen[0..])\nfinish c\nderef seen[0]"),
+            (11, 8),
+        ),
+        // Pipe left side
+        (
+            format!("{base}let mut doc = Doc {{ prices: numbers 10, rev: 0 }}\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = Cursor {{ doc: ref mut doc, at: 0 }}\nnote c.doc (ref mut seen[0..])\nc |> finish\nderef seen[0]"),
+            (11, 1),
+        ),
+        // Pipe right arg
+        (
+            "record Doc { prices: [i64], rev: i64 }\nrecord Cursor { r } { doc: ref mut { r } Doc, at: i64 }\ndef numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef note :: ref mut Doc -> ref mut [ref i64..] -> unit = \\doc seen -> Array.write 0 (ref doc.prices[0]) seen\ndef finish :: own Cursor -> i64 -> unit = \\c _n -> c.doc.prices = []\nlet mut doc = Doc { prices: numbers 10, rev: 0 }\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = Cursor { doc: ref mut doc, at: 0 }\nnote c.doc (ref mut seen[0..])\n1 |> finish c\nderef seen[0]".to_owned(),
+            (11, 13),
+        ),
+        // Function value arg
+        (
+            format!("{base}let mut doc = Doc {{ prices: numbers 10, rev: 0 }}\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = Cursor {{ doc: ref mut doc, at: 0 }}\nnote c.doc (ref mut seen[0..])\nlet f = finish\nf c\nderef seen[0]"),
+            (12, 3),
+        ),
+        // Composed function arg
+        (
+            format!("{base}let mut doc = Doc {{ prices: numbers 10, rev: 0 }}\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = Cursor {{ doc: ref mut doc, at: 0 }}\nnote c.doc (ref mut seen[0..])\n(finish >> (\\() -> ())) c\nderef seen[0]"),
+            (11, 25),
+        ),
+        // Rebuilt record
+        (
+            format!("{base}let mut doc = Doc {{ prices: numbers 10, rev: 0 }}\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = Cursor {{ doc: ref mut doc, at: 0 }}\nnote c.doc (ref mut seen[0..])\nfinish (Cursor {{ doc: c.doc, at: 1 }})\nderef seen[0]"),
+            (11, 8),
+        ),
+        // Tuple holding Cursor
+        (
+            format!("{base}def finish2 :: own (Cursor * i64) -> unit = \\pair -> match pair with | (c, _) -> finish c\nlet mut doc = Doc {{ prices: numbers 10, rev: 0 }}\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = Cursor {{ doc: ref mut doc, at: 0 }}\nnote c.doc (ref mut seen[0..])\nfinish2 (c, 1)\nderef seen[0]"),
+            (12, 9),
+        ),
+        // Exclusive borrow of Cursor (`ref mut c`)
+        (
+            "record Doc { prices: [i64], rev: i64 }\nrecord Cursor { r } { doc: ref mut { r } Doc, at: i64 }\ndef numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef note :: ref mut Doc -> ref mut [ref i64..] -> unit = \\doc seen -> Array.write 0 (ref doc.prices[0]) seen\ndef finish :: ref mut Cursor -> unit = \\c -> c.doc.prices = []\nlet mut doc = Doc { prices: numbers 10, rev: 0 }\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet mut c = Cursor { doc: ref mut doc, at: 0 }\nnote c.doc (ref mut seen[0..])\nfinish (ref mut c)\nderef seen[0]".to_owned(),
+            (11, 8),
+        ),
+        // `let mut r = ref mut doc` passed via `if`
+        (
+            "record Doc { prices: [i64], rev: i64 }\ndef numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef note :: ref mut Doc -> ref mut [ref i64..] -> unit = \\doc seen -> Array.write 0 (ref doc.prices[0]) seen\ndef wipe :: ref mut Doc -> unit = \\doc -> doc.prices = []\nlet mut doc = Doc { prices: numbers 10, rev: 0 }\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet mut r = ref mut doc\nnote r (ref mut seen[0..])\nwipe (if seen.length > 0 then r else r)\nderef seen[0]".to_owned(),
+            (10, 6),
+        ),
+        // Self-cell borrow passed via `if`
+        (
+            "record Page { cell: Mutex<[unit -> i64]>, prices: [i64] }\ndef numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef zero :: unit -> i64 = \\() -> 0\ndef watch :: ref mut Page -> unit = \\page ->\n    let first = ref page.prices[0]\n    Mutex.with_lock (ref page.cell) (\\slot -> Array.write 0 (\\() -> deref first) slot)\ndef flush :: ref mut Page -> i64 = \\page ->\n    page.prices = []\n    Mutex.with_lock (ref page.cell) (\\slot -> slot[0] ())\nlet mut page = Page { cell: Mutex.create [zero], prices: numbers 10 }\nlet r = ref mut page\nwatch r\nflush (if r.prices.length > 0 then r else r)".to_owned(),
+            (13, 7),
+        ),
+        // By-value Cursor wrapper `noted`
+        (
+            format!("{base}def noted {{ r }} :: own Cursor {{ r }} -> ref mut [ref {{ r }} i64..] -> Cursor {{ r }} = \\c seen -> {{ note c.doc seen; c }}\nlet mut doc = Doc {{ prices: numbers 10, rev: 0 }}\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = noted (Cursor {{ doc: ref mut doc, at: 0 }}) (ref mut seen[0..])\nfinish c\nderef seen[0]"),
+            (11, 8),
+        ),
+        (
+            format!("{base}def noted {{ r }} :: own Cursor {{ r }} -> ref mut [ref {{ r }} i64..] -> Cursor {{ r }} = \\c seen -> {{ note c.doc seen; c }}\nlet mut doc = Doc {{ prices: numbers 10, rev: 0 }}\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = noted (Cursor {{ doc: ref mut doc, at: 0 }}) (ref mut seen[0..])\nc.doc.prices = []\nderef seen[0]"),
+            (11, 1),
+        ),
+    ] {
+        for edition in [Edition::E2027, Edition::E2028] {
+            let error = analyze_with_edition(&source, edition).expect_err(&source);
+            assert_eq!(
+                (error.code, error.kind),
+                ("E1014", Some("borrow_conflict")),
+                "edition {edition}\n{source}\n{}",
+                error.message
+            );
+            assert_eq!(
+                position(&source, error.span.start),
+                at,
+                "edition {edition}\n{source}\n{}",
+                error.message
+            );
+        }
+    }
+    for source in [
+        "record Doc { prices: [i64], rev: i64 }\nrecord Cursor { r } { doc: ref mut { r } Doc, at: i64 }\ndef numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef note :: ref mut Doc -> ref mut [ref i64..] -> unit = \\doc seen -> Array.write 0 (ref doc.prices[0]) seen\ndef finish :: own Cursor -> i64 = \\c -> { c.doc.prices = []; c.at }\nlet mut doc = Doc { prices: numbers 10, rev: 0 }\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = Cursor { doc: ref mut doc, at: 0 }\nnote c.doc (ref mut seen[0..])\nfinish c",
+        "record Doc { prices: [i64], rev: i64 }\nrecord Cursor { r } { doc: ref mut { r } Doc, at: i64 }\ndef numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef note :: ref mut Doc -> ref mut [ref i64..] -> unit = \\doc seen -> Array.write 0 (ref doc.prices[0]) seen\ndef noted { r } :: own Cursor { r } -> ref mut [ref { r } i64..] -> Cursor { r } = \\c seen -> { note c.doc seen; c }\nlet mut doc = Doc { prices: numbers 10, rev: 0 }\nlet zero = 0i64\nlet mut seen = [ref zero]\nlet c = noted (Cursor { doc: ref mut doc, at: 0 }) (ref mut seen[0..])\nlet at = c.at\nderef seen[0] + at",
+        "record Page { cell: Mutex<[unit -> i64]>, prices: [i64] }\ndef numbers :: i64 -> [i64] = \\first -> Array.init 20 (\\i -> first + i)\ndef zero :: unit -> i64 = \\() -> 0\ndef watch :: ref mut Page -> unit = \\page ->\n    let first = ref page.prices[0]\n    Mutex.with_lock (ref page.cell) (\\slot -> Array.write 0 (\\() -> deref first) slot)\ndef watched :: ref mut Page -> ref mut Page = \\page -> { watch page; page }\nlet mut page = Page { cell: Mutex.create [zero], prices: numbers 10 }\nlet _ = watched (ref mut page)\nMutex.with_lock (ref page.cell) (\\slot -> slot[0] ())",
+    ] {
+        for edition in [Edition::E2027, Edition::E2028] {
+            let module = analyze_with_edition(source, edition).unwrap_or_else(|error| {
+                panic!(
+                    "edition {edition}\n{source}\n{}: {}",
+                    error.code, error.message
+                )
+            });
+            let ir = llvm::emit_target(&module, llvm::Entry::Library, false).unwrap();
+            assert_eq!(
+                ir,
+                llvm::emit_target(&module, llvm::Entry::Library, false).unwrap()
+            );
+        }
+    }
+    // `m[1..] += ref m[..^1]` must still emit only a single E1014.
+    let overlap_src = "def main :: unit -> i32 = \\() ->\n    let mut raw = [0, 10, 20, 30, 40]\n    let mut m = Tensor.borrow_mut [5] (ref mut raw)\n    m[1..] += ref m[..^1]\n    0i32\n";
+    let dir = std::env::temp_dir().join(format!("tsuzuri-gd20-overlap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Main.tz");
+    std::fs::write(&file, overlap_src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["check", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.matches("error[E1014]").count(),
+        1,
+        "expected exactly 1 E1014, got:\n{stderr}"
+    );
+}
