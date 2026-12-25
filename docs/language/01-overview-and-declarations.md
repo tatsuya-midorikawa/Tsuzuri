@@ -793,7 +793,7 @@ def reveal :: i64 -> i64 = \n -> (token n).value
 引数として許容される型は、スカラー型、`unit`、extern ハンドル型（値または共有借用）、ネイティブ環境での `Maybe<H>`・`Maybe<ref H>`・`Maybe<ref R>`（`H` は extern ハンドル、`R` はスカラーレコード。`None` は C の `NULL`）、ネイティブ環境での NUL 終端文字列参照 `ref ZString`・`Maybe<ref ZString>`・`ref ZUtf8String`・`Maybe<ref ZUtf8String>`、共有借用のバッファ／文字列（`ref [T]`、`ref string`、`ref utf8string`。`T` は `i64`・`f64`・`ubyte`、ネイティブ環境では 8〜64 bit の整数型・`f32`・`f64` と `Complex<f32>`・`Complex<f64>`。`i128`・`f16`・`f128`・10 進浮動小数点は要素にできません。`ref` のない `[T]`・`string`・`utf8string` の引数は `E1008` です）、ネイティブ環境での可変借用（`ref mut R`・`ref mut T`・`ref mut [T]`・`ref mut [T..]`）、スカラーレコード型および `@c_layout` レコード型（値または共有借用。`ref` なしの `@c_layout` レコードは C の値渡しで、ネイティブ環境だけ）、ならびにコールバック関数と `FnPtr<F>` です。戻り値として許容される型は、スカラー型、`unit`、ハンドル型、ネイティブ環境での `Maybe<H>`（`NULL` は `None`）および `Maybe<ZUtf8String>`（`const char *` をコピーして UTF-8 検査を行い、不正な UTF-8 は `Encoding` トラップ）、所有権付きバッファ／文字列、および双方向スカラー／`@c_layout` レコード型です（それ以外の `std::Maybe` の形は `E1008` の `abi_nullable_payload`、WebAssembly で到達した場合は `E1008` の `abi_native_only` となります）。
 `unit` 引数は C 言語の ABI からは省略され、`unit` 戻り値は C の `void` となります。`bool` および狭幅整数は 32-bit 幅へと正規化されて受け渡されます。
 
-`@c_layout` レコード `R` を `ref` なしで `extern def` の引数に書くと C の構造体の値渡し（C の `T`）、結果に書くと C の値返しになります（W36）。`ref R` は `const T *`、`ref mut R` は `T *` のままです。`@c_layout` の付かないレコードは、`ref` の有無によらず、正規化した一時構造体へのポインター（結果は先頭の out 引数）のままです。`export def` は、`@c_layout` のレコードもポインターで受け渡します。静的コールバックと `FnPtr<F>` の引数と結果には、`ref` の有無によらずレコードを書けません（スカラーとハンドルだけです）。
+`@c_layout` レコード `R` を `ref` なしで `extern def` の引数に書くと C の構造体の値渡し（C の `T`）、結果に書くと C の値返しになります（W36）。`ref R` は `const T *`、`ref mut R` は `T *` のままです。`@c_layout` の付かないレコードは、`ref` の有無によらず、正規化した一時構造体へのポインター（結果は先頭の out 引数）のままです。`export def` は、`@c_layout` のレコードもポインターで受け渡します。静的コールバックと `FnPtr<F>` では、ネイティブターゲットに限り、`@c_layout` レコードを引数に `R`・`ref R`・`ref mut R`、戻り値に `R` と書けます（`@c_layout` のないレコードと WebAssembly は `E1008`）。
 
 ```tsuzuri
 @c_layout
@@ -851,7 +851,7 @@ extern "cblas_dgemm" def dgemm :: i32 -> i32 -> i32 -> i32 -> i32 -> i32 -> f64 
 ```
 
 <!-- rule: ABI-018 -->
-これらの形（可変借用、`[i64]`・`[f64]`・`[ubyte]` 以外の要素のバッファ、`@count`）は、ネイティブ環境だけのものです。WebAssembly では、到達した `extern` が 1 つでも使っていれば `E1008`（`abi_native_only`）です（到達しない宣言は拒否されません）。コールバックの引数には、どのバッファも書けません。
+これらの形（可変借用、`[i64]`・`[f64]`・`[ubyte]` 以外の要素のバッファ、`@count`）は、ネイティブ環境だけのものです。WebAssembly では、到達した `extern` が 1 つでも使っていれば `E1008`（`abi_native_only`）です（到達しない宣言は拒否されません）。コールバックの引数には、ネイティブターゲットに限り `ref [T]`・`ref mut [T]`・`ref [R]`・`ref mut [R]`（`R` は `@c_layout` レコード）を書けます（WebAssembly では `E1008`）。
 
 ネイティブ環境におけるシンボル名は `tsuzuri_host_<module>_<name>` となり、モジュール名に含まれるドットはアンダースコアへ変換されます（変換後のシンボル名が衝突した場合は `E1001`）。
 WASM 環境では、モジュール名が `tsuzuri`、関数名が `<Module>.<name>` としてインポートされます。到達可能性解析によって実際に呼び出される外部関数のみがインポートセクションに生成され、未使用の extern 宣言や extern を一切含まないプログラムに対して不要なインポートが追加されることはありません。

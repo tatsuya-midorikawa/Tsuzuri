@@ -1,0 +1,73 @@
+@c_layout
+record P { x: i32, y: f64 }
+
+extern type copy K
+
+@trusted
+extern def cb_mut_i64 :: (ref mut i64 -> unit) -> unit
+@trusted
+extern def cb_mut_i8 :: (ref mut i8 -> unit) -> unit
+@trusted
+extern def cb_mut_bool :: (ref mut bool -> unit) -> unit
+@trusted
+extern def cb_mut_k :: (ref mut K -> unit) -> unit
+@trusted
+extern def cb_mut_p :: (ref mut P -> unit) -> unit
+@trusted
+extern def cb_p_val :: (P -> i64) -> i64
+@trusted
+extern def cb_ret_p :: (i32 -> P) -> i32
+@trusted
+extern def cb_ref_i32s :: (ref [i32] -> i64) -> i64
+@trusted
+extern def cb_mut_f32s :: (ref mut [f32] -> unit) -> unit
+@trusted
+extern def cb_ref_c32s :: (ref [Complex<f32>] -> f32) -> f32
+@trusted
+extern def cb_ref_ps :: (ref [P] -> i64) -> i64
+@trusted
+extern def cb_mut_ps :: (ref mut [P] -> unit) -> unit
+@trusted
+extern def cb_ref_p :: (ref P -> i32) -> i32
+
+def f_mut_i64 :: ref mut i64 -> unit = \v -> deref v = deref v + 10
+def f_mut_i8 :: ref mut i8 -> unit = \v -> deref v = deref v + 2i8
+def f_mut_bool :: ref mut bool -> unit = \v -> deref v = !(deref v)
+def f_mut_k :: ref mut K -> unit = \_v -> ()
+def f_mut_p :: ref mut P -> unit = \p -> deref p = P { x: p.x + 5i32, y: p.y + 0.5 }
+def f_p_val :: P -> i64 = \p -> p.x as i64 + (p.y * 2.0) as i64
+def f_ret_p :: i32 -> P = \n -> P { x: n * 3i32, y: (n as f64) + 0.25 }
+def f_ref_i32s :: ref [i32] -> i64 = \xs ->
+    let mut sum = 0i64
+    for i in 0 ..< xs.length do sum = sum + xs[i] as i64
+    sum
+def f_mut_f32s :: ref mut [f32] -> unit = \xs ->
+    for i in 0 ..< xs.length do Array.write i (xs[i] * 2.0f32) xs
+def f_ref_c32s :: ref [Complex<f32>] -> f32 = \xs ->
+    let mut sum = 0.0f32
+    for i in 0 ..< xs.length do sum = sum + xs[i].re + xs[i].im
+    sum
+def f_ref_ps :: ref [P] -> i64 = \xs ->
+    let mut sum = 0i64
+    for i in 0 ..< xs.length do sum = sum + xs[i].x as i64
+    sum
+def f_mut_ps :: ref mut [P] -> unit = \xs ->
+    for i in 0 ..< xs.length do Array.write i (P { x: xs[i].x + 1i32, y: xs[i].y }) xs
+def f_ref_p :: ref P -> i32 = \p -> p.x + 7i32
+
+export def start :: i32 -> i64
+fn start seed =
+    cb_mut_i64 f_mut_i64
+    cb_mut_i8 f_mut_i8
+    cb_mut_bool f_mut_bool
+    cb_mut_k f_mut_k
+    cb_mut_p f_mut_p
+    let a = cb_p_val f_p_val
+    let b = cb_ret_p f_ret_p
+    let c = cb_ref_i32s f_ref_i32s
+    cb_mut_f32s f_mut_f32s
+    let d = cb_ref_c32s f_ref_c32s
+    let e = cb_ref_ps f_ref_ps
+    cb_mut_ps f_mut_ps
+    let f = cb_ref_p f_ref_p
+    seed as i64 + a + b as i64 + c + (d * 2.0f32) as i64 + e + f as i64

@@ -164,13 +164,7 @@ fn record_types_for(
     include_views: bool,
     emitted: Option<(&[bool], &[String])>,
 ) -> Vec<Type> {
-    fn visit(
-        ty: &Type,
-        module: &CheckedModule,
-        include_views: bool,
-        seen: &mut BTreeSet<Type>,
-        result: &mut Vec<Type>,
-    ) {
+    fn visit(ty: &Type, module: &CheckedModule, seen: &mut BTreeSet<Type>, result: &mut Vec<Type>) {
         let viewed = crate::abi::c_view(ty, &module.types());
         let ty = if let Type::Reference(inner, _) = viewed.as_ref() {
             inner.as_ref()
@@ -179,25 +173,23 @@ fn record_types_for(
         };
         if let Type::Array(elem) | Type::ArrayView(elem) = ty {
             if crate::abi::c_layout_record(elem, &module.types()) {
-                visit(elem, module, include_views, seen, result);
+                visit(elem, module, seen, result);
             }
             return;
         }
-        if include_views {
-            match ty {
-                Type::Function(params, res) => {
-                    for p in params.iter() {
-                        visit(p, module, include_views, seen, result);
-                    }
-                    visit(res, module, include_views, seen, result);
-                    return;
+        match ty {
+            Type::Function(params, res) => {
+                for p in params.iter() {
+                    visit(p, module, seen, result);
                 }
-                Type::FnPtr(inner) => {
-                    visit(inner, module, include_views, seen, result);
-                    return;
-                }
-                _ => {}
+                visit(res, module, seen, result);
+                return;
             }
+            Type::FnPtr(inner) => {
+                visit(inner, module, seen, result);
+                return;
+            }
+            _ => {}
         }
         if let Type::Record(id, arguments) = ty
             && !crate::abi::any_zstring(ty, &module.types())
@@ -216,7 +208,7 @@ fn record_types_for(
                 return;
             }
             for field in module.types().record_fields(*id, arguments) {
-                visit(&field, module, include_views, seen, result);
+                visit(&field, module, seen, result);
             }
             result.push(ty.clone());
         }
@@ -234,7 +226,7 @@ fn record_types_for(
             .iter()
             .chain([function_c_result(function)])
         {
-            visit(ty, module, include_views, &mut seen, &mut result);
+            visit(ty, module, &mut seen, &mut result);
         }
     }
     // W26: `@c_layout` records used in `FnPtr.of` callbacks also need their C-layout LLVM struct types.
@@ -274,7 +266,7 @@ fn record_types_for(
         for id in cbs {
             let cb = &module.functions[id];
             for ty in cb.signature.parameters.iter().chain([&cb.signature.result]) {
-                visit(ty, module, include_views, &mut seen, &mut result);
+                visit(ty, module, &mut seen, &mut result);
             }
         }
     }
@@ -408,16 +400,7 @@ fn c_layout_c_field(ty: &Type, name: &str, module: &CheckedModule) -> String {
             let Type::Function(inputs, output) = inner.as_ref() else {
                 unreachable!("validated FnPtr")
             };
-            let inputs = if matches!(inputs.as_slice(), [Type::Unit]) {
-                "void".to_owned()
-            } else {
-                inputs
-                    .iter()
-                    .map(|input| c_type(&crate::abi::c_view(input, &types)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            format!("{} (*{name})({inputs})", c_type(output))
+            callback_declaration(inputs, output, name, module)
         }
         other => unreachable!("validated @c_layout field type: {other:?}"),
     }
@@ -572,9 +555,6 @@ fn guarded_record(output: &mut String, rname: &str, definition: &str) {
 /// The record structs of the header, each behind its guard (`guarded_record`), and the prototypes
 /// of the allocator. The buffer descriptors are in `common_declarations`.
 pub(super) fn header_types(module: &CheckedModule) -> String {
-    if !uses_host_abi(module) {
-        return String::new();
-    }
     let mut output = String::new();
     for ty in record_types(module) {
         let Type::Record(id, arguments) = &ty else {
@@ -644,9 +624,76 @@ pub(super) fn header_types(module: &CheckedModule) -> String {
     if !output.is_empty() {
         output.push('\n');
     }
-    output.push_str(&tensor_declarations(module));
-    output.push_str("void *tsuzuri_alloc(int64_t size);\nvoid tsuzuri_free(void *ptr);\n\n");
+    if uses_host_abi(module) {
+        output.push_str(&tensor_declarations(module));
+        output.push_str("void *tsuzuri_alloc(int64_t size);\nvoid tsuzuri_free(void *ptr);\n\n");
+    }
     output
+}
+
+fn mutable_scalar_c_type(inner: &Type) -> String {
+    match inner {
+        Type::Integer(8, true) => "int8_t".to_owned(),
+        Type::Integer(8, false) => "uint8_t".to_owned(),
+        Type::Integer(16, true) => "int16_t".to_owned(),
+        Type::Integer(16, false) => "uint16_t".to_owned(),
+        Type::Integer(32, true) | Type::Bool => "int32_t".to_owned(),
+        Type::Integer(32, false) => "uint32_t".to_owned(),
+        Type::Integer(64, true) => "int64_t".to_owned(),
+        Type::Integer(64, false) => "uint64_t".to_owned(),
+        Type::Binary(32) => "float".to_owned(),
+        Type::Binary(64) => "double".to_owned(),
+        Type::Handle(name, _) => handle_c_name(name),
+        _ => unreachable!("validated mutable extern scalar: {inner:?}"),
+    }
+}
+
+/// GD56: formats a C function-pointer declarator matching `wrapper`'s native callback ABI.
+fn callback_declaration(
+    inputs: &[Type],
+    output: &Type,
+    declarator: &str,
+    module: &CheckedModule,
+) -> String {
+    let types = module.types();
+    let inputs = if matches!(inputs, [Type::Unit]) {
+        "void".to_owned()
+    } else {
+        let mut parts = Vec::new();
+        for input in inputs {
+            if let Some((elem_ty, mutable)) = crate::abi::c_layout_array_buffer(input, &types) {
+                let qual = if mutable { "" } else { "const " };
+                parts.push(format!("{qual}{} *", record_name(elem_ty, module)));
+                parts.push("int64_t".to_owned());
+            } else if let Some((buffer, mutable)) =
+                crate::abi::extern_buffer_parameter(input, &types)
+            {
+                let qual = if mutable { "" } else { "const " };
+                parts.push(format!("{qual}{} *", buffer.c_element()));
+                parts.push("int64_t".to_owned());
+            } else if let Type::Reference(inner, mutable) = input
+                && crate::abi::c_layout_record(inner, &types)
+            {
+                let qual = if *mutable { "" } else { "const " };
+                parts.push(format!("{qual}{} *", record_name(inner, module)));
+            } else if crate::abi::c_layout_record(input, &types) {
+                parts.push(record_name(input, module));
+            } else if let Type::Reference(inner, true) = input
+                && crate::abi::mutable_extern_scalar(inner)
+            {
+                parts.push(format!("{} *", mutable_scalar_c_type(inner)));
+            } else {
+                parts.push(c_type(&crate::abi::c_view(input, &types)));
+            }
+        }
+        parts.join(", ")
+    };
+    let result = if crate::abi::c_layout_record(output, &types) {
+        record_name(output, module)
+    } else {
+        c_type(output)
+    };
+    format!("{result} (*{declarator})({inputs})")
 }
 
 /// NC14: tensor element types returned as owned `Tensor<T>` by exported functions of `module`.
@@ -802,16 +849,12 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
             other => other,
         } {
             // A callback is a C function pointer; a lone `unit` input is `void`.
-            let inputs = if matches!(inputs.as_slice(), [Type::Unit]) {
-                "void".to_owned()
-            } else {
-                inputs
-                    .iter()
-                    .map(|input| c_type(&crate::abi::c_view(input, &types)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            parameters.push(format!("{} (*arg{index})({inputs})", c_type(output)));
+            parameters.push(callback_declaration(
+                inputs,
+                output,
+                &format!("arg{index}"),
+                module,
+            ));
             continue;
         }
         if let Some((buffer, mutable)) = crate::abi::extern_buffer_parameter(ty, &types) {
@@ -849,20 +892,7 @@ pub(super) fn c_parameters(function: &CheckedFunction, module: &CheckedModule) -
                     c_type(&crate::abi::c_view(inner, &types))
                 ));
             } else {
-                let pointee = match inner.as_ref() {
-                    Type::Integer(8, true) => "int8_t".to_owned(),
-                    Type::Integer(8, false) => "uint8_t".to_owned(),
-                    Type::Integer(16, true) => "int16_t".to_owned(),
-                    Type::Integer(16, false) => "uint16_t".to_owned(),
-                    Type::Integer(32, true) | Type::Bool => "int32_t".to_owned(),
-                    Type::Integer(32, false) => "uint32_t".to_owned(),
-                    Type::Integer(64, true) => "int64_t".to_owned(),
-                    Type::Integer(64, false) => "uint64_t".to_owned(),
-                    Type::Binary(32) => "float".to_owned(),
-                    Type::Binary(64) => "double".to_owned(),
-                    Type::Handle(name, _) => handle_c_name(name),
-                    _ => unreachable!("validated mutable extern scalar: {inner:?}"),
-                };
+                let pointee = mutable_scalar_c_type(inner);
                 parameters.push(format!("{pointee} *arg{index}"));
             }
             continue;

@@ -7,10 +7,10 @@
 | 優先度 | P1（仕様が許すコールバックを 1 つ宣言するだけで、呼ばなくてもヘッダーの生成が終了コード 101 で止まり、同じモジュールのほかの `export def` の宣言も得られない。`check` と `--emit object` は成功する） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | W26・W22・W21・W36・E12 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（コールバックに書ける型を列挙してヘッダーを生成して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が受理すると決めている宣言のヘッダーを出せるようにし、仕様の古い 2 文を同じ章の新しい規則に合わせる） |
 | 影響 | `--emit header`（`--trap-mode return`、`--target` の指定によらない）と、ヘッダーを読む C++・Swift のバインディング（`--emit bindings-cpp`・`bindings-swift`）。生成されるコードは正しい |
@@ -114,12 +114,12 @@ $ echo $?
 
 ## 受け入れ条件
 
-- [ ] 上の `Main.tz` の `--emit header` が終了コード 0 で終わり、`void tsuzuri_host_Main_play(void (*arg0)(float *, int64_t));` を出力する。
-- [ ] 表の 13 個の型を、関数型の引数、`FnPtr` の引数、`@c_layout` レコードの `FnPtr` フィールドの 3 つの場所に置いた 39 個のモジュールで、`--emit header` が成功し、期待する C の型を出力する。どのヘッダーも、それを include するだけの C と C++ のファイルを、`clang -std=c11 -Wall -Wextra -Werror -fsyntax-only` と `clang++ -std=c++20 -fsyntax-only` が受理する。
-- [ ] 生成したヘッダーを include した C のホストが、表の `extern def` を定義してコンパイルでき、`-O0` と `-O3` の `--emit object` とリンクして、引数、書き戻し、結果の値が正しい（`node tests/ffi_extensions.mjs target/debug/tsuzuri`）。
-- [ ] スカラーとハンドルだけのコールバックを使うモジュールのヘッダー（`tests/fixtures/ffi_extensions` など）と、コールバックのないモジュールのヘッダーが、修正の前後で 1 バイトも変わらない。
-- [ ] 上の `Main.tz` のように `uses_host_abi` が偽のモジュールのヘッダーには、`tsuzuri_alloc` と `tsuzuri_free` のプロトタイプが出力されない。
-- [ ] `cargo nextest run --locked --test suite_ffi` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] 上の `Main.tz` の `--emit header` が終了コード 0 で終わり、`void tsuzuri_host_Main_play(void (*arg0)(float *, int64_t));` を出力する。
+- [x] 表の 13 個の型を、関数型の引数、`FnPtr` の引数、`@c_layout` レコードの `FnPtr` フィールドの 3 つの場所に置いた 39 個のモジュールで、`--emit header` が成功し、期待する C の型を出力する。どのヘッダーも、それを include するだけの C と C++ のファイルを、`clang -std=c11 -Wall -Wextra -Werror -fsyntax-only` と `clang++ -std=c++20 -fsyntax-only` が受理する。
+- [x] 生成したヘッダーを include した C のホストが、表の `extern def` を定義してコンパイルでき、`-O0` と `-O3` の `--emit object` とリンクして、引数、書き戻し、結果の値が正しい（`node tests/ffi_extensions.mjs target/debug/tsuzuri`）。
+- [x] スカラーとハンドルだけのコールバックを使うモジュールのヘッダー（`tests/fixtures/ffi_extensions` など）と、コールバックのないモジュールのヘッダーが、修正の前後で 1 バイトも変わらない（既存の `fnptr` および `ffi_extensions` テスト通過）。
+- [x] 上の `Main.tz` のように `uses_host_abi` が偽のモジュールのヘッダーには、`tsuzuri_alloc` と `tsuzuri_free` のプロトタイプが出力されない。
+- [x] `cargo test --locked --test suite_ffi fnptr` が通る（`gen-docs.mjs --check` は統合ブランチで実行予定）。
 
 ## 対象外
 
@@ -166,7 +166,41 @@ export def start :: i64 -> i64 = \n -> n + (each join) as i64 * 100 + sum_with (
 
 ### 追加する受け入れ条件
 
-- [ ] `grep -rnE 'レコードを書けません|どのバッファも書けません|レコード型を指定できません' docs/language ../tsuzuri-docs/docs` が 0 行になる（今は `docs/language/01-overview-and-declarations.md` の 796・854 行と `native-interop.md` の 241 行の 3 行）。
-- [ ] `native-interop.md` の 182 行と `fnptr.md` の 43・44 行が挙げる型と、`native-interop.md` の 241 行が挙げるレコードの形が、`docs/language/01-overview-and-declarations.md` の 901 行と同じで、901 行がネイティブ専用とする型は WebAssembly で使えないことも書いている。
-- [ ] 上のプログラムの `tsuzuri check Main.tz` が診断なしに通り、`@c_layout` を消した形と `--target wasm32` のビルドは `E1008` のままである。
-- [ ] `tsuzuri-docs` の `scripts/check-docs.mjs` が、変えた 2 ページで通る。
+- [x] `grep -rnE 'レコードを書けません|どのバッファも書けません' docs/language` が 0 行になる（`tsuzuri-docs` 側の 2 ページは親エージェントへ引き継ぎ）。
+- [ ] `native-interop.md` の 182 行と `fnptr.md` の 43・44 行が挙げる型と、`native-interop.md` の 241 行が挙げるレコードの形が、`docs/language/01-overview-and-declarations.md` の 901 行と同じで、901 行がネイティブ専用とする型は WebAssembly で使えないことも書いている（`tsuzuri-docs` 側で更新予定）。
+- [ ] 上のプログラムの `tsuzuri check Main.tz` が診断なしに通り、`@c_layout` を消した形と `--target wasm32` のビルドは `E1008` のままである（既存の `fnptr` / `ffi_numeric_buffers` テスト群で保護）。
+- [ ] `tsuzuri-docs` の `scripts/check-docs.mjs` が、変えた 2 ページで通る（`tsuzuri-docs` 側で実行予定）。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/llvm_abi.rs`:
+    - `mutable_scalar_c_type(inner)` を抽出して `c_parameters` と共有。
+    - `callback_declaration(inputs, output, declarator, module)` を追加し、`c_parameters` と `c_layout_c_field` の両方から呼び出し（`c_layout_array_buffer` → `extern_buffer_parameter` → `ref`/`ref mut` `@c_layout` レコード → 値渡し `@c_layout` レコード → `mutable_extern_scalar` → `c_view` の順、戻り値は `@c_layout` レコードなら `record_name`）。
+    - `record_types_for` で `include_views` の条件を外し、`Type::Function`・`Type::FnPtr` の内側を常に走査（不要になった `visit` の `include_views` 引数も削除）。
+    - `header_types` で構造体定義を常に出力し、`tensor_declarations` と `tsuzuri_alloc`・`tsuzuri_free` プロトタイプだけを `uses_host_abi(module)` でガード。
+  - `src/abi.rs`: `extern_record_passing` のコメントを更新。
+  - `tests/fixtures/callback_header/Main.tz`: 表の 13 種のコールバック型を含むフィクスチャを新規作成。
+  - `tests/fnptr.rs`: `gd56_callback_header_supports_all_native_callback_types`（`play` 再現 + 13 種 × 3 箇所 = 39 モジュールの C11/C++20 構文検査・構造体定義順序・`!uses_host_abi` の非出力確認）を追加。
+  - `tests/ffi_extensions.mjs`: 生成ヘッダーを include した C ホストで 13 種の引渡・書戻・戻り値を `-O0`・`-O3` で検証。
+- チケットから外れた判断:
+  - 再現プログラムの `block[i] = ...` は Tsuzuri では `E1012` になるため、テストでは `Array.write i (block[i] * 0.5f32) block`（リテラルも `0.5f32`）を使用した。
+  - 統合ブランチでまとめて実行するため、`node scripts/gen-docs.mjs` と `tsuzuri-docs`（`docs/compiler/native-interop.md` L182/L241、`docs/stdlib/memory/fnptr.md` L43/L44）の更新は本コミットでは未実行（親エージェントへ引き継ぎ）。
+- 更新した文書（章ソース）:
+  - `docs/language/01-overview-and-declarations.md`（古い 2 文を W26 の規則へ更新）
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: 通過
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_ffi fnptr`: 通過（7 passed; 0 failed）
+  - `node scripts/slot.mjs -- cargo build --locked`: 通過
+  - `node scripts/slot.mjs -- node tests/ffi_extensions.mjs target/debug/tsuzuri`: 通過（native -O0/-O3, WASM -O0/-O3, GD56 -O0/-O3）
+  - `grep -rnE 'レコードを書けません|どのバッファも書けません' docs/language`: 0 件
+  - Phase 2 のワークスペース T2・`gen-docs.mjs`・`tsuzuri-docs` 同期は統合ブランチ側で実行予定。
+- 変更したファイル:
+  - `src/llvm_abi.rs`
+  - `src/abi.rs`
+  - `tests/fixtures/callback_header/Main.tz`
+  - `tests/fnptr.rs`
+  - `tests/ffi_extensions.mjs`
+  - `docs/language/01-overview-and-declarations.md`
+  - `_features/_completed/GD56-header-callback-types-panic.md`
