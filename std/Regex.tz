@@ -842,6 +842,21 @@ private def put :: ref mut [i64..] -> own i64 -> own i64 -> own i64 -> own i64 -
     Array.write (3 * pc + 2) b code
     pc + 1
 
+private def rec nullable :: ref [i64] -> own i64 -> bool = \nodes id ->
+    let kind = nodes[id]
+    if kind == NODE_EMPTY || kind == NODE_ASSERT then true
+    elif kind == NODE_GROUP then nullable nodes nodes[id + 2]
+    elif kind == NODE_REPEAT then nodes[id + 2] == 0 || nullable nodes nodes[id + 1]
+    elif kind == NODE_CONCAT || kind == NODE_ALTERNATE then
+        let any = kind == NODE_ALTERNATE
+        let mut result = !any
+        let mut index = 0
+        while result != any && index < nodes[id + 1] do
+            result = nullable nodes nodes[id + 6 + index]
+            index = index + 1
+        result
+    else false
+
 /// Writes the instructions of `node` from `pc` and returns the pc after them. The depth of the recursion
 /// is bounded by the group nesting limit.
 private def rec emit :: ref [i64] -> ref mut [i64..] -> own i64 -> own i64 -> i64 = \tree code node pc ->
@@ -885,7 +900,10 @@ private def rec emit :: ref [i64] -> ref mut [i64..] -> own i64 -> own i64 -> i6
             let out = pc + size + 2
             let body = put code pc OP_SPLIT (if greedy then pc + 1 else out) (if greedy then out else pc + 1)
             let after = emit tree code a body
-            put code after OP_JUMP pc 0
+            if nullable tree a then
+                put code after OP_SPLIT (if greedy then body else out) (if greedy then out else body)
+            else
+                put code after OP_JUMP pc 0
         elif maximum < 0 then
             let mut next = pc
             let mut count = 1
@@ -1768,17 +1786,20 @@ private def rec emit_bnfa :: ref mut BnfaBuilder -> ref [i64] -> ref [i64] -> re
             let greedy = nodes[id + 4] == 1
             if maximum < 0 && bv == 0 then
                 let sp = bnfa_push b BOP_SPLIT 0 0 0
-                let body = emit_bnfa b nodes classes ranges a sp rev
-                if greedy then bnfa_patch b sp BOP_SPLIT body out_pc 0
-                else bnfa_patch b sp BOP_SPLIT out_pc body 0
+                let exit_pc = if nullable nodes a then bnfa_push b BOP_SPLIT 0 0 0 else sp
+                let body = emit_bnfa b nodes classes ranges a exit_pc rev
+                let first = if greedy then body else out_pc
+                let second = if greedy then out_pc else body
+                bnfa_patch b sp BOP_SPLIT first second 0
+                if exit_pc != sp then bnfa_patch b exit_pc BOP_SPLIT first second 0
                 sp
             elif maximum < 0 then
                 let sp = bnfa_push b BOP_SPLIT 0 0 0
                 let loop_body = emit_bnfa b nodes classes ranges a sp rev
                 if greedy then bnfa_patch b sp BOP_SPLIT loop_body out_pc 0
                 else bnfa_patch b sp BOP_SPLIT out_pc loop_body 0
-                let mut cur = sp
-                let mut c = 0
+                let mut cur = loop_body
+                let mut c = 1
                 while !b.overflow && c < bv do
                     cur = emit_bnfa b nodes classes ranges a cur rev
                     c = c + 1

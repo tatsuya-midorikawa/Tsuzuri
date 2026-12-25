@@ -374,6 +374,18 @@ fn eq_pair a b =
     match (a, b) with
     | ((s1, e1), (s2, e2)) -> s1 == s2 && e1 == e2
 
+def differs_find_captures :: ref string -> bool
+fn differs_find_captures pattern =
+    let re = Result.get (Regex.compile pattern)
+    let grouped = Result.get (Regex.compile (ref ("(" + strdup pattern + ")")))
+    let mut result = false
+    for text in ["", "a", "b", "aa", "ab", "ba", "bb", "aab", "abb"] do
+        let whole = match Regex.captures (ref grouped) (ref text) with
+                    | Maybe.Some groups -> groups[0]
+                    | Maybe.None -> (-1, -1)
+        if Maybe.or (-1, -1) (Regex.find (ref re) (ref text)) != whole then result = true
+    result
+
 test "bytes API, utf8 API, and find_all_*_into agree and reuse buffer with zero allocations" =
     let mut ok = true
     let samples = [
@@ -593,6 +605,56 @@ test "ascii non-word boundary on multibyte utf8/utf16 and linear prefilter cutof
         && eq_pair (pair_or (Regex.find_utf8 (ref re_cdi) (ref tail_at_u8))) (0, 1001)
         && eq_pair (pair_or (Regex.find_utf8 (ref re_cdi_mb) (ref tail_mb_u8))) (0, 1601)
     Test.is_true (nb_aab_ok && nb_xa_ok && linear_ok)
+
+test "GD17 nullable loop priority agrees between find, captures, and Rust regex" =
+    let loops = ["*", "*?", "+", "+?", "?", "??", "{2,}", "{0,2}"]
+    let mut count = 0
+    let mut total = 0
+    for body in ["a", "(?:)", "a|", "|a", "a|b*?"] do
+        for inner in ref loops do
+            for outer in ref loops do
+                let pattern = "(?:(?:" + strdup (ref body) + ")" + strdup inner + ")" + strdup outer
+                total = total + 1
+                if differs_find_captures (ref pattern) then count = count + 1
+    let mut ok = total == 320 && count == 0
+    for pat in ["<(.*?)+>", "<(.*?)*>", "<(.*?){0,99}>", "<(.*?){2,}>"] do
+        let re = Result.get (Regex.compile (ref pat))
+        if !(eq_pair (pair_or (Regex.find (ref re) (ref "<><b>"))) (0, 2)) then ok = false
+        let caps = Regex.captures (ref re) (ref "<><b>") |> Maybe.or []
+        if !(same_spans (ref caps) (ref [(0, 2), (1, 1)])) then ok = false
+        if Regex.replace_all (ref re) "[${1}]" (ref "<><b>") != "[][b]" then ok = false
+    let re_paren = Result.get (Regex.compile (ref "\\((.*?)\\)+"))
+    if !(eq_pair (pair_or (Regex.find (ref re_paren) (ref "f() + g(x)"))) (1, 3)) then ok = false
+    let re_paren_in = Result.get (Regex.compile (ref "\\((.*?)+\\)"))
+    if !(eq_pair (pair_or (Regex.find (ref re_paren_in) (ref "f() + g(x)"))) (1, 3)) then ok = false
+    for (pat, text, expected) in [
+        ("(^|,)+", ",,a", (0, 0)),
+        ("(^|,)*", ",,a", (0, 0)),
+        ("(a??)+", "aaa", (0, 0)),
+        ("(a??)*", "aaa", (0, 0)),
+        ("(|a)+", "aaa", (0, 0)),
+        ("(|a)*", "aaa", (0, 0)),
+        ("(a*?)*", "aaa", (0, 0)),
+        ("<(.*?)+>(?:\\b!)?", "<><b>", (0, 2)),
+        ("<(.*?)+>(?:\\b!)?", "<><b>é", (0, 2)),
+        ("<(.*?)+>(?:z{200})?", "<><b>", (0, 2)),
+        ("<(.*?)+>(?:z{600})?", "<><b>", (0, 2)),
+        ("((?:a|b*?)+)", "abb", (0, 2)),
+        ("((?:a|b*?)*)", "abb", (0, 2))
+    ] do
+        let re = Result.get (Regex.compile (ref pat))
+        if !(eq_pair (pair_or (Regex.find (ref re) (ref text))) expected) then ok = false
+        let caps = Regex.captures (ref re) (ref text) |> Maybe.or []
+        if caps.length == 0 || !(eq_pair caps[0] expected) then ok = false
+    let re_alt = Result.get (Regex.compile (ref "(|a)+(ab|)"))
+    if !(eq_pair (pair_or (Regex.find (ref re_alt) (ref "ab"))) (0, 2)) then ok = false
+    let caps_alt = Regex.captures (ref re_alt) (ref "ab") |> Maybe.or []
+    if !(same_spans (ref caps_alt) (ref [(0, 2), (0, 0), (0, 2)])) then ok = false
+    if Regex.replace_all (ref re_alt) "<${0},${2}>" (ref "ab") != "<ab,ab><,>" then ok = false
+    let re_astar = Result.get (Regex.compile (ref "(a*)*"))
+    let caps_astar = Regex.captures (ref re_astar) (ref "b") |> Maybe.or []
+    if !(same_spans (ref caps_astar) (ref [(0, 0), (0, 0)])) then ok = false
+    Test.is_true ok
 "#;
 
     let module =
@@ -608,7 +670,7 @@ test "ascii non-word boundary on multibyte utf8/utf16 and linear prefilter cutof
                 },
             )
             .unwrap_or_else(|error| panic!("{target:?} -O{optimization}: {}", error.message));
-            assert_eq!(report.results.len(), 5);
+            assert_eq!(report.results.len(), 6);
             for result in &report.results {
                 assert!(
                     result.failure.is_none(),
