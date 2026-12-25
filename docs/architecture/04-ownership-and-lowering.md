@@ -225,6 +225,7 @@ parser と class の instance／既定実装は同じ正規化を使い、純粋
 同じ引数・結果の型と規約を持つ段階の cast は直接呼び出しの特殊化でも透過に扱いますが、arity が変わる factory の境界は透過にしません。
 AST の純粋な矢印・class／instance の印と、括弧で区切る pure factory の解析を保存する frontend の形式は 9 です。
 各関数の局所の効果と関数参照の辺だけをキャッシュし、ルートごとに幅優先で到達可能性を求めます。
+`Scanner::check_call` が呼び出しとして検査する式は、`Call`・`Parallel`・`Binary(Pipe)`・`NewArray`・`NewList`・`StructuralCompare`（3 つ目以降の要素メソッド、引数 2 つ）・`StructuralHash`／`StructuralDisplay`（2 つ目以降の要素メソッド、引数 1 つ）・`Interpolated`（各 `hole.method`、書式付き `custom` は引数 2 つ・通常は引数 1 つ）です（GA64・GC78）。`Function`／`Closure` への参照そのものは辺にしないため、遅延 `IO` の組み立ては引き続き許可されます。
 探索中の再帰関数を純粋としてキャッシュせず、循環を含む別のルートにも効果が伝播します。
 閉じた tzroutine の本体／Parallel は callback と捕捉値を検査し、標準 IO の構築は遅延 callback の実行と区別します。
 class の契約は既定実装と全 instance、generic の特殊化、`@cpu` の版へ引き継ぎます。
