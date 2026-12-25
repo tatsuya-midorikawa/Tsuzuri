@@ -2069,3 +2069,116 @@ key 40"
     );
     tsuzuri::analyze(&accepted).expect("GB02 accepted index key control must analyze");
 }
+
+#[test]
+fn gb16_optional_index_of_temporary_values() {
+    let main_src = "\
+def digits :: i64 -> [i64] = \\n -> [n / 100, n / 10 % 10, n % 10]
+def main :: unit -> i32 = \\() ->
+    do! IO.puts (Maybe.or (-1) ((digits 345)?[1]))
+    do! IO.puts (Maybe.or (-1) ((digits 345)?[9]))
+    0
+";
+    let dir = std::env::temp_dir().join(format!(
+        "tsuzuri_gb16_main_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Main.tz"), main_src).unwrap();
+    for args in [
+        &["run", "--no-cache", "-O0"][..],
+        &["run", "--no-cache", "-O3"][..],
+        &["run", "--no-cache", "-O0", "--backend", "fast"][..],
+    ] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(args)
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "main {args:?}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"),
+            "4\n-1\n",
+            "main {args:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // All 13 temporary forms + constant / local / Maybe controls at k = 1 and k = 9.
+    let matrix_src = "\
+const NUMS: [i64; 3] = [5i64, 6, 7]
+record Boxed { xs: [i64] }
+def numbers :: i64 -> [i64] = \\n -> [n, n + 1, n + 2]
+def mk_box :: i64 -> Boxed = \\n -> Boxed { xs: numbers n }
+def check_opt :: Maybe<i64> -> i64 = \\m -> Maybe.or (-1) m
+def check_ref :: Maybe<ref string> -> i64 = \\m -> match m with | Maybe.Some s -> s.length | Maybe.None -> -1
+def run_all :: i64 -> unit = \\k ->
+    let s = \"ab\"
+    let all = numbers 3
+    Debug.print (check_opt ([7, 8]?[k]))
+    Debug.print (check_opt ([|7, 8|]?[k]))
+    Debug.print (check_opt ((Vec.of_array [7, 8])?[k]))
+    Debug.print (check_opt ((3 |> numbers)?[k]))
+    Debug.print (check_opt ((if k > 0 then numbers 3 else numbers 4)?[k]))
+    Debug.print (check_opt ((mk_box 3).xs?[k]))
+    Debug.print (check_opt (k?@[numbers 3]))
+    Debug.print (check_opt ((numbers 3)?[Maybe.Some k]))
+    Debug.print (check_opt ((ref (numbers 3))?[k]))
+    Debug.print (check_opt ((Rc.new (numbers 3))?[k]))
+    Debug.print (check_opt ((Arc.new (numbers 3))?[k]))
+    Debug.print (check_opt ((Rc.new (mk_box 3)).xs?[k]))
+    Debug.print (check_ref ([ref s, ref s]?[k]))
+    Debug.print (check_opt (NUMS?[k]))
+    Debug.print (check_opt (all?[k]))
+    Debug.print (check_opt ((Maybe.Some (numbers 3))?[k]))
+run_all 1
+run_all 9
+";
+    let dir2 = std::env::temp_dir().join(format!(
+        "tsuzuri_gb16_matrix_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir2).unwrap();
+    std::fs::write(dir2.join("Main.tz"), matrix_src).unwrap();
+    let expected = "8\n8\n8\n4\n4\n4\n4\n4\n4\n4\n4\n4\n2\n6\n4\n4\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n-1\n";
+    for opt in ["-O0", "-O3"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["run", "--no-cache", opt])
+            .arg(&dir2)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "matrix {opt}:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n"),
+            expected,
+            "matrix {opt}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir2);
+
+    // Non-Copy element and Map lookup on temporary still fail with E1013.
+    rejects(
+        "def words :: i64 -> [string] = \\n -> [$\"{n}\", \"x\"]\nlet k = 0\n(words 3)?[k]\n",
+        "E1013",
+    );
+    rejects(
+        "let k = 1i64\n(Map.insert 1i64 5i64 (Map.empty()))?[k]\n",
+        "E1013",
+    );
+}
