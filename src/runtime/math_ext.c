@@ -196,7 +196,7 @@ double tsuzuri_math_ieee_remainder_f64(double x, double y) {
             /* x >= y/2? handled below via double comparison */
             double ax = tsuzuri_math_fabs_f64(x);
             double ay = tsuzuri_math_fabs_f64(y);
-            if (ax > 0.5 * ay) {
+            if (ax + ax > ay) {
                 ax -= ay;
                 return sx ? -ax : ax;
             }
@@ -269,7 +269,7 @@ float tsuzuri_math_ieee_remainder_f32(float x, float y) {
         if (ex + 1 == ey) {
             float ax = x < 0.0f ? -x : x;
             float ay = y < 0.0f ? -y : y;
-            if (ax > 0.5f * ay) {
+            if (ax + ax > ay) {
                 ax -= ay;
                 return sx ? -ax : ax;
             }
@@ -344,14 +344,15 @@ double tsuzuri_math_floor_div_f64(double x, double y) {
         if (x == 0.0) return x / y;
         return ((x < 0.0) != (y < 0.0)) ? -1.0 : 0.0;
     }
+    double q = x / y;
+    double n = tsuzuri_math_floor_f64(q);
+    /* Only a quotient that was rounded to an integer can lie on the wrong side of it. */
+    if (n != q || tsuzuri_math_fabs_f64(q) >= 0x1p53) return n;
     double r = tsuzuri_math_fmod_f64(x, y);
-    double q = (x - r) / y;
-    if (r != 0.0) {
-        if ((r < 0.0) != (y < 0.0)) q -= 1.0;
-    } else {
-        q = tz_f64_copysign(q, (x < 0.0) == (y < 0.0) ? 1.0 : -1.0);
-    }
-    return tsuzuri_math_floor_f64(q);
+    if (r == 0.0) return n;
+    double twice = tsuzuri_math_fabs_f64(r) * 2.0, ay = tsuzuri_math_fabs_f64(y);
+    int below = (r < 0.0) == (y < 0.0) ? twice > ay : twice < ay;
+    return below ? n - 1.0 : n;
 }
 
 float tsuzuri_math_floor_div_f32(float x, float y) {

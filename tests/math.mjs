@@ -455,6 +455,74 @@ int main(void) {
     for (const x of f64PairVals) for (const y of f64PairVals) nc01Cases.push({ kind: 1, op, a: numberBits(x, 64), b: numberBits(y, 64), bits: 64, va: x, vb: y });
     for (const x of f32PairVals) for (const y of f32PairVals) nc01Cases.push({ kind: 4, op, a: numberBits(x, 32), b: numberBits(y, 32), bits: 32, va: x, vb: y });
   }
+  // GB35: exact BigInt oracle pairs for fmod/floor_div/floor_mod/ieee_remainder (decimal tenths & subnormals).
+  const gb35F64Pairs = [
+    [2.5, 0.7], [2.1, 0.7], [2.7, 0.7], [9.9, 3.3], [-0.7, 0.1], [1.3, -0.1], [-1.3, 0.1],
+    [-1.0, -5.0], [-0.0, 5.0], [570000000000000.0, 0.1], [5.0161175029956216e16, -5.924906721255207],
+    [-1.7976931348623157e308, Infinity], [1.0, Infinity], [1.0, 0.0],
+    [1.1125369292536017e-308, 2.225073858507203e-308],
+    ...([1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 19].flatMap((a) => [3, 7, 11, 15, 19].map((b) => [a * 5e-324, b * 5e-324]))),
+    ...([-15, -7, -3, 0, 7, 25, 99].flatMap((i) => [1, 3, 7, 10, 33].map((j) => [i / 10.0, j / 10.0]))),
+  ];
+  const gb35F32Pairs = [
+    [1102893184.0, 1.9286786], [-1.0, -5.0], [-0.0, 5.0], [2.5, 0.7], [9.9, 3.3],
+    ...([1, 2, 3, 5, 6, 7, 9, 10, 11, 13, 15, 19].flatMap((a) => [3, 7, 11, 15, 19].map((b) => [a * 1.401298464324817e-45, b * 1.401298464324817e-45]))),
+  ].map(([x, y]) => [Math.fround(x), Math.fround(y)]);
+  for (const op of [2, 3, 4, 5]) {
+    for (const [x, y] of gb35F64Pairs) nc01Cases.push({ kind: 1, op, a: numberBits(x, 64), b: numberBits(y, 64), bits: 64, va: x, vb: y });
+    for (const [x, y] of gb35F32Pairs) nc01Cases.push({ kind: 4, op, a: numberBits(x, 32), b: numberBits(y, 32), bits: 32, va: x, vb: y });
+  }
+  const f64Fmt = formats.find((f) => f.bits === 64);
+  const f32Fmt = formats.find((f) => f.bits === 32);
+  const nc01BinaryOracle = (op, rawX, rawY, bits) => {
+    const fmt = bits === 64 ? f64Fmt : f32Fmt;
+    const vx = unpack(rawX, fmt), vy = unpack(rawY, fmt);
+    const nan = special(fmt, "nan", false);
+    if (vx.kind === "nan" || vy.kind === "nan") return nan;
+    const yZero = !vy.kind && vy.coefficient === 0n;
+    const xZero = !vx.kind && vx.coefficient === 0n;
+    const neg = vx.negative !== vy.negative;
+    if (op === 3) { // floor_div
+      if (yZero || vx.kind === "inf") {
+        if (vx.kind === "inf" && vy.kind === "inf") return nan;
+        if (xZero && yZero) return nan;
+        return special(fmt, "inf", neg);
+      }
+      if (vy.kind === "inf") {
+        if (xZero) return encode(0n, 0, neg, fmt);
+        return neg ? encode(1n, 0, true, fmt) : encode(0n, 0, false, fmt);
+      }
+      if (xZero) return encode(0n, 0, neg, fmt);
+    } else {
+      if (yZero || vx.kind === "inf") return nan;
+      if (xZero) return op === 4 ? encode(0n, 0, vy.negative, fmt) : rawX;
+      if (vy.kind === "inf") {
+        if (op === 4 && vx.negative !== vy.negative) return special(fmt, "inf", vy.negative);
+        return rawX;
+      }
+    }
+    const exp = Math.min(vx.exponent, vy.exponent);
+    const ax = vx.coefficient << BigInt(vx.exponent - exp);
+    const ay = vy.coefficient << BigInt(vy.exponent - exp);
+    const q = ax / ay;
+    const r = ax % ay;
+    if (op === 2) return encode(r, exp, vx.negative, fmt); // fmod
+    if (op === 4) { // floor_mod
+      if (r === 0n) return encode(0n, 0, vy.negative, fmt);
+      if (vx.negative === vy.negative) return encode(r, exp, vx.negative, fmt);
+      return roundedRational(ay - r, 1n, exp, vy.negative, fmt);
+    }
+    if (op === 3) { // floor_div
+      const fq = neg ? (r === 0n ? q : q + 1n) : q;
+      if (fq === 0n) return encode(0n, 0, neg, fmt);
+      if (fq >= (1n << BigInt(fmt.precision))) return roundedRational(ax, ay, 0, neg, fmt);
+      return roundedRational(fq, 1n, 0, neg, fmt);
+    }
+    // op === 5: ieee_remainder
+    if (r === 0n) return encode(0n, 0, vx.negative, fmt);
+    const up = 2n * r > ay || (2n * r === ay && (q & 1n) === 1n);
+    return up ? encode(ay - r, exp, !vx.negative, fmt) : encode(r, exp, vx.negative, fmt);
+  };
   for (const x of [0.0, -0.0, 1.5, -1.5, 5e-324, Infinity, -Infinity, NaN]) {
     for (const e of ldexpExps) nc01Cases.push({ kind: 2, op: 0, a: numberBits(x, 64), b: BigInt.asUintN(64, BigInt(e)), bits: 64, va: x, vb: e });
   }
@@ -477,12 +545,16 @@ int main(void) {
     const nativeOut = execute(exe, [], { input: nc01Input }).stdout.trim().split("\n").map((line) => BigInt(`0x${line}`));
     assert.equal(nativeOut.length, nc01Cases.length);
     if (!nc01Baseline) nc01Baseline = nativeOut;
-    else {
-      for (let i = 0; i < nc01Cases.length; i++) {
-        const b = nc01Cases[i].bits;
-        if (isNanBits(nc01Baseline[i], b)) assert.ok(isNanBits(nativeOut[i], b), `nc01 native O${optimization} case ${i}: expected NaN`);
-        else assert.equal(nativeOut[i], nc01Baseline[i], `nc01 native O${optimization} case ${i}: ${nativeOut[i].toString(16)} != ${nc01Baseline[i].toString(16)}`);
+    for (let i = 0; i < nc01Cases.length; i++) {
+      const c = nc01Cases[i];
+      if ((c.kind === 1 || c.kind === 4) && c.op >= 2 && c.op <= 5) {
+        const expected = nc01BinaryOracle(c.op, c.a, c.b, c.bits);
+        if (isNanBits(expected, c.bits)) assert.ok(isNanBits(nativeOut[i], c.bits), `nc01 oracle native O${optimization} op=${c.op} (${c.va}, ${c.vb}): expected NaN`);
+        else assert.equal(nativeOut[i], expected, `nc01 oracle native O${optimization} op=${c.op} f${c.bits} (${c.va}, ${c.vb}): ${nativeOut[i].toString(16)} != ${expected.toString(16)}`);
       }
+      const b = c.bits;
+      if (isNanBits(nc01Baseline[i], b)) assert.ok(isNanBits(nativeOut[i], b), `nc01 native O${optimization} case ${i}: expected NaN`);
+      else assert.equal(nativeOut[i], nc01Baseline[i], `nc01 native O${optimization} case ${i}: ${nativeOut[i].toString(16)} != ${nc01Baseline[i].toString(16)}`);
     }
     const wasm = join(temporary, `nc01-${optimization}.wasm`);
     cli(["build", nc01Src, "--target", "wasm32", "--no-cache", `-O${optimization}`, "-o", wasm]);
