@@ -516,17 +516,15 @@ impl<'a> Simplifier<'a> {
     ) -> (&'e TypedExpr, bool, Type, Span) {
         let outer_ty = expr.ty.clone();
         let outer_span = expr.span;
-        let mut borrowed = matches!(outer_ty, Type::Reference(_, false));
+        let borrowed = matches!(outer_ty, Type::Reference(_, false));
         loop {
             match &expr.kind {
                 TypedExprKind::Borrow(inner, false)
                 | TypedExprKind::BorrowOperand(inner)
                 | TypedExprKind::ReferenceOperand(inner) => {
-                    borrowed = true;
                     expr = inner;
                 }
                 TypedExprKind::Dereference(inner) => {
-                    borrowed = false;
                     expr = inner;
                 }
                 TypedExprKind::Cast(value) => {
@@ -744,6 +742,11 @@ impl<'a> Simplifier<'a> {
     }
 
     fn materialize(&self, known: &Known) -> TypedExpr {
+        debug_assert_eq!(
+            known.borrowed,
+            matches!(known.ty, Type::Reference(_, false)),
+            "Known::borrowed must match Known::ty"
+        );
         let f = self
             .func(known.function)
             .expect("known function must exist");
@@ -4622,6 +4625,56 @@ def run :: unit -> i64 = \\() ->
             "apply_subst_only must replace parameter even past limits: {:?}",
             replaced
         );
+    }
+
+    #[test]
+    fn ga93_callback_through_wrappers_has_no_reference_typed_closure_or_function() {
+        let source = "\
+def scale :: (i64 -> i64) -> ref [i64] -> [i64] = \\f xs -> Array.map f xs
+def total :: (i64 -> i64) -> ref [i64] -> i64 = \\f xs -> scale f xs |> Array.sum
+def main_val :: unit -> i64 = \\() -> total (\\x -> x * 2) (ref [1, 2, 3])
+
+def rec run_down :: (i64 -> i64) -> own i64 -> own i64 -> i64 = \\f n s -> if n == 0 then s else run_down f (n - 1) (s + f n)
+@inline(never)
+def keep :: (i64 -> i64) -> i64 -> i64 = \\f n -> f n + 1
+def step :: (i64 -> i64) -> i64 -> i64 -> i64 = \\f s x -> s + f x
+def double :: i64 -> i64 = \\x -> x * 2
+
+def rec_inner :: (i64 -> i64) -> i64 -> i64 = \\f n -> run_down f n 0
+def rec_outer :: (i64 -> i64) -> i64 -> i64 = \\f n -> rec_inner f n
+def by_recursion :: i64 -> i64 = \\k -> rec_outer (\\x -> x * k) 3
+
+def keep_inner :: (i64 -> i64) -> i64 -> i64 = \\f n -> keep f n
+def keep_outer :: (i64 -> i64) -> i64 -> i64 = \\f n -> keep_inner f n
+def by_never_inlined :: i64 -> i64 = \\k -> keep_outer (\\x -> x * k) 3
+
+def fold_inner :: (i64 -> i64) -> ref [i64] -> i64 = \\f xs -> Array.fold (step f) 0 xs
+def fold_outer :: (i64 -> i64) -> ref [i64] -> i64 = \\f xs -> xs |> fold_inner f
+def by_partial :: i64 -> i64 = \\k -> fold_outer (\\x -> x * k) (ref [1i64, 2, 3])
+
+def init_inner :: (i64 -> i64) -> i64 -> i64 = \\f n -> Array.init n f |> Array.sum
+def init_middle :: (i64 -> i64) -> i64 -> i64 = \\f n -> init_inner f n
+def init_outer :: ref (i64 -> i64) -> i64 -> i64 = \\f n -> init_middle f n
+def by_three :: i64 -> i64 = \\n -> init_outer double n
+";
+        let (_orig, sim) = simplify_source(source, Options::default());
+        for func in &sim.functions {
+            assert!(
+                !has_expr(&func.body, &|e| {
+                    matches!(
+                        e.kind,
+                        TypedExprKind::Closure(..) | TypedExprKind::Function(_)
+                    ) && matches!(e.ty, Type::Reference(..))
+                }),
+                "function {} contains reference-typed Closure/Function: {:?}",
+                func.name,
+                func.body
+            );
+        }
+    }
+
+    fn has_expr(expr: &TypedExpr, pred: &impl Fn(&TypedExpr) -> bool) -> bool {
+        pred(expr) || expr.children().into_iter().any(|c| has_expr(c, pred))
     }
 
     fn has_kind(expr: &TypedExpr, pred: &impl Fn(&TypedExprKind) -> bool) -> bool {
