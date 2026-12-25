@@ -334,18 +334,27 @@ pub(in crate::check) fn specialize_saving(
     }
     let validate_concrete_purity = before_specialization(&module);
     let templates = std::mem::take(&mut module.functions);
-    let generic_declarations = templates
+    let mut generic_entries: Vec<(usize, GenericDeclaration)> = templates
         .iter()
-        .filter(|function| {
+        .enumerate()
+        .filter(|(_, function)| {
             !function.type_parameters.is_empty()
                 && function.origin.module == ModuleOrigin::User
-                && function.origin.provenance == Provenance::User
                 && !function.module.starts_with('$')
+                && (function.origin.provenance == Provenance::User
+                    || (!function.contracts.is_empty() && function.origin.test.is_none()))
         })
-        .map(|function| GenericDeclaration {
-            qualified_name: function.qualified_name(),
-            span: function.span,
-            origin: function.origin,
+        .map(|(id, function)| {
+            (
+                id,
+                GenericDeclaration {
+                    qualified_name: function.qualified_name(),
+                    span: function.span,
+                    origin: function.origin,
+                    contracts: function.contracts,
+                    specializations: Vec::new(),
+                },
+            )
         })
         .collect();
     let mut concrete_api_calls = Vec::new();
@@ -674,6 +683,23 @@ pub(in crate::check) fn specialize_saving(
             .len()
             .saturating_sub(specializer.base_count),
     );
+    let generic_index_by_template: BTreeMap<usize, usize> = generic_entries
+        .iter()
+        .enumerate()
+        .map(|(idx, (template_id, _))| (*template_id, idx))
+        .collect();
+    for (instance, (template_id, types)) in specializer.requests.iter().enumerate() {
+        if let Some(&idx) = generic_index_by_template.get(template_id) {
+            generic_entries[idx]
+                .1
+                .specializations
+                .push((instance, types.clone()));
+        }
+    }
+    let generic_declarations: Vec<GenericDeclaration> = generic_entries
+        .into_iter()
+        .map(|(_, declaration)| declaration)
+        .collect();
     if let Some(slot) = save {
         *slot = Some(SavedSpecializer {
             templates: specializer.templates,

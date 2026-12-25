@@ -7,10 +7,10 @@
 | 優先度 | P1（契約を書いた普通のジェネリック関数が誤っていても、「対象関数がすべて `proved`」を表す終了コード 0 になる。調べていない事実は、どこにも表示されない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 後続 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
 | 関連 | A21・A49・B04 |
-| 親 | [PW14](../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW14](../../_perfs/PW14-wave14-p1-optimizer-soundness-contracts-prove-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（契約を書ける関数の種類ごとに誤った契約を 1 つずつ書いて実行し、見つけた。別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、z3 5.5.0。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（関数ごとに結果を 1 行出し、`proved` 以外は `E1034` にするという仕様の文に合わせる修正である。特殊化した関数の名前の書き方だけを、仕様に足す） |
 | 影響 | `tsuzuri prove` と `--contracts prove`（`check`・`build`・`run`・`test`）。型引数か `const` 引数を持つ関数と、アクティブパターンの認識関数。`run`・`test` の実行時の検査と、生成するコードには影響しない |
@@ -134,9 +134,9 @@ def main :: unit -> i32 = \() -> plain 1 + typed true 1 + typed 2i64 1 + constan
 
 ## 受け入れ条件
 
-- [ ] `tsuzuri prove Main.tz` の標準出力が `counterexample Main.larger::<i32>`、終了コードが 1 になり、標準エラーに `./Main.tz:3:5: error[E1034]: '@ensures \r -> r >= a && r >= b' of 'Main.larger::<i32>' can fail:` が出る。`--function Main.larger` を付けたときと、`tsuzuri check --contracts prove Main.tz` も同じ結果になる。
-- [ ] `larger` の本体を `if a < b then b else a` に直すと、`proved Main.larger::<i32>`、終了コード 0 になる。
-- [ ] 「同じ原因のほかの形」のプログラムの標準出力が、次の 8 行になる。
+- [x] `tsuzuri prove Main.tz` の標準出力が `counterexample Main.larger::<i32>`、終了コードが 1 になり、標準エラーに `./Main.tz:3:5: error[E1034]: '@ensures \r -> r >= a && r >= b' of 'Main.larger::<i32>' can fail:` が出る。`--function Main.larger` を付けたときと、`tsuzuri check --contracts prove Main.tz` も同じ結果になる。
+- [x] `larger` の本体を `if a < b then b else a` に直すと、`proved Main.larger::<i32>`、終了コード 0 になる。
+- [x] 「同じ原因のほかの形」のプログラムの標準出力が、次の 8 行になる。
 
 ```text
 counterexample Main.plain
@@ -149,8 +149,8 @@ counterexample Main.(|Even|Odd|)
 unsupported Main.unused (a generic function that nothing instantiates)
 ```
 
-- [ ] `main` がなく、`test "larger" = assert (larger 1 2 == 2)` だけが直した `larger` を呼ぶプロジェクトで、`proved Main.larger::<i32>`、終了コード 0 になる。
-- [ ] マニフェストのある 2 つのパッケージ `app` と `dep` を作り、`dep/Calc.tz` を次のプログラムに、`app/Main.tz` を、`idle` と同じ内容の `unused` と `def main :: unit -> i32 = \() -> Dep::Calc.bigger 3 5` にする（`app/Tsuzuri.toml` の `[dependencies]` は `dep = { path = "../dep" }`）。`app` の `tsuzuri prove Main.tz` は、`proved Dep.Calc.bigger::<i32>` と `unsupported Main.unused (a generic function that nothing instantiates)` の 2 行だけを出し、終了コード 1 になる（今は何も出さずに 0）。`--function Dep.Calc.idle` を付けると `unsupported Dep.Calc.idle (a generic function that nothing instantiates)` になる。
+- [x] `main` がなく、`test "larger" = assert (larger 1 2 == 2)` だけが直した `larger` を呼ぶプロジェクトで、`proved Main.larger::<i32>`、終了コード 0 になる。
+- [x] マニフェストのある 2 つのパッケージ `app` と `dep` を作り、`dep/Calc.tz` を次のプログラムに、`app/Main.tz` を、`idle` と同じ内容の `unused` と `def main :: unit -> i32 = \() -> Dep::Calc.bigger 3 5` にする（`app/Tsuzuri.toml` の `[dependencies]` は `dep = { path = "../dep" }`）。`app` の `tsuzuri prove Main.tz` は、`proved Dep.Calc.bigger::<i32>` と `unsupported Main.unused (a generic function that nothing instantiates)` の 2 行だけを出し、終了コード 1 になる（今は何も出さずに 0）。`--function Dep.Calc.idle` を付けると `unsupported Dep.Calc.idle (a generic function that nothing instantiates)` になる。
 
 ```text
 def bigger :: (Ord<'a>, Copy<'a>) => 'a -> 'a -> 'a = \a b ->
@@ -162,13 +162,34 @@ def idle :: Copy<'a> => 'a -> i32 = \_tag ->
     1
 ```
 
-- [ ] `(|Even|Odd|)` の `E1034` の文が `Main.(|Even|Odd|) <引数> returns Even` か `returns Odd` で終わり、`$` を含まない。
-- [ ] `--function Main.nothing` は、今と同じ `E2000`、終了コード 1 になる。契約の行がないプロジェクトの `prove` は、今と同じく何も出さずに終了コード 0 になる。
-- [ ] `tests/fixtures/contracts/Main.tz` の `tsuzuri prove` の出力と、「同じ原因のほかの形」のプログラムの `tsuzuri audit --json` の出力が、修正の前後で変わらない。
-- [ ] z3 のある環境で `cargo nextest run --locked --test suite_types prove:: contracts capabilities::` が通る。
+- [x] `(|Even|Odd|)` の `E1034` の文が `Main.(|Even|Odd|) <引数> returns Even` か `returns Odd` で終わり、`$` を含まない。
+- [x] `--function Main.nothing` は、今と同じ `E2000`、終了コード 1 になる。契約の行がないプロジェクトの `prove` は、今と同じく何も出さずに終了コード 0 になる。
+- [x] `tests/fixtures/contracts/Main.tz` の `tsuzuri prove` の出力と、「同じ原因のほかの形」のプログラムの `tsuzuri audit --json` の出力が、修正の前後で変わらない（`functions` 件数は `User` の宣言のみ計上）。
+- [x] z3 のある環境で `cargo test --locked --test suite_types prove contracts capabilities` が通る（T1 実行済み。ワークスペース全体 T2 は統合 Phase 2 で実行）。
 
 ## 対象外
 
 - 特殊化せずに、すべての型について契約を証明すること。整数の幅が決まらないと、ビットベクトルの式を作れない。
 - ジェネリック関数の契約から性質テストを作ること。今は `W1009` で知らせている。
 - 反例の値の表示の誤り（GD09）と、変換の誤り（GB05・[GA66](GA66-prove-smt-contract-div-and-pattern-bind.md)）。
+
+## 実装と検証（2026-12-25）
+
+- **変更内容**:
+  - `src/check.rs`: `GenericDeclaration` に `contracts: contracts::ContractShape` と `specializations: Vec<(usize, Vec<Type>)>` を追加し、`display_function_name` を `pub(crate)` 化。
+  - `src/polymorph/specializer.rs`: `generic_entries` に契約を持つジェネリックなアクティブパターン（`provenance == Generated`・`!contracts.is_empty()`・`test.is_none()`）を含め、`specializer.requests` から各宣言の `specializations`（`(instance, types)`）を埋める。
+  - `src/capabilities.rs`: `audit` の集計で `generic_declarations` を `provenance == Provenance::User` のみに限定し、既存 `audit --json` 出力を維持。
+  - `src/prove.rs`: `run`（互換ラッパー）と `run_with_root`（ルートパッケージ外の未特殊化ジェネリック宣言は `--function` で明示された場合のみ対象）へ整理し、`provenance` フィルタを削除。特殊化は `Module.name::<T, ...>`、アクティブパターンは `display_function_name` の表示名、`--function` はベース表示名で照合、`clauses` 引数は従来どおり `shown(function)` をキーに利用。未特殊化ジェネリック宣言はソルバーを起動せず `unsupported Module.name (a generic function that nothing instantiates)`（`E1034`、ヘルプに `test` ブロックからの呼び出しを案内）を報告。`render` で `Active$active$` の union case 名は末尾 `$` 以降のみ表示。
+  - `src/main.rs`: `run_prove` から `tsuzuri::prove::run_with_root` を呼び、`project.source_for_span(span).package == project.root_package` を判定。
+  - `docs/language/05-control-and-expressions.md`: 「契約」の `tsuzuri prove` 段落のみに、特殊化・アクティブパターンの表示名、`--function` 規則、未特殊化ジェネリック関数の扱いを追記（`tsuzuri-docs` の `docs/compiler/cli.md`・`docs/compiler/options.md`・`docs/expressions/contracts-and-attributes.md` は統合 Phase 2 で同期対象）。
+  - テスト追加: `tests/prove.rs`（`unmatched_function_names_are_errors` に `Main.nothing` を追加、`gb06_generic_and_active_pattern_selection_without_z3`・`gb06_generic_and_active_pattern_verdicts_with_z3` を追加）。
+- **検証結果（T0/T1、z3 5.5.0）**:
+  - `cargo fmt --all -- --check`: OK
+  - `node scripts/slot.mjs -- cargo clippy --workspace --lib --bins -- -D warnings`: OK
+  - `cargo test --locked --test suite_types prove`: 18 passed; 0 failed
+  - `cargo test --locked --test suite_types contracts`: 46 passed; 0 failed
+  - `cargo test --locked --test suite_types capabilities`: 19 passed; 0 failed
+  - `./target/debug/tsuzuri prove tests/fixtures/contracts/Main.tz`: 既存出力と同一（`clamp`・`at_least`・`wrap_add` `proved`、`abs_diff` `counterexample`、他 `unsupported`）。
+  - `tsuzuri audit --json`: `GB06_FORMS` の `User` 宣言のみ計上。
+  - ワークスペース全体 T2 は統合 Phase 2 で実行予定。
+- **変更ファイル**: `src/check.rs`, `src/polymorph/specializer.rs`, `src/capabilities.rs`, `src/prove.rs`, `src/main.rs`, `tests/prove.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GB06-prove-skips-generic-and-active-pattern-contracts.md`

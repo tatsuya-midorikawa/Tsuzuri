@@ -3621,7 +3621,9 @@ fn run_prove(
             .iter()
             .map(|(module, program)| (module.as_str(), program)),
     );
-    let outcome = tsuzuri::prove::run(module, options, &clauses);
+    let outcome = tsuzuri::prove::run_with_root(module, options, &clauses, |span| {
+        project.source_for_span(span).package == project.root_package
+    });
     if let Some(error) = &outcome.error {
         write_diagnostic(err, error, project.input(), "", json);
         return false;

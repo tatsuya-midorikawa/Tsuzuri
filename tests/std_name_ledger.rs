@@ -1056,6 +1056,13 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/prove.rs",
+        function: "run_with_root",
+        kinds: "K3",
+        names: &[],
+        class: Class::Kept(REPORT),
+    },
+    Entry {
+        file: "src/prove.rs",
         function: "shown",
         kinds: "K3",
         names: &[],
