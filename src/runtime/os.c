@@ -805,40 +805,58 @@ static void tz_os_release_file(int64_t handle) {
     if (descriptor >= 0) close(descriptor);
 }
 
+struct tz_os_sigpipe_guard {
+    sigset_t pipe_mask;
+    sigset_t previous_mask;
+    int blocked;
+    int had_pending;
+};
+
+static void tz_os_sigpipe_enter(struct tz_os_sigpipe_guard *guard) {
+    sigemptyset(&guard->pipe_mask);
+    sigaddset(&guard->pipe_mask, SIGPIPE);
+    guard->blocked = pthread_sigmask(SIG_BLOCK, &guard->pipe_mask, &guard->previous_mask) == 0;
+    guard->had_pending = 0;
+    if (guard->blocked) {
+        sigset_t pending_before;
+        sigemptyset(&pending_before);
+        guard->had_pending = sigpending(&pending_before) == 0 && sigismember(&pending_before, SIGPIPE) == 1;
+    }
+}
+
+static void tz_os_sigpipe_leave(const struct tz_os_sigpipe_guard *guard, int write_errno) {
+    if (!guard->blocked) return;
+    if (write_errno == EPIPE && !guard->had_pending) {
+#if defined(__linux__)
+        struct timespec zero = { 0, 0 };
+        while (sigtimedwait(&guard->pipe_mask, NULL, &zero) < 0 && errno == EINTR) {}
+#else
+        sigset_t pending_after;
+        sigemptyset(&pending_after);
+        if (sigpending(&pending_after) == 0 && sigismember(&pending_after, SIGPIPE) == 1) {
+            int received = 0;
+            sigwait(&guard->pipe_mask, &received);
+        }
+#endif
+    }
+    pthread_sigmask(SIG_SETMASK, &guard->previous_mask, NULL);
+}
+
 static int64_t tz_os_write_fd_all(int descriptor, const unsigned char *data, int64_t data_length) {
     // E27: writing to a closed pipe must return Result.Error (EPIPE) without changing the
     // process-wide SIGPIPE disposition (which would race with user or host handlers).
-    sigset_t pipe_mask, previous_mask, pending_before;
-    sigemptyset(&pipe_mask);
-    sigaddset(&pipe_mask, SIGPIPE);
-    int blocked = pthread_sigmask(SIG_BLOCK, &pipe_mask, &previous_mask) == 0;
-    int had_pending = 0;
-    if (blocked) {
-        sigemptyset(&pending_before);
-        had_pending = sigpending(&pending_before) == 0 && sigismember(&pending_before, SIGPIPE) == 1;
-    }
+    struct tz_os_sigpipe_guard sigpipe_guard;
+    tz_os_sigpipe_enter(&sigpipe_guard);
     int64_t status = 0;
     int64_t offset = 0;
+    int write_errno = 0;
     while (offset < data_length) {
         size_t request = (size_t)(data_length - offset);
         if (request > TZ_OS_IO_CHUNK) request = TZ_OS_IO_CHUNK;
         ssize_t count_written = write(descriptor, data + offset, request);
         if (count_written < 0) {
             if (errno == EINTR) continue;
-            int write_errno = errno;
-            if (blocked && write_errno == EPIPE && !had_pending) {
-#if defined(__linux__)
-                struct timespec zero = { 0, 0 };
-                while (sigtimedwait(&pipe_mask, NULL, &zero) < 0 && errno == EINTR) {}
-#else
-                sigset_t pending_after;
-                sigemptyset(&pending_after);
-                if (sigpending(&pending_after) == 0 && sigismember(&pending_after, SIGPIPE) == 1) {
-                    int received = 0;
-                    sigwait(&pipe_mask, &received);
-                }
-#endif
-            }
+            write_errno = errno;
             status = tz_os_error(write_errno);
             break;
         }
@@ -848,7 +866,7 @@ static int64_t tz_os_write_fd_all(int descriptor, const unsigned char *data, int
         }
         offset += count_written;
     }
-    if (blocked) pthread_sigmask(SIG_SETMASK, &previous_mask, NULL);
+    tz_os_sigpipe_leave(&sigpipe_guard, write_errno);
     return status;
 }
 
@@ -1090,6 +1108,10 @@ static void tz_os_close_pipe(int pipe_ends[2]) {
 
 static int tz_os_make_pipe(int pipe_ends[2]) {
     pipe_ends[0] = pipe_ends[1] = -1;
+#if defined(__linux__)
+    // GC98: Linux sets FD_CLOEXEC atomically so a concurrent posix_spawnp cannot inherit this pipe.
+    return pipe2(pipe_ends, O_CLOEXEC) == 0;
+#else
     if (pipe(pipe_ends) != 0) return 0;
     for (int index = 0; index < 2; index++) {
         if (fcntl(pipe_ends[index], F_SETFD, FD_CLOEXEC) != 0) {
@@ -1099,6 +1121,7 @@ static int tz_os_make_pipe(int pipe_ends[2]) {
         }
     }
     return 1;
+#endif
 }
 
 static int tz_os_spawn_stdio(posix_spawn_file_actions_t *actions, int source, int target) {
@@ -1198,12 +1221,7 @@ static int64_t tz_os_spawn_now(struct tz_os_buffer *output, const unsigned char 
         close(standard_error[0]);
         return tz_os_error(error);
     }
-    // A child that stops reading its input must not kill this process with SIGPIPE.
-    struct sigaction ignore, previous;
-    memset(&ignore, 0, sizeof ignore);
-    ignore.sa_handler = SIG_IGN;
-    sigemptyset(&ignore.sa_mask);
-    sigaction(SIGPIPE, &ignore, &previous);
+    // GC98: only writes to this pipe suppress SIGPIPE; the process-wide disposition is never changed.
     int writing = standard_input[1];
     size_t written = 0;
     struct tz_os_capture streams[2] = {{standard_output[0], NULL, 0, 0}, {standard_error[0], NULL, 0, 0}};
@@ -1212,6 +1230,10 @@ static int64_t tz_os_spawn_now(struct tz_os_buffer *output, const unsigned char 
     if (input_length == 0) {
         close(writing);
         writing = -1;
+    } else {
+#if defined(__APPLE__)
+        fcntl(writing, F_SETNOSIGPIPE, 1);
+#endif
     }
     int failed = 0, too_much = 0;
     while (writing >= 0 || streams[0].descriptor >= 0 || streams[1].descriptor >= 0) {
@@ -1238,10 +1260,19 @@ static int64_t tz_os_spawn_now(struct tz_os_buffer *output, const unsigned char 
             if (kinds[index] == 2) {
                 size_t chunk = (size_t)input_length - written;
                 if (chunk > 65536) chunk = 65536;
+#if defined(__APPLE__)
                 ssize_t count_written = write(writing, input + written, chunk);
+                int write_errno = count_written < 0 ? errno : 0;
+#else
+                struct tz_os_sigpipe_guard sigpipe_guard;
+                tz_os_sigpipe_enter(&sigpipe_guard);
+                ssize_t count_written = write(writing, input + written, chunk);
+                int write_errno = count_written < 0 ? errno : 0;
+                tz_os_sigpipe_leave(&sigpipe_guard, write_errno);
+#endif
                 if (count_written > 0) written += (size_t)count_written;
                 // The child closing its input ends the writing; nothing is lost that it would have read.
-                if ((count_written < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) || written == (size_t)input_length) {
+                if ((count_written < 0 && write_errno != EINTR && write_errno != EAGAIN && write_errno != EWOULDBLOCK) || written == (size_t)input_length) {
                     close(writing);
                     writing = -1;
                 }
@@ -1257,7 +1288,6 @@ static int64_t tz_os_spawn_now(struct tz_os_buffer *output, const unsigned char 
             break;
         }
     }
-    sigaction(SIGPIPE, &previous, NULL);
     if (failed || too_much) kill(child, SIGKILL);
     if (writing >= 0) close(writing);
     for (int index = 0; index < 2; index++) {
