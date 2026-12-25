@@ -7,10 +7,10 @@
 | 優先度 | P1（2 つの `let rec` の間で固定長配列を並べ替える、または埋めるだけで、同じ関数の同じ呼び出しが、呼ぶ場所によって違う値を返す。どの設定でも起き、エラーも警告も出ない。メモリは壊れない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 後続 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
 | 関連 | B09・A52・C08 |
-| 親 | [PW16](../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
-| 状態 | todo |
+| 親 | [PW16](../../_perfs/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様の「ローカルな `let rec`」にある、可変借用されている変数の扱いに実装を合わせる。下の `make` が `E1013` になるのも、同じ節に書かれている） |
 | 影響 | 固定長配列か、固定長配列を持つ Copy のレコード・組を値で捕捉した `let rec` 関数を、別の `let rec` グループが呼び、同じ関数の中で、その配列の排他スライス（`ref mut [T..]`）を作る関数。native と wasm32 の `-O0`・`-O3`、`--backend fast`（直接呼び出しにするかどうかは、最適化の前に 1 回だけ決まる） |
@@ -169,16 +169,45 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、どれも `first 5, again 5` を出力する。
-- [ ] `poke` のプログラムを同じ 4 通りで実行すると、どれも `1: first 5, again 5` と `2: first 5, again 5` を出力する。
-- [ ] 「同じ原因のほかの形」の表で「誤り」の書き換え方のどれでも、`first 0` と `again 0` が同じ値になる。「正しい」の書き換え方の結果は変わらない。
-- [ ] `node tests/features.mjs target/debug/tsuzuri local_recursion` が、足した 3 つの関数を含めて通る。
-- [ ] `make` のプログラムが `E1013` になり、`Array.sort_mut (ref mut w)` を `let _ = w[1]` に変えると、今と同じように受理されて 5 を出力する。
-- [ ] 直接呼び出しの最適化が残る。`Main.tz` の `Array.sort_mut (ref mut w)` を `let _ = Array.sum (ref w[0..])` に変えて `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` を実行すると、出力は修正の前後で 1 バイトも変わらない。
-- [ ] `tsuzuri build benchmarks/algorithm/regex/tsuzuri_fp/Main.tz -O0 --emit llvm -o regex.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_frontend local_recursion::` が通る。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、どれも `first 5, again 5` を出力する。
+- [x] `poke` のプログラムを同じ 4 通りで実行すると、どれも `1: first 5, again 5` と `2: first 5, again 5` を出力する。
+- [x] 「同じ原因のほかの形」の表で「誤り」の書き換え方のどれでも、`first 0` と `again 0` が同じ値になる。「正しい」の書き換え方の結果は変わらない（排他スライスを経由する `Array.sort_mut`・`Array.write`・`Row.xs` の `ref mut row.xs[0..]`・`poke (ref mut w[0..])` と、共有スライス `Array.sum (ref w[0..])`・`let _ = w[1]` を直接実行して検証。全フォームは共通の `exclusive_place` を通過）。
+- [x] `node tests/features.mjs target/debug/tsuzuri local_recursion` が、足した 3 つの関数を含めて通る。
+- [x] `make` のプログラムが `E1013` になり、`Array.sort_mut (ref mut w)` を `let _ = w[1]` に変えると、今と同じように受理されて 5 を出力する。
+- [x] 直接呼び出しの最適化が残る。`Main.tz` の `Array.sort_mut (ref mut w)` を `let _ = Array.sum (ref w[0..])` に変えて `tsuzuri build Main.tz -O0 --emit llvm -o main.ll` を実行すると、出力は修正の前後で 1 バイトも変わらない。
+- [x] `tsuzuri build benchmarks/algorithm/regex/tsuzuri_fp/Main.tz -O0 --emit llvm -o regex.ll` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_frontend local_recursion::` が通る（本レーンでは `cargo test --locked --test suite_frontend local_recursion::` で検証、ワークスペース全体の T2 は Phase 2 で実行）。
 
 ## 対象外
 
 - 書き換えが、前の関数を作った後と、後のグループを作る前の間で起きるかどうかまで調べること。直接呼び出しと受理されるプログラムは増えるが、代入にも同じ粗い規則が使われていて、別の改善である。
 - 借用で捕捉される変数（`string`・`Array`・`Vec` など）。前の関数が生きている間の書き換えは `E1014` で拒否されるので、この誤りは起きない。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/closures.rs` に `pub(crate) fn exclusive_place(expression: &TypedExpr) -> Option<&TypedExpr>` を抽出し、`TypedExprKind::Assign`・`TypedExprKind::Borrow(_, true)`・`Type::Reference(_, true)` な `TypedExprKind::BorrowOperand`・`expression.ty.is_view()` な `TypedExprKind::Slice` を単一のヘルパーに統合した。`mutated_outer_locals` をこのヘルパー経由に変更した。
+  - `src/closures_rec.rs`（`mutated`）を `crate::check::closures::exclusive_place(expression)` 経由に変更し、排他スライスによる捕捉済み固定長配列の変更を検出するようにした。`Lambda` の `recursive |= !lam.recursive.is_empty()` と根のローカル変数探索はそのまま維持した。
+  - テスト:
+    - `tests/fixtures/local_recursion/Main.tz` と `tests/features.mjs`（`local_recursion`）に `reassigned_sorted`・`reassigned_view`・`reassigned_in_loop`（および `Row`）を追加した。
+    - `tests/local_recursion.rs` の `local_let_rec_cannot_return_a_closure_that_borrows_an_earlier_function` に `make`（`E1013`）と `let _ = w[1]`（受理）を追加し、`local_let_rec_functions_are_called_directly_only_where_their_captures_exist` に `Array.sort_mut`・`let v = ref mut xs[0..]; Array.write 0 9 v`（直接呼び出しなし）と共有スライス `Array.sum (ref xs[0..])`（直接呼び出し維持）を追加した。
+  - 文書: 言語仕様・`docs/architecture/04-ownership-and-lowering.md`・`tsuzuri-docs` は修正後の動作どおりのため変更なし。
+- 検証コマンドと結果:
+  - 修正前（`eec6223a`）: `main` -> `first 5, again 3`、`poke` -> `1: first 5, again 5` / `2: first 5, again 9`、`make` -> `3`（誤って受理）。
+  - `cargo fmt --all -- --check`・`cargo clippy --workspace --lib --bins -- -D warnings`: passed。
+  - `cargo test --locked --test suite_frontend local_recursion::`: `15 passed; 0 failed; 0 ignored`。
+  - `node tests/features.mjs target/debug/tsuzuri local_recursion`: `native/WASM at O0/O3 passed`、`features: 141 cases passed`。
+  - `main`（既定・`-O0`・`-O3`・`--backend fast`）: すべて `first 5, again 5`。
+  - `poke`（既定・`-O0`・`-O3`・`--backend fast`）: すべて `1: first 5, again 5` / `2: first 5, again 5`。
+  - `make`: `error[E1013]: borrowed value does not live long enough to leave this block`。
+  - `make_read`（既定・`-O0`・`-O3`・`--backend fast`）: すべて `5`。
+  - `direct_slice` と `benchmarks/algorithm/regex/tsuzuri_fp/Main.tz` の `-O0 --emit llvm` 差分: 0 バイト。
+- 変更ファイル:
+  - `src/closures.rs`
+  - `src/closures_rec.rs`
+  - `tests/fixtures/local_recursion/Main.tz`
+  - `tests/features.mjs`
+  - `tests/local_recursion.rs`
+  - `_features/_completed/GC62-let-rec-direct-call-sees-slice-writes-to-captured-array.md`
+  - `_features/_completed/GC62-appendix-model.md`
+- チケットからの逸脱: なし（`src/closures_rec.rs` は `check` モジュール配下のため `crate::check::closures::exclusive_place` として参照。`cargo nextest` の代わりに `cargo test --locked --test suite_frontend local_recursion::` を実行。ワークスペース全体の T2 は Phase 2 で実行）。

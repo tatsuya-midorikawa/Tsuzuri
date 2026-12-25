@@ -219,6 +219,37 @@ fn reassigned_group count =
     let rec later = \k -> early k
     later count
 
+// GC62: exclusive slices mutate captured fixed-length arrays, so later groups must call via closure.
+record Row { xs: [i64; 3], tag: i64 }
+
+export def reassigned_sorted :: own i64 -> i64
+fn reassigned_sorted count =
+    let mut xs: [i64; 3] = [count, 3, 4]
+    let rec early = \k -> k + xs[0]
+    Array.sort_mut (ref mut xs)
+    let rec later = \k -> early k
+    later 1
+
+export def reassigned_view :: own i64 -> i64
+fn reassigned_view count =
+    let mut row = Row { xs: [count, 3, 4], tag: 1 }
+    let rec early = \k -> k + row.xs[0]
+    let view = ref mut row.xs[0..]
+    view[0] = count + 100
+    let rec later = \k -> early k
+    later 1
+
+export def reassigned_in_loop :: own i64 -> i64
+fn reassigned_in_loop count =
+    let mut xs: [i64; 3] = [count, 3, 4]
+    let rec early = \k -> k + xs[0]
+    let mut total = 0
+    for _turn in 1 ..= 3 do
+        let rec later = \k -> early k
+        total = total + later 1
+        Array.write 0 (count + 100) (ref mut xs)
+    total
+
 // A `match` reads the value that it matches; only a binding that takes a string out of it moves it.
 export def match_borrowed :: own i64 -> i64
 fn match_borrowed count =

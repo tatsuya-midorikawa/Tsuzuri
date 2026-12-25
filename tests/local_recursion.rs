@@ -403,6 +403,8 @@ fn local_let_rec_cannot_return_a_closure_that_borrows_an_earlier_function() {
     for source in [
         // A number that the earlier function captures is assigned, so the group captures it as a value.
         "def make :: i64 -> (i64 -> i64) = \\n ->\n    let mut x = 1\n    let rec early = \\k -> k + x\n    x = n\n    let rec later = \\k -> early k\n    later\n",
+        // GC62: an exclusive slice may mutate a captured fixed-length array.
+        "def make :: i64 -> (i64 -> i64) = \\n ->\n    let mut w: [i64; 3] = [n, 3, 4]\n    let rec first = \\k -> k + w[0]\n    Array.sort_mut (ref mut w)\n    let rec again = \\k -> first k\n    again\n",
         // The group is in a lambda, which has no captures of the earlier function.
         "def make :: i64 -> (i64 -> i64) = \\n ->\n    let rec early = \\k -> k + n\n    let wrap = \\x ->\n        let rec inner = \\j -> early (x + j)\n        inner\n    wrap 1\n",
         // The group follows a `let!`, which starts a continuation.
@@ -413,6 +415,9 @@ fn local_let_rec_cannot_return_a_closure_that_borrows_an_earlier_function() {
     // Calling the earlier function directly borrows nothing, so the group can be returned.
     accepts(
         "def make :: i64 -> (i64 -> i64) = \\n ->\n    let rec early = \\k -> k + n\n    let rec later = \\k -> early k * 2\n    later\n",
+    );
+    accepts(
+        "def make :: i64 -> (i64 -> i64) = \\n ->\n    let mut w: [i64; 3] = [n, 3, 4]\n    let rec first = \\k -> k + w[0]\n    let _ = w[1]\n    let rec again = \\k -> first k\n    again\n",
     );
 }
 
@@ -545,6 +550,33 @@ fn local_let_rec_functions_are_called_directly_only_where_their_captures_exist()
         "def f :: i64 -> i64 = \\n ->\n    let x = 1\n    let rec early = \\k -> k + x\n    let rec later = \\k -> early k\n    later n\nlet shown = f 0\n",
     );
     let functions = lifted(&ir);
+    assert!(
+        functions[1]
+            .1
+            .contains(&format!("call fastcc i64 {}(", functions[0].0)),
+        "{}",
+        functions[1].1
+    );
+    // GC62: exclusive slices can mutate a captured fixed-length array, blocking direct calls;
+    // a shared slice only reads it and keeps the direct call.
+    for source in [
+        "def f :: i64 -> i64 = \\n ->\n    let mut xs: [i64; 3] = [n, 3, 4]\n    let rec early = \\k -> k + xs[0]\n    Array.sort_mut (ref mut xs)\n    let rec later = \\k -> early k\n    later 1\nlet shown = f 5\n",
+        "def f :: i64 -> i64 = \\n ->\n    let mut xs: [i64; 3] = [n, 3, 4]\n    let rec early = \\k -> k + xs[0]\n    let v = ref mut xs[0..]\n    Array.write 0 9 v\n    let rec later = \\k -> early k\n    later 1\nlet shown = f 5\n",
+    ] {
+        let functions = lifted(&accepts(source));
+        assert_eq!(functions.len(), 2, "{source}");
+        assert!(
+            !functions[1]
+                .1
+                .contains(&format!("call fastcc i64 {}(", functions[0].0)),
+            "{source}\n{}",
+            functions[1].1
+        );
+    }
+    let functions = lifted(&accepts(
+        "def f :: i64 -> i64 = \\n ->\n    let mut xs: [i64; 3] = [n, 3, 4]\n    let rec early = \\k -> k + xs[0]\n    let _ = Array.sum (ref xs[0..])\n    let rec later = \\k -> early k\n    later 1\nlet shown = f 5\n",
+    ));
+    assert_eq!(functions.len(), 2);
     assert!(
         functions[1]
             .1

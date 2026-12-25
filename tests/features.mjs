@@ -2370,6 +2370,9 @@ const suites = {
       // A closure keeps the number that its capture had when it was made.
       ...[0n, 4n, -9n].map((n) => ["reassigned_direct", [n], n + 1n]),
       ...[0n, 4n, -9n].map((n) => ["reassigned_group", [n], n + 1n]),
+      ...[5n, 4n].map((n) => ["reassigned_sorted", [n], n + 1n]),
+      ...[0n, 4n, -9n].map((n) => ["reassigned_view", [n], n + 1n]),
+      ...[0n, 4n, -9n].map((n) => ["reassigned_in_loop", [n], 3n * (n + 1n)]),
       ...[0n, 12345n, 54321n].map((n) => ["match_borrowed", [n], n === 12345n ? 1n : 2n]),
       ...[-1n, 0n, 1n, 12345n].map((n) => ["match_maybe", [n], n > 0n ? 1n : 2n]),
       ...[0n, 7n, -3n].map((n) => ["generic_earlier", [n], n]),

@@ -441,6 +441,20 @@ struct Generated {
     frame_locals: BTreeMap<usize, Type>,
 }
 
+/// The place that `expression` writes, or lends exclusively to code that may write it.
+pub(crate) fn exclusive_place(expression: &TypedExpr) -> Option<&TypedExpr> {
+    match &expression.kind {
+        TypedExprKind::Assign(place, _) | TypedExprKind::Borrow(place, true) => Some(place),
+        TypedExprKind::BorrowOperand(place)
+            if matches!(expression.ty, Type::Reference(_, true)) =>
+        {
+            Some(place)
+        }
+        TypedExprKind::Slice { value: place, .. } if expression.ty.is_view() => Some(place),
+        _ => None,
+    }
+}
+
 fn mutated_outer_locals(
     body: &TypedExpr,
     candidates: &BTreeMap<usize, Type>,
@@ -464,39 +478,21 @@ fn mutated_outer_locals(
     let mut found = BTreeMap::new();
     let mut pending = vec![body];
     while let Some(expr) = pending.pop() {
-        match &expr.kind {
-            TypedExprKind::Assign(place, _) | TypedExprKind::Borrow(place, true) => {
-                if let Some(id) = direct_root(place)
-                    && let Some(ty) = candidates.get(&id)
+        if let Some(place) = exclusive_place(expr) {
+            if let Some(id) = direct_root(place)
+                && let Some(ty) = candidates.get(&id)
+            {
+                found.insert(id, ty.clone());
+            }
+        } else if let TypedExprKind::Lambda(lam) = &expr.kind {
+            for cap in &lam.captures {
+                if matches!(cap.ty, Type::Reference(_, true))
+                    && let Some(ty) = candidates.get(&cap.id)
                 {
-                    found.insert(id, ty.clone());
+                    found.insert(cap.id, ty.clone());
                 }
             }
-            TypedExprKind::Slice { value: place, .. } if expr.ty.is_view() => {
-                if let Some(id) = direct_root(place)
-                    && let Some(ty) = candidates.get(&id)
-                {
-                    found.insert(id, ty.clone());
-                }
-            }
-            TypedExprKind::BorrowOperand(place) if matches!(expr.ty, Type::Reference(_, true)) => {
-                if let Some(id) = direct_root(place)
-                    && let Some(ty) = candidates.get(&id)
-                {
-                    found.insert(id, ty.clone());
-                }
-            }
-            TypedExprKind::Lambda(lam) => {
-                for cap in &lam.captures {
-                    if matches!(cap.ty, Type::Reference(_, true))
-                        && let Some(ty) = candidates.get(&cap.id)
-                    {
-                        found.insert(cap.id, ty.clone());
-                    }
-                }
-                continue;
-            }
-            _ => {}
+            continue;
         }
         pending.extend(expr.children());
     }
