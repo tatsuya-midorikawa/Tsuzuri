@@ -377,6 +377,9 @@ pub(crate) fn builtin_position(builtin: Builtin) -> Position {
         | Builtin::VecPushMutStd
         | Builtin::VecPushWithinStd
         | Builtin::WasmHeapFits
+        | Builtin::VecTryCapacity
+        | Builtin::VecCapMissing
+        | Builtin::VecCapFailed
         | Builtin::VecGrowOneMut
         | Builtin::VecPushUnchecked
         | Builtin::VecAtUnchecked

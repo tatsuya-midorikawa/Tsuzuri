@@ -988,6 +988,9 @@ impl Builtin {
             Self::VecPushMutStd => "Vec.__push_mut",
             Self::VecPushWithinStd => "Vec.__push_within",
             Self::WasmHeapFits => "$wasm.__heap_fits",
+            Self::VecTryCapacity => "Vec.__try_cap",
+            Self::VecCapMissing => "Vec.__cap_missing",
+            Self::VecCapFailed => "Vec.__cap_failed",
             Self::VecGrowOneMut => "Vec.__grow_one_mut",
             Self::VecPushUnchecked => "Vec.__push_unchecked",
             Self::VecAtUnchecked => "Vec.__at_unchecked",
@@ -2078,6 +2081,9 @@ impl Builtin {
             | Self::VecPushMutStd
             | Self::VecPushWithinStd
             | Self::WasmHeapFits
+            | Self::VecTryCapacity
+            | Self::VecCapMissing
+            | Self::VecCapFailed
             | Self::VecGrowOneMut
             | Self::VecPushUnchecked
             | Self::VecAtUnchecked
@@ -2101,8 +2107,14 @@ impl Builtin {
                 };
                 let parameters = match self {
                     Self::VecEmpty => vec![],
-                    Self::VecWithCapacity => vec![Concrete(Type::I64)],
-                    Self::VecLength | Self::VecCapacity | Self::VecIsEmpty | Self::VecClone => {
+                    Self::VecWithCapacity | Self::VecTryCapacity | Self::VecCapFailed => {
+                        vec![Concrete(Type::I64)]
+                    }
+                    Self::VecLength
+                    | Self::VecCapacity
+                    | Self::VecIsEmpty
+                    | Self::VecClone
+                    | Self::VecCapMissing => {
                         vec![borrowed()]
                     }
                     Self::VecGet | Self::VecAt | Self::VecAtUnchecked | Self::VecSliceWithLen => {
@@ -2157,11 +2169,12 @@ impl Builtin {
                     Self::VecLength | Self::VecCapacity | Self::VecGrowOneMut => {
                         Concrete(Type::I64)
                     }
-                    Self::VecIsEmpty => Concrete(Type::Bool),
+                    Self::VecIsEmpty | Self::VecCapMissing => Concrete(Type::Bool),
                     Self::VecPushMut
                     | Self::VecPushMutStd
                     | Self::VecPushWithinStd
                     | Self::WasmHeapFits
+                    | Self::VecCapFailed
                     | Self::VecPushUnchecked
                     | Self::VecSetUnchecked
                     | Self::VecExtendSlice

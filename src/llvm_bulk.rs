@@ -949,6 +949,80 @@ impl FunctionEmitter<'_, '_> {
                 }
                 "0".into()
             }
+            VecTryCapacity => {
+                let wasm32 = self.globals.wasm && !self.globals.memory64;
+                let first = &instance.types[1];
+                let out_size = super::target_storage_layout(element, self.module, wasm32)
+                    .0
+                    .max(1);
+                let first_size = super::target_storage_layout(first, self.module, wasm32)
+                    .0
+                    .max(1);
+                if out_size <= first_size {
+                    let data = self.vector_buffer(element, "%arg0");
+                    self.make_vector(&data, "0", "%arg0")
+                } else {
+                    let elem_ty = self.ty(element);
+                    let size =
+                        format!("ptrtoint (ptr getelementptr ({elem_ty}, ptr null, i32 1) to i64)");
+                    let zero_size = self.value(format!("icmp eq i64 {size}, 0"));
+                    let stride = self.value(format!("select i1 {zero_size}, i64 1, i64 {size}"));
+                    let limit = self.value(format!("udiv i64 {}, {stride}", i64::MAX));
+                    let zero = self.value("icmp eq i64 %arg0, 0");
+                    let empty = self.label();
+                    let check = self.label();
+                    let allocate = self.label();
+                    let overflow = self.label();
+                    let done = self.label();
+                    self.branch(&zero, &empty, &check);
+                    self.begin(&empty);
+                    // Keep the canonical `{ null, 0, 0 }` empty Vec so drops never free a bogus pointer.
+                    self.jump(&done);
+                    self.begin(&check);
+                    let valid = self.value(format!("icmp ule i64 %arg0, {limit}"));
+                    self.branch(&valid, &allocate, &overflow);
+                    self.begin(&allocate);
+                    let bytes = self.value(format!("mul i64 %arg0, {stride}"));
+                    let pointer = self.value(format!("call ptr @tz.alloc.try(i64 {bytes})"));
+                    self.jump(&done);
+                    self.begin(&overflow);
+                    self.jump(&done);
+                    self.begin(&done);
+                    let data = self.value(format!(
+                        "phi ptr [ null, %{empty} ], [ {pointer}, %{allocate} ], [ null, %{overflow} ]"
+                    ));
+                    self.make_vector(&data, "0", "%arg0")
+                }
+            }
+            VecCapMissing => {
+                let wasm32 = self.globals.wasm && !self.globals.memory64;
+                let first = &instance.types[1];
+                let out_size = super::target_storage_layout(element, self.module, wasm32)
+                    .0
+                    .max(1);
+                let first_size = super::target_storage_layout(first, self.module, wasm32)
+                    .0
+                    .max(1);
+                if out_size <= first_size {
+                    "false".into()
+                } else {
+                    let data_field =
+                        self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 0");
+                    let data = self.value(format!("load ptr, ptr {data_field}"));
+                    let is_null = self.value(format!("icmp eq ptr {data}, null"));
+                    let cap_field =
+                        self.value("getelementptr inbounds %tz.vec, ptr %arg0, i32 0, i32 2");
+                    let cap = self.value(format!("load i64, ptr {cap_field}"));
+                    let non_empty = self.value(format!("icmp ne i64 {cap}, 0"));
+                    self.value(format!("and i1 {is_null}, {non_empty}"))
+                }
+            }
+            VecCapFailed => {
+                let elem_ty = self.ty(element);
+                let _ = self.allocation_size(&elem_ty, "%arg0");
+                self.guard("false", TrapKind::AllocationFailure);
+                "0".into()
+            }
             VecPush | VecPushMut | VecPushMutStd => {
                 // PR23: hot path is a single `length < capacity` unsigned comparison with zero
                 // allocas and zero calls. Since `0 <= length <= capacity <= i64::MAX`, `length <

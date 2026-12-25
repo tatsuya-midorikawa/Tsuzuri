@@ -5675,6 +5675,7 @@ const suites = {
     cases: [
       ["first_empty", [3n], 2n],
       ["seek", [1000000n, 5n], 1n],
+      ["widen_len", [0n], 0n],
     ],
     traps: [
       ["first_empty", [4n], "allocation size overflow"],
@@ -5683,6 +5684,10 @@ const suites = {
     wasmTraps: [
       ["seek", [2500000n, 5n], "allocation failed"],
       ["seek_fixed", [5n], "allocation failed"],
+      ["widen", [2500000n], "integer division by zero", "37:37"],
+      ["live", [1500000n], "integer division by zero", "43:37"],
+      ["chained", [2500000n], "integer division by zero", "48:37"],
+      ["widen_ref", [2500000n], "integer division by zero", "63:50"],
     ],
   },
   fusion_order: {
