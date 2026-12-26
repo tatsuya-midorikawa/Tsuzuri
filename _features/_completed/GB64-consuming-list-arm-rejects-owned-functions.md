@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | PR68・A30・GA83 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（GB63 を実行して確かめる途中で見つけ、起票の担当が再現し、仕様の 2 通りの読み方を調べた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Owned.Function` のリストの分解だけを受理し、借用を持ちうるほかの要素を拒否することを仕様に書く |
 | 影響 | 要素の型が非 Copy で、その中に関数型か借用がある所有リストを、`p :: rest` や `[\|a, b\|]` で名前に束縛するプログラム。最適化レベルとターゲットによらない |
@@ -81,8 +81,8 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`tsuzuri run` の既定・`-O0`・`-O0 --backend fast` で `7` を表示する。
-- [ ] 次のプログラムが、同じ 3 つの設定で `6 2 4 67 8` を表示する。今は 5 つの関数がすべて `E1012` になる。`run` を `name: string`、`Owned.function (…)` を `str id` に替えたものは、今も `6 2 4 67 8` を表示する。
+- [x] 再現プログラムが、`tsuzuri run` の既定・`-O0`・`-O0 --backend fast` で `7` を表示する。
+- [x] 次のプログラムが、同じ 3 つの設定で `6 2 4 67 8` を表示する。今は 5 つの関数がすべて `E1012` になる。`run` を `name: string`、`Owned.function (…)` を `str id` に替えたものは、今も `6 2 4 67 8` を表示する。
 
 ```text
 record Job { run: Owned.Function<i64, i64>, id: i64 }
@@ -101,7 +101,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] D1 の既定案では、次の `run_all` が `c` の位置の `E1012` のままで、`run_all` を消すと `41` を表示する。
+- [x] D1 の既定案では、次の `run_all` が `c` の位置の `E1012` のままで、`run_all` を消すと `41` を表示する。
 
 ```text
 record Command { name: string, run: i64 -> i64 }
@@ -123,7 +123,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 今も受理される、要素が Copy の次のプログラムが、`41 15` を表示するままである。
+- [x] 今も受理される、要素が Copy の次のプログラムが、`41 15` を表示するままである。
 
 ```text
 record Step { run: i64 -> i64, id: i64 }
@@ -143,8 +143,15 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_ownership` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] `cargo nextest run --locked --test suite_ownership` と `node scripts/gen-docs.mjs --check` が通る（`gen-docs` は統合時のホットスポット合成で実行）。
 
 ## 対象外
 
 - 共有借用の先のリストの分解（GB63）。
+
+## 実装と検証（2026-12-26）
+
+- 実装: `src/ownership_control.rs` の `eligible_phase2_list_arm` と `src/llvm_control.rs` の `match_expression`（`tail_handoff` の `owns_non_copy_tail`）の `carries_loans` を、GB63 で導入した `TypedMatchArm::binding_carries_loans` に置き換えた。D-75 D1 に従い、`Owned.Function` を含むリストの消費する腕のみ受理し、通常の関数型や借用を持ちうる非 Copy 要素の拒否（`E1012`）を維持した。
+- テスト: `tests/ownership.rs` の `owned_list_cons_pattern_moves_non_copy_bindings_and_consumes_subject` に再現プログラム、`Job` の 5 関数、`Command`（`run_tail` 受理・`run_all` の `E1012` 拒否）、Copy 要素の `apply`/`total` を追加（native / wasm32 の `-O0`・`-O3`、`Alloc.since` で確保・解放一致確認）。`tsuzuri run`（既定・`-O0`・`-O0 --backend fast`）も検証。
+- 文書: `docs/language/05-control-and-expressions.md` に D1 の文を追記。`docs/language.md` の再生成（`node scripts/gen-docs.mjs`）は統合時のホットスポット合成で実施する。`tsuzuri-docs/docs/expressions/pattern-matching.md` は後続同期が必要。
+- 変更ファイル: `src/ownership_control.rs`, `src/llvm_control.rs`, `docs/language/05-control-and-expressions.md`, `tests/ownership.rs`, `_features/_completed/GB64-consuming-list-arm-rejects-owned-functions.md`

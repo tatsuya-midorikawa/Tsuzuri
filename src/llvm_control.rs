@@ -1581,7 +1581,7 @@ impl FunctionEmitter<'_, '_> {
                     // `LastUses` exhausts its visit budget and returns empty facts.
                     let owns_non_copy_tail = arm.alternatives.len() == 1
                         && !binding.ty.is_copy(&types)
-                        && !binding.ty.carries_loans(&types)
+                        && !crate::check::TypedMatchArm::binding_carries_loans(&binding.ty, &types)
                         && !binding.hides_narrowed()
                         && !arm.borrowed.contains(&binding.id);
                     ((owns_non_copy_tail || self.last_uses.moves_binding(binding.span))
