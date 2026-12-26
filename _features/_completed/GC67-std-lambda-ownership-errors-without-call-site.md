@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | GA27・GA86（捕捉した変数への書き込みの `note` と `help`） |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（標準ライブラリの別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（コード・kind・主のメッセージと、受理するプログラムは変えない） |
 | 影響 | ラムダの本体で見つかる、`E1014` などの所有権検査のエラーの位置と `note`。`check`・`build`・`run`・`lsp` に共通 |
@@ -78,12 +78,19 @@ def stepper :: Iterator<'it, 'a> => ref 'it -> ('it -> Maybe<('it * 'a)>) = \_ -
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の `tsuzuri check` が、`./Main.tz` の `Seq.of_iter (Lend { buf: [1], count: 3 })` の位置の `E1014` になる。`note` に `std/Seq.tz` の位置と「reported inside 'Seq.of_iter', which this call uses as '…'」（`…` は具体化した型）が、`help` に「the standard library function cannot be used with these types here」が出て、`$lambda` はどこにも出ない。
-- [ ] `stepper` の形のエラーは、位置が変わらず、`stepper (ref lend)` を指す `used with these types by this call` の `note` が付く。
-- [ ] `cargo nextest run --locked --test suite_frontend diagnostics::` が通る。
+- [x] `Main.tz` の `tsuzuri check` が、`./Main.tz` の `Seq.of_iter (Lend { buf: [1], count: 3 })` の位置の `E1014` になる。`note` に `std/Seq.tz` の位置と「reported inside 'Seq.of_iter', which this call uses as '…'」（`…` は具体化した型）が、`help` に「the standard library function cannot be used with these types here」が出て、`$lambda` はどこにも出ない。
+- [x] `stepper` の形のエラーは、位置が変わらず、`stepper (ref lend)` を指す `used with these types by this call` の `note` が付く。
+- [x] `cargo nextest run --locked --test suite_frontend diagnostics::` が通る。
 
 ## 対象外
 
 - 捕捉した変数への書き込みの `E1014` が、`let mut` の宣言を「'mut' なしで宣言」と説明すること（GA86）。
 - `Seq.of_iter` が、自分のバッファを貸し出す反復子を受け取れるようにすること。
 - 同じ位置の診断が内部の名前を表示する、ほかの形（GD44）。
+
+## 実装と検証（2026-12-26）
+
+- 実装: `src/ownership.rs` の `instance_call_site` の冒頭で、モジュール名が `$lambda` または `$once` の関数を `enclosing_closure_owner` により最大 16 段まで `E::Closure` を含む名前付き関数へさかのぼり、その関数に対して `std` 判定・`.$mono.` 判定・呼び出し元探索・`note` の名前と型生成を行うようにした（16 段を超えてもラムダのままなら変更せず戻る）。エラー発生時のみ実行されるため、通過するプログラムへの実行時・検査時の費用は増えない。
+- テスト: `tests/diagnostics.rs` の `ga27_ownership_error_in_std_instantiation_points_at_the_user_call` に `Seq.of_iter`（`std` ラムダ）と `stepper`（利用者総称関数のラムダ）の検証を追加。
+- 文書: 既存の `docs/language/07-diagnostics.md` の記述に合致する修正のため、仕様文書および `tsuzuri-docs` の変更は不要。
+- 変更ファイル: `src/ownership.rs`, `tests/diagnostics.rs`, `_features/_completed/GC67-std-lambda-ownership-errors-without-call-site.md`

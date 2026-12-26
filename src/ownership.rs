@@ -1205,6 +1205,29 @@ fn check_functions_precomputed_with_list_moves(
     }
 }
 
+fn is_lifted_lambda(function: &crate::check::CheckedFunction) -> bool {
+    matches!(function.module.as_str(), "$lambda" | "$once")
+}
+
+/// The first function outside `lambda` that builds it with `E::Closure`.
+fn enclosing_closure_owner(module: &CheckedModule, lambda: usize) -> Option<usize> {
+    module
+        .functions
+        .iter()
+        .enumerate()
+        .filter(|(owner, _)| *owner != lambda)
+        .find_map(|(owner, function)| {
+            let mut pending = vec![&function.body];
+            while let Some(expression) = pending.pop() {
+                if matches!(expression.kind, E::Closure(id, _) if id == lambda) {
+                    return Some(owner);
+                }
+                pending.extend(expression.children());
+            }
+            None
+        })
+}
+
 /// GA27 (S4): where an ownership error that the check of a specialized body found is reported.
 /// One inside a std function moves to the call in the user's code that uses the function with
 /// these types, found by walking up callers that are std functions (at most 16 steps); the std
@@ -1213,6 +1236,21 @@ fn check_functions_precomputed_with_list_moves(
 /// uses these types. Nothing changes when no such call is found. The calls are searched only for
 /// an error, so a program that checks pays nothing (D7).
 fn instance_call_site(module: &CheckedModule, id: usize, error: &mut Diagnostic) {
+    // GC67: unwind lifted lambdas (`$lambda` / `$once`) to their enclosing named function first,
+    // so the std/monomorphization check, caller walk, and note name/signature use that function.
+    let mut id = id;
+    for _ in 0..16 {
+        if !is_lifted_lambda(&module.functions[id]) {
+            break;
+        }
+        let Some(owner) = enclosing_closure_owner(module, id) else {
+            return;
+        };
+        id = owner;
+    }
+    if is_lifted_lambda(&module.functions[id]) {
+        return;
+    }
     let function = &module.functions[id];
     let std = function.origin.module == crate::check::ModuleOrigin::Std;
     if !std && !function.name.contains(".$mono.") {

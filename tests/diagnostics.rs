@@ -740,4 +740,51 @@ def two :: Iterator<'it, 'a> => ref mut 'it -> Maybe<('a * 'a)> = \\it ->
     assert_eq!(incremental, cold);
     assert_eq!(cold.span.source, Some(0));
     assert_eq!(cold.span.start, in_std.find(LAST).unwrap());
+
+    // GC67: an error inside a lifted lambda of a std function moves to the user's call with no
+    // `$lambda` in the diagnostic.
+    const OF_ITER: &str = "(Seq.of_iter (Lend { buf: [1, 0], count: 3 }))";
+    let in_std_lambda = format!("{LENDING}let first = Seq.next {OF_ITER}\n0\n");
+    let diagnostic = check_json(&in_std_lambda);
+    assert_eq!(diagnostic["code"], "E1014");
+    assert_eq!(diagnostic["kind"], "borrow_conflict");
+    assert!(path(&diagnostic).ends_with("Main.tz"), "{diagnostic}");
+    let call = in_std_lambda.find(OF_ITER).unwrap();
+    assert_eq!(diagnostic["span"]["start"], call);
+    assert_eq!(diagnostic["span"]["end"], call + OF_ITER.len());
+    let notes = roles(&diagnostic, "note");
+    assert_eq!(notes.len(), 1, "{diagnostic}");
+    assert_eq!(path(&notes[0]), "std/Seq.tz");
+    assert_eq!(
+        notes[0]["message"],
+        "reported inside 'Seq.of_iter', which this call uses as 'Main.Lend -> Seq<ref i64>'"
+    );
+    assert_eq!(
+        diagnostic["help"],
+        "the standard library function cannot be used with these types here; call it with other types or write the loop at this call"
+    );
+    assert!(!diagnostic.to_string().contains("$lambda"), "{diagnostic}");
+
+    // GC67: an error inside a lifted lambda of a user generic function stays in place and notes
+    // the call via `via_call`.
+    const STEPPER_CALL: &str = "stepper (ref lend)";
+    let in_generic_lambda = format!(
+        "{LENDING}def stepper :: Iterator<'it, 'a> => ref 'it -> ('it -> Maybe<('it * 'a)>) = \\_ -> \\iterator ->\n    let mut current = iterator\n    match Iterator.next (ref mut current) with\n    | Maybe.Some value -> Maybe.Some (current, value)\n    | Maybe.None -> Maybe.None\nlet lend = Lend {{ buf: [1, 0], count: 3 }}\nlet _f = {STEPPER_CALL}\n0\n"
+    );
+    let diagnostic = check_json(&in_generic_lambda);
+    assert_eq!(diagnostic["code"], "E1014");
+    assert!(path(&diagnostic).ends_with("Main.tz"), "{diagnostic}");
+    let current_in_some = in_generic_lambda
+        .find("Maybe.Some (current, value)")
+        .unwrap()
+        + "Maybe.Some (".len();
+    assert_eq!(diagnostic["span"]["start"], current_in_some);
+    let via = roles(&diagnostic, "via_call");
+    assert_eq!(via.len(), 1, "{diagnostic}");
+    assert_eq!(via[0]["message"], "used with these types by this call");
+    let call = in_generic_lambda.find(STEPPER_CALL).unwrap();
+    assert_eq!(via[0]["span"]["start"], call);
+    assert_eq!(via[0]["span"]["end"], call + STEPPER_CALL.len());
+    assert!(roles(&diagnostic, "note").is_empty(), "{diagnostic}");
+    assert!(!diagnostic.to_string().contains("$lambda"), "{diagnostic}");
 }
