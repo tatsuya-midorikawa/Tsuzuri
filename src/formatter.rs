@@ -371,6 +371,7 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
         for region in &mut function.regions {
             canonical.ident(region);
         }
+        canonical.hints.postfix_opens.insert(function.name.span.end);
         canonical.ident(&mut function.name);
         for parameter in &mut function.parameters {
             canonical.parameter(parameter);
@@ -395,6 +396,7 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
         canonical.constraints(&mut class.superclasses);
         for method in &mut class.methods {
             Canonical::doc(&mut method.doc);
+            canonical.hints.postfix_opens.insert(method.name.span.end);
             canonical.ident(&mut method.name);
             for parameter in &mut method.parameters {
                 canonical.ty(parameter);
@@ -403,6 +405,7 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
             canonical.constraints(&mut method.constraints);
         }
         for method in &mut class.defaults {
+            canonical.hints.postfix_opens.insert(method.name.span.end);
             canonical.ident(&mut method.name);
             for (parameter, _) in &mut method.parameters {
                 canonical.ident(parameter);
@@ -419,6 +422,7 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
         }
         canonical.constraints(&mut instance.constraints);
         for method in &mut instance.methods {
+            canonical.hints.postfix_opens.insert(method.name.span.end);
             canonical.ident(&mut method.name);
             for (parameter, _) in &mut method.parameters {
                 canonical.ident(parameter);
@@ -516,6 +520,11 @@ struct Hints {
     optional_chains: BTreeSet<usize>,
     /// A56: the start of the `@` of `key@[container]` and `key?@[container]`.
     postfix_ats: BTreeSet<usize>,
+    /// GD93: positions immediately after call callees, indexed/sliced targets, and function or
+    /// method declaration names where `(` or `[` attaches with no space.
+    postfix_opens: BTreeSet<usize>,
+    /// GD93: spans `(start, end)` of `let!` / `and!` computation groups.
+    and_groups: BTreeMap<usize, usize>,
     types: Vec<Span>,
     const_exprs: Vec<Span>,
     ends: BTreeMap<usize, usize>,
@@ -589,6 +598,7 @@ struct Layout {
     anchors: BTreeMap<usize, (usize, usize)>,
     inline_arm_columns: BTreeMap<usize, (usize, usize)>,
     aligned_first_columns: BTreeMap<usize, usize>,
+    and_group_indents: BTreeMap<usize, usize>,
     previous_indent: usize,
     type_index: usize,
     type_end: usize,
@@ -626,6 +636,7 @@ impl Layout {
             anchors: BTreeMap::new(),
             inline_arm_columns: BTreeMap::new(),
             aligned_first_columns: BTreeMap::new(),
+            and_group_indents: BTreeMap::new(),
             previous_indent: 0,
             type_index: 0,
             type_end: 0,
@@ -667,9 +678,12 @@ impl Layout {
         let in_type = token.span.start < self.type_end;
         let group_member = token.kind == TokenKind::And
             && next.is_some_and(|next| hints.group_names.contains(&next.span.start));
+        let and_bang =
+            token.kind == TokenKind::And && next.is_some_and(|next| next.kind == TokenKind::Bang);
         if self.delimiters.is_empty()
             && !in_type
             && !group_member
+            && !and_bang
             && matches!(
                 token.kind,
                 TokenKind::Def
@@ -690,6 +704,20 @@ impl Layout {
         {
             self.levels.truncate(1);
             return Some(0);
+        }
+        if and_bang
+            && let Some(indent) =
+                hints
+                    .and_groups
+                    .range(..=token.span.start)
+                    .rev()
+                    .find_map(|(start, end)| {
+                        (token.span.start <= *end)
+                            .then(|| self.and_group_indents.get(start).copied())
+                            .flatten()
+                    })
+        {
+            return Some(indent);
         }
         let inline_arm = if token.kind == TokenKind::Pipe {
             hints
@@ -860,6 +888,19 @@ impl Layout {
         if hints.aligned_firsts.contains(&token.span.start) {
             self.aligned_first_columns
                 .insert(token.span.start, formatted_column);
+        }
+        if token.kind == TokenKind::Let && hints.and_groups.contains_key(&token.span.start) {
+            let start_of_line = source[..token.span.start]
+                .rfind(['\n', '\r'])
+                .map_or(0, |index| index + 1);
+            let before = source[start_of_line..token.span.start].trim_start();
+            if before.is_empty()
+                || before
+                    .strip_prefix("@checked")
+                    .is_some_and(|rest| rest.trim_start().is_empty())
+            {
+                self.and_group_indents.insert(token.span.start, indent);
+            }
         }
         match token.kind {
             TokenKind::LeftParen
@@ -1064,6 +1105,11 @@ fn spacing(
     if current.kind == RightBrace {
         return if previous.kind == LeftBrace { "" } else { " " };
     }
+    if matches!(current.kind, LeftParen | LeftBracket)
+        && hints.postfix_opens.contains(&current.span.start)
+    {
+        return "";
+    }
     if matches!(current.kind, LeftParen | LeftBracket | LeftList)
         && ((previous_generic && previous.kind == Greater)
             || matches!(
@@ -1091,7 +1137,7 @@ fn spacing(
     }
     if current.kind == Bang
         && !hints.prefixes.contains(&current.span.start)
-        && (matches!(previous.kind, Let | Do | Return | Yield | Match)
+        && (matches!(previous.kind, Let | And | Do | Return | Yield | Match)
             || matches!(&previous.kind, Ident(name) if name == "use"))
     {
         return "";
@@ -1267,6 +1313,15 @@ impl Canonical {
             .entry(expression.span.start)
             .and_modify(|end| *end = (*end).max(expression.span.end))
             .or_insert(expression.span.end);
+        if let ExprKind::Call(callee, _) = &expression.kind {
+            self.hints.postfix_opens.insert(callee.span.end);
+        }
+        if let ExprKind::Index(value, _)
+        | ExprKind::Slice { value, .. }
+        | ExprKind::MultiIndex { value, .. } = &expression.kind
+        {
+            self.hints.postfix_opens.insert(value.span.end);
+        }
         if let ExprKind::If {
             condition,
             then_branch,
@@ -1813,6 +1868,11 @@ impl Canonical {
         block.depth = 0;
         use ComputationStatementKind::*;
         for statement in &mut block.statements {
+            if matches!(statement.kind, ComputationStatementKind::LetAnd(_)) {
+                self.hints
+                    .and_groups
+                    .insert(statement.span.start, statement.span.end);
+            }
             statement.span = Span::default();
             match &mut statement.kind {
                 Match(value, arms) => {

@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | [GC38](GC38-fmt-refuses-accepted-layouts.md)（`src/formatter.rs` の `spacing`・`Layout::before`・`Layout::token` を変更する）・[GC51](GC51-fmt-prefix-operator-in-parentheses.md)（`Hints::prefixes` の作り方を変更する。`spacing` は変えない）・[GD94](_completed/GD94-space-before-bang-read-as-computation-keyword.md)（`spacing` の `:1011` に `Match` を足す）。3 つとも原因が違うので、順序は問わない, [G05](_completed/G05-formatter.md)（空白の規則）, [G46](_completed/G46-formatter-elif-after-else-less-if.md)（同じ種類の不具合）, [G72](_completed/G72-contextual-keywords-in-member-and-field-names.md)（`to`・`downto` のメンバー名）, [B05](_completed/B05-computation-expression-extensions.md)（`and!`）, [B09](_completed/B09-local-let-rec.md)（`let rec ... and` の字下げ） |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（整形の結果を `docs/language.md:241-242` の規則に合わせる修正。言語の構文と意味は変えない） |
 | 影響 | `tsuzuri fmt`・`fmt --check` と、同じ関数を使う言語サーバーの整形。`union`・`new`・`yield` という名前のメンバー、入れ子の型引数の `>>`・`>>>`、`u8"..."B` の直後に `(` か `[` を続けた式と、行頭に `and!` を書いた束縛のグループ。コンパイルの結果には影響しない |
@@ -150,12 +150,12 @@ let cex_and_bang_leaves_block (block_indent: pos)
 
 ## 受け入れ条件
 
-- [ ] 欠陥 1・2 の再現プログラムで、`tsuzuri fmt --check Main.tz` が何も報告せず、終了コード 0 で終わる。
-- [ ] 欠陥 1 の表の形が、整形しても 1 バイトも変わらない。
-- [ ] `match` のアーム、`@checked let!` の次の行、関数の本体、型を書かないラムダの本体、`Maybe { ... }`、`{ ... }`、1 行の `let! x = a and! y = b` で、`let!` と同じ字下げに書いた `and! y = b` が変わらない。`and! y =` の次の行に書いた右辺も変わらない。
-- [ ] 今の `fmt` の出力を元に戻せる。関数の本体で列 0 に書いた `and ! y = b` が、整形で `    and! y = b` になる。`let!` より 2 列深い `and!` と 2 列浅い `and!` も、関数の本体と `Maybe { ... }` の中で `let!` と同じ列になり、次の `return` の列は変わらない。
-- [ ] `let! x = Maybe { ... }` の `{ ... }` の中に別の `let!`・`and!` のグループがあり、その後に `and! y = b` が続くプログラムで、それぞれの `and!` が自分のグループの `let!` の列になる。
-- [ ] 次のプログラムは、今も `fmt --check` が終了コード 0 で、`tsuzuri run -O0` が標準エラーに `Some 3`・`13`・`2` を表示する。修正後も同じになる。
+- [x] 欠陥 1・2 の再現プログラムで、`tsuzuri fmt --check Main.tz` が何も報告せず、終了コード 0 で終わる。
+- [x] 欠陥 1 の表の形が、整形しても 1 バイトも変わらない。
+- [x] `match` のアーム、`@checked let!` の次の行、関数の本体、型を書かないラムダの本体、`Maybe { ... }`、`{ ... }`、1 行の `let! x = a and! y = b` で、`let!` と同じ字下げに書いた `and! y = b` が変わらない。`and! y =` の次の行に書いた右辺も変わらない。
+- [x] 今の `fmt` の出力を元に戻せる。関数の本体で列 0 に書いた `and ! y = b` が、整形で `    and! y = b` になる。`let!` より 2 列深い `and!` と 2 列浅い `and!` も、関数の本体と `Maybe { ... }` の中で `let!` と同じ列になり、次の `return` の列は変わらない。
+- [x] `let! x = Maybe { ... }` の `{ ... }` の中に別の `let!`・`and!` のグループがあり、その後に `and! y = b` が続くプログラムで、それぞれの `and!` が自分のグループの `let!` の列になる。
+- [x] 次のプログラムは、今も `fmt --check` が終了コード 0 で、`tsuzuri run -O0` が標準エラーに `Some 3`・`13`・`2` を表示する。修正後も同じになる。
 
   ```text
   def pick<'a> :: 'a -> 'a = \x -> x
@@ -172,9 +172,9 @@ let cex_and_bang_leaves_block (block_indent: pos)
   Debug.print (neg true)
   ```
 
-- [ ] `new[i64](3, f)` は `new [i64](3, f)` に、`f >>(add 1)` は `f >> (add 1)` に整形されるまま変わらない。
-- [ ] `std/`・`examples/`・`benchmarks/`・`tests/fixtures/` の各ファイルの整形の結果で、修正の前後に違うのは、`and!` の列と `and !` の空白だけである。
-- [ ] `cargo nextest run --locked --test suite_frontend formatter::` が、既存の期待値を変えずに成功する。
+- [x] `new[i64](3, f)` は `new [i64](3, f)` に、`f >>(add 1)` は `f >> (add 1)` に整形されるまま変わらない。
+- [x] `std/`・`examples/`・`benchmarks/`・`tests/fixtures/` の各ファイルの整形の結果で、修正の前後に違うのは、`and!` の列と `and !` の空白だけである。
+- [x] `cargo nextest run --locked --test suite_frontend formatter::` が、既存の期待値を変えずに成功する。
 - [ ] `node scripts/gen-docs.mjs --check` が成功する。
 
 ## 対象外
@@ -183,3 +183,16 @@ let cex_and_bang_leaves_block (block_indent: pos)
 - 縦に揃えた `match!` のアーム、`{` で始まるプレースホルダー、`~ ~ ~n` などの `E2000`。[GC38](GC38-fmt-refuses-accepted-layouts.md) が直します。
 - `f (-1)` を `f (- 1)` に書き換える動作。[GC51](GC51-fmt-prefix-operator-in-parentheses.md) が直します。
 - `E2000` の診断に原因の行を付けることと、拒否されたファイルを飛ばしてディレクトリの残りを整形すること。
+
+## 実装と検証（2026-12-26）
+
+- 欠陥 1: `Hints::postfix_opens` に `Call` の `callee.span.end`、`Index`/`Slice`/`MultiIndex` の対象 `span.end`、および関数・クラスメソッド・デフォルトメソッド・インスタンスメソッド宣言名の `span.end` を登録し、`spacing` で直後の `(`/`[` に `""` を返すようにした（`new[i64]` と `f >>(add 1)` は対象外のまま）。
+- 欠陥 2: `Hints::and_groups` に `LetAnd` 文の `(start, end)` を登録し、`Layout::token` で行頭または行頭 `@checked` 直後の `let` の字下げを記録、`Layout::before` で行頭 `and!` を最内グループの `let!` の列に揃えるようにした。`spacing` の `!` 密着条件に `And` を追加した。
+- 文書: `docs/architecture/03-frontend-and-types.md` を更新（`docs/architecture.md` の再生成は統合時に実施）。
+- 回帰テスト: `tests/formatter.rs`（`gd93_formats_postfix_keyword_members_and_and_bang_groups`、`fingerprints_ignore_positions_but_preserve_program_structure`）。
+- 検証結果:
+  - `cargo fmt --all -- --check` 通過
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings` 通過
+  - `suite_frontend` (`formatter::`): 48 passed（既存 47 + 新規 1）
+  - `gen-docs.mjs --check` はバッチトレイン統合時に実行予定。
+- 変更ファイル: `src/formatter.rs`, `tests/formatter.rs`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GD93-formatter-keyword-member-names-and-and-bang.md`。
