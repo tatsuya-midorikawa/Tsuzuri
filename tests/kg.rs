@@ -2020,3 +2020,46 @@ let b: OnePassTrans = OpStep (1, 2i32u)
     assert_eq!(op["niche"], serde_json::Value::Null);
     assert_eq!(op["size"], serde_json::json!([16, 16]));
 }
+
+#[test]
+fn gb62_uses_type_records_do_body_let_annotation() {
+    let scratch = std::env::temp_dir().join(format!("tsuzuri-kg-gb62-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let lib = scratch.join("lib");
+    let shop = scratch.join("shop");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::create_dir_all(&shop).unwrap();
+    std::fs::write(
+        lib.join("Tsuzuri.toml"),
+        "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("Store.tz"),
+        "namespace Lib\nrecord Item { price: i64 }\ndef make :: i64 -> Item = \\n -> Item { price: n }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        shop.join("Tsuzuri.toml"),
+        "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n[dependencies]\nlib = { path = \"../lib\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        shop.join("Main.tz"),
+        "def main :: unit -> i32 = \\() ->\n    let item: Lib::Store.Item = Lib::Store.make 7\n    do! IO.puts item.price\n    0\n",
+    )
+    .unwrap();
+    let project = tsuzuri::driver::Project::load(&shop).unwrap();
+    let model = kg::collect(&project).unwrap();
+    let edges = rows(&text(|o| model.write_edges(o)));
+    let uses_item: Vec<_> = edges
+        .iter()
+        .filter(|edge| {
+            edge["rel"] == "uses_type"
+                && edge["from"] == "Shop::Main.main"
+                && edge["to"] == "Lib::Store.Item"
+        })
+        .collect();
+    assert_eq!(uses_item.len(), 1, "{edges:?}");
+    let _ = std::fs::remove_dir_all(&scratch);
+}
