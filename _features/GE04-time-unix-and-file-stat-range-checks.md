@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
-| 関連 | [E08](_completed/E08-os-api.md)（`Time.unix` と `File.stat` を追加したチケット）, [W11](_completed/W11-windows-os-api.md)（Windows の時計と更新時刻の変換を追加したチケット）, [GC11](GC11-wasi-env-var-nul-and-pre-1970-mtime.md)（WASI の `File.stat` の更新時刻を直す。`tests/os.mjs` の `metadata` と、仕様の `modified_ns` の説明を両方のチケットが変える。どちらを先に直してもよい）, [GC15](GC15-os-interrupted-reaches-the-caller.md)（同じ `tz_os_stat` の `stat`・`lstat` の呼び出しを、`EINTR` で再試行するように変える。変更する行は重ならない）, [GC98](GC98-process-run-overlap-sigpipe-and-inherited-pipe.md)・[GC87](GC87-file-close-hangs-after-trapped-read.md)（同じ `src/runtime/os.c` の別の関数と `tests/os_runtime.c` を変える） |
+| 関連 | [E08](_completed/E08-os-api.md)（`Time.unix` と `File.stat` を追加したチケット）, [W11](_completed/W11-windows-os-api.md)（Windows の時計と更新時刻の変換を追加したチケット）, [GC11](GC11-wasi-env-var-nul-and-pre-1970-mtime.md)（WASI の `File.stat` の更新時刻を直す。`tests/os.mjs` の `metadata` と、仕様の `modified_ns` の説明を両方のチケットが変える。どちらを先に直してもよい）, [GC15](GC15-os-interrupted-reaches-the-caller.md)（同じ `tz_os_stat` の `stat`・`lstat` の呼び出しを、`EINTR` で再試行するように変える。変更する行は重ならない）, [GC98](_completed/GC98-process-run-overlap-sigpipe-and-inherited-pipe.md)・[GC87](GC87-file-close-hangs-after-trapped-read.md)（同じ `src/runtime/os.c` の別の関数と `tests/os_runtime.c` を変える） |
 | 親 | [PW25](../_perfs/PW25-wave25-p3-backend-runtime-os-net-and-platform-ffi.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -235,4 +235,4 @@ let modified_last_second_clamped (nsec:int{145224192 < nsec /\ nsec < 1000000000
 - WASI の `File.stat` が、1970 年より前の更新時刻を `9223372036854775807` にする不具合（[GC11](GC11-wasi-env-var-nul-and-pre-1970-mtime.md)）。
 - `Time.msleep` のミリ秒からの変換。形式モデルで調べ、誤りは見つかっていません。
 - 日付・曜日・タイムゾーンの計算。`std/Time.tz` にはこれらの関数がありません。
-- 同じファイルの `Process.run` の欠陥（[GC98](GC98-process-run-overlap-sigpipe-and-inherited-pipe.md)）。
+- 同じファイルの `Process.run` の欠陥（[GC98](_completed/GC98-process-run-overlap-sigpipe-and-inherited-pipe.md)）。

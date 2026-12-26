@@ -37,7 +37,7 @@
 
 - `main` の最新の `ci.yml` が成功していること。
 - 着手する子チケットの再現プログラムが、その時点のコンパイラでも再現すること。先行する修正ですでに解消していた場合は、解消したコミットと回帰テストを子チケットに記録して閉じること。
-- 別 Wave にある前提チケット（GB51 は [PW17](PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) の [GB37](../_features/GB37-false-deadlock-while-host-thread-will-wake.md)、GB51 は [PW16](_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) の [GB36](../_features/_completed/GB36-trap-boundary-restores-caller-thread-state.md)）を先に `main` へ着地させてから、該当する子チケットに着手すること。
+- 別 Wave にある前提チケット（GB51 は [PW17](_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) の [GB37](../_features/_completed/GB37-false-deadlock-while-host-thread-will-wake.md)、GB51 は [PW16](_completed/PW16-wave16-p1-codegen-thinlto-wasm-abi-and-ffi.md) の [GB36](../_features/_completed/GB36-trap-boundary-restores-caller-thread-state.md)）を先に `main` へ着地させてから、該当する子チケットに着手すること。
 - 先行する優先度の Wave（`PW12`〜`PW21`）と同じファイルを変更するチケットは、先行 Wave 側の該当チケットが `main` にマージされた後に着手すること。
 
 ### 停止条件

@@ -7,9 +7,9 @@
 | 優先度 | P1（再帰も `extern` もない正しいプログラムが異常終了する。`-O0` と `tsuzuri test` の既定では 640 バイトの `[ubyte; 640]` で、既定の `-O3` では `[[bool; 48]; 48]` を入れ替える関数の入れ子で起きる。溢れはガードページで止まる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 後続 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | PM13・A45・TZ02 |
-| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 親 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（言語の意味も文書の約束も変えない。見積もりを、文書のとおり実際より小さくならない値に直す） |

@@ -6,7 +6,7 @@
 | 分類 | 性能（並行ランタイム `tzroutine`・フォークジョイン低遅延化） |
 | 優先度 | P2（`cpp/task_parallel` の 1 呼び出しあたり 18 回ヒープ確保・50 回超ロック獲得・直列カーネル起床連鎖・呼び出しスレッド休眠を解消し、0.2911 ms 対 Blood 0.2506 ms の 40.5 µs 差を詰める） |
 | 規模 | M |
-| 依存 | ([GC19](../_features/GC19-wake-an-idle-processor-after-handoff-and-yield.md)) |
+| 依存 | ([GC19](../_features/_completed/GC19-wake-an-idle-processor-after-handoff-and-yield.md)) |
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [PR46](_completed/PR46-tzroutine-worker-burst-adaptive-spin.md)・[TZ01](../_features/_completed/TZ01-tzroutine-runtime.md)・[TZ11](../_features/_completed/TZ11-parallel-on-scheduler.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
@@ -40,7 +40,7 @@
 
 ## 進め方
 
-[GC19](../_features/GC19-wake-an-idle-processor-after-handoff-and-yield.md) 完了後に同じファイル（`src/runtime/tzroutine.c`）を触る前提で以下を実装する。
+[GC19](../_features/_completed/GC19-wake-an-idle-processor-after-handoff-and-yield.md) 完了後に同じファイル（`src/runtime/tzroutine.c`）を触る前提で以下を実装する。
 
 1. **`tzr_scope` と `tzr_scope_child[<= 32]` のスタック一括確保**: `n <= 32` では呼び出しスタック（超過時のみ 1 回の連続ヒープ確保）に配置し、16〜18 回の `malloc`/`free` とクロススレッド解放をゼロにする。
 2. **バッチ G 確保・一括投入（`tzr_spawn_batch`）**: `tsuzuri_tz_scope_run` および `tsuzuri_tz_parallel`（`tzroutine.c:3844-3860`）で、`k` 個の G を `gfree_lock` 1 回・`tzr_sched.lock` 1 回で一括確保・一括投入する。

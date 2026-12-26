@@ -7,9 +7,9 @@
 | 優先度 | P1（A は、小数第 1 位までの数の組の約 3% で、エラーを出さずに 1 小さい商を返す。B は、絶対値が 2^-1021 より小さい除数だけで起きる P3 の誤りで、同じファイルを直すので一緒に扱う） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 後続 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC01・NC06・NC21 |
-| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 親 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試し、分数で計算した厳密な値とも比べた。複製では、`math.ll` を LLVM 23.1.8 で作り、GB49 と GB50 の修正も入れて、`suite_numeric` の 215 件と `tests/math.mjs --nc01-only` が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある値を返すように直すだけである） |

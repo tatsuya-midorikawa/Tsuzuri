@@ -7,9 +7,9 @@
 | 優先度 | P1（対称な系や、同じ部品を並べた系の行列で起きる。A・C は誤った固有ベクトルを、D は誤った固有値を `Result.Ok` で返すので、呼び出し側は気付けない。B は、状態の半分が吸収状態である 10 状態のマルコフ連鎖の 6 % がエラーになり、避ける方法がない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 後続 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC08・NC09 |
-| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 親 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。C と、B の 2 つ目の原因は起草のときに、D は修正を試したときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試し、native の `-O0`・`-O3`・`--backend fast`・AddressSanitizer と、wasm32 の `-O0`・`-O3` で直ることを確かめた。GD40 と GD45 の修正も同時に当てた複製で、`suite_numeric` の `linalg::`・`polynomial::`・`tensor_ops::` のテスト 11 個が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある結果を返すように直すだけである） |
