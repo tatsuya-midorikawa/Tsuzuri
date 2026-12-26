@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | PM13・PM02・TZ02 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（GB08 の再現を確かめているときに見つけ、別の担当が反証を試みて再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（言語の意味も文書の約束も変えない。見積もりを、文書のとおり実際より小さくならない値に直す） |
 | 影響 | `tzroutine { ... }` を起動する native のプログラムの `-O1`〜`-O3`（既定は `-O3`）。macOS arm64 で確かめた。`-O0` と `--backend fast` では起きない。見積もりとインライン展開はターゲットに共通なので、Linux と Windows でも起きる【推定】。WebAssembly は見積もりを使わない |
@@ -158,15 +158,31 @@ def outer :: i64 -> i64 = \seed ->
 
 ## 受け入れ条件
 
-- [ ] `TSUZURI_TZROUTINE_STACK_KIB` を付けずに `Main.tz` を `-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` で実行すると、どれも `758` を出力して終了コード 0 で終わる。
-- [ ] `inner`・`outer` のプログラムが、`-O0` と `-O3` で `399` を出力して終了コード 0 で終わる。
-- [ ] 「現状」の `IO.map` の形が、`-O0` と `-O3` で `400` を出力して終了コード 0 で終わる。
-- [ ] GB08 の `Main.tz` が、既定の設定で 5 回とも `changed 0` を出力する。
-- [ ] `digest` に `@inline(never)` を付けた `Main.tz` では、`tsuzuri build -O0 --emit llvm` の出力に `@tsuzuri_tz_spawn_sized` の呼び出しが残る（展開されない関数の分は足さない）。
-- [ ] 小さいスタックが選ばれるプログラムが減らない: `tests/tzroutine.rs` の `sizes_bounded_tzroutines_and_falls_back_for_recursion_indirect_and_extern` が、GB07 の修正を当てる前も後も、期待する値を変えずに通る。
-- [ ] `cargo test --locked --lib tzroutine_stack::`、`cargo nextest run --locked --test suite_concurrency tzroutine::`、`node tests/tzroutine.mjs target/debug/tsuzuri` が通る。
+- [x] `TSUZURI_TZROUTINE_STACK_KIB` を付けずに `Main.tz` を `-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` で実行すると、どれも `758` を出力して終了コード 0 で終わる。
+- [x] `inner`・`outer` のプログラムが、`-O0` と `-O3` で `399` を出力して終了コード 0 で終わる。
+- [x] 「現状」の `IO.map` の形が、`-O0` と `-O3` で `400` を出力して終了コード 0 で終わる。
+- [x] GB08 の `Main.tz` が、既定の設定で 5 回とも `changed 0` を出力する。
+- [x] `digest` に `@inline(never)` を付けた `Main.tz` では、`tsuzuri build -O0 --emit llvm` の出力に `@tsuzuri_tz_spawn_sized` の呼び出しが残る（展開されない関数の分は足さない）。
+- [x] 小さいスタックが選ばれるプログラムが減らない: `tests/tzroutine.rs` の `sizes_bounded_tzroutines_and_falls_back_for_recursion_indirect_and_extern` が、GB07 の修正を当てる前も後も、期待する値を変えずに通る。
+- [x] `cargo test --locked --lib tzroutine_stack::`、`cargo nextest run --locked --test suite_concurrency tzroutine::`、`node tests/tzroutine.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - 配列やタプルの値の退避を小さく数える誤り。同じファイルの別の原因なので、GB07 で直す。1 つずつマージする。
 - C のランタイムを IR として結合する出力（`--emit bitcode` と、macOS の `-g --emit object`）で、ランタイムの関数が展開される場合。`Net.read` の 64 KiB のバッファが呼び出し元の frame に残る可能性がある【推定】。確かめていない。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/llvm_tzroutine_stack.rs`: `FunctionSummary` に `noinline`・`alwaysinline`・`call_counts`（`BTreeMap<&str, usize>`）、`StackSolver` に `edge_counts`・`effective_memo`・`inline_memo`、`IoBounds` に `inline_bytes` を追加。`effective_frame_of`（`E(f)`）、`inline_of`（`I(g)`）、`callee_inline_contribution`（`alwaysinline` 呼び出し先から `E(h)` を差し引く）、および `stack_of` の上位 2 つのインライン増分（`best1` / `best2`）を用いた兄弟増分加算（`leaf_helper_max`・`extra_leaf_bytes`・`io_runs` を含む）を実装。
+  - 単体テスト `accounts_for_llvm_inlining_and_avoids_double_counting_alwaysinline` を追加（60,000 バイト `alloca` の入れ子呼出しが `@tsuzuri_tz_go`、`noinline` なら `@tsuzuri_tz_spawn_sized`、同一関数 2 回呼出しが `@tsuzuri_tz_go`、10,000 バイト `alwaysinline` 関数 3 回呼出しが 3 回分で 4 回分にならないこと）。
+  - `tests/tzroutine.mjs`: `Main.tz`（`-O0`・`-O1`・`-O2`・`-O3`・`-O0 --backend fast` → `758`）、`inner`/`outer`（`-O0`・`-O3` → `399`）、`IO.map`（`-O0`・`-O3` → `400`）、`@inline(never) digest`（`-O0 --emit llvm` に `@tsuzuri_tz_spawn_sized` が残る）を追加。
+  - `docs/architecture/05-llvm-wasm-and-abi.md`: PM13 の節にインライン展開増分 `I(g)` と `alwaysinline` の二重計上防止を追記（`docs/architecture.md` の再生成はバッチ統合時に実施）。
+- 検証（macOS arm64）:
+  - 修正前再現: `Main.tz` の `-O3` 実行が `trap: stack overflow`（終了コード 1）。
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo test --locked --lib tzroutine_stack::`: 7/7 通過。
+  - `cargo nextest run --locked --test suite_concurrency tzroutine::`: 通過（`sizes_bounded_tzroutines_and_falls_back_for_recursion_indirect_and_extern` を変更なしで維持）。
+  - GB08 の `Main.tz`（`-O3` 既定）: 5/5 回 `changed 0`。
+  - `node scripts/slot.mjs -- node tests/tzroutine.mjs target/debug/tsuzuri`: `tzroutine: 274 runs passed`。
+- `tsuzuri-docs`: 更新不要（文書どおりの保守的見積もりへの修正）。

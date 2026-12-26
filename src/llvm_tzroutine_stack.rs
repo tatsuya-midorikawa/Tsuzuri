@@ -588,8 +588,11 @@ struct FunctionSummary<'a> {
     name: &'a str,
     raw_frame: Option<u64>,
     has_unbounded_op: bool,
+    noinline: bool,
+    alwaysinline: bool,
     extra_leaf_bytes: u64,
     callees: BTreeSet<&'a str>,
+    call_counts: BTreeMap<&'a str, usize>,
     constructed_desc: Option<&'a str>,
     io_runs: Vec<(&'a str, IoExpr<'a>)>,
     io_returns: Option<Vec<IoExpr<'a>>>,
@@ -960,6 +963,10 @@ fn analyze_function<'a>(
     let def_call = callable(header, true)?;
     let fn_name = def_call.name;
     let params_str = &header[def_call.open + 1..def_call.close];
+    let attrs = &header[def_call.close + 1..];
+    let noinline = attrs.split_whitespace().any(|tok| tok == "noinline");
+    let alwaysinline = !noinline && attrs.split_whitespace().any(|tok| tok == "alwaysinline");
+    let mut call_counts: BTreeMap<&'a str, usize> = BTreeMap::new();
 
     let mut frame_bytes = FRAME_PROLOGUE_BYTES;
     if header.contains("\"tz-cpu\"=\"") {
@@ -970,8 +977,11 @@ fn analyze_function<'a>(
             name: fn_name,
             raw_frame: None,
             has_unbounded_op: true,
+            noinline,
+            alwaysinline,
             extra_leaf_bytes: 0,
             callees: BTreeSet::new(),
+            call_counts,
             constructed_desc: None,
             io_runs: Vec::new(),
             io_returns: None,
@@ -1032,8 +1042,11 @@ fn analyze_function<'a>(
                 name: fn_name,
                 raw_frame: None,
                 has_unbounded_op: true,
+                noinline,
+                alwaysinline,
                 extra_leaf_bytes,
                 callees,
+                call_counts,
                 constructed_desc,
                 io_runs,
                 io_returns: None,
@@ -1049,8 +1062,11 @@ fn analyze_function<'a>(
                     name: fn_name,
                     raw_frame: None,
                     has_unbounded_op: true,
+                    noinline,
+                    alwaysinline,
                     extra_leaf_bytes,
                     callees,
+                    call_counts,
                     constructed_desc,
                     io_runs,
                     io_returns: None,
@@ -1061,8 +1077,11 @@ fn analyze_function<'a>(
                     name: fn_name,
                     raw_frame: None,
                     has_unbounded_op: true,
+                    noinline,
+                    alwaysinline,
                     extra_leaf_bytes,
                     callees,
+                    call_counts,
                     constructed_desc,
                     io_runs,
                     io_returns: None,
@@ -1073,8 +1092,11 @@ fn analyze_function<'a>(
                     name: fn_name,
                     raw_frame: None,
                     has_unbounded_op: true,
+                    noinline,
+                    alwaysinline,
                     extra_leaf_bytes,
                     callees,
+                    call_counts,
                     constructed_desc,
                     io_runs,
                     io_returns: None,
@@ -1140,8 +1162,11 @@ fn analyze_function<'a>(
                     name: fn_name,
                     raw_frame: None,
                     has_unbounded_op: true,
+                    noinline,
+                    alwaysinline,
                     extra_leaf_bytes,
                     callees,
+                    call_counts,
                     constructed_desc,
                     io_runs,
                     io_returns: None,
@@ -1152,8 +1177,11 @@ fn analyze_function<'a>(
                     name: fn_name,
                     raw_frame: None,
                     has_unbounded_op: true,
+                    noinline,
+                    alwaysinline,
                     extra_leaf_bytes,
                     callees,
+                    call_counts,
                     constructed_desc,
                     io_runs,
                     io_returns: None,
@@ -1206,6 +1234,7 @@ fn analyze_function<'a>(
                     extra_leaf_bytes = extra_leaf_bytes.max(512);
                 } else {
                     callees.insert(call.name);
+                    *call_counts.entry(call.name).or_insert(0) += 1;
                 }
             } else if call.name.starts_with("@tz.fn.IO.run") && arg_parts.len() == 1 {
                 let arg_tok = last_operand_token(arg_parts[0]);
@@ -1213,9 +1242,11 @@ fn analyze_function<'a>(
                     io_runs.push((call.name, expr));
                 } else {
                     callees.insert(call.name);
+                    *call_counts.entry(call.name).or_insert(0) += 1;
                 }
             } else {
                 callees.insert(call.name);
+                *call_counts.entry(call.name).or_insert(0) += 1;
             }
 
             if let Some((lhs, rhs)) = trimmed.split_once(" = ")
@@ -1309,8 +1340,11 @@ fn analyze_function<'a>(
                     name: fn_name,
                     raw_frame: None,
                     has_unbounded_op: true,
+                    noinline,
+                    alwaysinline,
                     extra_leaf_bytes,
                     callees,
+                    call_counts,
                     constructed_desc,
                     io_runs,
                     io_returns: None,
@@ -1321,8 +1355,11 @@ fn analyze_function<'a>(
                     name: fn_name,
                     raw_frame: None,
                     has_unbounded_op: true,
+                    noinline,
+                    alwaysinline,
                     extra_leaf_bytes,
                     callees,
+                    call_counts,
                     constructed_desc,
                     io_runs,
                     io_returns: None,
@@ -1357,8 +1394,11 @@ fn analyze_function<'a>(
         name: fn_name,
         raw_frame: Some(frame_bytes),
         has_unbounded_op,
+        noinline,
+        alwaysinline,
         extra_leaf_bytes,
         callees,
+        call_counts,
         constructed_desc,
         io_runs,
         io_returns: (saw_io_ret && all_io_rets_known && !io_returns.is_empty())
@@ -1431,6 +1471,7 @@ enum MemoState<T> {
 struct IoBounds {
     run_bytes: u64,
     drop_bytes: u64,
+    inline_bytes: u64,
 }
 
 struct StackSolver<'a, 'b> {
@@ -1438,14 +1479,108 @@ struct StackSolver<'a, 'b> {
     name_to_id: &'b BTreeMap<&'a str, usize>,
     descs: &'b BTreeMap<&'a str, ClosureDesc<'a>>,
     edges: &'b [Vec<usize>],
+    edge_counts: &'b [Vec<usize>],
     leaf_helper_max: &'b [Option<u64>],
     in_cycle: &'b [bool],
     closure_drop_frame: u64,
+    effective_memo: Vec<MemoState<u64>>,
+    inline_memo: Vec<MemoState<u64>>,
     stack_memo: Vec<MemoState<u64>>,
     io_memo: Vec<MemoState<IoBounds>>,
 }
 
 impl<'a, 'b> StackSolver<'a, 'b> {
+    /// Effective own frame `E(f)`: `F(f)` plus `count * E(h)` for every `alwaysinline` callee `h`
+    /// (always inlined even at `-O0`, where Clang does not share stack slots across calls; GB09).
+    fn effective_frame_of(&mut self, id: usize) -> Option<u64> {
+        match self.effective_memo[id] {
+            MemoState::Done(res) => return res,
+            MemoState::Visiting => return None,
+            MemoState::Unvisited => {}
+        }
+        if self.in_cycle[id] || self.summaries[id].has_unbounded_op {
+            self.effective_memo[id] = MemoState::Done(None);
+            return None;
+        }
+        let Some(mut total) = self.summaries[id].raw_frame else {
+            self.effective_memo[id] = MemoState::Done(None);
+            return None;
+        };
+        self.effective_memo[id] = MemoState::Visiting;
+        for idx in 0..self.edges[id].len() {
+            let v = self.edges[id][idx];
+            if self.summaries[v].alwaysinline {
+                let count = self.edge_counts[id][idx] as u64;
+                let Some(callee_e) = self.effective_frame_of(v) else {
+                    self.effective_memo[id] = MemoState::Done(None);
+                    return None;
+                };
+                let Some(next) = callee_e
+                    .checked_mul(count)
+                    .and_then(|add| total.checked_add(add))
+                else {
+                    self.effective_memo[id] = MemoState::Done(None);
+                    return None;
+                };
+                total = next;
+            }
+        }
+        self.effective_memo[id] = MemoState::Done(Some(total));
+        Some(total)
+    }
+
+    /// Bytes a callee `g` can contribute when LLVM inlines `g` into its caller (`I(g)`): 0 for
+    /// `noinline`, recursive, or missing-body functions; otherwise `E(g)` plus the largest child
+    /// inline contribution (at `-O1..=-O3` non-overlapping sibling allocas share stack slots).
+    fn inline_of(&mut self, id: usize) -> Option<u64> {
+        match self.inline_memo[id] {
+            MemoState::Done(res) => return res,
+            MemoState::Visiting => return None,
+            MemoState::Unvisited => {}
+        }
+        if self.in_cycle[id]
+            || self.summaries[id].has_unbounded_op
+            || self.summaries[id].noinline
+            || self.summaries[id].raw_frame.is_none()
+        {
+            self.inline_memo[id] = MemoState::Done(Some(0));
+            return Some(0);
+        }
+        let Some(own_e) = self.effective_frame_of(id) else {
+            self.inline_memo[id] = MemoState::Done(None);
+            return None;
+        };
+        self.inline_memo[id] = MemoState::Visiting;
+        let mut max_child_inline = 0u64;
+        for idx in 0..self.edges[id].len() {
+            let v = self.edges[id][idx];
+            let Some(child_i) = self.callee_inline_contribution(v) else {
+                self.inline_memo[id] = MemoState::Done(None);
+                return None;
+            };
+            max_child_inline = max_child_inline.max(child_i);
+        }
+        for idx in 0..self.summaries[id].io_runs.len() {
+            let expr_cloned = self.summaries[id].io_runs[idx].1.clone();
+            if let Some(bounds) = self.eval_io_expr(&expr_cloned, 0) {
+                max_child_inline = max_child_inline.max(bounds.inline_bytes);
+            }
+        }
+        let res = own_e.checked_add(max_child_inline);
+        self.inline_memo[id] = MemoState::Done(res);
+        res
+    }
+
+    fn callee_inline_contribution(&mut self, v: usize) -> Option<u64> {
+        let full_i = self.inline_of(v)?;
+        if self.summaries[v].alwaysinline && !self.in_cycle[v] {
+            let e = self.effective_frame_of(v)?;
+            Some(full_i.saturating_sub(e))
+        } else {
+            Some(full_i)
+        }
+    }
+
     fn stack_of(&mut self, id: usize) -> Option<u64> {
         match self.stack_memo[id] {
             MemoState::Done(res) => return res,
@@ -1456,22 +1591,50 @@ impl<'a, 'b> StackSolver<'a, 'b> {
             self.stack_memo[id] = MemoState::Done(None);
             return None;
         }
-        let (Some(own), Some(mut max_callee)) =
-            (self.summaries[id].raw_frame, self.leaf_helper_max[id])
+        let (Some(own_e), Some(helper_max)) =
+            (self.effective_frame_of(id), self.leaf_helper_max[id])
         else {
             self.stack_memo[id] = MemoState::Done(None);
             return None;
         };
-        max_callee = max_callee.max(self.summaries[id].extra_leaf_bytes);
         self.stack_memo[id] = MemoState::Visiting;
+
+        let mut calls: Vec<(u64, u64)> = Vec::new();
+        let mut best1 = 0u64;
+        let mut best2 = 0u64;
+        let mut record_inline = |val: u64, count: usize| {
+            for _ in 0..count.min(2) {
+                if val >= best1 {
+                    best2 = best1;
+                    best1 = val;
+                } else if val > best2 {
+                    best2 = val;
+                }
+            }
+        };
 
         for idx in 0..self.edges[id].len() {
             let v = self.edges[id][idx];
-            let Some(callee_stack) = self.stack_of(v) else {
+            let count = self.edge_counts[id][idx];
+            let Some(callee_stack_full) = self.stack_of(v) else {
                 self.stack_memo[id] = MemoState::Done(None);
                 return None;
             };
-            max_callee = max_callee.max(callee_stack);
+            let Some(callee_inline) = self.callee_inline_contribution(v) else {
+                self.stack_memo[id] = MemoState::Done(None);
+                return None;
+            };
+            let callee_stack = if self.summaries[v].alwaysinline {
+                let Some(callee_e) = self.effective_frame_of(v) else {
+                    self.stack_memo[id] = MemoState::Done(None);
+                    return None;
+                };
+                callee_stack_full.saturating_sub(callee_e)
+            } else {
+                callee_stack_full
+            };
+            record_inline(callee_inline, count);
+            calls.push((callee_stack, callee_inline));
         }
         for idx in 0..self.summaries[id].io_runs.len() {
             let (run_fn, ref expr) = self.summaries[id].io_runs[idx];
@@ -1490,10 +1653,27 @@ impl<'a, 'b> StackSolver<'a, 'b> {
             };
             let drop_total = self.closure_drop_frame.checked_add(bounds.drop_bytes)?;
             let run_total = run_frame.checked_add(bounds.run_bytes.max(drop_total))?;
-            max_callee = max_callee.max(run_total);
+            record_inline(bounds.inline_bytes, 1);
+            calls.push((run_total, bounds.inline_bytes));
         }
 
-        let res = own.checked_add(max_callee);
+        let Some(mut max_callee) = helper_max
+            .max(self.summaries[id].extra_leaf_bytes)
+            .checked_add(best1)
+        else {
+            self.stack_memo[id] = MemoState::Done(None);
+            return None;
+        };
+        for (call_stack, call_inline) in calls {
+            let other_inline = if call_inline == best1 { best2 } else { best1 };
+            let Some(total_call) = call_stack.checked_add(other_inline) else {
+                self.stack_memo[id] = MemoState::Done(None);
+                return None;
+            };
+            max_callee = max_callee.max(total_call);
+        }
+
+        let res = own_e.checked_add(max_callee);
         self.stack_memo[id] = MemoState::Done(res);
         res
     }
@@ -1514,6 +1694,7 @@ impl<'a, 'b> StackSolver<'a, 'b> {
         self.io_memo[id] = MemoState::Visiting;
         let mut max_run = 0u64;
         let mut max_drop = 0u64;
+        let mut max_inline = 0u64;
         for expr in &rets {
             let Some(b) = self.eval_io_expr(expr, depth + 1) else {
                 self.io_memo[id] = MemoState::Done(None);
@@ -1521,10 +1702,12 @@ impl<'a, 'b> StackSolver<'a, 'b> {
             };
             max_run = max_run.max(b.run_bytes);
             max_drop = max_drop.max(b.drop_bytes);
+            max_inline = max_inline.max(b.inline_bytes);
         }
         let out = Some(IoBounds {
             run_bytes: max_run,
             drop_bytes: max_drop,
+            inline_bytes: max_inline,
         });
         self.io_memo[id] = MemoState::Done(out);
         out
@@ -1539,6 +1722,7 @@ impl<'a, 'b> StackSolver<'a, 'b> {
                 let desc = self.descs.get(desc_name)?;
                 let apply_id = *self.name_to_id.get(desc.apply)?;
                 let run_bytes = self.stack_of(apply_id)?;
+                let inline_bytes = self.inline_of(apply_id)?;
                 let drop_bytes = match desc.drop {
                     Some(drop_fn) => {
                         let drop_id = *self.name_to_id.get(drop_fn)?;
@@ -1549,6 +1733,7 @@ impl<'a, 'b> StackSolver<'a, 'b> {
                 Some(IoBounds {
                     run_bytes,
                     drop_bytes,
+                    inline_bytes,
                 })
             }
             IoExpr::FromCall(callee_name) => {
@@ -1564,6 +1749,7 @@ impl<'a, 'b> StackSolver<'a, 'b> {
                 let t_desc = self.descs.get(transform_desc)?;
                 let t_apply_id = *self.name_to_id.get(t_desc.apply)?;
                 let t_run = self.stack_of(t_apply_id)?;
+                let t_inline = self.inline_of(t_apply_id)?;
                 let t_drop = match t_desc.drop {
                     Some(drop_fn) => {
                         let drop_id = *self.name_to_id.get(drop_fn)?;
@@ -1604,6 +1790,7 @@ impl<'a, 'b> StackSolver<'a, 'b> {
                 Some(IoBounds {
                     run_bytes,
                     drop_bytes,
+                    inline_bytes: inner_b.inline_bytes.max(t_inline),
                 })
             }
         }
@@ -1673,6 +1860,7 @@ pub(crate) fn with_sized_spawns(ir: String) -> String {
 
     let count = summaries.len();
     let mut edges: Vec<Vec<usize>> = vec![Vec::new(); count];
+    let mut edge_counts: Vec<Vec<usize>> = vec![Vec::new(); count];
     let mut leaf_helper_max: Vec<Option<u64>> = vec![Some(0); count];
 
     for (id, summary) in summaries.iter().enumerate() {
@@ -1685,6 +1873,7 @@ pub(crate) fn with_sized_spawns(ir: String) -> String {
         for &callee in &summary.callees {
             if let Some(&target_id) = name_to_id.get(callee) {
                 edges[id].push(target_id);
+                edge_counts[id].push(summary.call_counts.get(callee).copied().unwrap_or(1));
             } else if let Some(helper_bytes) =
                 bounded_runtime_helper_bytes(callee, has_owned_timer_drop)
             {
@@ -1715,9 +1904,12 @@ pub(crate) fn with_sized_spawns(ir: String) -> String {
         name_to_id: &name_to_id,
         descs: &descs,
         edges: &edges,
+        edge_counts: &edge_counts,
         leaf_helper_max: &leaf_helper_max,
         in_cycle: &in_cycle,
         closure_drop_frame,
+        effective_memo: vec![MemoState::Unvisited; count],
+        inline_memo: vec![MemoState::Unvisited; count],
         stack_memo: vec![MemoState::Unvisited; count],
         io_memo: vec![MemoState::Unvisited; count],
     };
@@ -2198,6 +2390,119 @@ declare void @tsuzuri_tz_go(ptr, ptr)
                 "call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.agg_huge.0, ptr null)"
             ),
             "aggregate > 4096 bytes must keep @tsuzuri_tz_go:\n{out}"
+        );
+    }
+
+    #[test]
+    fn accounts_for_llvm_inlining_and_avoids_double_counting_alwaysinline() {
+        // 1. Nested calls to an inlineable 60,000-byte leaf exceed 128 KiB and fall back to go.
+        let make_ir = |leaf_attr: &str| {
+            format!(
+                "\
+define internal i64 @tz.fn.Main.leaf(i64 %x) nounwind {leaf_attr} {{
+entry:
+  %buf = alloca [7500 x i64], align 16
+  ret i64 %x
+}}
+define internal i64 @tz.fn.Main.a(i64 %x) nounwind {{
+entry:
+  %r = call i64 @tz.fn.Main.leaf(i64 %x)
+  ret i64 %r
+}}
+define internal i64 @tz.fn.Main.b(i64 %x) nounwind {{
+entry:
+  %k = call i64 @tz.fn.Main.leaf(i64 %x)
+  %r = call i64 @tz.fn.Main.a(i64 %k)
+  ret i64 %r
+}}
+define internal void @tz.tzroutine.start.$once.nested.0(ptr %env) {{
+entry:
+  %r = call i64 @tz.fn.Main.b(i64 1)
+  ret void
+}}
+define i32 @main() {{
+entry:
+  call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.nested.0, ptr null)
+  ret i32 0
+}}
+declare void @tsuzuri_tz_go(ptr, ptr)
+"
+            )
+        };
+        let inline_out = with_sized_spawns(make_ir(""));
+        assert!(
+            inline_out.contains(
+                "call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.nested.0, ptr null)"
+            ),
+            "inlineable nested leaf must fall back to @tsuzuri_tz_go:\n{inline_out}"
+        );
+        let noinline_out = with_sized_spawns(make_ir("noinline"));
+        assert!(
+            noinline_out.contains(
+                "call void @tsuzuri_tz_spawn_sized(ptr @tz.tzroutine.start.$once.nested.0, ptr null, i64 "
+            ),
+            "noinline leaf must stay sized:\n{noinline_out}"
+        );
+
+        // 2. Two calls to the same inlineable leaf count one sibling inline copy alongside the
+        //    deepest call; three calls to an alwaysinline helper count its frame 3 times (not 4).
+        let ir = "\
+define internal i64 @tz.fn.Main.pair_leaf(i64 %x) nounwind {
+entry:
+  %buf = alloca [7500 x i64], align 16
+  ret i64 %x
+}
+define internal void @tz.tzroutine.start.$once.twice.0(ptr %env) {
+entry:
+  %a = call i64 @tz.fn.Main.pair_leaf(i64 1)
+  %b = call i64 @tz.fn.Main.pair_leaf(i64 %a)
+  ret void
+}
+define internal i64 @tz.fn.Main.helper(i64 %x) nounwind alwaysinline {
+entry:
+  %buf = alloca [10000 x i8], align 16
+  ret i64 %x
+}
+define internal void @tz.tzroutine.start.$once.triple.0(ptr %env) {
+entry:
+  %a = call i64 @tz.fn.Main.helper(i64 1)
+  %b = call i64 @tz.fn.Main.helper(i64 %a)
+  %c = call i64 @tz.fn.Main.helper(i64 %b)
+  ret void
+}
+define i32 @main() {
+entry:
+  call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.twice.0, ptr null)
+  call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.triple.0, ptr null)
+  ret i32 0
+}
+declare void @tsuzuri_tz_go(ptr, ptr)
+";
+        let out = with_sized_spawns(ir.to_owned());
+        assert!(
+            out.contains(
+                "call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.twice.0, ptr null)"
+            ),
+            "calling 60 KiB inlineable leaf twice must exceed 128 KiB:\n{out}"
+        );
+        let triple_line = out
+            .lines()
+            .find(|l| {
+                l.contains("@tsuzuri_tz_spawn_sized")
+                    && l.contains("@tz.tzroutine.start.$once.triple.0")
+            })
+            .unwrap_or_else(|| panic!("expected sized spawn for triple:\n{out}"));
+        let triple_bytes: u64 = triple_line
+            .rsplit_once("i64 ")
+            .unwrap()
+            .1
+            .trim_end_matches(')')
+            .parse()
+            .unwrap();
+        let bound = triple_bytes - SAFETY_MARGIN_BYTES;
+        assert!(
+            (30_000..40_000).contains(&bound),
+            "3 calls to 10 KiB alwaysinline helper must count 3x (not 4x), got bound={bound}"
         );
     }
 }
