@@ -3507,3 +3507,122 @@ export def tail_arc :: i64 -> i64 = \n ->
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gc40_counted_loops_in_computation_bodies() {
+    let accepted = [
+        r#"
+def main :: unit -> i32 = \() ->
+    let mut total = 0
+    for i = 1 to 3 do
+        total = total + i
+    do! IO.puts $"{total}"
+    0
+"#,
+        r#"
+def main :: unit -> i32 = \() ->
+    do! IO.puts "start"
+    let mut total = 0
+    for i = 1 to 3 do
+        total = total + i
+    0
+"#,
+        r#"
+def main :: unit -> i32 = \() ->
+    let mut total = 0
+    for i = 1 to 3 do
+        total = total + i
+    do Debug.print $"{total}"
+    0
+"#,
+        r#"
+def sum_to :: i64 -> i64 = \n ->
+    let mut total = 0
+    for i = 1 to n do
+        total = total + i
+    return total
+"#,
+        r#"
+def down :: i64 -> unit = \n ->
+    for i = n downto 1 do
+        Debug.print $"{i}"
+    do! IO.puts "end"
+"#,
+        r#"
+def nested :: bool -> unit = \flag ->
+    if flag then
+        for i = 1 to 3 do
+            Debug.print $"{i}"
+    for i = 1 to 2 do
+        for j = 1 to 2 do
+            Debug.print $"{i + j}"
+    do! IO.puts "done"
+"#,
+        r#"
+def in_io :: i64 -> IO<i64> = \n -> IO {
+    let mut total = 0
+    for i = 1 to n do
+        total = total + i
+    for j = 2i8u downto 0i8u do
+        total = total + j as i64
+    return total
+}
+"#,
+        r#"
+def in_routine :: unit -> unit = \() ->
+    let _ = tzroutine {
+        let mut total = 0
+        for i = 1 to 3 do
+            total = total + i
+        do! IO.puts $"{total}"
+    }
+    ()
+"#,
+        r#"
+let mut total = 0
+for i = 1 to 3 do
+    total = total + i
+do! IO.puts $"{total}"
+0
+"#,
+        r#"
+def self_do :: i64 -> unit = \n ->
+    for i = n downto 1 do
+        do! IO.puts $"{i}"
+"#,
+    ];
+    for source in accepted {
+        let module = analyze_modules(&[("Main.tz", source)])
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+        for wasm in [false, true] {
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        }
+        let formatted =
+            tsuzuri::formatter::format_source("Main.tz", source, tsuzuri::syntax::SourceKind::Code)
+                .unwrap();
+        analyze_modules(&[("Main.tz", &formatted.formatted)]).unwrap_or_else(|error| {
+            panic!("{}\n{}: {}", formatted.formatted, error.code, error.message)
+        });
+    }
+
+    let err_range = analyze_modules(&[(
+        "Main.tz",
+        "def f :: Maybe<i64> = { let! x = Some 1; for i = 1 to 3 do { do! Some () }; return x }",
+    )])
+    .expect_err("range in Maybe.For must fail");
+    assert_eq!(err_range.code, "E1005", "{}", err_range.message);
+
+    let err_pat = analyze_modules(&[(
+        "Main.tz",
+        "def main :: unit -> i32 = \\() ->\n    for (a, b) = 1 to 3 do\n        Debug.print $\"{a}\"\n    do! IO.puts \"done\"\n    0\n",
+    )])
+    .expect_err("tuple pattern with for...to must fail");
+    assert_eq!(err_pat.code, "E0002", "{}", err_pat.message);
+    assert!(
+        err_pat
+            .message
+            .contains("a for...to loop requires an identifier"),
+        "{}",
+        err_pat.message
+    );
+}

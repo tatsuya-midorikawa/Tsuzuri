@@ -184,6 +184,8 @@ def Using :: (('a -> 'b) -> 'c) -> ('a -> IO<'b>) -> IO<'c>
 | `while condition do C` | `B.While (\u -> condition) (B.Delay (\u -> C))` |
 | `while let pattern = expr [when guard] do C` | 継続フラグ（`std::Arc<std::Atomic<bool>>`）と 1 回分の `let rec round = \() -> match expr with \| pattern [when guard] -> (true, C) \| _ -> (false, B.Zero())` を作り、`B.While` と `B.Delay` で回します。不一致時はフラグを `false` に落として `B.Zero()` を返します（各回の値は次の回の前に解放されます。`Combine` は後続文があるときのみ必要です。`round` はローカルの `let rec` のため、型変数を含む値や遅延ビルダーでの所有値の直接捕捉は `E1005`・`E1013`・`E1012` となり、先に `let view = ref c` と借用に束縛して使います。GD25） |
 
+ビルダーの `For` 操作に展開される `for`（`Maybe`・`Result`・利用者のビルダー）では、整数範囲（`a ..= b`、`= a to b`、`= a downto b`）を `values` に渡せません（`E1005` になります。GC40）。直接実行される本体（`IO { ... }` や `do!`・`let!` を伴う通常制御フローの本体）では `for i = a to b do`・`for i = a downto b do` をそのまま使用できます。
+
 コンピュテーション式全体は外側から `delay(C)` でラップされ、ビルダーに `Run` 操作が定義されている場合はさらに `B.Run (delay(C))` として実行されます。
 `Delay` と `Run` はそれぞれ個別に定義を省略することが可能です。ただし、`while` ループ構文を使用する場合は、ビルダー内に `While` と `Delay` の双方が定義されていることが必須となります。
 例外として、ビルダー名が標準ライブラリの `std::IO`（`IO { ... }` または `std::IO { ... }`）に一意解決される明示ブロックは、個別の `IO.Bind`／`IO.While`／`IO.For` クロージャ連鎖ではなく、単一の遅延サンク（`\() -> ...`）内の直接制御フロー（`let!`・`do!`・`match!`・`and!`・`return!` は順次アクション実行、`return expr` はブロック結果値）へと展開されます。

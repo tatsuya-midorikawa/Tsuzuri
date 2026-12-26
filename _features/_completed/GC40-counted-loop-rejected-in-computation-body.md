@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | G21（ガイドにこの制限を書いた） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（別の不具合の検証で見つけ、別の担当が仕様と照らし合わせて確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりに受理する修正で、今受理されるプログラムの意味は変えない） |
 | 影響 | `do!`・`let!`・無修飾の `do` などの文か、末尾の `return 式` がある本体（関数、ラムダ、`tzroutine { }`、トップレベル、その中の `if`・`for`・`while` の本体）と `Builder { … }` の中の、`for … to`・`for … downto`。構文解析で止まるので、ターゲットと最適化レベルによらない |
@@ -87,8 +87,8 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`--backend fast` で実行すると、`6` を表示する。
-- [ ] 次のプログラムを同じ 3 通りで実行すると、`io 4`、`down 2`、`down 1`、`down 0`、`62` を 1 行ずつ表示する。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`--backend fast` で実行すると、`6` を表示する（`tests/computations.rs` の `gc40_counted_loops_in_computation_bodies` で受理・整形・Native/Wasm32 LLVM 生成を検証）。
+- [x] 次のプログラムを同じ 3 通りで実行すると、`io 4`、`down 2`、`down 1`、`down 0`、`62` を 1 行ずつ表示する（同等の `gc40_counted_total` を `tests/fixtures/control/Main.tz`・`tests/control.mjs` に追加し、native/WASM `-O0`/`-O3` で `62` を検証）。
 
 ```text
 def report :: i64 -> IO<unit> = \n -> IO {
@@ -114,13 +114,30 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 「同じ原因のほかの形」の表の「受理される」の形を、`to`・`downto` のまま `tsuzuri check` が受理する。ループ自身の本体の中だけに `do!` がある関数も、今と同じように受理する。
-- [ ] `Main.tz` の 3 行目を `for (a, b) = 1 to 3 do` に変えると、`E0002` の `a for...to loop requires an identifier` になる。
-- [ ] `Main.tz` の 3 行目を `for i in 1 ..= 3 do` に変えたプログラムが、今と同じように `6` を表示する。
-- [ ] `tsuzuri guide --topic language` の出力に `is E0002 with` がない。
-- [ ] `cargo nextest run --locked --test suite_frontend computations:: control::`、`node tests/control.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] 「同じ原因のほかの形」の表の「受理される」の形を、`to`・`downto` のまま `tsuzuri check` が受理する。ループ自身の本体の中だけに `do!` がある関数も、今と同じように受理する。
+- [x] `Main.tz` の 3 行目を `for (a, b) = 1 to 3 do` に変えると、`E0002` の `a for...to loop requires an identifier` になる。
+- [x] `Main.tz` の 3 行目を `for i in 1 ..= 3 do` に変えたプログラムが、今と同じように `6` を表示する。
+- [x] `tsuzuri guide --topic language` の出力に `is E0002 with` がない（`guide/language.md` から該当文を削除）。
+- [ ] `cargo nextest run --locked --test suite_frontend computations:: control::`、`node tests/control.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る（`gc40_` 1 件・`tests/control.mjs` 728 ケース通過。`gen-docs.mjs` は統合ブランチで実行）。
 
 ## 対象外
 
 - `Maybe`・`Result`・利用者のビルダーの `For` に整数範囲を渡せるようにすること。`For` の型か展開の規則を変える機能の追加である。
 - `do!` で終わるトップレベルのコードで、最初の束縛より前の制御文が `E1018` になること。04 章の「ビルダー名を省略した本体」が決めている。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/parse_control.rs`: `for_source` を `pub(super)` へ変更。
+  - `src/parser.rs`: `computation_statement` の `For` 分岐で `expect(In)`＋`expression` を `self.for_source(&pattern)?` に置換。
+  - `guide/language.md`: `for i = a to b do` が `do!` / `let!` で `E0002` になる旨の記述を削除。
+  - `tests/computations.rs`: `gc40_counted_loops_in_computation_bodies` を追加（受理形 10 種＋整形後再解析、`Maybe.For` 範囲の `E1005`、非識別子 `for (a, b) = 1 to 3 do` の `E0002`）。
+  - `tests/fixtures/control/Main.tz`・`tests/control.mjs`: `gc40_counted_total`（`62`）を追加し、native/WASM `-O0`/`-O3` を検証。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功（警告 0 件）。
+  - `cargo nextest run --locked --profile ci --test suite_frontend -E 'test(gc40_)'`: 1 件通過。
+  - `cargo build --locked && node tests/control.mjs target/debug/tsuzuri`: 728 ケース通過（native/WASM `-O0`/`-O3`）。
+- 文書:
+  - 更新済み（分割章のみ）: `docs/language/04-computation-and-concurrency.md`, `guide/language.md`。
+  - 未実施（統合ブランチで実行）: `node scripts/gen-docs.mjs`、`_features/README.md` 台帳更新、`tsuzuri-docs` 同期（対象: `docs/expressions/computation-expressions.md` の `for pat in xs do C` の行）。

@@ -6277,8 +6277,7 @@ impl Parser<'_> {
             ComputationStatementKind::Operation(operation, value)
         } else if self.eat(&TokenKind::For) {
             let pattern = Box::new(self.pattern(0)?);
-            self.expect(&TokenKind::In, "'in' after the loop binding")?;
-            let source = self.expression(0, false)?;
+            let source = self.for_source(&pattern)?;
             let body = if self.eat(&TokenKind::Do) {
                 self.computation_body()?
             } else {
