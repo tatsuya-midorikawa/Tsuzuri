@@ -1931,6 +1931,10 @@ impl Checker<'_> {
                             )
                         })?;
                     self.note_name(&field.name, NameTarget::Field(id, index, field.shorthand));
+                    if field.shorthand {
+                        self.shorthand_fields
+                            .push((field.name.span.source, field.name.span.start));
+                    }
                     let ty = self
                         .inference
                         .resolve(&self.types.record_field(id, &arguments, index));

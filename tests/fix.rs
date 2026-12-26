@@ -618,3 +618,234 @@ fn removed_edition_and_from_options_are_rejected() {
         assert!(stderr.contains("unknown option"), "{stderr}");
     }
 }
+
+#[test]
+fn gc39_shorthand_field_and_shadowed_renamed_builtin_fixes() {
+    // A: shorthand record pattern field rewrites to `y: _y`, while explicit `y: b` stays `y: _b`.
+    let repro = "\
+record Point { x: i64, y: i64 }
+
+def first :: Point -> i64 = \\p ->
+    let { x, y } = p
+    x
+
+def main :: unit -> i32 = \\() ->
+    let unrelated = 1
+    do! IO.puts $\"{first (Point { x: 4, y: 2 })}\"
+    0
+";
+    let dir = root("gc39-a", &[("Main.tz", repro)]);
+    let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    let updated = read(&dir.join("Main.tz"));
+    assert!(updated.contains("let { x, y: _y } = p"), "{updated}");
+    assert!(updated.contains("let _unrelated = 1"), "{updated}");
+    let (status, _, stderr) = tsuzuri(&["check", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+
+    let forms = "\
+record Point { x: i64, y: i64 }
+
+def arg_p :: Point -> i64 = \\{ x, y } -> x
+
+def match_p :: Point -> i64 = \\p ->
+    match p with
+    | Point { x, y } -> x
+
+def for_p :: [Point] -> i64 = \\points ->
+    let mut sum = 0
+    for { x, y } in points do
+        sum = sum + x
+    sum
+
+def explicit_p :: Point -> i64 = \\p ->
+    let { x, y: b } = p
+    x
+
+def main :: unit -> i32 = \\() -> 0i32
+";
+    let dir = root("gc39-a-forms", &[("Main.tz", forms)]);
+    let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    let updated = read(&dir.join("Main.tz"));
+    assert!(updated.contains("\\{ x, y: _y } -> x"), "{updated}");
+    assert!(updated.contains("| Point { x, y: _y } -> x"), "{updated}");
+    assert!(
+        updated.contains("for { x, y: _y } in points do"),
+        "{updated}"
+    );
+    assert!(updated.contains("let { x, y: _b } = p"), "{updated}");
+    let (status, _, stderr) = tsuzuri(&["check", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+
+    // B: shadowed renamed builtin omits the fix and never triggers E2008.
+    let shadowed_cases = [
+        "\
+def label :: i64 -> string = \\n ->
+    let str = \\(x: i64) -> $\"item {x}\"
+    str n + \" / \" + to_string n
+def main :: unit -> i32 = \\() -> 0i32
+",
+        "\
+def label :: i64 -> string = \\n ->
+    let str = \\(x: i64) -> $\"item {x}\"
+    let g = \\(k: i64) -> to_string k
+    str n + \" / \" + g n
+def main :: unit -> i32 = \\() -> 0i32
+",
+        "\
+def label :: (i64 -> string) -> i64 -> string = \\str n ->
+    str n + \" / \" + to_string n
+def main :: unit -> i32 = \\() -> 0i32
+",
+        "\
+def a :: i64 -> i64 = \\n ->
+    let int = \\(x: i64) -> x
+    int n + to_int 1.0
+def b :: i64 -> f64 = \\n ->
+    let flt = \\(x: i64) -> 1.0
+    flt n + to_float n
+def c :: ref string -> string = \\s ->
+    let strdup = \\(t: ref string) -> \"x\"
+    strdup s + clone_string s
+def main :: unit -> i32 = \\() -> 0i32
+",
+        "\
+def f<const str: i64> :: i64 -> string = \\n -> to_string n
+def main :: unit -> i32 = \\() -> 0i32
+",
+    ];
+    for (idx, source) in shadowed_cases.iter().enumerate() {
+        let dir = root(&format!("gc39-b-{idx}"), &[("Main.tz", source)]);
+        let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+        assert!(!stderr.contains("E2008"), "{idx}: {status}: {stderr}");
+        assert_eq!(read(&dir.join("Main.tz")), *source, "{idx}: {stderr}");
+    }
+
+    // B: `let str = to_string n` fixes the RHS and other functions, leaving only shadowed use.
+    let self_shadow = "\
+def show_n :: i64 -> string = \\n ->
+    let str = to_string n
+    str + \",\" + to_string (n * 2)
+
+def other :: i64 -> string = \\n -> to_string n
+
+def main :: unit -> i32 = \\() -> 0i32
+";
+    let dir = root("gc39-b-self", &[("Main.tz", self_shadow)]);
+    let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+    assert!(!stderr.contains("E2008"), "{status}: {stderr}");
+    let updated = read(&dir.join("Main.tz"));
+    assert!(updated.contains("let str = str n"), "{updated}");
+    assert!(updated.contains("to_string (n * 2)"), "{updated}");
+    assert!(
+        updated.contains("def other :: i64 -> string = \\n -> str n"),
+        "{updated}"
+    );
+
+    // B: unshadowed uses (including before a later `let str = 1`) still get fixed.
+    let before_shadow = "\
+def f :: unit -> string = \\() ->
+    let text = to_string 5
+    let str = 1
+    let _k = to_int 2.0 + str
+    let _x = to_float 3
+    let _c = clone_string (ref text)
+    text
+def main :: unit -> i32 = \\() -> 0i32
+";
+    let dir = root("gc39-b-before", &[("Main.tz", before_shadow)]);
+    let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    let updated = read(&dir.join("Main.tz"));
+    assert!(updated.contains("let text = str 5"), "{updated}");
+    assert!(updated.contains("let _k = int 2.0 + str"), "{updated}");
+    assert!(updated.contains("let _x = flt 3"), "{updated}");
+    assert!(updated.contains("let _c = strdup (ref text)"), "{updated}");
+
+    // B addendum (2026-12-24): shorthand record construction/update fields rewrite to
+    // `old: new`, omit fix when shadowed by `str`, and leave local `to_string` untouched.
+    let shorthand_record = "\
+record Printer { to_string: i64 -> string }
+
+def main :: unit -> i32 = \\() ->
+    let unrelated = 1
+    let format = Printer { to_string }
+    let show = format.to_string
+    do! IO.puts (show 5)
+    0
+";
+    let dir = root("gc39-b-rec", &[("Main.tz", shorthand_record)]);
+    let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    let updated = read(&dir.join("Main.tz"));
+    assert!(updated.contains("let _unrelated = 1"), "{updated}");
+    assert!(updated.contains("Printer { to_string: str }"), "{updated}");
+    let (status, _, stderr) = tsuzuri(&["check", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+
+    let shorthand_update = "\
+record Printer { to_string: i64 -> string }
+def update :: Printer -> Printer = \\base -> { base with to_string }
+def main :: unit -> i32 = \\() -> 0i32
+";
+    let dir = root("gc39-b-upd", &[("Main.tz", shorthand_update)]);
+    let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    assert!(
+        read(&dir.join("Main.tz")).contains("{ base with to_string: str }"),
+        "{}",
+        read(&dir.join("Main.tz"))
+    );
+
+    let shorthand_convert = "\
+record Convert { to_int: f64 -> i64, to_float: i64 -> f64, clone_string: ref string -> string }
+def make :: unit -> Convert = \\() -> Convert { to_int, to_float, clone_string }
+def main :: unit -> i32 = \\() -> 0i32
+";
+    let dir = root("gc39-b-conv", &[("Main.tz", shorthand_convert)]);
+    let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    assert!(
+        read(&dir.join("Main.tz"))
+            .contains("Convert { to_int: int, to_float: flt, clone_string: strdup }"),
+        "{}",
+        read(&dir.join("Main.tz"))
+    );
+
+    let shorthand_shadowed = "\
+record Printer { to_string: i64 -> string }
+def make :: (i64 -> string) -> Printer = \\str -> Printer { to_string }
+def main :: unit -> i32 = \\() -> 0i32
+";
+    let dir = root("gc39-b-rec-shadow", &[("Main.tz", shorthand_shadowed)]);
+    let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+    assert!(!stderr.contains("E2008"), "{status}: {stderr}");
+    assert_eq!(read(&dir.join("Main.tz")), shorthand_shadowed);
+
+    let shorthand_local = "\
+record Printer { to_string: i64 -> string }
+def make :: unit -> Printer = \\() ->
+    let to_string = \\(n: i64) -> $\"<{n}>\"
+    let base = Printer { to_string }
+    { base with to_string }
+def main :: unit -> i32 = \\() -> 0i32
+";
+    let dir = root("gc39-b-rec-local", &[("Main.tz", shorthand_local)]);
+    let (status, _, stderr) = tsuzuri(&["check", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+
+    let mod_fn_shadowed = "\
+def str :: i64 -> string = \\n -> \"custom\"
+def label :: i64 -> string = \\n -> to_string n
+def main :: unit -> i32 = \\() -> if label 42 == \"42\" then 0i32 else 1i32
+";
+    let dir = root("gc39-b-mod-fn", &[("Main.tz", mod_fn_shadowed)]);
+    let (status, _, stderr) = tsuzuri(&["fix", "."], Some(&dir));
+    assert_eq!(status, 0, "{stderr}");
+    assert_eq!(read(&dir.join("Main.tz")), mod_fn_shadowed);
+}
