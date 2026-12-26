@@ -1735,3 +1735,72 @@ def main :: Array<string> -> i32 = \args ->
         "nested seq drop tzroutine must not use @tsuzuri_tz_spawn_sized:\n{nested_ir}"
     );
 }
+
+#[test]
+fn pr83_unfold_and_disjoint_field_calls_borrow_step_closure() {
+    let source = r#"
+record WalkIter { state: i64, step: ref mut i64 -> Maybe<i64> }
+
+instance Iterator<WalkIter, i64> {
+    fn next self = self.step (ref mut self.state)
+}
+
+record Walk { state: i64, step: ref mut i64 -> i64 }
+record Node { n: i64, step: ref mut Node -> i64 }
+
+def unfold_sum :: i64 -> i64 -> i64 = \steps size ->
+    let table = Array.init size (\i -> i * 3)
+    Iter.unfold (\i ->
+        if deref i >= steps then Maybe.None
+        else
+            deref i = deref i + 1
+            Maybe.Some table[deref i % table.length]) 0
+    |> Iter.fold (\a b -> a + b) 0
+
+def walk_sum :: i64 -> i64 -> i64 = \steps size ->
+    let table = Array.init size (\i -> i * 3)
+    let iter = WalkIter { state: 0, step: \i ->
+        if deref i >= steps then Maybe.None
+        else
+            deref i = deref i + 1
+            Maybe.Some table[deref i % table.length] }
+    Iter.fold (\a b -> a + b) 0 iter
+
+def replaced :: i64 -> i64 = \size ->
+    let table = Array.init size (\i -> i * 10)
+    let mut w = Walk { state: 1, step: \i -> table[deref i] }
+    let before = w.step ({ w.step = \i -> 0 - deref i; ref mut w.state })
+    let after = w.step (ref mut w.state)
+    before * 100 + after
+
+def whole :: i64 -> i64 = \size ->
+    let table = Array.init size (\i -> i * 10)
+    let mut node = Node { n: 1, step: \(current: ref mut Node) ->
+        current.step = \(other: ref mut Node) -> 0 - other.n
+        table[current.n] }
+    let before = node.step (ref mut node)
+    let after = node.step (ref mut node)
+    before * 100 + after
+
+test "pr83 unfold and walk allocation count does not grow with steps" =
+    let s1 = Alloc.snapshot ()
+    let sum_u100 = unfold_sum 100 16
+    let u100 = Alloc.since s1
+    let s2 = Alloc.snapshot ()
+    let sum_u1000 = unfold_sum 1000 16
+    let u1000 = Alloc.since s2
+    let s3 = Alloc.snapshot ()
+    let sum_w100 = walk_sum 100 16
+    let w100 = Alloc.since s3
+    let s4 = Alloc.snapshot ()
+    let sum_w1000 = walk_sum 1000 16
+    let w1000 = Alloc.since s4
+    Test.is_true (u100.allocs == u1000.allocs && u1000.allocs <= 2)
+    Test.is_true (w100.allocs == w1000.allocs && w1000.allocs <= 2)
+    Test.is_true (sum_u100 == sum_w100 && sum_u1000 == sum_w1000)
+
+test "pr83 mutating arguments still clone callee before evaluation" =
+    Test.is_true (replaced 3 == 999 && whole 3 == 999)
+"#;
+    run_native_and_wasm(source, 2);
+}

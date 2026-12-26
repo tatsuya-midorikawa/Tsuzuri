@@ -10,7 +10,7 @@
 | 後続 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | C19・PR65・PR27 |
 | 親 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（計算量のモデルと確保の回数の比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（計算の結果は変わらず、不要な複製だけが減る） |
 | 影響 | 捕捉を持つステップ関数を渡した `Iter.unfold` と、レコードのフィールドの関数値に、同じレコードの別のフィールドの `ref mut` を渡す呼び出し（`self.step (ref mut self.state)`）。すべての最適化レベルと `--backend fast` |
@@ -138,12 +138,45 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の `unfold` の 2 行が、既定・`-O0`・`--backend fast` で 4 回以下の確保になり、合計は 10500 と 1501500 のままである。
-- [ ] `Iter.unfold` と `Walk` の確保の回数が、native と wasm32 の `-O0`・`-O3` で、100 歩と 1,000 歩で等しい。
-- [ ] 手順 4 の `replaced 3` と `whole 3` が、native と wasm32 の `-O0`・`-O3` で 999 を返す。
-- [ ] `cargo nextest run --locked --test suite_stdlib iteration_protocol::` と、`cargo nextest run --locked --test suite_ownership --test suite_codegen` が通る（修正を試したときは、`suite_ownership` の全部と、`suite_codegen` の `call_specialization::`・`closure_representation::`・`drop_plan::` だけを実行した）。
+- [x] `Main.tz` の `unfold` の 2 行が、既定・`-O0`・`--backend fast` で 4 回以下の確保になり、合計は 10500 と 1501500 のままである。
+- [x] `Iter.unfold` と `Walk` の確保の回数が、native と wasm32 の `-O0`・`-O3` で、100 歩と 1,000 歩で等しい。
+- [x] 手順 4 の `replaced 3` と `whole 3` が、native と wasm32 の `-O0`・`-O3` で 999 を返す。
+- [x] `cargo nextest run --locked --test suite_stdlib iteration_protocol::` と、`cargo nextest run --locked --test suite_ownership --test suite_codegen` が通る（修正を試したときは、`suite_ownership` の全部と、`suite_codegen` の `call_specialization::`・`closure_representation::`・`drop_plan::` だけを実行した）。
 
 ## 対象外
 
 - ローカル変数の反復子を、ループの中で関数値ごとムーブする最適化。
 - 引数の `ref mut` が添字を通る形（`w.step (ref mut w.items[i])`）。`place_path` が場所を求められないので、今と同じく関数値が先に複製される。
+
+## 実装と検証（2026-12-26）
+
+### 変更内容
+- `src/call_specialization.rs`: `may_change(callee, argument, module)` を追加。引数が `Borrow(place, true)` であり、`place_path(transparent(callee, module))` と `place_path(place)` が同じローカル変数で `paths_diverge` が真のとき `false`、それ以外は `may_mutate(argument, module)` を返す。
+- `src/llvm/emitter_expr.rs`: `closure_unmutated_by` の `may_mutate` を `may_change` に置換。
+- `src/last_use.rs`: `Call` の `held` 判定の `may_mutate` を `may_change` に置換。
+- `std/Iter.tz`: `Iterator<Unfold<'state, 'a>, 'a>::next` を `self.step (ref mut self.state)` に変更。
+- `tests/iteration_protocol.rs`: `pr83_unfold_and_disjoint_field_calls_borrow_step_closure` を追加（`Iter.unfold` と `WalkIter` の 100/1,000 歩での確保数一致かつ `<= 2`、`replaced 3 == 999`、`whole 3 == 999` を native / wasm32 の `-O0`・`-O3` で検証）。
+- `docs/language/01-overview-and-declarations.md`、`docs/architecture/04-ownership-and-lowering.md`: 同じレコードの分岐する別フィールドへの直接の `ref mut` 借用は呼び出し先の関数値を複製しないことを追記。
+
+### 前後の測定（`Main.tz`、`--allocator counting`）
+既定・`-O0`・`-O0 --backend fast` のすべてで同じ:
+- 修正前:
+  - `unfold 8: sum 10500, 2004 allocations, 80160 bytes`
+  - `map 8: sum 10500, 1 allocations, 64 bytes`
+  - `unfold 8000: sum 1501500, 2004 allocations, 64144032 bytes`
+  - `map 8000: sum 1501500, 1 allocations, 64000 bytes`
+- 修正後:
+  - `unfold 8: sum 10500, 2 allocations, 80 bytes`
+  - `map 8: sum 10500, 1 allocations, 64 bytes`
+  - `unfold 8000: sum 1501500, 2 allocations, 64016 bytes`
+  - `map 8000: sum 1501500, 1 allocations, 64000 bytes`
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: pass
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib iteration_protocol:: --test suite_codegen call_specialization:: closure_representation:: drop_plan::`: 68/68 passed
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership`: 506/506 passed (1 skipped)
+
+### チケット外・同期対象
+- `scripts/gen-docs.mjs` はバッチ訓練の統合時に実行する（未実行）。
+- `tsuzuri-docs`: `docs/expressions/lambdas.md` の「引数が代入・`ref mut` 借用・文字列補間・構造的比較を含む場合に関数値を複製する」箇所に、同じレコードの分岐する別フィールドの直接 `ref mut` 借用の例外を追記する同期が必要。
