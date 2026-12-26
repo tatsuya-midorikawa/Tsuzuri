@@ -6,7 +6,7 @@
 | 分類 | 性能（メモリ確保・ピーク RSS・実行速度。安定ソートの入力複製除去） |
 | 優先度 | P2（`apps/record_sort` のピーク RSS を 10.52 → 約 7.47 MiB へ 3.05 MiB 削減しつつ 3.790 ms をさらに短縮し、`Array.sort_with_mut` / `sort_by_mut` の一時領域を `2n → 1n` に半減する） |
 | 規模 | S |
-| 依存 | ([PR77](PR77-pipeline-last-use-copies.md)), ([GB53](../_features/GB53-nan-inside-keys-breaks-library-orders.md)) |
+| 依存 | ([PR77](_completed/PR77-pipeline-last-use-copies.md)), ([GB53](../_features/GB53-nan-inside-keys-breaks-library-orders.md)) |
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 関連 | [PR34](_completed/PR34-sort-with-comparator-call-allocations.md)・[PR37](_completed/PR37-merge-sort-copy-zeroinit-elision-and-small-run-insertion.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
@@ -44,7 +44,7 @@ ping-pong マージの `scratch` を `n/2` 要素の左ラン退避方式に変�
    - `!borrowed_locals.contains(&id)` かつ `Frame::Array` ではない静的ローカルの最終使用（`last_uses` / `drop_plan.dead_after`）であり、ソーススロットを `DropPlan` 上で移動済みにマークできる場合
    - `element.needs_drop` の型は真の move 成立時のみ引き継ぐ（要素の二重解放・複製を防止）。
 2. `Array.sort_with_mut` / `sort_by_mut`（`std/Array.tz:1984-1999`）を、排他スライスを `1n` スクラッチで直接整列する経路へ接続する。
-3. [PR77](PR77-pipeline-last-use-copies.md) 完了後は `items |> Array.sort_with cmp` のパイプライン形でも自動的に引き継ぎが効く。
+3. [PR77](_completed/PR77-pipeline-last-use-copies.md) 完了後は `items |> Array.sort_with cmp` のパイプライン形でも自動的に引き継ぎが効く。
 
 ## 受け入れ条件
 

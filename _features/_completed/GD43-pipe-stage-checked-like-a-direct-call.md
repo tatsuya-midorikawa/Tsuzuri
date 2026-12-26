@@ -7,9 +7,9 @@
 | 優先度 | P2（`String.len (rows \|> Array.at 1)` や `words \|> String.join ", "` のように、標準ライブラリをパイプで使う普通のコードで起きる。拒否されるだけで、呼び出しの形か `let` で避けられる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A27・A48・A57・D11・GA51 |
-| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 親 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（呼び出しの形を列挙して作ったプログラムを、関数呼び出し・パイプ・合成の間で比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。パイプの段 `x \|> f a` を、実引数の検査と一時値の貸し出しでは `f a x` と同じに扱う |

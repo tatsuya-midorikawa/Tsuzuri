@@ -249,4 +249,4 @@ let cex_in_loop () : Lemma (braces [Loop 2 prog] == Some [] /\ spec_l [Loop 2 pr
 - `IO<T>` や `Maybe<T>` を返す関数のように、期待する型のビルダーが 1 つに決まる本体で、束縛が制御文の中にだけあるときの読み方と、`match!` の後ろの文の展開: [GD38](GD38-implicit-computation-body-builder-selection.md)。GD38 は、期待する型が `unit` の位置とトップレベルのコードを変えず、期待する型のない文は扱わないので、「欠陥 1」は GD38 の後も残ります。
 - `do!` のある本体で、`unit` でない値を捨てる `x + 10;` が `E1003` になること: [GD35](../GD35-semicolon-discard-rejected-in-do-body.md)。
 - ビルダーの計算の `while let`: [GD25](GD25-while-let-in-builder-recurses-instead-of-while.md)。
-- `let _ = e` と `e;` が所有値を解放する時点: [GB91](../GB91-drop-order-spec-and-implementation-mismatches.md)。
+- `let _ = e` と `e;` が所有値を解放する時点: [GB91](GB91-drop-order-spec-and-implementation-mismatches.md)。

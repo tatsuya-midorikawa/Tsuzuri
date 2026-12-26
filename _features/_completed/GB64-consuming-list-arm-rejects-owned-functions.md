@@ -7,9 +7,9 @@
 | 優先度 | P2（後で実行する仕事のリストを先頭から取り出す、普通の再帰が書けない。コンパイル時に拒否されるので、誤った結果にはならない） |
 | 規模 | S |
 | 依存 | GB63 |
-| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | PR68・A30・GA83 |
-| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 親 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（GB63 を実行して確かめる途中で見つけ、起票の担当が再現し、仕様の 2 通りの読み方を調べた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Owned.Function` のリストの分解だけを受理し、借用を持ちうるほかの要素を拒否することを仕様に書く |
