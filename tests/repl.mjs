@@ -328,5 +328,44 @@ check("GC83-D-E", [
   "i64",
 ], { quiet: true });
 
+const gc89Total = "let mut total = 0\nfor i in 1 ..= 3 do\n    total += i;\nlet offset = 100\ntotal + offset\n";
+const gc89TotalExpr = "let mut total = 0\nfor i in 1 ..= 3 do\n    total += i;\ntotal + 100\n";
+const gc89Comment = "let width = 3\n// cm\n; width * 2\n";
+const gc89Note = "let mut total = 0\nfor i in 1 ..= 3 do\n    total += i;\n// note\nlet offset = 100\ntotal + offset\n";
+const gc89a = check("GC89-A", [
+  ":load Total.tz",
+  ":list",
+  "let offset = 200",
+  "total + offset",
+], [
+  "it: i32 = 106",
+  "let mut total = 0",
+  "for i in 1 ..= 3 do",
+  "    total += i;",
+  "let offset = 100",
+  "offset: i32",
+  "it: i32 = 206",
+], { files: { "Total.tz": gc89Total }, quiet: true });
+assert.ok(gc89a.stdout.trimEnd().includes("let offset = 100"), gc89a.stdout);
+check("GC89-A-expr", [":load TotalExpr.tz"], ["it: i32 = 106"], { files: { "TotalExpr.tz": gc89TotalExpr }, quiet: true });
+check("GC89-B", [
+  "let width = 3 /* cm */; width * 2",
+  ":list",
+  ":load Comment.tz",
+], [
+  "it: i32 = 6",
+  "let width = 3",
+  "it: i32 = 6",
+], { files: { "Comment.tz": gc89Comment }, quiet: true });
+const gc89note = check("GC89-note", [":load Note.tz", ":list"], [
+  "it: i32 = 106",
+  "let mut total = 0",
+  "for i in 1 ..= 3 do",
+  "    total += i;",
+  "// note",
+  "let offset = 100",
+], { files: { "Note.tz": gc89Note }, quiet: true });
+assert.ok(gc89note.stdout.includes("// note\nlet offset = 100"), gc89note.stdout);
+
 rmSync(root, { recursive: true, force: true });
 console.log("REPL: scripted sessions, redefinition, session state, commands, limits, diagnostics, and -O0/-O3 passed");

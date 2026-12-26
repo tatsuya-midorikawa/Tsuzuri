@@ -692,13 +692,24 @@ fn line_start(text: &str, offset: usize) -> usize {
     text[..offset].rfind('\n').map_or(0, |index| index + 1)
 }
 
-/// `from` moved past whitespace and `;`, but not past `to`.
-fn skip_separators(text: &str, from: usize, to: usize) -> usize {
-    let rest = &text[from..to];
-    from + (rest.len()
-        - rest
-            .trim_start_matches(|c: char| c.is_whitespace() || c == ';')
-            .len())
+/// `from` moved past whitespace and `;` (including `;` preceded by comments), but not past `to`.
+fn skip_separators(text: &str, tokens: &[Token], mut from: usize, to: usize) -> usize {
+    loop {
+        let rest = &text[from..to];
+        from += rest.len()
+            - rest
+                .trim_start_matches(|c: char| c.is_whitespace() || c == ';')
+                .len();
+        let next = tokens.get(tokens.partition_point(|token| token.span.start < from));
+        if let Some(token) = next
+            && token.kind == TokenKind::Semicolon
+            && token.span.end <= to
+        {
+            from = token.span.end;
+            continue;
+        }
+        return from;
+    }
 }
 
 /// Splits a parsed input into declarations, top-level statements, and its body (D2).
@@ -1273,7 +1284,7 @@ fn statements(text: &str, tokens: &[Token], entry: &Expr) -> (Vec<Item>, Body) {
         {
             end = next.span.end;
         }
-        let start = skip_separators(text, boundary, end);
+        let start = skip_separators(text, tokens, boundary, end);
         let mut bound = Vec::new();
         binding.bound_names(&mut bound);
         let empty_active = ActivePatterns::new();
@@ -1327,7 +1338,7 @@ fn statements(text: &str, tokens: &[Token], entry: &Expr) -> (Vec<Item>, Body) {
         });
         boundary = end;
     }
-    let start = skip_separators(text, boundary, text.len());
+    let start = skip_separators(text, tokens, boundary, text.len());
     let body = match result.kind {
         ExprKind::Unit if result.span.start == result.span.end => Body::None,
         ExprKind::Computation(..) | ExprKind::ComputationBoundary(_) => action(text, start),
@@ -3535,5 +3546,54 @@ mod tests {
         assert_eq!(err_bool, "");
         assert!(out_bool.contains("it: i32 = 1"), "got stdout={out_bool:?}");
         assert!(out_bool.contains("it: i32 = 10"), "got stdout={out_bool:?}");
+    }
+
+    #[test]
+    fn gc89_statement_boundaries_with_layout_semicolons_and_comments() {
+        let loop_let = classify_text(
+            "let mut total = 0\nfor i in 1 ..= 3 do\n    total += i;\nlet offset = 100\ntotal + offset\n",
+        );
+        assert_eq!(
+            texts(&loop_let.bindings),
+            [
+                "let mut total = 0",
+                "for i in 1 ..= 3 do\n    total += i;",
+                "let offset = 100",
+            ]
+        );
+        assert!(matches!(loop_let.body, Body::Expression(ref s, _) if s == "total + offset"));
+
+        let if_let =
+            classify_text("let mut n = 0\nif true then\n    n = 1;\nlet after = 2\nn + after\n");
+        assert_eq!(
+            texts(&if_let.bindings),
+            ["let mut n = 0", "if true then\n    n = 1;", "let after = 2"]
+        );
+
+        let lam_let = classify_text("let f = \\() ->\n    let _a = 1;\nlet b = 2\nb\n");
+        assert_eq!(
+            texts(&lam_let.bindings),
+            ["let f = \\() ->\n    let _a = 1;", "let b = 2"]
+        );
+
+        let comment_semi = classify_text("let width = 3 /* cm */; width * 2\n");
+        assert_eq!(texts(&comment_semi.bindings), ["let width = 3"]);
+        assert!(matches!(comment_semi.body, Body::Expression(ref s, _) if s == "width * 2"));
+
+        let line_comment_semi = classify_text("let width = 3\n// cm\n; width * 2\n");
+        assert_eq!(texts(&line_comment_semi.bindings), ["let width = 3"]);
+        assert!(matches!(line_comment_semi.body, Body::Expression(ref s, _) if s == "width * 2"));
+
+        let kept_comment = classify_text(
+            "let mut total = 0\nfor i in 1 ..= 3 do\n    total += i;\n// note\nlet offset = 100\ntotal + offset\n",
+        );
+        assert_eq!(
+            texts(&kept_comment.bindings),
+            [
+                "let mut total = 0",
+                "for i in 1 ..= 3 do\n    total += i;",
+                "// note\nlet offset = 100",
+            ]
+        );
     }
 }

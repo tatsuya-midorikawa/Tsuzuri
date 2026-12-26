@@ -1503,3 +1503,18 @@ fn gd94_spaced_bang_matches_parenthesized_ast() {
         );
     }
 }
+
+#[test]
+fn gc89_formats_else_after_semicolon_terminated_if_block() {
+    let source = "\
+def run :: i64 -> unit = \\n ->
+    if n > 0 then
+        let _a = n - 1;
+    else
+        let _b = n + 1;
+";
+    let formatted = format_source("Main.tz", source, SourceKind::Code)
+        .unwrap()
+        .formatted;
+    assert_eq!(formatted, source);
+}

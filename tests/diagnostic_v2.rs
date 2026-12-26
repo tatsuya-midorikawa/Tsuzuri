@@ -1740,3 +1740,33 @@ fn g69_multiline_unparenthesized_call_help_and_cascade_suppression() {
     let diag = first(explicit_annot, "E1003");
     assert_ne!(diag.help.as_deref(), Some(expected_help));
 }
+
+#[test]
+fn gc89_layout_block_unit_span_stays_inside_block() {
+    let line_col = |source: &str, span: tsuzuri::diagnostic::Span| {
+        let prefix = &source[..span.start];
+        let line = prefix.matches('\n').count() + 1;
+        let col = prefix.len() - prefix.rfind('\n').map_or(0, |at| at + 1) + 1;
+        (line, col)
+    };
+
+    let repro =
+        "def first :: i64 -> i64 = \\x ->\n    x + 1;\n\ndef second :: i64 -> i64 = \\x -> x * 2\n";
+    let diag = first(repro, "E1003");
+    assert_eq!(line_col(repro, diag.span), (2, 11), "{diag:?}");
+
+    let trailing_let = "def first :: i64 -> i64 = \\x ->\n    let y = x + 1\n\ndef second :: i64 -> i64 = \\x -> x * 2\n";
+    let diag = first(trailing_let, "E1003");
+    assert_eq!(line_col(trailing_let, diag.span).0, 2, "{diag:?}");
+
+    let if_semi =
+        "def f :: i64 -> i64 = \\n ->\n    if n > 0 then\n        n - 1;\n    else\n        n\n";
+    let diag = first(if_semi, "E1003");
+    assert_eq!(line_col(if_semi, diag.span).0, 3, "{diag:?}");
+
+    for bad in [")", "else 1"] {
+        let err = tsuzuri::parser::parse(bad).expect_err(bad);
+        assert_eq!(err.code, "E0002", "{bad}: {err:?}");
+        assert_eq!(line_col(bad, err.span), (1, 1), "{bad}: {err:?}");
+    }
+}
