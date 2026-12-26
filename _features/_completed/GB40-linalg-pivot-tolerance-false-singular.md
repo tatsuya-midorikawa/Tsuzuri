@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC08 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、`std/Linalg.tz` の複製に当てて試した。複製には、GB41・GB42・GB43 の修正も同時に当て、native と wasm32 の `-O0`・`-O3`、`--backend fast` で直ることを確かめた。`tests/linalg.rs` の native のテスト 4 つと `tests/polynomial.rs` のテスト 4 つのプログラムが、この複製で通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`det` と `slogdet` は LU 分解のピボットをそのまま掛け、結果が 0（`-inf`）になるのはピボットがちょうど 0 のときだけにする。`max_abs_slice` の走査がなくなり、`lu_solve` は速くなる |
 | 影響 | `Linalg` の `det`、`slogdet`、`solve`、`inv`、`lu_solve`、`solve_triangular`、`cholesky_solve`、負の指数の `matrix_power`、`Spectral` 以外の `cond`。`f32` と `f64`。native と wasm32 の `-O0`・`-O3`、`--backend fast` で同じ結果になる |
@@ -131,12 +131,12 @@ private def lost_pivot :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] -> b
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`tsuzuri run` の既定、`-O0`、`-O3`、`--backend fast` で、表の「期待する出力」を出力する。
-- [ ] 「同じ原因のほかの形」の 6 つの呼び出しが、「正しい結果」の値を返す（`1e-20` と `1e+16` は、相対誤差 1e-15 まで許す）。
-- [ ] 要素が 0〜3 の 3 次の行列 262,144 個のすべてで、行に `[1, 1, 1]` と `[2^33, 1, 2^-27]` を掛けたどちらでも、`Linalg.solve` が `Ok` を返すのは行列式が 0 でないときだけである。正則な行列の `Linalg.det` の相対誤差が 1e-12 以下である。
-- [ ] `[[1, 2, 3], [4, 5, 6], [7, 8, 9]]` の `solve` と `inv` が、今と同じ `SingularMatrix` を返す。`det` の絶対値は 1e-14 以下である（D1 の既定案）。
-- [ ] `[[1, NaN], [0, 1]]` の `solve` が `SingularMatrix` を、`det` が NaN を返す（どちらも今と同じ）。
-- [ ] `cargo nextest run --locked --test suite_numeric linalg::` が通る。
+- [x] 再現プログラムが、`tsuzuri run` の既定、`-O0`、`-O3`、`--backend fast` で、表の「期待する出力」を出力する。
+- [x] 「同じ原因のほかの形」の 6 つの呼び出しが、「正しい結果」の値を返す（`1e-20` と `1e+16` は、相対誤差 1e-15 まで許す）。
+- [x] 要素が 0〜3 の 3 次の行列 262,144 個のすべてで、行に `[1, 1, 1]` と `[2^33, 1, 2^-27]` を掛けたどちらでも、`Linalg.solve` が `Ok` を返すのは行列式が 0 でないときだけである。正則な行列の `Linalg.det` の相対誤差が 1e-12 以下である。
+- [x] `[[1, 2, 3], [4, 5, 6], [7, 8, 9]]` の `solve` と `inv` が、今と同じ `SingularMatrix` を返す。`det` の絶対値は 1e-14 以下である（D1 の既定案）。
+- [x] `[[1, NaN], [0, 1]]` の `solve` が `SingularMatrix` を、`det` が NaN を返す（どちらも今と同じ）。
+- [x] `cargo nextest run --locked --test suite_numeric linalg::` が通る。
 
 ## 対象外
 
@@ -144,3 +144,19 @@ private def lost_pivot :: Elementary<'a> => own i64 -> ref ['a] -> ref ['a] -> b
 - `det` の積の途中のオーバーフロー。`diag(1e200, 1e200, 1e-200, 1e-200)` の行列式は 1 だが、今は 0 で、直した後は `inf` になる。`slogdet` は、直した後に正しい `(1, 0)` を返す。
 - `matrix_rank`、`pinv`、`lstsq` のしきい値。最大の特異値に比例することが説明に書いてあり、変えない。
 - `cholesky` の対称性の判定（1904 行）。同じ形のしきい値だが、正則な行列を拒否する原因にはならない。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容（「進め方」1〜5、D-75 承認の D1）:
+  - `std/Linalg.tz`: `det` と `slogdet` の `max_abs_slice` としきい値判定を削除し、`det` はピボット積をそのまま返し、`slogdet` は `d == zero` のときだけ `(0, -inf)` を返すようにした。
+  - `std/Linalg.tz`: `solve_tri_2d_core` の `max_abs_slice` としきい値判定を削除し、読む対角がちょうど 0 のとき（`unit_diag` が偽の場合のみ）と読む三角の要素（`unit_diag` が真なら対角を除く）に NaN があるときだけ `SingularMatrix` を返すようにした。
+  - `std/Linalg.tz`: `lost_pivot` を追加し、`lu_solve` の前進代入の前に `!(Math.abs u[k * n + k] > 4 * n * eps * (|L| * |U|)[k, k])` が真なら `SingularMatrix` を返すようにした。
+  - `std/Linalg.tz` の `///`（`solve_triangular`・`lu_solve`・`solve`・`slogdet`・`det`）と `docs/language/05-control-and-expressions.md` の「Linalg」を更新した（`docs/language.md` の再生成は train 統合時に実施）。
+  - `tests/linalg.rs` に `pivot_scaling` を追加した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric linalg --no-fail-fast`: 7 passed, 0 failed（3.990s。`pivot_scaling` および `wasm_o0_and_o3_linalg_einsum_solve_svd_and_eig_match_native` を含む）
+  - 再現プログラム（`target/debug/tsuzuri run` 既定・`-O0`・`-O3`・`--backend fast`）: 4 通りすべて期待出力（`[100]`, `[1e-10, 0, 0, 1e+8]`, `[1e-10, 1e+8]`, `[1] [4.60517018598809]`, `[0.0001]`, `[1, 0]`）と一致
+- チケットから外れた判断: なし（`docs/language.md` と `scripts/gen-docs.mjs` はバッチ統合時の担当のため本コミットでは未更新）。
+- 更新した文書: `docs/language/05-control-and-expressions.md`（`tsuzuri-docs` の `docs/stdlib/numeric/linalg.md` は別リポジトリで要同期）。
+- 変更ファイル: `std/Linalg.tz`, `tests/linalg.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GB40-linalg-pivot-tolerance-false-singular.md`, `_features/_completed/GB40-appendix-model.md`。
