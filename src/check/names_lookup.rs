@@ -833,12 +833,23 @@ impl Names {
         }
     }
 
-    /// `path` with its module part, up to the first `.` after any namespace
-    /// path, replaced by that module's key, so that `Sample::Shape.area` and
-    /// `Shape.area` in namespace `Sample` agree. A key path is already
-    /// qualified, and a bare name or a module path without members stays as
-    /// written. `None` means that the module part names no module.
-    pub(in crate::check) fn canonical<'p>(
+    /// `path` split where its module ends: the module's key and the member path in it.
+    pub(in crate::check) fn member_path<'s, 'p>(
+        &'s self,
+        requester: &str,
+        path: &'p str,
+    ) -> Option<(&'s str, &'p str)> {
+        let start = path.rfind("::").map_or(0, |at| at + 2);
+        let dot = path[start..].find('.').map(|at| start + at)?;
+        let key = self.module_path(requester, &path[..dot])?;
+        Some((key, &path[dot + 1..]))
+    }
+
+    /// The table key of the declaration that `path` names, when its member path is one name:
+    /// `A.B.f` (module `A`) has none, `A::B.f` has `A.B.f`. A key path keeps its suffix after
+    /// `KEY_PATH`, and a bare name or module path without members stays as written. `None` means
+    /// that the module part names no module or the member path names more than one segment.
+    pub(in crate::check) fn declaration_key<'p>(
         &self,
         requester: &str,
         path: &'p str,
@@ -850,11 +861,15 @@ impl Names {
         let Some(dot) = path[start..].find('.').map(|at| start + at) else {
             return Some(std::borrow::Cow::Borrowed(path));
         };
+        let member = &path[dot + 1..];
+        if member.contains('.') {
+            return None;
+        }
         let key = self.module_path(requester, &path[..dot])?;
         Some(if key == &path[..dot] {
             std::borrow::Cow::Borrowed(path)
         } else {
-            std::borrow::Cow::Owned(format!("{key}{}", &path[dot..]))
+            std::borrow::Cow::Owned(format!("{key}.{member}"))
         })
     }
 
@@ -1416,7 +1431,7 @@ impl Names {
         {
             return Some(own);
         }
-        if let Some(canonical) = self.canonical(module, path)
+        if let Some(canonical) = self.declaration_key(module, path)
             && let Some(category) = self.objc.categories.get(canonical.as_ref())
             && let Some((owner, _)) = category.name.rsplit_once('.')
             && (category.public || owner == module)
@@ -1572,7 +1587,7 @@ impl Names {
                     }
                 })
         };
-        if let Some(canonical) = self.canonical(module, name)
+        if let Some(canonical) = self.declaration_key(module, name)
             && self.searchable_path(module, &canonical)
             && let Some(choice) = exact(&canonical)
         {
@@ -1736,7 +1751,7 @@ impl Names {
         let exact = builtin.then(|| self.classes.get(name)).flatten();
         let exact = exact.or_else(|| own_key(module, name).and_then(|own| self.classes.get(&own)));
         let exact = exact.or_else(|| {
-            self.canonical(module, name)
+            self.declaration_key(module, name)
                 .filter(|canonical| self.searchable_path(module, canonical))
                 .and_then(|canonical| self.classes.get(canonical.as_ref()))
         });
@@ -1952,7 +1967,20 @@ impl Names {
     ) -> Result<Option<&CaseInfo>, Diagnostic> {
         self.check_path(requester, path, span)?;
         let source = path;
-        let Some(canonical) = self.canonical(requester, path) else {
+        if let Some(qualified) = path.strip_prefix(KEY_PATH) {
+            let Some((prefix, name)) = qualified.rsplit_once('.') else {
+                return Ok(None);
+            };
+            let Some((module, union)) = prefix.rsplit_once('.') else {
+                return Ok(None);
+            };
+            return self.union_case(requester, module, union, name, span);
+        }
+        let start = path.rfind("::").map_or(0, |at| at + 2);
+        if !path[start..].contains('.') {
+            return self.case(requester, path, span);
+        }
+        let Some((key, member)) = self.member_path(requester, path) else {
             // No module starts the path, so only the requester's own `Union.Case` remains.
             return match path.split_once('.') {
                 Some((union, name))
@@ -1968,40 +1996,60 @@ impl Names {
                 _ => Ok(None),
             };
         };
-        let path = canonical.as_ref();
-        let Some((prefix, name)) = path.rsplit_once('.') else {
-            return self.case(requester, path, span);
-        };
+        if let Some((union, name)) = member.split_once('.') {
+            if name.contains('.') {
+                return Ok(None);
+            }
+            return match source
+                .rsplit_once('.')
+                .and_then(|(head, _)| head.rsplit_once('.'))
+            {
+                Some((written, _))
+                    if module_stem(key) == union
+                        && self.unions.contains_key(&format!("{key}.{union}")) =>
+                {
+                    Err(Self::repeated_module(
+                        source,
+                        "union",
+                        union,
+                        &format!("{written}.{name}"),
+                        span,
+                    ))
+                }
+                _ => self.union_case(requester, key, union, name, span),
+            };
+        }
+        let full = format!("{key}.{member}");
         if self.origin(requester) == ModuleOrigin::User
-            && self.origin(prefix) == ModuleOrigin::Std
+            && self.origin(key) == ModuleOrigin::Std
             && source
                 .split_once('.')
-                .is_some_and(|(written, member)| written == prefix && !member.contains('.'))
-            && self.unions.contains_key(&format!("{requester}.{prefix}"))
+                .is_some_and(|(written, m)| written == key && !m.contains('.'))
+            && self.unions.contains_key(&format!("{requester}.{key}"))
         {
             return self
-                .union_case(requester, requester, prefix, name, span)
+                .union_case(requester, requester, key, member, span)
                 .map_err(|mut error| {
-                    if self.cases.contains_key(path) {
+                    if self.cases.contains_key(&full) {
                         // Only where `std::Module` names the std module (E20).
                         if self.names_std_module(
                             requester,
-                            &format!("{}::{prefix}", crate::stdlib::NAMESPACE),
-                            prefix,
+                            &format!("{}::{key}", crate::stdlib::NAMESPACE),
+                            key,
                         ) {
                             error.message.push_str(&format!(
-                                "; write '{}::{path}' for the standard library's case",
+                                "; write '{}::{full}' for the standard library's case",
                                 crate::stdlib::NAMESPACE
                             ));
                         }
                         error
                     } else {
-                        Self::std_function_hint(requester, path, error, self)
+                        Self::std_function_hint(requester, &full, error, self)
                     }
                 });
         }
-        let qualified = if self.searchable(requester, prefix) {
-            let case = self.cases.get(path);
+        let qualified = if self.searchable(requester, key) {
+            let case = self.cases.get(&full);
             if let Some(case) = case {
                 case.info.require_visible("union case", requester, span)?;
             }
@@ -2017,40 +2065,18 @@ impl Names {
         // has a `.` (`Lib.Tools`), whose leading segments are not a module that the path wrote
         // (E21). `std::DataChannel.bounded` names the std module, whose function or builtin
         // the caller then finds (E20).
-        let stem = module_stem(prefix);
-        if source.split_once('.') == Some((stem, name)) {
+        let stem = module_stem(key);
+        if source.split_once('.') == Some((stem, member)) {
             if !self.unions.contains_key(&format!("{requester}.{stem}")) {
                 return Ok(None);
             }
-            return match self.union_case(requester, requester, stem, name, span) {
+            return match self.union_case(requester, requester, stem, member, span) {
                 // The own union has no such case, and the module has the active pattern.
-                Err(_) if self.has_active_pattern(requester, path) => Ok(None),
+                Err(_) if self.has_active_pattern(requester, &full) => Ok(None),
                 case => case,
             };
         }
-        if let Some((module, union)) = prefix.rsplit_once('.') {
-            match source
-                .rsplit_once('.')
-                .and_then(|(head, _)| head.rsplit_once('.'))
-            {
-                Some((written, _))
-                    if module_stem(module) == union
-                        && !source.starts_with(KEY_PATH)
-                        && self.unions.contains_key(prefix) =>
-                {
-                    Err(Self::repeated_module(
-                        source,
-                        "union",
-                        union,
-                        &format!("{written}.{name}"),
-                        span,
-                    ))
-                }
-                _ => self.union_case(requester, module, union, name, span),
-            }
-        } else {
-            Ok(None)
-        }
+        Ok(None)
     }
 
     pub(in crate::check) fn function(
@@ -2078,7 +2104,7 @@ impl Names {
         span: Span,
     ) -> Option<(usize, Option<const_type_expr::ConstScalarValue>)> {
         let qualified = if name.contains(['.', ':']) {
-            self.canonical(module, name)?
+            self.declaration_key(module, name)?
         } else {
             std::borrow::Cow::Owned(format!("{module}.{name}"))
         };
@@ -2167,7 +2193,7 @@ impl Names {
         }
         if name.contains(['.', ':']) {
             self.check_path(requester, name, span)?;
-            if let Some(qualified) = self.canonical(requester, name)
+            if let Some(qualified) = self.declaration_key(requester, name)
                 && self.searchable_path(requester, &qualified)
                 && let Some((info, case)) = self.active_patterns.get(qualified.as_ref())
             {

@@ -2582,7 +2582,7 @@ pub(in crate::check) fn validate_objc_exports(
             let is_builtin = Builtin::ALL.iter().any(|b| b.name() == imp_ident.text)
                 || qualified_builtin(&imp_ident.text).is_some()
                 || names
-                    .canonical(&member.module, &imp_ident.text)
+                    .declaration_key(&member.module, &imp_ident.text)
                     .is_some_and(|c| qualified_builtin(&c).is_some());
             if is_builtin {
                 diagnostics.push(Diagnostic::of(
@@ -2598,7 +2598,7 @@ pub(in crate::check) fn validate_objc_exports(
                     diagnostics.push(err);
                     continue;
                 }
-                match names.canonical(&member.module, &imp_ident.text) {
+                match names.declaration_key(&member.module, &imp_ident.text) {
                     Some(canonical) => names.function(&member.module, &canonical, imp_ident.span),
                     None => Ok(None),
                 }

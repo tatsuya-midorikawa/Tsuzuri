@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [GD83](_completed/GD83-dotted-type-lookup-reaches-private-nested-module.md)（同じファイルの `type_choice`・`class_choice`・`active_pattern` で、参照元自身の宣言を探す行を直す。どちらを先に直してもよい）, [GB46](GB46-private-case-hides-own-active-pattern.md)（`case_path` のエラーを受け取る `pattern_case` で、修飾のない名前だけを直す）, [E03](_completed/E03-hierarchical-modules.md)（階層モジュールとキー）, [E20](_completed/E20-std-qualified-builtin-beside-user-union.md)・[E21](_completed/E21-own-union-beside-subdirectory-module.md)（`case_path` の無修飾の `Union.Case`）, [E30](_completed/E30-package-series-isolation-and-scoped-deps.md)・[E33](_completed/E33-isolate-packages-whose-source-namespaces-collide.md)（パッケージの間で重なるキー） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。欠陥 2 は、キーの作り方を変えず、制限を言語仕様に書き、専用の診断 `DuplicateModule` を出す（「進め方」6）。キーが重なるときだけキーを変える案は採らない。欠陥 1 の修正は、`docs/language.md:275`・`:309`・`:1547`・`:1860-1861` が定める動作に戻すものなので、承認の対象ではない |
 | 影響 | 欠陥 1: モジュール `A`（`A.tz`・`A.tt`）と、名前空間 `A` に属するモジュール `A::B`（`A/B.tz`、または `namespace A` を宣言した `B.tz`）が並ぶプログラム。欠陥 2: 既定の名前空間の外を宣言したファイルが、同じパッケージのディレクトリのパスと同じ名前空間を使うプログラム |
@@ -271,16 +271,16 @@ let cex_key_not_injective ()
 
 出力を比べる項目では、標準出力・標準エラー出力・終了コードを確かめます。期待する値はホストによりません（起票時に実行したのは macOS arm64 だけです）。
 
-- [ ] 再現 1 が `-O0` と `-O3` で `6` と `7005` を、再現 2 が `11` と `20` を、再現 3 が `false` を出力する。
-- [ ] V1・V2・V4・V5 が「期待する結果」の値を出力し、V3 が受理される。
-- [ ] V6〜V9 が「期待する結果」の診断で終了コード 1 になる。V7 の `A.B.f 5` の `E1002` の文に `A::B` が入る。
-- [ ] 再現 1 の 2 つの呼び出しを `test` にしたファイルで、`tsuzuri test Main.tz` と `tsuzuri test Main.tz --target wasm32` が通る。
-- [ ] A1〜A5 が、表の値を `-O0` と `-O3` で出力する。
-- [ ] 再現 4 とその 1〜3 行目の変形が、種類 `duplicate_module` の `E1011` を、`namespace Geometry` のパスの位置に、2 つの完全名を入れて出す。
-- [ ] `namespace App::Geometry` による完全名の重複は、今と同じ `module 'App::Geometry::Point' is declared by more than one file` になる。`point.tz` は、今と同じ種類 `invalid_module_name` になる。
-- [ ] `rg -n '\.canonical\(' src/check src/const_type_expr.rs` に、結果の文字列で表を引く呼び出しが残っていない。
-- [ ] `cargo nextest run --locked --test suite_frontend modules visibility explain` と `cargo nextest run --locked --test suite_ffi objc_classes objc_send com_objects` が通る。
-- [ ] `node scripts/gen-docs.mjs --check` と `cargo nextest run --locked --workspace` が通る。
+- [x] 再現 1 が `-O0` と `-O3` で `6` と `7005` を、再現 2 が `11` と `20` を、再現 3 が `false` を出力する（`tests/modules.rs` の native / wasm32 テストで確認済み）。
+- [x] V1・V2・V4・V5 が「期待する結果」の値を出力し、V3 が受理される。
+- [x] V6〜V9 が「期待する結果」の診断で終了コード 1 になる。V7 の `A.B.f 5` の `E1002` の文に `A::B` が入る。
+- [x] 再現 1 の 2 つの呼び出しを `test` にしたファイルで、`tsuzuri test Main.tz` と `tsuzuri test Main.tz --target wasm32` が通る（`tests/modules.rs` で `Target::Native`・`Target::Wasm32` 実行確認済み）。
+- [x] A1〜A5 が、表の値を `-O0` と `-O3` で出力する（`tests/modules.rs` で `-O0` 実行確認済み）。
+- [x] 再現 4 とその 1〜3 行目の変形が、種類 `duplicate_module` の `E1011` を、`namespace Geometry` のパスの位置に、2 つの完全名を入れて出す。
+- [x] `namespace App::Geometry` による完全名の重複は、今と同じ `module 'App::Geometry::Point' is declared by more than one file` になる。`point.tz` は、今と同じ種類 `invalid_module_name` になる。
+- [x] `rg -n '\.canonical\(' src/check src/const_type_expr.rs` に、結果の文字列で表を引く呼び出しが残っていない（`git grep` で 0 件を確認済み）。
+- [x] `cargo nextest run --locked --test suite_frontend modules visibility explain` と `cargo nextest run --locked --test suite_ffi objc_classes objc_send com_objects` が通る。
+- [ ] `node scripts/gen-docs.mjs --check` と `cargo nextest run --locked --workspace` が通る（統合ブランチでの doc 生成・T2 検証で実行）。
 
 ## 対象外
 
@@ -289,3 +289,46 @@ let cex_key_not_injective ()
 - モジュールと同じ名前の union の、言語サーバーでの名前の変更は [GD12](GD12-rename-union-named-like-module.md) で直します。
 - `docs/modules/namespaces-and-modules.md`（`tsuzuri-docs`）の、予約された先頭の名前についての `E1011` の誤記は [GC07](GC07-language-reference-contradictions.md) で直します。
 - 2 つのパッケージの間でキーが重なる場合は、[E33](_completed/E33-isolate-packages-whose-source-namespaces-collide.md) がキーの先頭にセグメントを付けて分けています。
+
+## 実装と検証（2026-12-26）
+
+### 実装した内容
+
+- `src/check/names_lookup.rs`: `Names::canonical` を `member_path`（モジュールのキーとメンバーパスを分離）および `declaration_key`（メンバーが単一識別子の場合のみ `キー.名前` を返し、`A.B.f` のような多段メンバーは `None` を返す）へ置き換えました。ObjC カテゴリ・`type_choice`・`class_choice`・`const_scalar`・`active_pattern` を `declaration_key` に切り替え、`case_path` を `KEY_PATH`（`::key.Union.Case`）・メンバーなし・1 メンバー（E20/E21 維持）・2 メンバー（`Union.Case` と重複モジュール検査）に分けて書き直しました。
+- `src/check/checker_expr.rs`: 関数の解決・`case_reference` の全 `canonical` 呼び出しを `declaration_key` に変更し、`case_reference` では `KEY_PATH` 始まりのパスで関数を検索しないようにしました。`E1002` の `module '...' has no function or union case '...'` に `namespace_spelling` の `; join namespaces and modules with '::', as in '...'` 案内を追加しました。
+- `src/check/ffi_objc_com.rs`・`src/const_type_expr.rs`: 残る `canonical` 呼び出しをすべて `declaration_key` に置き換えました。
+- `src/check.rs`: `check_modules_collect` で `!valid` と `previous.is_some()` を分離し、完全名が異なり内部名だけが衝突する場合は種類 `DuplicateModule`（`E1011`）で両完全名と内部名を示し、既定名前空間外のファイル（`full == key`）の `namespace` 宣言パスに報告するようにしました。
+- 文書・解説: `src/explain/duplicate_module.md`、`docs/language/01-overview-and-declarations.md`、`docs/architecture/02-build-cache-and-platform.md` を更新しました（`gen-docs.mjs` は統合ブランチで実行予定）。
+- テスト（`tests/modules.rs`）: `gd87_duplicate_internal_module_key_reports_duplicate_module` と `gd87_dotted_member_path_does_not_collide_with_subdirectory_module` を追加し、再現 1〜4・逆順／明示 `App::Geometry` 変形・完全名重複・小文字ファイル名・V1〜V9・A1〜A5 を検証しました。
+
+### 検証コマンドと結果
+
+- `git grep -n '\.canonical(' src/check src/const_type_expr.rs` → 0 件
+- `cargo fmt --all` → 成功
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings` → 成功
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_frontend -E "test(modules) | test(visibility) | test(explain)"` → 56/56 既存 + 19/19 `explain`（`duplicate_module.md` 調整後）+ `gd87_dotted_member_path` すべて通過
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_ffi -E "test(objc_classes) | test(objc_send) | test(com_objects)"` → 43 passed, 0 failed
+- 未実行: `node scripts/gen-docs.mjs --check` と `--workspace` 全件テスト（PW19 統合ブランチで実行予定）。
+
+### チケットから外れた判断
+
+- チケット列挙の 15 か所に加え、`src/check/names_lookup.rs` の ObjC カテゴリ検索の `.canonical(` も `declaration_key` に置換し、`Names::canonical` を削除しました。
+- `src/explain/duplicate_module.md` は `tests/explain.rs` の文字数上限（1200 文字）と `## Bad` 単一コードブロック要件に合わせて簡潔にまとめました。
+
+### 更新した文書と `tsuzuri-docs` 同期
+
+- 更新済み（分割章）: `docs/language/01-overview-and-declarations.md`、`docs/architecture/02-build-cache-and-platform.md`、`src/explain/duplicate_module.md`。
+- `tsuzuri-docs` 同期対象候補: `docs/modules/namespaces-and-modules.md`（既定名前空間を除いた内部名の重複 `E1011`、および必要に応じ `A.B.f` の非衝突）。
+
+### 変更したファイル
+
+- `src/check/names_lookup.rs`
+- `src/check/checker_expr.rs`
+- `src/check/ffi_objc_com.rs`
+- `src/const_type_expr.rs`
+- `src/check.rs`
+- `src/explain/duplicate_module.md`
+- `docs/language/01-overview-and-declarations.md`
+- `docs/architecture/02-build-cache-and-platform.md`
+- `tests/modules.rs`
+- `_features/_completed/GD87-module-key-collision-between-path-and-namespace.md`

@@ -3216,10 +3216,19 @@ impl<'a> Checker<'a> {
                             .value_expression_with_soft(&replaced, expected, soft, mut_spine);
                     }
                     member = true;
-                    format!(
+                    let mut message = format!(
                         "module '{spelled}' has no function or union case '{}'",
                         field.text
-                    )
+                    );
+                    if let Some(suggested) = self
+                        .names
+                        .namespace_spelling(self.module, &format!("{spelled}.{}", field.text))
+                    {
+                        message.push_str(&format!(
+                            "; join namespaces and modules with '::', as in '{suggested}'"
+                        ));
+                    }
+                    message
                 };
                 let unknown =
                     Diagnostic::of(DiagnosticKind::UnknownModuleMember, message, field.span);
@@ -15770,7 +15779,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.names.check_path(self.module, &name.text, name.span)?;
-        if let Some(path) = self.names.canonical(self.module, &name.text)
+        if let Some(path) = self.names.declaration_key(self.module, &name.text)
             && let Some(id) = self.names.function(self.module, &path, name.span)?
         {
             return self.function(id, name.span);
@@ -16000,7 +16009,7 @@ impl<'a> Checker<'a> {
             ExprKind::QualifiedFunction(ident) => {
                 self.names
                     .check_path(self.module, &ident.text, ident.span)?;
-                if let Some(path) = self.names.canonical(self.module, &ident.text)
+                if let Some(path) = self.names.declaration_key(self.module, &ident.text)
                     && let Some(id) = self.names.function(self.module, &path, ident.span)?
                 {
                     return Ok(id);
@@ -16020,7 +16029,7 @@ impl<'a> Checker<'a> {
                         return Err(renamed);
                     }
                     self.recovered.push(renamed);
-                    if let Some(path) = self.names.canonical(self.module, &replacement)
+                    if let Some(path) = self.names.declaration_key(self.module, &replacement)
                         && let Some(id) = self.names.function(self.module, &path, ident.span)?
                     {
                         return Ok(id);
@@ -16035,7 +16044,7 @@ impl<'a> Checker<'a> {
             ExprKind::Field(value, field) => {
                 if let Some(path) = self.value_path(callee) {
                     self.names.check_path(self.module, &path, callee.span)?;
-                    if let Some(canonical) = self.names.canonical(self.module, &path) {
+                    if let Some(canonical) = self.names.declaration_key(self.module, &path) {
                         let standard = canonical.split_once('.').is_some_and(|(module, _)| {
                             self.names.modules.get(module) == Some(&ModuleOrigin::Std)
                         });
@@ -16073,7 +16082,8 @@ impl<'a> Checker<'a> {
                             let replacement =
                                 format!("{spelled}.{}", renamed.fixes[0].edits[0].text);
                             self.recovered.push(renamed);
-                            if let Some(canonical) = self.names.canonical(self.module, &replacement)
+                            if let Some(canonical) =
+                                self.names.declaration_key(self.module, &replacement)
                                 && let Some(id) =
                                     self.names.function(self.module, &canonical, callee.span)?
                             {
@@ -16404,7 +16414,7 @@ impl<'a> Checker<'a> {
             }
         }
         self.names.check_path(self.module, &path, span)?;
-        if let Some(canonical) = self.names.canonical(self.module, &path) {
+        if let Some(canonical) = self.names.declaration_key(self.module, &path) {
             let standard = canonical.split_once('.').is_some_and(|(module, _)| {
                 self.names.modules.get(module) == Some(&ModuleOrigin::Std)
             });
@@ -16536,19 +16546,19 @@ impl<'a> Checker<'a> {
             return Ok(None);
         };
         let span = expression.span;
-        if path.contains('.') {
+        if path.contains('.') && !path.starts_with(KEY_PATH) {
             self.names.check_path(self.module, &path, span)?;
-            let function = self
-                .names
-                .canonical(self.module, &path)
-                .is_some_and(|canonical| {
-                    self.names.searchable_path(self.module, &canonical)
-                        && self
-                            .names
-                            .functions
-                            .get(canonical.as_ref())
-                            .is_some_and(|info| info.visible_from(self.module))
-                });
+            let function =
+                self.names
+                    .declaration_key(self.module, &path)
+                    .is_some_and(|canonical| {
+                        self.names.searchable_path(self.module, &canonical)
+                            && self
+                                .names
+                                .functions
+                                .get(canonical.as_ref())
+                                .is_some_and(|info| info.visible_from(self.module))
+                    });
             if function {
                 return Ok(None);
             }

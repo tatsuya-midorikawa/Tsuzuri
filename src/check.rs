@@ -6467,12 +6467,54 @@ fn check_modules_collect(
             diagnostics.push(reserved(at));
             continue;
         }
-        if !valid || previous.is_some() {
+        if !valid {
             diagnostics.push(Diagnostic::of(DiagnosticKind::InvalidModuleName,
                 format!(
                     "invalid or duplicate module name '{name}'; each .tz, .tt, or .tc filename must have a unique ASCII identifier stem, not '_' or a keyword"
                 ),
                 Span::default().in_source(source),
+            ));
+            continue;
+        }
+        if let Some((previous, _)) = previous {
+            let prev_module = &modules[previous];
+            let prev_instance = prev_module
+                .scope
+                .map_or("", |scope| scope.instance.as_str());
+            let prev_full = match (prev_module.namespace.is_empty(), prev_instance.is_empty()) {
+                (true, _) => prev_module.name.to_owned(),
+                (false, true) => {
+                    format!(
+                        "{}.{}",
+                        prev_module.namespace,
+                        module_stem(prev_module.name)
+                    )
+                }
+                (false, false) => format!(
+                    "{prev_instance}.{}.{}",
+                    prev_module.namespace,
+                    module_stem(prev_module.name)
+                ),
+            };
+            let prev_span = prev_module
+                .program
+                .namespace
+                .as_ref()
+                .map_or(Span::default(), |declared| declared.path.span);
+            // Report at the module outside the default namespace (whose full name equals the key).
+            let (at_source, at_span) = if full == key {
+                (source, span)
+            } else {
+                (previous, prev_span)
+            };
+            diagnostics.push(Diagnostic::of(
+                DiagnosticKind::DuplicateModule,
+                format!(
+                    "module '{}' and module '{}' have the same internal name '{name}'; change the namespace of one of them, or rename a file",
+                    namespace_display(&full),
+                    namespace_display(&prev_full),
+                ),
+                at_span.in_source(at_source),
             ));
             continue;
         }
