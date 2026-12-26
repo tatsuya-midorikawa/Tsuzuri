@@ -1550,6 +1550,17 @@ impl FunctionEmitter<'_, '_> {
 
     /// Gives the innermost scope the slot of the local `id`, which it drops at its end.
     pub(super) fn own_slot(&mut self, id: usize, slot: String, ty: &Type) {
+        self.own_slot_staged(id, slot, ty, None);
+    }
+
+    /// Like `own_slot`, optionally marking the slot as a staged expression temporary (`Owned::staged`).
+    pub(super) fn own_slot_staged(
+        &mut self,
+        id: usize,
+        slot: String,
+        ty: &Type,
+        staged: Option<usize>,
+    ) {
         if self.globals.drop_plan == DropPlanMode::Audit && self.drop_plan.is_static(id) {
             let moves = self.slot(&Type::Integer(64, false));
             self.audited_moves.insert(id, moves);
@@ -1559,7 +1570,7 @@ impl FunctionEmitter<'_, '_> {
             slot,
             ty: ty.clone(),
             of: Some((id, Path::new())),
-            staged: None,
+            staged,
         });
     }
 

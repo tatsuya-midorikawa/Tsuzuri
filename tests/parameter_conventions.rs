@@ -6175,3 +6175,42 @@ def main :: unit -> i32 = \\() ->
         }
     }
 }
+
+#[test]
+fn gd43_pipe_returning_ref_matches_direct_call_as_ref_argument() {
+    let base = "def twice :: ref i64 -> i64 = \\n -> deref n * 2\n\
+        def pick :: i64 -> ref [string] -> ref string = \\i xs -> Array.at i xs\n\
+        def first :: ref 'a -> ref ['a] -> i64 = \\_x xs -> xs.length\n\
+        def pair_len :: ref string -> ref string -> i64 = \\a b -> String.len a + String.len b\n";
+    let ok = format!(
+        "{base}def main :: unit -> i32 = \\() ->\n    \
+            let rows = [\"one\", \"three\"]\n    \
+            let called = String.len (Array.at 1 rows)\n    \
+            let piped = String.len (rows |> Array.at 1)\n    \
+            let user = String.len (rows |> pick 1)\n    \
+            let two = pair_len (rows |> Array.at 0) (rows |> Array.at 1)\n    \
+            let chk = @checked (String.len (rows |> Array.at 1))\n    \
+            let f = first (rows |> Array.at 1) rows\n    \
+            let p = twice (\"21\" |> Parse.parse |> Maybe.get)\n    \
+            let mapped = (\\(_xs: ref [i32]) -> 1) ([1, 2] |> Array.map (\\_x -> 1))\n    \
+            Debug.print (rows |> Array.at 1)\n    \
+            do! IO.puts $\"{{called}} {{piped}} {{user}} {{two}} {{chk}} {{f}} {{p}} {{mapped}}\"\n    \
+            0\n"
+    );
+    let mod_ok = check("2028", &ok).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(
+        !llvm::emit(&mod_ok, llvm::Entry::Console)
+            .unwrap()
+            .is_empty()
+    );
+
+    // `first (rows |> Array.at 1) refs` matches direct call `E1003` (does not infer `'a = ref string`).
+    let bad = format!(
+        "{base}def main :: unit -> i32 = \\() ->\n    \
+            let rows = [\"one\", \"three\"]\n    \
+            let refs = [Array.at 0 rows, Array.at 1 rows]\n    \
+            let _ = first (rows |> Array.at 1) refs\n    \
+            0\n"
+    );
+    assert_eq!(check("2028", &bad).unwrap_err().code, "E1003");
+}

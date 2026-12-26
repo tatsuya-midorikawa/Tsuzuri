@@ -7091,11 +7091,6 @@ fn a_converted_local_borrowed_beyond_the_call_names_the_conversion() {
             "(i64 | f64 | [i64])",
         ),
         (
-            "    let w = mk n\n    5 |> three w\n",
-            "w",
-            "(i64 | f64 | [i64])",
-        ),
-        (
             "    let k = n\n    let g = three k\n    g 1\n",
             "k",
             "(i64 | f64 | [i64])",
@@ -7126,7 +7121,8 @@ fn a_converted_local_borrowed_beyond_the_call_names_the_conversion() {
         "{make}def f :: i64 -> i64 = \\n ->\n    let w = mk n\n    let wide: (f64 | i64 | [i64]) = w\n    let g = three wide\n    g 1\n\n\
          def own_three :: own (f64 | i64 | [i64]) -> i64 -> i64 = \\a b -> b\n\n\
          def h :: i64 -> i64 = \\n ->\n    let w = mk n\n    let g = own_three w\n    g 2\n\n\
-         test \"bound\" =\n    assert (f 3 + h 3 + f 4 + h 4 == 6)\n"
+         def p :: i64 -> i64 = \\n ->\n    let w = mk n\n    5 |> three w\n\n\
+         test \"bound\" =\n    assert (f 3 + h 3 + f 4 + h 4 == 6)\n    assert (p 3 == 5 && p 4 == 5)\n"
     );
     passes(&source, Edition::E2027);
     // A temporary that the source writes keeps its message.

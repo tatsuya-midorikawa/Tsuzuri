@@ -876,7 +876,12 @@ impl FunctionEmitter<'_, '_> {
             Storage::Whole(Slot { name, .. }) => {
                 self.meeting_slots.remove(&name);
                 self.bind_storage(local.id, name.clone());
-                self.own_slot(local.id, name, &local.ty);
+                self.own_slot_staged(
+                    local.id,
+                    name,
+                    &local.ty,
+                    local.is_pipe_temp().then_some(self.temporaries.len()),
+                );
                 self.bind_frames(local, frames);
             }
             Storage::Parts(parts) => self.own_parts(local, parts, frames),
@@ -920,7 +925,7 @@ impl FunctionEmitter<'_, '_> {
                     slot: slot.clone(),
                     ty: ty.clone(),
                     of: Some((local.id, vec![index])),
-                    staged: None,
+                    staged: local.is_pipe_temp().then_some(self.temporaries.len()),
                 });
             }
         }
