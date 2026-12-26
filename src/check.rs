@@ -12110,6 +12110,8 @@ struct TypeAliasExpansion<'a> {
     nodes: usize,
 }
 
+const MAX_ALIAS_EXPANSION_NODES: usize = 4096;
+
 impl TypeAliasExpansion<'_> {
     fn expand(
         &mut self,
@@ -12118,7 +12120,7 @@ impl TypeAliasExpansion<'_> {
         depth: usize,
     ) -> Result<TypeExpr, Diagnostic> {
         self.nodes += 1;
-        if depth > MAX_NESTING || self.nodes > 4096 {
+        if depth > MAX_NESTING || self.nodes > MAX_ALIAS_EXPANSION_NODES {
             return Err(Diagnostic::of(
                 DiagnosticKind::TypeAliasExpansionLimit,
                 "type alias expansion exceeds the compiler limit; simplify the aliases",
@@ -12400,7 +12402,7 @@ impl TypeAliasExpansion<'_> {
         depth: usize,
     ) -> Result<(), Diagnostic> {
         self.nodes += 1;
-        if depth > MAX_NESTING || self.nodes > 4096 {
+        if depth > MAX_NESTING || self.nodes > MAX_ALIAS_EXPANSION_NODES {
             return Err(Diagnostic::of(
                 DiagnosticKind::TypeAliasExpansionLimit,
                 "type alias expansion exceeds the compiler limit; simplify the aliases",
@@ -12420,7 +12422,7 @@ impl TypeAliasExpansion<'_> {
             *expression = argument.clone();
             &empty
         } else if let TypeExprKind::ConstExpr(expr) = &mut expression.kind {
-            const_type_expr::substitute_alias_in_expr(expr, substitutions);
+            const_type_expr::substitute_alias_in_expr(expr, substitutions, &mut self.nodes)?;
             &empty
         } else if let TypeExprKind::Refined(refined) = &mut expression.kind {
             // Substitute base normally, and substitute const arguments inside the refinement
@@ -12458,7 +12460,11 @@ impl TypeAliasExpansion<'_> {
                             newtype::rename_expr_ident(&refined.predicate, binder_name, &fresh);
                         refined.binder.text = fresh;
                     }
-                    const_type_expr::substitute_alias_in_expr(&mut refined.predicate, &pred_subs);
+                    const_type_expr::substitute_alias_in_expr(
+                        &mut refined.predicate,
+                        &pred_subs,
+                        &mut self.nodes,
+                    )?;
                     pred_subs.clear();
                 }
             }
