@@ -965,6 +965,13 @@ fn validator_rejects_each_negative_case() {
         ),
         ("undeclared-node.mmd", vec!["line 3: n2 is not declared"]),
         ("class-undeclared.mmd", vec!["line 7: n2 is not declared"]),
+        (
+            "class-region-braces.mmd",
+            vec![
+                "line 5: raw '{' in a class member",
+                "line 5: raw '}' in a class member",
+            ],
+        ),
     ] {
         let text = read(&format!("tests/fixtures/diagram/neg/{name}"));
         assert_eq!(validate_mermaid(&text).unwrap_err(), expected, "{name}");
@@ -1708,4 +1715,40 @@ fn types_fold_bounds_the_module_groups() {
     .unwrap();
     assert!(!output.folded);
     assert_eq!(output.nodes, 8);
+}
+
+#[test]
+fn types_escape_region_braces_and_style_colons() {
+    let nodes = [
+        r#"{"id":"M","kind":"module","module":"M","name":"M","params":[],"result":null,"origin":"project","span":{"path":"M.tz","line":1,"column":1}}"#,
+        r#"{"id":"M.View","kind":"record","module":"M","name":"View","params":[],"result":null,"origin":"project","span":{"path":"M.tz","line":1,"column":8}}"#,
+        r#"{"id":"M.View.data","kind":"field","module":"M","name":"data","params":[],"result":"ref {r} i64","origin":"project","span":{"path":"M.tz","line":1,"column":16}}"#,
+        r#"{"id":"M.View.style","kind":"field","module":"M","name":"style","params":[],"result":"Vec<Geo::Point>","origin":"project","span":{"path":"M.tz","line":1,"column":32}}"#,
+        r#"{"id":"M.Resp","kind":"union","module":"M","name":"Resp","params":[],"result":null,"origin":"project","span":{"path":"M.tz","line":2,"column":8}}"#,
+        r#"{"id":"M.Resp.Bulk","kind":"case","module":"M","name":"Bulk","params":[],"result":"ref {r} i64","origin":"project","span":{"path":"M.tz","line":2,"column":16}}"#,
+        r#"{"id":"M.Show","kind":"class","module":"M","name":"Show","params":[],"result":null,"origin":"project","span":{"path":"M.tz","line":3,"column":7}}"#,
+        r#"{"id":"M.Show.fmt","kind":"method","module":"M","name":"fmt","params":[{"name":"x","type":"ref {r} i64","conv":"ref"}],"result":"ref {r} i64","origin":"project","span":{"path":"M.tz","line":3,"column":16}}"#,
+    ]
+    .join("\n")
+        + "\n";
+    let input = Input::from_texts(&nodes, "", &[], &[], "").unwrap();
+    let text = draw(&input, &request(Kind::Types, None));
+    assert!(!text.contains("{r}"), "{text}");
+    assert!(
+        text.contains("        +data ref #123;r#125; i64\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("        +style Vec#lt;Geo#58;#58;Point#gt;\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("        +Bulk ref #123;r#125; i64\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("        +fmt(ref #123;r#125; i64) ref #123;r#125; i64\n"),
+        "{text}"
+    );
+    validate_mermaid(&text).unwrap();
 }
