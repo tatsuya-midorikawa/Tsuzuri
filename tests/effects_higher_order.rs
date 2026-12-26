@@ -376,3 +376,117 @@ fn named_function_read_callback_adapter_satisfies_no_alloc() {
     .unwrap_err();
     assert_eq!(kind, Some("effect_alloc_in_no_alloc"), "{message}");
 }
+
+/// GB54: function values carried inside an exclusive slice `ref mut [(T -> U)..]` (directly, in a
+/// record field, or in a union such as `Maybe`) make the callee open to effect checking.
+#[test]
+fn callbacks_in_exclusive_slices_are_checked_for_effects() {
+    let check_rejected = |label: &str, source: &str, expected_at: &str| {
+        let err = tsuzuri::analyze_current(source)
+            .expect_err(&format!("{label}: expected E1031\n{source}"));
+        assert_eq!(err.code, "E1031", "{label}: {}", err.message);
+        assert_eq!(
+            err.kind,
+            Some("effect_unknown_callee"),
+            "{label}: {}",
+            err.message
+        );
+        let at = &source[err.span.start..err.span.end];
+        assert!(
+            at.contains(expected_at),
+            "{label}: expected span containing {expected_at:?}, got {at:?}\n{}",
+            err.message
+        );
+    };
+
+    check_rejected(
+        "direct index no_trap and terminates",
+        r#"@no_trap
+@terminates
+def first :: ref mut [(i64 -> i64)..] -> i64 = \hooks ->
+    if hooks.length > 0 then hooks[0] 1 else 0
+
+def main :: Array<string> -> i32 = \args ->
+    let zero = args.length
+    let mut hooks: [i64 -> i64] = [\x -> x / zero]
+    do! IO.puts (first (ref mut hooks))
+    0
+"#,
+        "hooks[0]",
+    );
+    check_rejected(
+        "try_at_mut with no_alloc, no_trap, terminates",
+        r#"@no_alloc
+@no_trap
+@terminates
+def first :: ref mut [(i64 -> i64)..] -> i64 = \hooks ->
+    match Array.try_at_mut 0 hooks with
+    | Some hook -> (deref hook) 1
+    | None -> 0
+
+def main :: unit -> i32 = \() -> 0
+"#,
+        "hook",
+    );
+    check_rejected(
+        "forwarded function value placed into array and passed to slice callee",
+        r#"def first :: ref mut [(i64 -> i64)..] -> i64 = \hooks ->
+    if hooks.length > 0 then hooks[0] 1 else 0
+
+@no_trap
+def apply :: (i64 -> i64) -> i64 = \hook ->
+    let mut hooks: [i64 -> i64] = [hook]
+    first (ref mut hooks)
+
+def main :: unit -> i32 = \() -> 0
+"#,
+        "first",
+    );
+    check_rejected(
+        "record field holding exclusive slice of callbacks",
+        r#"record Table {r} { hooks: ref mut {r} [(i64 -> i64)..], size: i64 }
+
+@no_trap
+def first :: mut Table -> i64 = \table ->
+    if table.hooks.length > 0 then table.hooks[0] 1 else 0
+
+def main :: unit -> i32 = \() -> 0
+"#,
+        "table.hooks[0]",
+    );
+    check_rejected(
+        "Maybe holding exclusive slice of callbacks",
+        r#"@no_trap
+def first :: Maybe<ref mut [(i64 -> i64)..]> -> i64 = \slot ->
+    match slot with
+    | Some hooks -> if hooks.length > 0 then hooks[0] 1 else 0
+    | None -> 0
+
+def main :: unit -> i32 = \() -> 0
+"#,
+        "hooks[0]",
+    );
+
+    // Closed callers and non-callback exclusive slices remain accepted.
+    tsuzuri::analyze_current(
+        r#"def first :: ref mut [(i64 -> i64)..] -> i64 = \hooks -> if hooks.length > 0 then hooks[0] 1 else 0
+
+@no_trap
+def known :: i64 -> i64 = \n ->
+    let mut hooks = [\x -> x + n]
+    first (ref mut hooks)
+
+@no_trap
+def sum :: ref mut [i64..] -> i64 = \xs ->
+    let mut total = 0
+    for x in xs do total = total + x
+    total
+
+def main :: unit -> i32 = \() ->
+    let mut xs = [1, 2]
+    do! IO.puts $"{known 2} {sum (ref mut xs)}"
+    0
+"#,
+    )
+    .unwrap();
+}

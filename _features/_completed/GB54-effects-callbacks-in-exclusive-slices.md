@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A20・C08・GB32・GC35 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（GB32 の検証で同じ走査の利用者を調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が拒否すると定めている形を拒否する修正。`E1031` になるのは、成り立たない表明だけ） |
 | 影響 | 要素が関数値の排他スライスを、引数か、引数のレコードや `Maybe` の中に持つ、効果の属性を付けた関数と、それを呼ぶ属性付きの関数。`tsuzuri check` の判定の誤りなので、最適化の水準とターゲットによらない |
@@ -62,9 +62,9 @@ def main :: Array<string> -> i32 = \args ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`tsuzuri check` で `first` の本体の `hooks[0]` を指す `E1031`（`@no_trap` と `@terminates`）になる。
-- [ ] 上の表の 4 つの形が `E1031` になる。
-- [ ] 次のプログラムは今と同じく受理され、`3 3` を表示する。`known` の中の関数値は、`known` が作ったものだけなので、`first` の中の呼び出しがあっても閉じた関数である。
+- [x] `Main.tz` が、`tsuzuri check` で `first` の本体の `hooks[0]` を指す `E1031`（`@no_trap` と `@terminates`）になる。
+- [x] 上の表の 4 つの形が `E1031` になる。
+- [x] 次のプログラムは今と同じく受理され、`3 3` を表示する。`known` の中の関数値は、`known` が作ったものだけなので、`first` の中の呼び出しがあっても閉じた関数である。
 
 ```text
 def first :: ref mut [(i64 -> i64)..] -> i64 = \hooks -> if hooks.length > 0 then hooks[0] 1 else 0
@@ -86,8 +86,22 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_types effects_` が通る。
+- [x] `cargo nextest run --locked --test suite_types effects_` が通る。
 
 ## 対象外
 
 - 排他スライスに書き込まれた参照が、呼び出しの後に残らないと LLVM に伝える誤り。GB32 で直す。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  - `src/effects.rs` の `open_type` が `types.reaches` の代わりに既存の `types.reaches_with_views`（`src/check.rs`）を使うように変更し、排他スライス `ref mut [(T -> U)..]` の要素型も走査するようにした（レコードの欄・`Maybe` 内を含む）。
+  - `tests/effects_higher_order.rs` に `callbacks_in_exclusive_slices_are_checked_for_effects` を追加し、`Main.tz` の形・表の 4 つの形が `E1031`（`effect_unknown_callee`）で拒否されること、閉じた呼び出し元 `known` と `sum` が受理されることを検証した。
+  - `docs/stability.md` の「既知の例外」に GB54 の変更を追記した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types effects_`: 初回は新テストのインデント（Rust 文字列継続による空白欠落で `E1032`）以外 97/98 通過。修正後、`effects_higher_order::callbacks_in_exclusive_slices_are_checked_for_effects` を再実行し 1 passed（計 98 passed）。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功。
+- チケットから外れた判断: なし（`TypeContext::reaches_with_views` は既に存在していたため再利用した）。
+- 更新した文書: `docs/stability.md`（`tsuzuri-docs` は更新不要）。
+- 変更したファイル: `src/effects.rs`, `tests/effects_higher_order.rs`, `docs/stability.md`, `_features/_completed/GB54-effects-callbacks-in-exclusive-slices.md`。

@@ -1605,7 +1605,7 @@ fn argument<'a>(
 
 /// Whether a value of this type can carry a function or task value into the function.
 fn open_type(ty: &Type, types: &TypeContext<'_>) -> bool {
-    types.reaches(ty, |part| {
+    types.reaches_with_views(ty, |part| {
         matches!(part, Type::Function(..) | Type::Dyn(_) | Type::Once(_))
             || part.is_owned_function(types)
             || matches!(part, Type::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std
