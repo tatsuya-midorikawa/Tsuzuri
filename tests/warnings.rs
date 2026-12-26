@@ -1054,3 +1054,75 @@ def main :: unit -> i32 = \\() ->
     assert_eq!(denied.status.code(), Some(1));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn gb61_deprecated_use_reported_at_end_of_do_bang_statement() {
+    use std::process::Command;
+
+    let root = package_root(
+        "gb61-deprecated-do-bang",
+        &[
+            (
+                "lib/Tsuzuri.toml",
+                "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+            ),
+            (
+                "lib/Num.tz",
+                "\
+namespace Lib
+/// @deprecated use halve
+def half :: i64 -> i64 = \\n -> n / 2
+",
+            ),
+            (
+                "app/Tsuzuri.toml",
+                "[package]\nname = \"app\"\nversion = \"0.1.0\"\n[dependencies]\nlib = { path = \"../lib\" }\n",
+            ),
+            (
+                "app/Main.tz",
+                "\
+def show :: own (i64 -> i64) -> IO<unit> = \\f -> IO.puts (f 6)
+
+def report :: unit -> IO<unit> = \\() ->
+    do! show Lib::Num.half
+
+def main :: unit -> i32 = \\() ->
+    do! report ()
+    0
+",
+            ),
+        ],
+    );
+    let app = root.join("app");
+    let cache = root.join("cache");
+
+    let out = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .arg("check")
+        .arg(&app)
+        .arg("--json")
+        .env("TSUZURI_CACHE_DIR", &cache)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let items: Vec<serde_json::Value> = String::from_utf8(out.stderr)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains("\"W1005\""))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(items.len(), 1, "expected 1 W1005 warning: {items:#?}");
+
+    let denied = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .arg("check")
+        .arg(&app)
+        .arg("--deny-warnings")
+        .env("TSUZURI_CACHE_DIR", &cache)
+        .output()
+        .unwrap();
+    assert_eq!(denied.status.code(), Some(1));
+    std::fs::remove_dir_all(root).unwrap();
+}

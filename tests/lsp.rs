@@ -5687,3 +5687,471 @@ fn gb62_rename_and_references_cover_computation_annotations_instances_type_apply
         3,
     );
 }
+
+#[test]
+fn gb61_a_rename_and_references_cover_computation_tails() {
+    use serde_json::json;
+
+    let report = "\
+def report :: i64 -> IO<unit> = \\cost ->
+    let cost = cost + cost / 10
+    do! IO.puts (cost * 1)
+    do! IO.puts cost
+
+def main :: unit -> i32 = \\() ->
+    do! report 200
+    0
+";
+    let mut uri = String::new();
+    let responses = scripted(&[("Main.tz", report)], "utf-16", |path| {
+        uri = path("Main.tz");
+        vec![rename_request(1, &uri, report, "cost = ", "total")]
+    });
+    let edits = responses[0]["result"]["changes"][uri.as_str()]
+        .as_array()
+        .unwrap_or_else(|| panic!("{:?}", responses[0]));
+    assert_eq!(edits.len(), 3, "{edits:?}");
+    let renamed = apply_text_edits(report, edits);
+    assert_eq!(
+        renamed,
+        "\
+def report :: i64 -> IO<unit> = \\cost ->
+    let total = cost + cost / 10
+    do! IO.puts (total * 1)
+    do! IO.puts total
+
+def main :: unit -> i32 = \\() ->
+    do! report 200
+    0
+"
+    );
+    analyze_modules(&[("Main.tz", &renamed)]).unwrap();
+
+    let maybe_ops = "\
+def forward :: Maybe<i64> -> Maybe<i64> = \\user_count ->
+    let user_count = Some (Maybe.or 0 user_count + 1)
+    let! _ = Maybe.map (\\n -> n) user_count
+    return! user_count
+
+def add_base :: Maybe<i64> -> Maybe<i64> = \\user_count ->
+    let user_count = Some (Maybe.or 0 user_count + 1)
+    let base = Maybe.or 0 user_count * 10
+    let! x = user_count
+    return x + base
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts (Maybe.or 0 (forward (Some 1)))
+    do! IO.puts (Maybe.or 0 (add_base (Some 1)))
+    0
+";
+    let mut uri = String::new();
+    let responses = scripted(&[("Main.tz", maybe_ops)], "utf-16", |path| {
+        uri = path("Main.tz");
+        vec![
+            rename_request(
+                1,
+                &uri,
+                maybe_ops,
+                "user_count = Some (Maybe.or 0 user_count + 1)\n    let! _",
+                "total",
+            ),
+            rename_request(
+                2,
+                &uri,
+                maybe_ops,
+                "user_count = Some (Maybe.or 0 user_count + 1)\n    let base",
+                "total",
+            ),
+        ]
+    });
+    for (idx, expected_tail) in [
+        "    let! _ = Maybe.map (\\n -> n) total\n    return! total",
+        "    let base = Maybe.or 0 total * 10\n    let! x = total\n    return x + base",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let edits = responses[idx]["result"]["changes"][uri.as_str()]
+            .as_array()
+            .unwrap_or_else(|| panic!("{idx}: {:?}", responses[idx]));
+        assert_eq!(edits.len(), 3, "{idx}: {edits:?}");
+        let renamed = apply_text_edits(maybe_ops, edits);
+        assert!(renamed.contains(expected_tail), "{idx}: {renamed}");
+        analyze_modules(&[("Main.tz", &renamed)]).unwrap();
+    }
+
+    // Lengths 1..=12 must all record the exact same reference count for `do!`, `let!`, `return!`,
+    // and `let!` followed by `return` (catching 4-byte `Bind` and 10-byte `ReturnFrom`/`BindReturn`).
+    for len in 1..=12 {
+        let name: String = (0..len)
+            .map(|i| char::from(b'a' + (i as u8 % 26)))
+            .collect();
+        let src = format!(
+            "\
+def f_do :: i64 -> IO<unit> = \\{name} ->
+    do! IO.puts ({name} * 1)
+    do! IO.puts {name}
+
+def f_let :: Maybe<i64> -> Maybe<i64> = \\{name} ->
+    let! _ = {name}
+    let! y = {name}
+    return y
+
+def f_ret :: Maybe<i64> -> Maybe<i64> = \\{name} ->
+    let! _ = Maybe.map (\\n -> n) {name}
+    return! {name}
+"
+        );
+        for (label, needle, expected) in [
+            ("do!", format!("{name} ->\n    do!"), 3usize),
+            ("let!", format!("{name} ->\n    let! _ = {name}"), 3usize),
+            ("return!", format!("{name} ->\n    let! _ = Maybe"), 3usize),
+        ] {
+            let responses = scripted(&[("Main.tz", &src)], "utf-16", |path| {
+                let uri = path("Main.tz");
+                vec![json!({
+                    "id": 1,
+                    "method": "textDocument/references",
+                    "params": {
+                        "textDocument": {"uri": uri},
+                        "position": position(&src, &needle, "utf-16"),
+                        "context": {"includeDeclaration": true}
+                    }
+                })]
+            });
+            let refs = responses[0]["result"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{label} len={len}: {:?}", responses[0]));
+            assert_eq!(refs.len(), expected, "{label} len={len}: {refs:?}");
+        }
+    }
+
+    // Renaming a parameter to an outer constant referenced at the end of `do!` must be rejected.
+    let capture = "\
+const rate: i64 = 7
+
+def report :: i64 -> IO<unit> = \\cost ->
+    do! IO.puts (cost * 1)
+    do! IO.puts rate
+
+def main :: unit -> i32 = \\() ->
+    do! report 200
+    0
+";
+    let responses = scripted(&[("Main.tz", capture)], "utf-16", |path| {
+        let uri = path("Main.tz");
+        vec![rename_request(1, &uri, capture, "cost ->", "rate")]
+    });
+    assert_eq!(responses[0]["error"]["code"], -32803, "{:?}", responses[0]);
+}
+
+#[test]
+fn gb61_b_rename_covers_builder_let_bang_and_bang() {
+    let source = "\
+def area :: Maybe<i64> -> Maybe<i64> -> Maybe<i64> = \\w h ->
+    let w = Some (Maybe.or 0 w + 1)
+    let k = Maybe.or 0 w
+    Maybe {
+        let! a = w
+        and! b = h
+        return a * b + 1000 * k
+    }
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts (Maybe.or 0 (area (Some 3) (Some 5)))
+    0
+";
+    let mut uri = String::new();
+    let responses = scripted(&[("Main.tz", source)], "utf-16", |path| {
+        uri = path("Main.tz");
+        vec![rename_request(1, &uri, source, "w = Some", "wide")]
+    });
+    let edits = responses[0]["result"]["changes"][uri.as_str()]
+        .as_array()
+        .unwrap_or_else(|| panic!("{:?}", responses[0]));
+    assert_eq!(edits.len(), 3, "{edits:?}");
+    let renamed = apply_text_edits(source, edits);
+    assert!(renamed.contains("let! a = wide"), "{renamed}");
+    analyze_modules(&[("Main.tz", &renamed)]).unwrap();
+}
+
+#[test]
+fn gb61_c_rename_covers_multi_index_from_end_and_preserves_hover_and_diagnostics() {
+    use serde_json::json;
+
+    let read_src = "\
+def from_bottom :: ref Matrix<i64> -> i64 -> i64 = \\m row ->
+    let row = row + 1
+    m[^row, 0] + 1000 * row
+
+def main :: unit -> i32 = \\() ->
+    let m = Matrix.init 4 2 (\\r c -> r * 10 + c)
+    do! IO.puts (from_bottom (ref m) 1)
+    0
+";
+    let mut uri = String::new();
+    let responses = scripted(&[("Main.tz", read_src)], "utf-16", |path| {
+        uri = path("Main.tz");
+        vec![
+            rename_request(1, &uri, read_src, "row = row + 1", "depth"),
+            json!({
+                "id": 2,
+                "method": "textDocument/hover",
+                "params": {
+                    "textDocument": {"uri": uri},
+                    "position": position(read_src, "^row", "utf-16")
+                }
+            }),
+        ]
+    });
+    let edits = responses[0]["result"]["changes"][uri.as_str()]
+        .as_array()
+        .unwrap_or_else(|| panic!("{:?}", responses[0]));
+    assert_eq!(edits.len(), 3, "{edits:?}");
+    let renamed = apply_text_edits(read_src, edits);
+    assert!(renamed.contains("m[^depth, 0] + 1000 * depth"), "{renamed}");
+    tsuzuri::analyze_modules_current(&[("Main.tz", &renamed)]).unwrap();
+    let hover = responses[1]["result"]["contents"]["value"]
+        .as_str()
+        .unwrap_or("");
+    assert!(!hover.contains("Slice.Pos"), "unexpected hover: {hover}");
+
+    let write_src = "\
+def bump :: mut Tensor<i64> -> i64 -> unit = \\t row ->
+    let row = row + 1
+    t[^row, 0] = 0
+    t[^row, 0] += 50
+    let _p = t[^(row), 0]
+    let _q = t[0, ^row]
+    ()
+";
+    let mut uri = String::new();
+    let responses = scripted(&[("Main.tz", write_src)], "utf-16", |path| {
+        uri = path("Main.tz");
+        vec![rename_request(1, &uri, write_src, "row = row + 1", "depth")]
+    });
+    let edits = responses[0]["result"]["changes"][uri.as_str()]
+        .as_array()
+        .unwrap_or_else(|| panic!("{:?}", responses[0]));
+    assert_eq!(edits.len(), 5, "{edits:?}");
+    let renamed = apply_text_edits(write_src, edits);
+    assert!(renamed.contains("t[^depth, 0] = 0"), "{renamed}");
+    assert!(renamed.contains("t[^depth, 0] += 50"), "{renamed}");
+    assert!(renamed.contains("t[^(depth), 0]"), "{renamed}");
+    assert!(renamed.contains("t[0, ^depth]"), "{renamed}");
+    tsuzuri::analyze_modules_current(&[("Main.tz", &renamed)]).unwrap();
+
+    // `m[^"a", 0]` must still report E1003 at `"a"` (not including `^`).
+    let bad = "\
+def bad :: ref Matrix<i64> -> i64 = \\m ->
+    m[^\"a\", 0]
+";
+    let err = tsuzuri::analyze_modules_current(&[("Main.tz", bad)]).unwrap_err();
+    assert_eq!(err.code, "E1003", "{err:?}");
+    assert!(
+        err.message.contains("expected i64, found string"),
+        "{err:?}"
+    );
+    assert_eq!(&bad[err.span.start..err.span.end], "\"a\"", "{err:?}");
+}
+
+#[test]
+fn gb61_d_rename_covers_type_level_const_lengths() {
+    use serde_json::json;
+
+    let array_src = "\
+const DIM: i64 = 2
+
+def norm2 :: [i64; DIM] -> i64 = \\v -> v[0] * v[0] + v[1] * v[1]
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts (norm2 [3, 4])
+    0
+";
+    let mut uri = String::new();
+    let responses = scripted(&[("Main.tz", array_src)], "utf-16", |path| {
+        uri = path("Main.tz");
+        vec![rename_request(1, &uri, array_src, "DIM:", "AXES")]
+    });
+    let edits = responses[0]["result"]["changes"][uri.as_str()]
+        .as_array()
+        .unwrap_or_else(|| panic!("{:?}", responses[0]));
+    assert_eq!(edits.len(), 2, "{edits:?}");
+    let renamed = apply_text_edits(array_src, edits);
+    assert!(renamed.contains("[i64; AXES]"), "{renamed}");
+    let bad = renamed.replace("norm2 [3, 4]", "norm2 [3, 4, 5]");
+    let err = analyze_modules(&[("Main.tz", &bad)]).unwrap_err();
+    assert_eq!(err.code, "E1003", "{err:?}");
+
+    let combined_src = "\
+const DIM: i64 = 2
+
+record Point { at: [i64; DIM] }
+record Grid<'a, const N: i64> { cells: ['a; N] }
+
+def make :: Grid<i64, DIM> -> i64 = \\g ->
+    let _xs: [i64; DIM] = [1, 2]
+    let _ys: [i64; (DIM + 1)] = [1, 2, 3]
+    let _p = Point { at: [0, 0] }
+    g.cells[0]
+";
+    let mut uri = String::new();
+    let responses = scripted(&[("Main.tz", combined_src)], "utf-16", |path| {
+        uri = path("Main.tz");
+        vec![
+            rename_request(1, &uri, combined_src, "DIM:", "AXES"),
+            json!({
+                "id": 2,
+                "method": "textDocument/references",
+                "params": {
+                    "textDocument": {"uri": uri},
+                    "position": position(combined_src, "N] }", "utf-16"),
+                    "context": {"includeDeclaration": true}
+                }
+            }),
+        ]
+    });
+    let edits = responses[0]["result"]["changes"][uri.as_str()]
+        .as_array()
+        .unwrap_or_else(|| panic!("{:?}", responses[0]));
+    assert_eq!(edits.len(), 5, "{edits:?}");
+    let renamed = apply_text_edits(combined_src, edits);
+    assert!(renamed.contains("at: [i64; AXES]"), "{renamed}");
+    assert!(renamed.contains("Grid<i64, AXES>"), "{renamed}");
+    assert!(renamed.contains("let _xs: [i64; AXES]"), "{renamed}");
+    assert!(renamed.contains("let _ys: [i64; (AXES + 1)]"), "{renamed}");
+    analyze_modules(&[("Main.tz", &renamed)]).unwrap();
+    // Length parameter `N` is not a const reference.
+    assert!(
+        responses[1]["result"].is_null()
+            || responses[1]["result"]
+                .as_array()
+                .is_some_and(|arr| arr.is_empty()),
+        "{:?}",
+        responses[1]
+    );
+}
+
+#[test]
+fn gb61_e_rename_rejects_builder_operations_and_entry_main() {
+    use serde_json::json;
+
+    let logged = "\
+def Return :: i64 -> i64 = \\value -> value
+
+def Bind :: i64 -> (i64 -> i64) -> i64 = \\value next -> next value
+
+def Run :: i64 -> i64 = \\value -> value + 1000
+
+def tax :: i64 -> i64 = \\value -> value + 1000
+
+def Bind2 :: i64 -> i64 -> (i64 -> i64 -> i64) -> i64 = \\a b k -> k a b
+
+def MergeSources :: i64 -> i64 -> (i64 * i64) = \\a b -> (a, b)
+
+def helper :: i64 -> i64 = \\value -> value + 1
+";
+    let main = "\
+def main :: unit -> i32 = \\() ->
+    let price = Logged {
+        let! net = 40
+        return net + 2
+    }
+    do! IO.puts price
+    0
+
+def start :: unit -> i32 = \\() -> 0
+";
+    let other = "\
+def main :: i64 -> i64 = \\n -> n + 1
+";
+    let responses = scripted(
+        &[
+            ("Main.tz", main),
+            ("Logged.tc", logged),
+            ("Other.tz", other),
+        ],
+        "utf-16",
+        |path| {
+            let main_uri = path("Main.tz");
+            let logged_uri = path("Logged.tc");
+            let other_uri = path("Other.tz");
+            vec![
+                json!({"id": 1, "method": "textDocument/prepareRename", "params": {"textDocument": {"uri": logged_uri}, "position": position(logged, "Run ::", "utf-16")}}),
+                rename_request(2, &logged_uri, logged, "Run ::", "Finish"),
+                rename_request(3, &logged_uri, logged, "tax ::", "Run"),
+                rename_request(4, &logged_uri, logged, "Bind2 ::", "Pair"),
+                rename_request(5, &logged_uri, logged, "helper ::", "assist"),
+                json!({"id": 6, "method": "textDocument/prepareRename", "params": {"textDocument": {"uri": main_uri}, "position": position(main, "main ::", "utf-16")}}),
+                rename_request(7, &main_uri, main, "main ::", "run_app"),
+                rename_request(8, &main_uri, main, "start ::", "main"),
+                rename_request(9, &other_uri, other, "main ::", "run_other"),
+            ]
+        },
+    );
+    for idx in [0, 1, 2, 3, 5, 6, 7] {
+        assert_eq!(
+            responses[idx]["error"]["code"], -32803,
+            "idx={idx}: {:?}",
+            responses[idx]
+        );
+    }
+    assert!(
+        responses[4]["result"]["changes"].is_object(),
+        "{:?}",
+        responses[4]
+    );
+    assert!(
+        responses[8]["result"]["changes"].is_object(),
+        "{:?}",
+        responses[8]
+    );
+}
+
+#[test]
+fn gb61_f_packaged_main_and_const_param_shadowing() {
+    use serde_json::json;
+
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\n";
+    let main = "\
+const N: i64 = 2
+def generic<const N: i64> :: [i64; N] -> [i64; (N + 1)] -> i64 = \\xs ys -> xs[0] + ys[0]
+def fixed :: [i64; N] -> i64 = \\xs -> xs[0]
+def main :: unit -> i32 = \\() ->
+    let _ = generic [1, 2, 3] [1, 2, 3, 4]
+    let _ = fixed [1, 2]
+    0
+def start :: unit -> i32 = \\() -> 0
+";
+    let responses = scripted(
+        &[("Tsuzuri.toml", manifest), ("Main.tz", main)],
+        "utf-16",
+        |path| {
+            let main_uri = path("Main.tz");
+            vec![
+                json!({"id": 1, "method": "textDocument/prepareRename", "params": {"textDocument": {"uri": main_uri}, "position": position(main, "main ::", "utf-16")}}),
+                rename_request(2, &main_uri, main, "main ::", "run_app"),
+                rename_request(3, &main_uri, main, "start ::", "main"),
+                rename_request(4, &main_uri, main, "N: i64 = 2", "M"),
+            ]
+        },
+    );
+    for idx in [0, 1, 2] {
+        assert_eq!(
+            responses[idx]["error"]["code"], -32803,
+            "idx={idx}: {:?}",
+            responses[idx]
+        );
+    }
+    let edits = responses[3]["result"]["changes"]
+        .as_object()
+        .and_then(|map| map.values().next())
+        .and_then(|v| v.as_array())
+        .unwrap_or_else(|| panic!("{:?}", responses[3]));
+    assert_eq!(edits.len(), 2, "{edits:?}");
+    let lines: Vec<_> = edits
+        .iter()
+        .map(|e| e["range"]["start"]["line"].as_u64().unwrap())
+        .collect();
+    assert!(lines.contains(&0) && lines.contains(&2), "{edits:?}");
+}

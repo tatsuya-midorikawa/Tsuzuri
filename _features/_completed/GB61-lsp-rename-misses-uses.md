@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G12・GA10・C15・GA81（同じ `compound_assign` の別の箇所を変える） |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書のとおり、意味が変わる名前の変更を返さないようにする修正で、言語の意味は変えない） |
 | 影響 | `tsuzuri lsp` の `textDocument/rename`。A〜D では、参照の検索と強調表示も同じ場所を落とす。A では `W1005` も出ないことがある。コンパイル結果と最適化レベルには関わらない |
@@ -196,18 +196,33 @@ def Run :: i64 -> i64 = \value -> value + 1000
 
 ## 受け入れ条件
 
-- [ ] A のプログラムで `cost` を `total` に変えると 3 か所が編集され、編集後の出力が `220`・`220` になる。`forward` と `add_base` の `user_count` を `total` に変えても、出力が `2`・`22` のまま変わらない。
-- [ ] `IO<unit>` を返す関数の `do! show Lib::Num.half` に、`W1005` が 1 件出る。
-- [ ] A の 2 つ目のプログラムで、`cost` を `rate` に変えるリクエストが拒否される。
-- [ ] B の編集に `let! a = wide` が含まれ、編集後の出力が `4020` になる。
-- [ ] C の編集に `^depth` が含まれ、編集後の出力が `2010` になる。`t[^row, 0] = 0` と `t[^row, 0] += 50` でも `^row` が編集される。
-- [ ] `m[^"a", 0]` のように `^` の後の式が型エラーになるとき、診断のコードと位置が修正前と同じである（この例は、`^` の直後の `"a"` の位置の `E1003`、`expected i64, found string`）。
-- [ ] D で 2 か所が編集され、編集後の `norm2 [3, 4, 5]` が `E1003` になる。`record Point { at: [i64; DIM] }` の `DIM` と、`Grid<i64, DIM>` の `DIM` も編集される。
-- [ ] E の表の 4 つの変更が、理由を示すメッセージで拒否される。`.tc` の操作でない関数の、操作でない名前への変更と、`Main.tz` でないファイルの `main` の変更は、今と同じく受理される。
-- [ ] `cargo nextest run --locked --test suite_tooling lsp::`、`--test suite_tooling kg::`、`--test suite_frontend warnings::` が通る。
+- [x] A のプログラムで `cost` を `total` に変えると 3 か所が編集され、編集後の出力が `220`・`220` になる。`forward` と `add_base` の `user_count` を `total` に変えても、出力が `2`・`22` のまま変わらない。
+- [x] `IO<unit>` を返す関数の `do! show Lib::Num.half` に、`W1005` が 1 件出る。
+- [x] A の 2 つ目のプログラムで、`cost` を `rate` に変えるリクエストが拒否される。
+- [x] B の編集に `let! a = wide` が含まれ、編集後の出力が `4020` になる。
+- [x] C の編集に `^depth` が含まれ、編集後の出力が `2010` になる。`t[^row, 0] = 0` と `t[^row, 0] += 50` でも `^row` が編集される。
+- [x] `m[^"a", 0]` のように `^` の後の式が型エラーになるとき、診断のコードと位置が修正前と同じである（この例は、`^` の直後の `"a"` の位置の `E1003`、`expected i64, found string`）。
+- [x] D で 2 か所が編集され、編集後の `norm2 [3, 4, 5]` が `E1003` になる。`record Point { at: [i64; DIM] }` の `DIM` と、`Grid<i64, DIM>` の `DIM` も編集される。
+- [x] E の表の 4 つの変更が、理由を示すメッセージで拒否される。`.tc` の操作でない関数の、操作でない名前への変更と、`Main.tz` でないファイルの `main` の変更は、今と同じく受理される。
+- [x] `cargo nextest run --locked --test suite_tooling lsp::`、`--test suite_tooling kg::`、`--test suite_frontend warnings::` が通る。
 
 ## 対象外
 
 - 綴りが同じで索引にない字句が残るときに、`verify_edits` で一律に拒否すること。文書化された制限（パターンの型注釈、型別名）のあるファイルで、今受理される変更まで拒否する恐れがあります。
 - 名前の変更をドキュメントコメントの中の例に反映すること。
 - `let` の型注釈の参照の抜け（GB62）と、定義への移動・ホバーの誤り（GB79）。
+
+## 実装と検証（2026-12-26）
+
+- A: `src/semantic.rs` の `collect_with_declarations` の重複除去を `(source, start, end, definition)` に変更し、1 範囲 1 件（`shorthand_fields` は `definition` も保持）の重複除去を `retain_spelled_subset` の末尾（綴りフィルタ後）へ移動。`W1005`（`deprecated_uses`）と `type_uses_from_index` は綴りフィルタ前の索引を読む。
+- B: `src/semantic.rs` の `names_in_parentheses` への登録を `name.provenance == Provenance::User` に限定。
+- C: `src/check/checker_expr.rs` の `compound_assign`・`multi_index_assign_key`・`multi_index_inner` にある `offset.span = comp_span` / `off.span = expr.span` の 3 か所を削除。**チケットからの調整**: 合成された `Slice.Pos` に `comp_span`（`^row` 全体）を残すと、`offset.span` が `^` を覆わなくなった後に `^` 上のホバーへ `Slice.Pos` が新しく現れたため（テストで確認）、`build_element_or_pos_key` のシグネチャは変えず `Slice.Pos` も `offset.span` をそのまま使う形にした。`m[^"a", 0]` の `E1003` は `"a"` の位置のまま変わらない。
+- D: `src/const_type_expr.rs` に `visit_referenced_const_spans` を追加（`visit_referenced_consts` はこれへ委譲）し、`src/semantic.rs` に `const_ref_entry` を追加。`type_entry` から `FixedArray` の長さと `Apply` の長さ引数（`Names::length_parameters`）に対して `Names::const_scalar` が定数と判断した名前を `Links::callables` へ参照登録する。
+- E: `src/computation.rs` の `is_builder_operation` を `pub(crate)` 化し `src/check.rs` から再公開。`src/lsp.rs` の `rename_target`（`prepareRename` 共通）と `Session::rename` で、`.tc` の関数の操作名およびルート `Main.tz` の `main`（旧名・新名とも）を `-32803` と理由メッセージで拒否。
+- テスト: `tests/lsp.rs` に `gb61_a`〜`gb61_e` の 5 テスト、`tests/warnings.rs` に `gb61_deprecated_use_reported_at_end_of_do_bang_statement` を追加（GB62 の `104a7457` は修正不要でそのまま通過）。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功
+  - `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_tooling --test suite_frontend -E '(binary(suite_tooling) & (test(lsp::) | test(kg::))) | (binary(suite_frontend) & test(warnings::))'`: 169 passed, 0 failed
+- 文書: 既存仕様（`README.md`・`vsc/README.md`・言語仕様）に反する不具合の修正のため、`docs/` および `tsuzuri-docs` の更新は不要。
+- 変更ファイル: `src/check.rs`, `src/check/checker_expr.rs`, `src/computation.rs`, `src/const_type_expr.rs`, `src/lsp.rs`, `src/semantic.rs`, `tests/lsp.rs`, `tests/warnings.rs`, `_features/_completed/GB61-lsp-rename-misses-uses.md`, `_features/_completed/GB61-appendix-model.md`。

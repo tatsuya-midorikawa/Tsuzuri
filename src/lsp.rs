@@ -1280,6 +1280,22 @@ impl Session {
         if new_name == definition.name {
             return Ok(json!({"changes": {}}));
         }
+        if definition.kind == SymbolKind::Function {
+            if is_builder_source(&state.project, definition.span)
+                && crate::check::is_builder_operation(new_name)
+            {
+                return Err(failed(format!(
+                    "cannot rename '{}' to '{new_name}' because '{new_name}' is a computation builder operation name",
+                    definition.name
+                )));
+            }
+            if is_root_main_source(&state.project, definition.span) && new_name == "main" {
+                return Err(failed(format!(
+                    "cannot rename '{}' to 'main' because 'main' is the program entry point name",
+                    definition.name
+                )));
+            }
+        }
         if let Some(kind) = conflict(index, target.definition, new_name) {
             return Err(failed(format!(
                 "renaming '{}' to '{new_name}' conflicts with {} '{new_name}'; choose another name",
@@ -1875,6 +1891,24 @@ fn is_user(project: &Project, span: Span) -> bool {
         .is_some_and(|source| source.origin == ModuleOrigin::User)
 }
 
+fn is_builder_source(project: &Project, span: Span) -> bool {
+    span.source
+        .and_then(|source| project.sources.get(source))
+        .and_then(|source| source.path.extension()?.to_str())
+        .and_then(crate::syntax::SourceKind::from_extension)
+        == Some(crate::syntax::SourceKind::Computation)
+}
+
+fn is_root_main_source(project: &Project, span: Span) -> bool {
+    span.source
+        .and_then(|source| project.sources.get(source))
+        .is_some_and(|source| {
+            source.origin == ModuleOrigin::User
+                && source.package == project.root_package
+                && source.relative_path == Path::new("Main.tz")
+        })
+}
+
 /// How many diagnostics of each severity and code an analysis reported, those past the display
 /// limit included; `None` when it reached the collection limit, past which nothing is counted.
 type DiagnosticCounts = Option<BTreeMap<(Severity, &'static str), usize>>;
@@ -2256,6 +2290,20 @@ fn rename_target(
         return Err(failed(format!(
             "cannot rename exported function '{name}' because its export name is part of the ABI; change the export manually"
         )));
+    }
+    if definition.kind == SymbolKind::Function {
+        if is_builder_source(&state.project, definition.span)
+            && crate::check::is_builder_operation(name)
+        {
+            return Err(failed(format!(
+                "cannot rename computation builder operation '{name}' because the compiler looks it up by name"
+            )));
+        }
+        if is_root_main_source(&state.project, definition.span) && name == "main" {
+            return Err(failed(
+                "cannot rename entry point 'main' because the compiler looks it up by name",
+            ));
+        }
     }
     use SymbolKind::*;
     if !matches!(
