@@ -79,6 +79,8 @@ const cases = [
   ["implicit_task", [1], 42n],
   ["implicit_task", [0], -1n],
   ["implicit_cold", [], 42n],
+  ["gd91_destructuring_shadow", [], 12n],
+  ["gd91_deep_destructuring", [], 5n],
   ["opt_scalar", [], 84n],
   ["opt_pipeline", [], 84n],
   ["opt_read_array", [], 8n],

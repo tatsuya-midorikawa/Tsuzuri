@@ -153,6 +153,7 @@ impl<'a> Checker<'a> {
             at_function_body: false,
             suppress_implicit_control_at: None,
             failed_implicit_trials: BTreeSet::new(),
+            probed_implicit_builders: BTreeMap::new(),
         }
     }
 

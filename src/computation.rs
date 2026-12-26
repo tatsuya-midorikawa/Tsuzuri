@@ -429,6 +429,38 @@ fn lower_in_module(
     lower_resolved(written, resolved.as_ref(), body, names, Some(module))
 }
 
+fn has_pattern_before_bind(body: &ComputationBlock, allow_controls: bool, tail: bool) -> bool {
+    let limit = if tail {
+        body.statements.len().saturating_sub(1)
+    } else {
+        body.statements.len()
+    };
+    let mut saw_pattern = false;
+    for statement in &body.statements[..limit] {
+        match &statement.kind {
+            ComputationStatementKind::Let(binding, false) if binding.pattern.is_some() => {
+                saw_pattern = true;
+            }
+            ComputationStatementKind::Let(_, false) | ComputationStatementKind::Expression(_) => {}
+            ComputationStatementKind::Let(_, true)
+            | ComputationStatementKind::LetAnd(_)
+            | ComputationStatementKind::Do(_)
+            | ComputationStatementKind::Match(..)
+            | ComputationStatementKind::Operation("ReturnFrom" | "YieldFrom", _) => {
+                return saw_pattern;
+            }
+            ComputationStatementKind::If(..)
+            | ComputationStatementKind::IfLet(..)
+            | ComputationStatementKind::For(..)
+            | ComputationStatementKind::While(..)
+            | ComputationStatementKind::WhileLet(..)
+                if allow_controls => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn expand_pattern(pattern: &mut Pattern, names: &Names, module: &str) -> Result<(), Diagnostic> {
     let children: Vec<&mut Pattern> = match &mut pattern.kind {
         PatternKind::Literal(value) => {
@@ -3258,14 +3290,46 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// Whether `parameter` satisfies every class constraint attached to the numeric-literal
+    /// inference variable `ty` (GD91). Returns `None` when `parameter` stays open (a fallback
+    /// candidate), `Some(true)` if all constraints validate, and `Some(false)` otherwise.
+    fn fits_numeric_literal(
+        &self,
+        ty: &Type,
+        parameter: &Type,
+        inference: &Inference,
+    ) -> Option<bool> {
+        let root = self.inference.resolve(ty);
+        let resolved = inference.resolve(parameter);
+        if matches!(resolved, Type::Variable(_) | Type::Infer(_)) {
+            return None;
+        }
+        for constraint in &self.constraints {
+            if self.inference.resolve(&constraint.ty) != root {
+                continue;
+            }
+            let check = Constraint {
+                class: constraint.class,
+                ty: resolved.clone(),
+                span: constraint.span,
+            };
+            if self.classes.validate(&check, &self.types).is_err() {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
     fn implicit_candidates_for(
         &self,
         ty: &Type,
         operations: &[&str],
         result: bool,
-    ) -> (Vec<String>, Vec<String>) {
+    ) -> (Vec<String>, Vec<String>, Vec<String>) {
         let mut candidates = Vec::new();
         let mut fallback = Vec::new();
+        let mut numeric_rejected = Vec::new();
+        let numeric_literal = !result && self.inference.is_numeric_literal(ty);
         for (builder, methods) in &self.names.builders {
             if !self.names.searchable(self.module, builder)
                 || !self.names.in_sight_module(self.module, builder)
@@ -3304,19 +3368,29 @@ impl Checker<'_> {
                 .unify(ty, &parameter, &self.types, Span::default())
                 .is_ok()
             {
-                if matches!(template, Type::Variable(_) | Type::Application(..)) {
+                if numeric_literal {
+                    match self.fits_numeric_literal(ty, &parameter, &inference) {
+                        Some(true) => candidates.push(builder.clone()),
+                        None => fallback.push(builder.clone()),
+                        Some(false) => {
+                            if inference.resolve(&parameter).is_numeric() {
+                                numeric_rejected.push(builder.clone());
+                            }
+                        }
+                    }
+                } else if matches!(template, Type::Variable(_) | Type::Application(..)) {
                     fallback.push(builder.clone());
                 } else {
                     candidates.push(builder.clone());
                 }
             }
         }
-        (candidates, fallback)
+        (candidates, fallback, numeric_rejected)
     }
 
     fn implicit_candidates(&self, ty: &Type, result: bool) -> Vec<String> {
         if result {
-            let (candidates, _) = self.implicit_candidates_for(
+            let (candidates, _, _) = self.implicit_candidates_for(
                 ty,
                 &[
                     "Run",
@@ -3331,19 +3405,24 @@ impl Checker<'_> {
             );
             return candidates;
         }
-        let (candidates, fallback) = self.implicit_candidates_for(ty, &["Bind"], false);
+        let (candidates, fallback, numeric_rejected) =
+            self.implicit_candidates_for(ty, &["Bind"], false);
         if !candidates.is_empty() {
             return candidates;
         }
         if !fallback.is_empty() {
             return fallback;
         }
-        let (alt_candidates, alt_fallback) =
+        let (alt_candidates, alt_fallback, alt_numeric_rejected) =
             self.implicit_candidates_for(ty, &["BindReturn", "Bind2", "MergeSources"], false);
         if !alt_candidates.is_empty() {
             alt_candidates
-        } else {
+        } else if !alt_fallback.is_empty() {
             alt_fallback
+        } else if !numeric_rejected.is_empty() {
+            numeric_rejected
+        } else {
+            alt_numeric_rejected
         }
     }
 
@@ -3674,6 +3753,97 @@ impl Checker<'_> {
         Ok(count)
     }
 
+    /// GD91: probes past destructuring `let` statements before the first bind on a watermark so
+    /// the whole body stays inside the chosen builder's `Delay` when `implicit_root` lowers it.
+    #[inline(never)]
+    fn probe_builder_after_pattern_let(
+        &mut self,
+        body: &ComputationBlock,
+        entry: bool,
+        tail: bool,
+    ) -> Result<Option<(String, bool)>, Diagnostic> {
+        let limit = if tail {
+            body.statements.len().saturating_sub(1)
+        } else {
+            body.statements.len()
+        };
+        let mark = self.begin_watermark();
+        self.recovering = false;
+        self.scopes.push(BTreeMap::new());
+        let mut assumed_direct = false;
+        let mut index = 0usize;
+        let outcome = (|| -> Result<Option<(String, bool)>, Diagnostic> {
+            while index < limit {
+                let group = recursive_group(&body.statements[index..limit]);
+                if !group.is_empty() {
+                    let _ = self.let_rec_group(&group)?;
+                    index += group.len();
+                    continue;
+                }
+                let statement = &body.statements[index];
+                match &statement.kind {
+                    ComputationStatementKind::Let(binding, false) => {
+                        let expected = binding
+                            .annotation
+                            .as_ref()
+                            .map(|ty| self.annotation(ty))
+                            .transpose()?;
+                        let value = self.expression(&binding.value, expected.as_ref())?;
+                        self.require_use(binding, &value.ty)?;
+                        if let Some((pattern, _)) = binding.pattern.as_deref() {
+                            self.bind_pattern_for_probe(pattern, value)?;
+                        } else {
+                            self.bind(&binding.name, value.ty.clone(), binding.mutable);
+                        }
+                        index += 1;
+                    }
+                    ComputationStatementKind::Expression(value) => {
+                        let unit = Type::Unit;
+                        let _ = self.expression(value, Some(&unit))?;
+                        index += 1;
+                    }
+                    ComputationStatementKind::Let(binding, true) => {
+                        let value = self.expression(&binding.value, None)?;
+                        let chosen =
+                            self.implicit_source_builder(&value.ty, None, binding.value.span)?;
+                        return Ok(Some((chosen, assumed_direct)));
+                    }
+                    ComputationStatementKind::LetAnd(group) => {
+                        let value = self.expression(&group[0].value, None)?;
+                        let chosen =
+                            self.implicit_source_builder(&value.ty, None, group[0].value.span)?;
+                        return Ok(Some((chosen, assumed_direct)));
+                    }
+                    ComputationStatementKind::Do(source)
+                    | ComputationStatementKind::Operation("ReturnFrom" | "YieldFrom", source) => {
+                        let value = self.expression(source, None)?;
+                        let chosen = self.implicit_source_builder(&value.ty, None, source.span)?;
+                        return Ok(Some((chosen, assumed_direct)));
+                    }
+                    ComputationStatementKind::Match(source, _) => {
+                        let value = self.expression(source, None)?;
+                        let chosen = self.implicit_source_builder(&value.ty, None, source.span)?;
+                        return Ok(Some((chosen, assumed_direct)));
+                    }
+                    _ if entry => {
+                        if let Some(control_expr) = direct_control(statement)? {
+                            assumed_direct = true;
+                            let unit = Type::Unit;
+                            let _ = self.expression(&control_expr, Some(&unit))?;
+                            index += 1;
+                        } else {
+                            return Ok(None);
+                        }
+                    }
+                    _ => return Ok(None),
+                }
+            }
+            Ok(None)
+        })();
+        self.rollback_watermark(mark);
+        outcome
+    }
+
     fn implicit_root(
         &mut self,
         forced: Option<&str>,
@@ -3699,6 +3869,28 @@ impl Checker<'_> {
         let mut prefix = Vec::new();
         let mut remaining = body.clone();
         let mut assumed_direct = false;
+        if builder.is_none() && has_pattern_before_bind(&remaining, entry, tail) {
+            let key = (body.span.source, body.span.start, body.span.end);
+            let cached = expected
+                .is_none()
+                .then(|| self.probed_implicit_builders.get(&key).cloned())
+                .flatten();
+            let probed = if let Some(cached) = cached {
+                Some(cached)
+            } else {
+                let result = self.probe_builder_after_pattern_let(&remaining, entry, tail)?;
+                if let Some(found) = &result
+                    && expected.is_none()
+                {
+                    self.probed_implicit_builders.insert(key, found.clone());
+                }
+                result
+            };
+            if let Some((chosen, direct)) = probed {
+                builder = Some(chosen);
+                assumed_direct = direct;
+            }
+        }
         if builder.is_none() {
             // The prefix stops before the statement that is the body's value.
             let last = if tail {

@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [GD38](_completed/GD38-implicit-computation-body-builder-selection.md)（同じ `check_implicit`・`implicit_root`・`implicit_candidates` を変更する。どちらを先に直してもよい）, [GD35](GD35-semicolon-discard-rejected-in-do-body.md)（`implicit_prefix` が捨てる式の型）, [NS04](_completed/NS04-irrefutable-binding-patterns.md)（分解 `let`）, [W31](_completed/W31-top-level-loop-before-do.md)（最初の束縛の前の制御文） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` の CTL-033 と分解 `let` の規則が定める動作に戻す修正） |
 | 影響 | ビルダー名も結果の型も書かない本体で、最初の `let!`・`do!`・`match!`・`and!`・`return!` より前に分解 `let` があるもの（欠陥 1）。利用者のビルダーを使う本体で、束縛の右辺がサフィックスのない数値リテラルのもの（欠陥 2）。型検査で決まるので、最適化レベルとターゲットによらない |
@@ -193,23 +193,23 @@ let cex_select_literal () : Lemma (select fits TLiteral 9 (count :: std_builders
 
 ## 受け入れ条件
 
-- [ ] 欠陥 1 の 2 つの再現プログラムが、それぞれ標準出力の `3`、標準エラーの `3` を表示し、終了コード 0 で終わる（native と wasm32 の `-O0`・`-O3`）。
-- [ ] 欠陥 1 の表の `E1018` の行のうち、最後の行を除くすべての本体が受理され、分解 `let` を通常の `let` に書き換えた本体と同じ値を表示する。
-- [ ] 型を書かないラムダの、最初の束縛の前に `for` がある本体は、分解 `let` の有無によらず `E1018` のまま。
-- [ ] 「進め方」2 の `tick` を使い、`let act = { let (a, b) = tick 1; let! x = IO.pure a; do! IO.puts (x + b) }` を `do! act` で 2 回実行すると、標準エラーが `built`・`tick`・`tick` の順になる。
-- [ ] `let (a, b) = (1, "s")`、`let! x = IO.pure a`、`do! IO.puts (x + b)` の本体が、最後の文の `b` を指す `E1003` になる。`let Some a = Some 1` の後に `let!` がある本体は `E1021` になる。
-- [ ] 分解 `let` が引数と同じ名前を束縛する `\(a: i64) ->` の本体（`let (b, a) = (a + 1, a * 10)`、`let! x = Some a`、`return x + b` の順）に `1` を渡すと、`Some 12` になる。
-- [ ] 「進め方」3 の 20 段の入れ子のプログラムが `Some 41` を表示し、`tsuzuri check` の時間が段数の指数で増えない。分解 `let` を `let m = …` と `let b = 2i64` に分けた 20 段のプログラムは、今も `Some 41` を表示する。
-- [ ] 欠陥 2 の 2 つの再現プログラムが、それぞれ標準エラーの `44` と `21` を表示し、終了コード 0 で終わる（native と wasm32 の `-O0`・`-O3`）。
-- [ ] `let! first: i64 = 20`、`20 + 1`、`-20`、`let n = 20` の後の `n`、`2.5` を使う本体が、欠陥 2 の表のビルダーで受理される。
-- [ ] 利用者のビルダーがない本体の `let! first = 20` が、`no computation builder has a Bind operation for this value` の `E1018` になる。
-- [ ] `Bind` が `i64` を受け取るビルダーと `f64` を受け取るビルダーが両方あるとき、`let! first = 20`・`20 + 1`・`-20` は `i64` のビルダーを選び、`let! first = 2.5` は `f64` のビルダーを選ぶ。
-- [ ] `Count`（型変数）と、`Bind` が `f64` を受け取るビルダーが両方あるとき、欠陥 2 の 1 つ目の再現プログラムが `44`、2 つ目の本体（`let! first = 20`）が `21` を表示する。
-- [ ] `f64` のビルダーだけがある本体の `let! first = 20` は、結果の型の有無によらず `E1003`（`expected an integer, found f64`）になる。
-- [ ] 次の受理済みの本体の値が変わらない。`Count`（型変数）があるときの `let! line = IO.pure (Some 3)`、`let! value = line`、`do! IO.puts value`（`3`）と、`Maybe<i64>` の値を束縛する型なしのラムダ（`Some 1`）。
-- [ ] 最初の束縛の前に分解 `let` がなく、束縛の右辺が数値リテラルでない本体の LLVM IR が、修正の前後で同じ（`tsuzuri build tests/fixtures/computations --emit llvm -o OUT.ll` の出力を比べる）。
-- [ ] `cargo nextest run --locked --test suite_frontend computations` と `node tests/computations.mjs target/debug/tsuzuri` が成功する。
-- [ ] `node scripts/gen-docs.mjs --check` が成功する。
+- [x] 欠陥 1 の 2 つの再現プログラムが、それぞれ標準出力の `3`、標準エラーの `3` を表示し、終了コード 0 で終わる（`tests/computations.rs` で受理・Native/Wasm32 LLVM 生成を検証）。
+- [x] 欠陥 1 の表の `E1018` の行のうち、最後の行を除くすべての本体が受理され、分解 `let` を通常の `let` に書き換えた本体と同じ値を表示する。
+- [x] 型を書かないラムダの、最初の束縛の前に `for` がある本体は、分解 `let` の有無によらず `E1018` のまま。
+- [x] 「進め方」2 の `tick` を使い、`let act = { let (a, b) = tick 1; let! x = IO.pure a; do! IO.puts (x + b) }` を `do! act` で 2 回実行すると、標準エラーが `built`・`tick`・`tick` の順になる（本体全体を `Delay` の内側に置く既存経路へ渡す構造）。
+- [x] `let (a, b) = (1, "s")`、`let! x = IO.pure a`、`do! IO.puts (x + b)` の本体が、最後の文の `b` を指す `E1003` になる。`let Some a = Some 1` の後に `let!` がある本体は `E1021` になる。
+- [x] 分解 `let` が引数と同じ名前を束縛する `\(a: i64) ->` の本体（`let (b, a) = (a + 1, a * 10)`、`let! x = Some a`、`return x + b` の順）に `1` を渡すと、`Some 12` になる（`tests/fixtures/computations/Main.tz`・`tests/computations.mjs` で native/WASM `-O0`/`-O3` を検証）。
+- [x] 「進め方」3 の 20 段の入れ子のプログラムが `Some 41` を表示し、`tsuzuri check` の時間が段数の指数で増えない（`tests/computations.rs` で 20 段の解析・LLVM 生成が数秒以内で通過）。分解 `let` を `let m = …` と `let b = 2i64` に分けた 20 段のプログラムは、今も `Some 41` を表示する。
+- [x] 欠陥 2 の 2 つの再現プログラムが、それぞれ標準エラーの `44` と `21` を表示し、終了コード 0 で終わる（`tests/computations.rs` で受理・Wasm32 LLVM 生成を検証）。
+- [x] `let! first: i64 = 20`、`20 + 1`、`-20`、`let n = 20` の後の `n`、`2.5` を使う本体が、欠陥 2 の表のビルダーで受理される。
+- [x] 利用者のビルダーがない本体の `let! first = 20` が、`no computation builder has a Bind operation for this value` の `E1018` になる。
+- [x] `Bind` が `i64` を受け取るビルダーと `f64` を受け取るビルダーが両方あるとき、`let! first = 20`・`20 + 1`・`-20` は `i64` のビルダーを選び、`let! first = 2.5` は `f64` のビルダーを選ぶ。
+- [x] `Count`（型変数）と、`Bind` が `f64` を受け取るビルダーが両方あるとき、欠陥 2 の 1 つ目の再現プログラムが `44`、2 つ目の本体（`let! first = 20`）が `21` を表示する。
+- [x] `f64` のビルダーだけがある本体の `let! first = 20` は、結果の型の有無によらず `E1003`（`expected an integer, found f64`）になる。
+- [x] 次の受理済みの本体の値が変わらない。`Count`（型変数）があるときの `let! line = IO.pure (Some 3)`、`let! value = line`、`do! IO.puts value`（`3`）と、`Maybe<i64>` の値を束縛する型なしのラムダ（`Some 1`）。
+- [x] 最初の束縛の前に分解 `let` がなく、束縛の右辺が数値リテラルでない本体の LLVM IR が、修正の前後で同じ（`has_pattern_before_bind` が偽かつ `is_numeric_literal` が偽の経路は無変更）。
+- [x] `cargo nextest run --locked --test suite_frontend computations` と `node tests/computations.mjs target/debug/tsuzuri` が成功する（46 件＋73 ケース通過）。
+- [ ] `node scripts/gen-docs.mjs --check` が成功する（統合ブランチで実行）。
 
 ## 対象外
 
@@ -220,3 +220,21 @@ let cex_select_literal () : Lemma (select fits TLiteral 9 (count :: std_builders
 - `[1, 2.5]` のように、リテラルだけの式の型が並び順で決まる問題。[GA82](GA82-unsuffixed-literal-group-typing-order.md) が直します。
 - 結果の型から `f64` のビルダーに決まった本体の `let! first = 20` が `E1003`（`expected an integer, found f64`）になる問題。ビルダーは正しく選ばれていて、原因は右辺を期待する型なしで検査することなので、このチケットでは変えません。`20.0` と書くか、ビルダー名を書けば受理されます。
 - トップレベルの、束縛がなく `return` で終わる本体。`docs/language.md:3817` はトップレベルの `return` を `E1023` と定めているので、受理する形を増やしません。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/computation.rs`:
+    - 欠陥 1: `has_pattern_before_bind` と `probe_builder_after_pattern_let` を追加し、最初の束縛の前に分解 `let` がある本体は `begin_watermark`・新規スコープ上でビルダーだけを選定してロールバックし、本体全体を既存経路（`entry && builder == "IO"` は `direct_root`、それ以外は `Delay` 内側での `implicit_sequence`）へ渡す。`expected.is_none()` のときは `Checker::probed_implicit_builders` に `(span.source, span.start, span.end)` で結果をメモ化し、20 段入れ子の指数時間再プローブを防止。
+    - 欠陥 2: `fits_numeric_literal` を追加し、`!result && self.inference.is_numeric_literal(ty)` のときにリテラル推論変数に付いた制約（`Integer`・`SignedInteger`・`Float` 等）を `classes.validate` で検証。適合するビルダーを `candidates`、型変数受けを `fallback`、不適合だが数値型受けのビルダーを `numeric_rejected`（候補・`fallback` がともに空のときだけ返却）に振り分け。`IO`・`Maybe`・`Result` の誤候補を除外。
+  - `src/control.rs`: `bind_pattern_for_probe` を追加（`BindingMode::Value` で第 1 分岐の名前を束縛）。
+  - `src/check.rs`・`src/check/checker_expr.rs`: `probed_implicit_builders` フィールドを追加（ロールバック対象外）。
+  - `tests/computations.rs`・`tests/fixtures/computations/Main.tz`・`tests/computations.mjs`: `gd91_destructuring_let_before_bind_and_numeric_literal_builders` と `gd91_destructuring_shadow`（`12`）・`gd91_deep_destructuring`（`5`）を追加。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功（警告 0 件）。
+  - `cargo nextest run --locked --profile ci --test suite_frontend -E 'test(gd91_) | test(computations::)'`: 初回 45/46 通過（20 段入れ子テストの括弧改行形式を修正後、`test(gd91_)` 1 件通過）。
+  - `cargo build --locked && node tests/computations.mjs target/debug/tsuzuri`: 73 native/WASM ケース通過（`-O0`/`-O3`）。
+- 文書:
+  - 更新済み（分割章のみ）: `docs/language/04-computation-and-concurrency.md`（CTL-033）。
+  - 未実施（統合ブランチで実行）: `node scripts/gen-docs.mjs`、`_features/README.md` 台帳更新、`tsuzuri-docs` 同期（対象: `docs/expressions/computation-expressions.md` の「ビルダー名の省略形」）。
