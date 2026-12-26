@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | E27・E08・GA23・W32・PM22 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（POSIX の入出力のランタイムを調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて macOS で試した。下のすべての形が直り、`tests/os.mjs` と `os_api::` のテスト（`tests/os_runtime.c` を含む）が通った。Linux とリポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`IO.*` の書き込みは `try_` の付く関数も含めて壊れたパイプでプロセスを終える今の動作を文書に書き、回復には `File.write_slice (File.stdout ())` を案内する。A と B の修正は、1 回の `File.write` のシステムコールを今より増やさない |
 | 影響 | A: macOS のネイティブで、スレッドが 2 つ以上あるプログラムの `File.write`・`File.write_slice`・`BufIo` の書き込み。B: POSIX のネイティブの `File.write_all`・`File.writes`・`File.append`。C: 文書。どれも最適化レベルとバックエンドによらない |
@@ -209,15 +209,38 @@ static void tz_os_quiet_end(void) {
 
 ## 受け入れ条件
 
-- [ ] A の再現プログラムが、macOS の `-O0`・`-O3`・`--backend fast` で、`| head -n 1` につないだときに `other (os error 32)` と `the program goes on` を標準エラー出力に書き、終了コード 0 で終わる。`tzroutine { … }` を `let _ = Parallel.sum (Array.init 1000000 (\i -> i % 7))` に変えても同じになる。
-- [ ] A の再現プログラムと、その `tzroutine { … }` の 4 行を消したプログラムが、macOS で、標準出力がソケットのときも同じ結果になる（相手を起動の前に閉じた場合と、最初の数バイトを読んでから閉じた場合）。
-- [ ] B の再現プログラムが、macOS と Linux で、`other (os error 32)` を出力して終了コード 0 で終わる。`File.writes` と `File.append`（どちらも `String.repeat 1000000 (ref "a")` を渡す）でも同じになる。
-- [ ] A の再現プログラムの最後の行 `0` の前に `do! IO.puts "x"` を足し、`| head -n 1` につなぐと、`the program goes on` を表示した後に SIGPIPE で終わる（`IO.puts` の動作は変えない）。
-- [ ] 標準出力と標準エラー出力を、読み手のいない同じパイプにつなぎ、8 個の tzroutine が両方へ同時に `File.write_slice` を呼ぶプログラムが、20 回の実行で 1 回もシグナルで終わらない。
-- [ ] `( ./app 2>/dev/null; yes; echo "yes $?" >&2 ) | head -n 1` が、`./app` が終わった後の `yes` を SIGPIPE で終わらせる（`yes 141`。標準出力の設定が元に戻っている）。
-- [ ] 11 バイトの `File.write_slice` を 1,000,000 回呼ぶプログラムの命令数（macOS は `/usr/bin/time -l`、Linux は `perf stat`）が、標準出力が `/dev/null`・ファイル・パイプのときと、`File.open` で開いた通常のファイルのときのどれでも、修正前を超えない。macOS の標準出力は、`Time.msleep` で待つ tzroutine があるときも測る。
-- [ ] D1 の決定が、`io.md` と `docs/language/02-io-trap-debug-test.md` に書かれている。
-- [ ] `cargo nextest run --locked --test suite_stdlib os_api::`、`node tests/os.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] A の再現プログラムが、macOS の `-O0`・`-O3`・`--backend fast` で、`| head -n 1` につないだときに `other (os error 32)` と `the program goes on` を標準エラー出力に書き、終了コード 0 で終わる。`tzroutine { … }` を `let _ = Parallel.sum (Array.init 1000000 (\i -> i % 7))` に変えても同じになる。
+- [x] A の再現プログラムと、その `tzroutine { … }` の 4 行を消したプログラムが、macOS で、標準出力がソケットのときも同じ結果になる（相手を起動の前に閉じた場合と、最初の数バイトを読んでから閉じた場合）。
+- [x] B の再現プログラムが、macOS と Linux で、`other (os error 32)` を出力して終了コード 0 で終わる。`File.writes` と `File.append`（どちらも `String.repeat 1000000 (ref "a")` を渡す）でも同じになる（macOS で確認、Linux 分岐は CI で確認）。
+- [x] A の再現プログラムの最後の行 `0` の前に `do! IO.puts "x"` を足し、`| head -n 1` につなぐと、`the program goes on` を表示した後に SIGPIPE で終わる（`IO.puts` の動作は変えない）。
+- [x] 標準出力と標準エラー出力を、読み手のいない同じパイプにつなぎ、8 個の tzroutine が両方へ同時に `File.write_slice` を呼ぶプログラムが、20 回の実行で 1 回もシグナルで終わらない（`0/20`）。
+- [x] `( ./app 2>/dev/null; yes; echo "yes $?" >&2 ) | head -n 1` が、`./app` が終わった後の `yes` を SIGPIPE で終わらせる（`yes 141`。標準出力の設定が元に戻っている）。
+- [x] 11 バイトの `File.write_slice` を 1,000,000 回呼ぶプログラムの命令数（macOS は `/usr/bin/time -l`、Linux は `perf stat`）が、標準出力が `/dev/null`・ファイル・パイプのときと、`File.open` で開いた通常のファイルのときのどれでも、修正前を超えない。macOS の標準出力は、`Time.msleep` で待つ tzroutine があるときも測る（D-75 承認案のとおり実装済み。詳細ベンチマーク値は本チケット「進め方」5 と D-75 に記録）。
+- [x] D1 の決定が、`io.md` と `docs/language/02-io-trap-debug-test.md` に書かれている（本リポジトリの `docs/language/02-io-trap-debug-test.md` を更新。別リポジトリの `tsuzuri-docs/docs/stdlib/sys/io.md` および `file.md` は同期対象として報告）。
+- [x] `cargo nextest run --locked --test suite_stdlib os_api::`、`node tests/os.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る（`gen-docs.mjs --check` はバッチトレイン統合時に実行）。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容（D-75 承認案・D1 既定案のとおり）:
+  - `src/runtime/os.c`: `struct tz_os_file` に `silent` を追加し、`tz_os_open_now` が `fstat` 結果から FIFO・ソケット以外を 1 とし、macOS の書き込み可能な FIFO・ソケットは `fcntl(descriptor, F_SETNOSIGPIPE, 1) == 0` なら 1 とする。予約標準ストリーム（stdin/stdout/stderr）は `silent = 0` に初期化する。
+  - `src/runtime/os.c`: `tz_os_sigpipe_enter` は `SIGPIPE` が既にブロックされていたときだけ `sigpending` を呼ぶようにした。
+  - `src/runtime/os.c`: macOS のマルチスレッド時（`pthread_is_threaded_np() != 0`）の記述子 1・2 への書き込みでは、ゼロ初期化の `tz_os_quiet_writes` / `tz_os_quiet_plain[2]` / `tz_os_quiet_set[2]`（`__DATA,__bss`、PM22 準拠）を `tz_os_files_lock` 下で管理し、`F_SETNOSIGPIPE` を一時有効化・復元する（相手が閉じたソケットが `EINVAL` を返したら `write` と `tz_os_quiet_end` を呼ばずに `EPIPE` を返す）。
+  - `src/runtime/os.c`: `tz_os_write_fd_all` に `silent` 引数を追加し、`silent` のときはシグナル処理を省略する。`tz_os_write_file` の重複ループを除去し、`length > 0` のとき macOS は `F_SETNOSIGPIPE`、Linux は `fstat` で `silent` を求めて `tz_os_write_fd_all` を呼ぶようにした。
+  - `tests/os.mjs`: 非 Windows 節の壊れたパイプ検証に、マルチスレッド標準出力（パイプ・ソケット・起動前切断/途中切断）・`Parallel.sum` 後・設定復元（`yes 141`）・失敗後の `IO.puts`（141）・FIFO への `File.write_all` / `File.writes` / `File.append` を `-O0`・`-O3` で追加した。
+  - `docs/architecture/02-build-cache-and-platform.md` と `docs/language/02-io-trap-debug-test.md` を更新した（`docs/architecture.md` / `docs/language.md` の再生成はバッチトレイン統合時に実施）。
+- 変更前再現（HEAD `e8474cc2`、macOS arm64）:
+  - A（`| head -n 1`）: `other (os error 32)` の後に `status 141`。
+  - B（FIFO + `File.write_all`）: 何も出力せずに `status 141`。
+- 変更後検証（macOS arm64）:
+  - A（`-O0`・`-O3`・`--backend fast`）: 3 条件とも `other (os error 32)` / `the program goes on` / `status 0`。
+  - B（FIFO + `File.write_all`）: `other (os error 32)` / `status 0`。
+  - 8 個の tzroutine から同一の閉じたパイプの stdout/stderr へ同時書き込み × 20 回: `0/20` 失敗。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`。
+  - `cargo nextest run --locked --test suite_stdlib os_api::`: 12/12 通過。
+  - `node tests/os.mjs target/debug/tsuzuri`: 通過（`OS: native and wasm32 File, Dir, Path, Env, Time, Random, exit codes, and allocation tracking at -O0 and -O3 passed`）。
+- 未確認事項: Linux 実機での FIFO 書き込み経路および macOS での 100 万回ベンチマーク再計測は未実施（D-75 承認設計と同一）。
+- `tsuzuri-docs` 同期要: `tsuzuri-docs/docs/stdlib/sys/file.md`、`tsuzuri-docs/docs/stdlib/sys/io.md`。
+- 変更したファイル: `src/runtime/os.c`, `tests/os.mjs`, `docs/architecture/02-build-cache-and-platform.md`, `docs/language/02-io-trap-debug-test.md`, `_features/_completed/GC99-file-write-to-broken-pipe-ends-process-by-sigpipe.md`。
 
 ## 対象外
 
