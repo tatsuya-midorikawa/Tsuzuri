@@ -12,7 +12,7 @@ const depth = Number(process.argv[5] ?? 4);
 assert.ok([count, first, depth].every(Number.isSafeInteger) && count > 0 && depth > 0);
 const directory = resolve(`target/last-use-fuzz-${process.pid}`);
 const inputs = [0, 1, 2, 5, 9];
-const coverage = Object.fromEntries(["update", "derived", "branch", "for", "while", "closure", "borrow", "borrow_call", "borrow_bound", "borrow_then_return", "match_temp", "match_last", "match_kept", "match_tuple", "match_guard", "match_overlap"].map(k => [k, 0]));
+const coverage = Object.fromEntries(["update", "derived", "branch", "for", "while", "closure", "borrow", "borrow_call", "borrow_bound", "borrow_then_return", "match_temp", "match_last", "match_kept", "match_tuple", "match_guard", "match_overlap", "pipe"].map(k => [k, 0]));
 function random(seed) {
   let x = seed >>> 0;
   return n => {
@@ -24,7 +24,7 @@ const lit = v => ({ tag: "lit", v });
 const variable = name => ({ tag: "var", name });
 const bin = (op, a, b) => ({ tag: "bin", op, a, b });
 const get = (name, i) => ({ tag: "get", name, i });
-const set = (name, i, v) => ({ tag: "set", name, i, v });
+const set = (name, i, v, pipe = false) => ({ tag: "set", name, i, v, pipe });
 function generate(seed) {
   const below = random(seed);
   const statements = [], terms = [];
@@ -41,23 +41,23 @@ function generate(seed) {
   const value = () => scalar(Math.min(depth, 5));
   for (let k = 0; k < depth; k++) {
     const a = `a${below(4)}`;
-    statements.push({ tag: "assign", name: a, value: set(a, index(), value()), shape: "update" });
-    statements.push({ tag: "let", name: `d${k}`, value: set(a, index(), value()), shape: "derived" });
+    statements.push({ tag: "assign", name: a, value: set(a, index(), value(), below(2) === 1), shape: "update" });
+    statements.push({ tag: "let", name: `d${k}`, value: set(a, index(), value(), below(2) === 1), shape: "derived" });
     terms.push(get(a, index()), get(`d${k}`, index()));
-    statements.push({ tag: "let", name: `b${k}`, value: { tag: "if", condition: bin("==", bin("%", variable("n"), lit(2)), lit(0)), yes: set(a, index(), value()), no: variable(a) }, shape: "branch" });
+    statements.push({ tag: "let", name: `b${k}`, value: { tag: "if", condition: bin("==", bin("%", variable("n"), lit(2)), lit(0)), yes: set(a, index(), value(), below(2) === 1), no: variable(a) }, shape: "branch" });
     terms.push(get(`b${k}`, index()));
   }
   statements.push({ tag: "for", name: "i", body: [
-    { tag: "assign", name: "a0", value: set("a0", bin("%", variable("i"), lit(4)), bin("*", variable("i"), lit(below(5) + 1))) },
+    { tag: "assign", name: "a0", value: set("a0", bin("%", variable("i"), lit(4)), bin("*", variable("i"), lit(below(5) + 1)), below(2) === 1) },
     { tag: "assign", name: "t", value: bin("+", variable("t"), get("a0", bin("%", variable("i"), lit(4)))) },
   ], shape: "for" });
   statements.push({ tag: "closure", name: "f", array: "a1", extra: below(12), shape: "closure" });
-  statements.push({ tag: "assign", name: "a1", value: set("a1", lit(1), lit(below(40) + 40)), shape: "update" });
+  statements.push({ tag: "assign", name: "a1", value: set("a1", lit(1), lit(below(40) + 40), below(2) === 1), shape: "update" });
   terms.push({ tag: "call", name: "f", argument: lit(1) });
   statements.push({ tag: "borrow", name: "r", array: "a2", shape: "borrow" });
-  statements.push({ tag: "let", name: "e", value: set("a2", lit(2), lit(77)) });
+  statements.push({ tag: "let", name: "e", value: set("a2", lit(2), lit(77), below(2) === 1) });
   terms.push(get("r", lit(2)), get("e", lit(2)));
-  statements.push({ tag: "borrow_call", array: "a0", index: below(4), value: below(30) + 5, shape: "borrow_call" });
+  statements.push({ tag: "borrow_call", array: "a0", index: below(4), value: below(30) + 5, pipe: below(2) === 1, shape: "borrow_call" });
   statements.push({ tag: "borrow_bound", name: "rb", array: "a3", index: below(4), value: below(25) + 10, shape: "borrow_bound" });
   terms.push(variable("rb"));
   statements.push({ tag: "borrow_then_return", name: "br", offset: below(9) + 1, value: below(20) + 3, shape: "borrow_then_return" });
@@ -67,7 +67,7 @@ function generate(seed) {
     { tag: "assign", name: "j", value: bin("+", variable("j"), lit(1)) },
     { tag: "jump", kind: "continue", condition: bin("==", bin("%", variable("j"), lit(3)), lit(0)) },
     { tag: "jump", kind: "break", condition: bin(">", variable("j"), lit(7)) },
-    { tag: "assign", name: "a3", value: set("a3", bin("%", variable("j"), lit(4)), bin("*", variable("j"), lit(below(4) + 1))) },
+    { tag: "assign", name: "a3", value: set("a3", bin("%", variable("j"), lit(4)), bin("*", variable("j"), lit(below(4) + 1)), below(2) === 1) },
     { tag: "assign", name: "t", value: bin("+", variable("t"), get("a3", bin("%", variable("j"), lit(4)))) },
   ], shape: "while" });
   for (const kind of ["temp", "last", "kept", "tuple", "guard", "overlap"]) {
@@ -84,7 +84,9 @@ function expression(e) {
     case "var": return e.name;
     case "bin": return `(${expression(e.a)} ${e.op} ${expression(e.b)})`;
     case "get": return `${e.name}[${expression(e.i)}]`;
-    case "set": return `(Array.__set ${expression(e.i)} ${expression(e.v)} ${e.name})`;
+    case "set": return e.pipe
+      ? `(${e.name} |> Array.__set ${expression(e.i)} ${expression(e.v)})`
+      : `(Array.__set ${expression(e.i)} ${expression(e.v)} ${e.name})`;
     case "if": return `(if ${expression(e.condition)} then ${expression(e.yes)} else ${expression(e.no)})`;
     case "call": return `(${e.name} ${expression(e.argument)})`;
     default: throw Error(e.tag);
@@ -102,7 +104,9 @@ function render(statements, indent = "    ") {
       case "jump": return line(`if ${expression(s.condition)} then ${s.kind} else ()`);
       case "closure": return line(`let ${s.name} = \\k -> ${s.array}[k % 4] + ${s.extra}`);
       case "borrow": return line(`let ${s.name} = ref ${s.array}`);
-      case "borrow_call": return line(`t = t + Array.len (ref ${s.array})\n`) + line(`Array.write ${s.index} ${s.value} (ref mut ${s.array}[0..])`);
+      case "borrow_call": return s.pipe
+        ? line(`t = t + (ref ${s.array} |> Array.len)\n`) + line(`ref mut ${s.array}[0..] |> Array.write ${s.index} ${s.value}`)
+        : line(`t = t + Array.len (ref ${s.array})\n`) + line(`Array.write ${s.index} ${s.value} (ref mut ${s.array}[0..])`);
       case "borrow_bound": return line(`let r_${s.name} = ref ${s.array}\n`) + line(`let u_${s.name} = Array.__set ${s.index} ${s.value} ${s.array}\n`) + line(`let ${s.name} = r_${s.name}[${s.index}] + u_${s.name}[${s.index}]`);
       case "borrow_then_return": return line(`let ${s.name} = (write_ret ${s.offset} ${s.value})[0] + (len_ret (new [i64](4, \\i -> i + ${s.offset})))[1]`);
       case "match": {
@@ -198,7 +202,10 @@ mkdirSync(directory, { recursive: true });
 try {
   for (let seed = first; seed < first + count; seed++) {
     const tree = generate(seed), text = source(tree);
-    for (const s of tree.statements) if (s.shape) coverage[s.shape]++;
+    for (const s of tree.statements) {
+      if (s.shape) coverage[s.shape]++;
+      if (s.pipe || s.value?.pipe || s.value?.yes?.pipe) coverage.pipe++;
+    }
     const expected = inputs.map(n => { const env = { n }; execute(tree.statements, env); return evaluate(tree.result, env); }).join("\n") + "\n";
     writeFileSync(join(directory, "Main.tz"), text);
     for (const optimization of [0, 3]) {

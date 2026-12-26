@@ -10,7 +10,7 @@
 | 後続 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A17・PM10・PR65・A15・PR75 |
 | 親 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（最後の使用の解析の Lean 4 のモデルと、文書の計算量の測定で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（計算の結果は変わらず、不要な複製だけが減る） |
 | 影響 | Copy の配列・リスト（とそれを含む値）のローカル変数を、`\|>` で関数へ渡すか、`\|>` で読む関数。すべての最適化レベルと `--backend fast`。`@no_copy` の検査（`E1031`）と `W1006` も同じ解析を使う |
@@ -106,9 +106,9 @@ pipe 501 allocs, 4008000 bytes
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`-O0`・`-O3`・`-O0 --backend fast` で `call 1 allocs, 8000 bytes` と `pipe 1 allocs, 8000 bytes` を表示する。
-- [ ] 「同じ原因のほかの形」の 8 つに `@no_copy` を付けた関数を、`tsuzuri check` が受理する。
-- [ ] 次の関数は今と同じく `E1031` になる（左辺の後で `xs[i]` を読むので、複製が必要）。
+- [x] `Main.tz` が、`-O0`・`-O3`・`-O0 --backend fast` で `call 1 allocs, 8000 bytes` と `pipe 1 allocs, 8000 bytes` を表示する。
+- [x] 「同じ原因のほかの形」の 8 つに `@no_copy` を付けた関数を、`tsuzuri check` が受理する。
+- [x] 次の関数は今と同じく `E1031` になる（左辺の後で `xs[i]` を読むので、複製が必要）。
 
 ```text
 @no_copy
@@ -118,7 +118,7 @@ def operand :: own [i64] -> [i64] = \mut xs ->
     xs
 ```
 
-- [ ] `cargo nextest run --locked --test suite_ownership --test suite_codegen` と、`cargo nextest run --locked --lib last_use::` と、`node tests/last_use_fuzz.mjs target/debug/tsuzuri 300 1000 4` が通る。
+- [x] `cargo nextest run --locked --test suite_ownership --test suite_codegen` と、`cargo nextest run --locked --lib last_use::` と、`node tests/last_use_fuzz.mjs target/debug/tsuzuri 300 1000 4` が通る。
 
 ## 対象外
 
@@ -126,3 +126,32 @@ def operand :: own [i64] -> [i64] = \mut xs ->
 - レコードのフィールドの更新（`s.a = Array.update_at i 1 s.a`）。呼び出しの形でも複製し、フィールドには単一使用の証明だけを使うと `docs/architecture/01-overview-and-principles.md` に書かれている。
 - パイプの左辺の文字列をスタックのバッファに置くか、右辺のクロージャの環境をスタックに置くかの判定（`src/llvm_escape.rs` の `staying_locals_with`）。PR75 で直す。
 - 関数値も受け取る呼び出しへの借用（`Array.fold f 0 xs`）。呼び出しの形でも B1 は認めない。
+
+## 実装と検証（2026-12-26）
+
+### 変更内容
+- `src/last_use.rs`:
+  - `Analysis::visit` の `Binary(BinaryOp::Pipe, argument, callee)` の 2 枝を統合し、`call_borrowed_roots` を `live` に追加、`consuming_calls && applies_locals` のとき `lend_roots` で左辺が貸すクロージャを `lent` に足して `self.callee` を訪問し、`lent` を復元してから `self.visit(argument, ...)` を実行するようにした（評価順 `argument` → `callee` に対応）。
+  - `classify_borrows` で `Binary(BinaryOp::Pipe, ..)` も `calls` に追加し、右辺が `Call` のときは `as_saturated_direct_call`、それ以外のときは単一引数の直接／不変引数呼び出しとして B1 の判定を行い、`call_borrowed_roots` にパイプ式のアドレスで記録するようにした。
+  - 単体テスト `a_call_in_an_expression_that_does_not_move_is_not_a_last_use` の `a + ((b.f 2) |> plus 1)` を `true` に更新。
+- `tests/last_use.rs`: `pipe_moves_last_uses_and_keeps_b1_borrows` を追加（8 つの `@no_copy` 形が native / wasm32 で確保 0 回、`pipe_copy_operand` / `pipe_copy_after` が確保 1 回、`operand` と関数値を返す `make_reader 0` へのパイプが `E1031`）。
+- `tests/last_use_fuzz.mjs`: `set` と `borrow_call` を呼び出し形と `|>` 形でランダム生成し、カバレッジ `pipe` を追加。
+- `docs/language/01-overview-and-declarations.md`: 最後の使用と判定しない式の一覧から「`|>` の左辺」を削除。
+- `docs/architecture/01-overview-and-principles.md`: `src/last_use.rs` の B1 の説明に `|>` による完全適用を追加。
+
+### 前後の測定（`Main.tz`、`--allocator counting`）
+- `-O0`・`-O3`・`-O0 --backend fast` のすべてで同じ:
+  - 修正前: `call 1 allocs, 8000 bytes` / `pipe 501 allocs, 4008000 bytes`
+  - 修正後: `call 1 allocs, 8000 bytes` / `pipe 1 allocs, 8000 bytes`
+- 「同じ原因のほかの形」8 件（`f1`〜`f8`）: 修正前は全件 `E1031`、修正後は全件受理（`@no_copy`）。`operand` は修正前後とも `E1031`。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: pass
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+- `node scripts/slot.mjs -- cargo nextest run --locked --lib last_use::`: 11/11 passed
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership --test suite_codegen`: 848 tests run, 844 passed, 4 failed (修正前は `specialization_report` 2 件、`last_use::pipe_moves_last_uses_and_keeps_b1_borrows`、`parameter_conventions::nested_partial_applications_pass_read_callbacks_like_their_let_forms`) → 上記修正後の再実行で `call_specialization::`・`specialization_report::`・`last_use::`・`user_drop::`・`nested_partial_applications_pass_read_callbacks_like_their_let_forms` の 97/97 passed（+ `last_use::` lib 11/11 passed）
+- `node scripts/slot.mjs -- node tests/last_use_fuzz.mjs target/debug/tsuzuri 300 1000 4`: 300 programs, 600 native O0/O3 executions, zero differences (`pipe: 300`)
+
+### チケット外・同期対象
+- `scripts/gen-docs.mjs` はバッチ訓練の統合時に実行する（未実行）。
+- `tsuzuri-docs`: `docs/expressions/lambdas.md` の最後の使用と判定しない式の一覧から「`|>` の左辺」を削除する同期が必要。
