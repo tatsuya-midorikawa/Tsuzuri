@@ -1156,6 +1156,75 @@ impl<'a> GraphBuilder<'a> {
                     self.indirect_calls[node].extend(seq_keys);
                 }
             }
+            if builtin == Builtin::SeqState {
+                self.escape_sequence_state(builtin_ty);
+            }
+        }
+    }
+
+    /// Models the compiler-generated `@tz.seq.apply.<key>` and `@tz.seq.drop.<key>` helpers
+    /// created by `Seq.__state` (GB04): they are stored in the sequence's `unit -> (Seq<'a> *
+    /// Maybe<'a>)` step field, invoke `step`, and drop `(step, env, state)` on completion or
+    /// early release.
+    fn escape_sequence_state(&mut self, builtin_ty: &Type) {
+        let Type::Function(parameters, _) = builtin_ty else {
+            return;
+        };
+        let Some(step_ty) = parameters.types.first() else {
+            return;
+        };
+        let sequence_ty = builtin_ty.after_arguments(3);
+        let Type::Record(seq_id, seq_args) = &sequence_ty else {
+            return;
+        };
+        let seq_fields = self.module.types().record_fields(*seq_id, seq_args);
+        let Some(head_ty) = seq_fields.first() else {
+            return;
+        };
+        let callback_ty = Type::function(
+            vec![Type::Unit],
+            Type::Tuple(vec![sequence_ty.clone(), head_ty.clone()]),
+        );
+        let keys = callable_suffix_keys(&callback_ty, self.module);
+        if keys.is_empty() {
+            return;
+        }
+        let vid = self.alloc_virtual_node();
+        self.indirect_calls[vid].extend(callable_suffix_keys(step_ty, self.module));
+        let mut drop_fns = BTreeSet::new();
+        let mut nested_callables = BTreeSet::new();
+        let mut foreign_release = false;
+        self.collect_type_drops(
+            &parameters.types,
+            &mut drop_fns,
+            &mut nested_callables,
+            &mut foreign_release,
+        );
+        self.direct_edges[vid].extend(drop_fns.iter().copied());
+        self.dropped_callable_keys[vid].extend(nested_callables.iter().cloned());
+        if foreign_release {
+            self.has_host_call[vid] = true;
+        }
+        for key in keys {
+            self.escaped_by_key
+                .entry(key.clone())
+                .or_default()
+                .insert(vid);
+            if !drop_fns.is_empty() {
+                self.escaped_capture_drops
+                    .entry(key.clone())
+                    .or_default()
+                    .extend(drop_fns.iter().copied());
+            }
+            if !nested_callables.is_empty() {
+                self.escaped_capture_callables
+                    .entry(key.clone())
+                    .or_default()
+                    .extend(nested_callables.iter().cloned());
+            }
+            if foreign_release {
+                self.escaped_capture_host_call.insert(key);
+            }
         }
     }
 
@@ -1363,6 +1432,7 @@ impl<'a> GraphBuilder<'a> {
                         }
                     }
                     Builtin::SeqState => {
+                        self.escape_sequence_state(&unwrapped.ty);
                         for &arg in args {
                             self.visit_expr(caller, arg, local_known, true);
                         }

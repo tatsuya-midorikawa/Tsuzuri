@@ -522,6 +522,101 @@ tzroutine {
       assert.match(run.stderr, /^trap: stack overflow$/m, `${optimization}\n${run.stderr}`);
       runs++;
     }
+
+    // GB04 (C): a deep frame reachable only through Seq.map inside a tzroutine keeps its stack probe.
+    const seqFrames = project(`def rec deep :: i64 -> i64 -> i64 = \\depth seed ->
+    if depth > 0 then 1 - deep (depth - 1) (seed + 1)
+    else
+        let a: [i64; 8000] = FixedArray.init (\\i -> i * seed)
+        let b: [i64; 8000] = FixedArray.init (\\i -> a[7999 - i] + seed)
+        let c: [i64; 8000] = FixedArray.init (\\i -> b[7999 - i] + seed)
+        let d: [i64; 8000] = FixedArray.init (\\i -> c[7999 - i] + seed)
+        let mut sum = 0
+        for i in 0 ..< 8000 do sum = sum + (a[i] ^^^ d[7999 - i]) + (b[i] ^^^ c[7999 - i])
+        sum
+
+def main :: unit -> i32 = \\() ->
+    tzroutine {
+        let depths = [5i64]
+        let ys = Array.to_seq (ref depths) |> Seq.map (\\n -> deep n 7) |> Seq.to_array
+        do! IO.puts $"deep {ys.length}"
+    }
+    0
+`);
+    for (const optimization of ["-O0", "-O3"]) {
+      const exe = join(temporary, `gb04-seq-frames${optimization}`);
+      cli(["build", seqFrames, optimization, "-o", exe]);
+      const run = execute(exe, [], false);
+      assert.notEqual(run.status, 0);
+      assert.match(run.stderr, /^trap: stack overflow$/m, `GB04 C ${optimization}\n${run.stderr}`);
+      runs++;
+    }
+  }
+
+  // GB04: Seq.map callbacks wait at main, fail tests when a spawned assert fails, and keep
+  // preemption checks on --backend fast and in tsuzuri test.
+  const gb04Main = project(`def start :: i64 -> i64 = \\n ->
+    tzroutine {
+        Time.sleep (20 * Time.millisecond())
+        do! IO.puts $"job {n} done"
+    }
+    n
+
+def main :: unit -> i32 = \\() ->
+    let xs = [1i64, 2, 3]
+    let ys = Array.to_seq (ref xs) |> Seq.map start |> Seq.to_array
+    do! IO.puts $"started {ys.length}"
+    0
+`);
+  for (const flags of [[], ["-O0"], ["-O3"], ["-O0", "--backend", "fast"]]) {
+    const run = cli(["run", gb04Main, ...flags]);
+    const out = lines(run.stdout).trimEnd().split("\n");
+    assert.deepEqual(out.sort(), ["job 1 done", "job 2 done", "job 3 done", "started 3"], `GB04 main ${flags.join(" ")}\n${run.stdout}`);
+    runs++;
+  }
+  const gb04Test = project(`def check :: i64 -> i64 = \\n ->
+    tzroutine { assert (n != 2) }
+    n
+
+test "every item passes" =
+    let xs = [1i64, 2, 3]
+    let ys = Array.to_seq (ref xs) |> Seq.map check |> Seq.to_array
+    assert (ys.length == 3)
+`);
+  const gb04TestRun = cli(["test", gb04Test], false);
+  assert.notEqual(gb04TestRun.status, 0, gb04TestRun.stdout);
+  assert.match(gb04TestRun.stdout, /^not ok 1/m, gb04TestRun.stdout);
+  runs++;
+
+  const gb04PreemptBody = `let state = Arc.new (Atomic.create 0i64)
+    let mine = Arc.share (ref state)
+    tzroutine {
+        let xs = [1i64]
+        let ys = Array.to_seq (ref xs) |> Seq.map (\\_ -> spin (Arc.get (ref mine))) |> Seq.to_array
+        do! IO.puts $"ended {ys.length}"
+    }
+    tzroutine {
+        while Atomic.load (Arc.get (ref state)) != 1 do Routine.yield ()
+        Atomic.store (Arc.get (ref state)) 2
+    }`;
+  const gb04PreemptHeader = `def rec fib :: i64 -> i64 = \\n -> if n < 2 then n else (fib (n - 1) + fib (n - 2)) % 1000
+
+def spin :: ref Atomic<i64> -> i64 = \\state ->
+    Atomic.store state 1
+    let mut turns = 0i64
+    while Atomic.load state != 2 do turns = (turns + fib 12) % 1000
+    turns
+`;
+  const gb04PreemptExe = join(temporary, `gb04-preempt-fast${process.platform === "win32" ? ".exe" : ""}`);
+  cli(["build", project(`${gb04PreemptHeader}\ndef main :: unit -> i32 = \\() ->\n    ${gb04PreemptBody}\n    0\n`), "-O0", "--backend", "fast", "-o", gb04PreemptExe]);
+  const gb04PreemptRun = execute(gb04PreemptExe, [], true, { TSUZURI_MAXPROCS: "1" });
+  assert.equal(lines(gb04PreemptRun.stdout), "ended 1\n");
+  runs++;
+  const gb04PreemptTest = project(`${gb04PreemptHeader}\ntest "seq preempts" =\n    ${gb04PreemptBody}\n    ()\n`);
+  for (const optimization of ["-O0", "-O3"]) {
+    const run = cli(["test", gb04PreemptTest, optimization], true, { TSUZURI_MAXPROCS: "1" });
+    assert.match(run.stdout, /^ok 1/m, `GB04 preempt test ${optimization}\n${run.stdout}`);
+    runs++;
   }
 
   // TZ06: a tzroutine may switch away inside Mutex.with_lock: the lock is the G's (TZ02 trapped).

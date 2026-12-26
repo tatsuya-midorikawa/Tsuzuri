@@ -694,6 +694,32 @@ export def drop_spawn :: i64 -> i64
 fn drop_spawn n =
     let _g = DropSpawner { tag: n }
     n
+
+def seq_start :: i64 -> i64
+fn seq_start n =
+    tzroutine { let _ = n }
+    n
+
+export def seq_map_spawn :: i64 -> i64
+fn seq_map_spawn n =
+    let xs = [n]
+    let ys = Array.to_seq (ref xs) |> Seq.map seq_start |> Seq.to_array
+    ys.length
+
+record SeqJob { tag: i64 }
+instance Drop<SeqJob> {
+    fn drop job =
+        let value = job.tag
+        tzroutine { let _ = value }
+}
+
+export def seq_hold :: i64 -> i64
+fn seq_hold n =
+    let jobs = Seq.unfold (\job -> Maybe.Some (0i32, job)) (Arc.new (SeqJob { tag: n }))
+    Anchor.detach_shared (Anchor.create_shared (Mutex.create (Vec.of_array [jobs])))
+
+export def seq_release :: i64 -> i64
+fn seq_release held = if Anchor.release_shared held then 1 else 0
 "#;
     let pure_module = analyze(pure_ir_source).unwrap();
     let ir = tsuzuri::llvm::emit(&pure_module, tsuzuri::llvm::Entry::Library).unwrap();
@@ -725,6 +751,8 @@ fn drop_spawn n =
         "tz_dyn_spawn",
         "tz_scope_spawn",
         "tz_drop_spawn",
+        "tz_seq_map_spawn",
+        "tz_seq_release",
     ] {
         let body = def_body(&ir, spawning_export);
         assert_eq!(
@@ -814,6 +842,38 @@ export def drop_spawn :: i64 -> i64
 fn drop_spawn tag =
     let _g = DropSpawner { tag: tag }
     tag
+
+def seq_start :: i64 -> i64
+fn seq_start tag =
+    tzroutine {
+        Time.sleep (15 * Time.millisecond())
+        record_done tag
+    }
+    tag
+
+export def seq_map_spawn :: i64 -> i64
+fn seq_map_spawn tag =
+    let xs = [tag]
+    let ys = Array.to_seq (ref xs) |> Seq.map seq_start |> Seq.to_array
+    ys[0]
+
+record SeqJob { tag: i64 }
+instance Drop<SeqJob> {
+    fn drop job =
+        let v = job.tag
+        tzroutine {
+            Time.sleep (15 * Time.millisecond())
+            record_done v
+        }
+}
+
+export def seq_hold :: i64 -> i64
+fn seq_hold tag =
+    let jobs = Seq.unfold (\job -> Maybe.Some (0i32, job)) (Arc.new (SeqJob { tag: tag }))
+    Anchor.detach_shared (Anchor.create_shared (Mutex.create (Vec.of_array [jobs])))
+
+export def seq_release :: i64 -> i64
+fn seq_release held = if Anchor.release_shared held then 1 else 0
 "#;
     let runtime_module = analyze(runtime_source).unwrap();
     let runtime_ir = tsuzuri::llvm::emit(&runtime_module, tsuzuri::llvm::Entry::Library).unwrap();
@@ -869,8 +929,16 @@ int main(void) {
     assert(tz_drop_spawn(10000) == 10000);
     assert(atomic_load_explicit(&completed, memory_order_acquire) == 12111);
 
+    assert(tz_seq_map_spawn(100000) == 100000);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 112111);
+
+    int64_t held_seq = tz_seq_hold(1000000);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 112111);
+    assert(tz_seq_release(held_seq) == 1);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 1112111);
+
     assert(tz_pure_add(99) == 100);
-    assert(atomic_load_explicit(&completed, memory_order_acquire) == 12111);
+    assert(atomic_load_explicit(&completed, memory_order_acquire) == 1112111);
     return 0;
 }
 "#,

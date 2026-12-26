@@ -383,3 +383,29 @@ fn counts =
         Routine.yield ()
         after = Routine.count ()
     during * 10 + after + (if Routine.max_procs () == 1 && Routine.cpu_count () == 1 then 0 else 100)
+
+// GB04: Seq.map callbacks stay in the conservative concurrency callgraph on JSPI too, so the
+// export waits for every tzroutine started by the callback before returning.
+def seq_bump :: own i64 -> own i32 -> i32
+fn seq_bump token n =
+    tzroutine {
+        Time.sleep (5 * Time.millisecond())
+        let _ok = Anchor.read_shared (\(cell: ref Mutex<i64>) -> Mutex.with_lock cell (\value -> deref value = deref value + (n as i64))) token
+    }
+    n
+
+export def seq_spawn_anchor :: i64
+fn seq_spawn_anchor =
+    let token = Anchor.detach_shared (Anchor.create_shared (Mutex.create 0i64))
+    let xs = [1i32, 2, 3]
+    let ys = Array.to_seq (ref xs) |> Seq.map (\n -> seq_bump token n) |> Seq.to_array
+    let _len = ys.length
+    token
+
+export def seq_read_anchor :: i64 -> i64
+fn seq_read_anchor token =
+    let seen = match Anchor.read_shared (\(cell: ref Mutex<i64>) -> Mutex.with_lock cell (\value -> deref value)) token with
+        | Result.Ok v -> v
+        | Result.Error _ -> -1
+    let _dropped = Anchor.release_shared token
+    seen

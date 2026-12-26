@@ -1030,6 +1030,154 @@ export def drop_objc_in_tzroutine :: i64 -> i64 = \n ->
 }
 
 #[test]
+fn gb04_seq_state_callbacks_stay_in_concurrency_callgraph() {
+    fn body<'a>(ir: &'a str, symbol: &str) -> &'a str {
+        let needle = format!("{symbol}(");
+        let start = ir
+            .lines()
+            .position(|line| line.starts_with("define ") && line.contains(&needle))
+            .unwrap_or_else(|| panic!("missing {symbol} in\n{ir}"));
+        let offset: usize = ir.lines().take(start).map(|line| line.len() + 1).sum();
+        let rest = &ir[offset..];
+        &rest[..rest.find("\n}\n").map_or(rest.len(), |end| end + 2)]
+    }
+    fn def_line<'a>(ir: &'a str, symbol: &str) -> &'a str {
+        let needle = format!("{symbol}(");
+        ir.lines()
+            .find(|line| line.starts_with("define ") && line.contains(&needle))
+            .unwrap_or_else(|| panic!("missing {symbol} in\n{ir}"))
+    }
+    fn polls(ir: &str, symbol: &str) -> usize {
+        body(ir, symbol).matches("@tz.preempt.poll(").count()
+    }
+    fn emit_lib(source: &str) -> String {
+        let module = analyze(source).unwrap();
+        llvm::emit(&module, llvm::Entry::Library).unwrap()
+    }
+
+    // 1. Every Seq.__state consumer (map, filter, unfold, of_iter, for, next) and unread Seq drop
+    //    via a shared Anchor must enter and leave a tzroutine scope on its export wrapper.
+    let scope_source = r#"
+def start_i64 :: i64 -> i64 = \n ->
+    tzroutine { let _ = n }
+    n
+
+export def by_map :: i64 -> i64 = \n ->
+    let xs = [n, n + 1]
+    let ys = Array.to_seq (ref xs) |> Seq.map start_i64 |> Seq.to_array
+    ys.length
+
+export def by_filter :: i64 -> i64 = \n ->
+    let xs = [n, n + 1]
+    let ys = Array.to_seq (ref xs) |> Seq.filter (\x -> start_i64 (deref x) > 0) |> Seq.to_array
+    ys.length
+
+export def by_unfold :: i64 -> i64 = \n ->
+    let ys = Seq.unfold (\k -> if k < n then Maybe.Some (start_i64 k, k + 1) else Maybe.None) 0i64 |> Seq.to_array
+    ys.length
+
+export def by_iter :: i64 -> i64 = \n ->
+    let ys = Iter.range 0 n |> Iter.map start_i64 |> Seq.of_iter |> Seq.to_array
+    ys.length
+
+export def by_for :: i64 -> i64 = \n ->
+    let xs = [n, n + 1]
+    let mut count = 0i64
+    for _ in Seq.map start_i64 (Array.to_seq (ref xs)) do count = count + 1
+    count
+
+export def by_next :: i64 -> i64 = \n ->
+    let xs = [n]
+    match Seq.next (Seq.map start_i64 (Array.to_seq (ref xs))) with
+    | (_, Maybe.Some v) -> v
+    | (_, Maybe.None) -> 0
+
+record Job { n: i64 }
+instance Drop<Job> {
+    fn drop job =
+        let n = job.n
+        tzroutine { let _ = n }
+}
+
+export def hold :: i64 -> i64 = \n ->
+    let jobs = Seq.unfold (\job -> Maybe.Some (0i64, job)) (Arc.new (Job { n: n }))
+    Anchor.detach_shared (Anchor.create_shared (Mutex.create (Vec.of_array [jobs])))
+
+export def release :: i64 -> i64 = \held ->
+    if Anchor.release_shared held then 1 else 0
+"#;
+    let scope_ir = emit_lib(scope_source);
+    for export in [
+        "@tz_by_map",
+        "@tz_by_filter",
+        "@tz_by_unfold",
+        "@tz_by_iter",
+        "@tz_by_for",
+        "@tz_by_next",
+        "@tz_release",
+    ] {
+        let fn_body = body(&scope_ir, export);
+        assert!(
+            fn_body.contains("@tsuzuri_tz_scope_enter"),
+            "{export} missing scope enter:\n{fn_body}"
+        );
+        assert!(
+            fn_body.contains("@tsuzuri_tz_boundary_leave"),
+            "{export} missing boundary leave:\n{fn_body}"
+        );
+    }
+
+    // 2. A recursive function reachable only through Seq.map inside a tzroutine keeps both
+    //    preemption polls and POSIX stack probes.
+    let reach_source = r#"
+def rec work :: i64 -> i64 = \n -> if n < 2 then n else work (n - 1) + work (n - 2)
+
+export def run :: i64 -> i64 = \n ->
+    let done: Channel<i64> = Channel.make 1
+    let out = Channel.share done
+    tzroutine {
+        let xs = [n]
+        let ys = Array.to_seq (ref xs) |> Seq.map work |> Seq.to_array
+        Channel.send out ys[0]
+    }
+    Maybe.or 0 (Channel.recv done)
+"#;
+    {
+        let _linux = tsuzuri::target::PlatformScope::enter(tsuzuri::target::Platform::new(Some(
+            tsuzuri::target::Triple::X86_64LinuxGnu,
+        )));
+        let reach_ir = emit_lib(reach_source);
+        assert!(
+            polls(&reach_ir, "@tz.fn.Main.work") >= 1,
+            "{}",
+            body(&reach_ir, "@tz.fn.Main.work")
+        );
+        assert!(
+            def_line(&reach_ir, "@tz.fn.Main.work").contains("\"probe-stack\""),
+            "{}",
+            def_line(&reach_ir, "@tz.fn.Main.work")
+        );
+    }
+
+    // 3. An unrelated export using Seq.map with a pure callback does not gain a scope boundary.
+    let unrelated_source = r#"
+def start :: i64 -> unit = \n -> tzroutine { let _ = n }
+
+export def spawning :: i64 -> i64 = \n ->
+    start n
+    n
+
+export def doubled :: i64 -> i64 = \n ->
+    let xs = [1i64, 2, n]
+    let ys = Array.to_seq (ref xs) |> Seq.map (\x -> x * 2) |> Seq.to_array
+    Array.sum ys
+"#;
+    let unrelated_ir = emit_lib(unrelated_source);
+    assert!(body(&unrelated_ir, "@tz_spawning").contains("@tsuzuri_tz_scope_enter"));
+    assert!(!body(&unrelated_ir, "@tz_doubled").contains("@tsuzuri_tz_scope_enter"));
+}
+
+#[test]
 fn gc21_bulk_copies_fills_interp_and_array_zero_loops_are_checked() {
     let source = r#"
 def copy_it :: ref [i64] -> [i64]
