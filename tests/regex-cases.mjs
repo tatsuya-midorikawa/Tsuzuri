@@ -121,7 +121,7 @@ export const matchCases = [
   { pattern: "(a+)+b", input: "aaaab" },
   { pattern: "(a|b)*c", input: "abac", captures: [[0, 4], [2, 3]] },
   { pattern: "(?:(a)|b)+", input: "ab", captures: [[0, 2], [0, 1]] },
-  { pattern: "(a*)*", input: "b", captures: [[0, 0], [-1, -1]] },
+  { pattern: "(a*)*", input: "b", captures: [[0, 0], [0, 0]] },
   { pattern: "(a*)+", input: "b", captures: [[0, 0], [0, 0]] },
   { pattern: "(a)|b", input: "b" },
   { pattern: "((a)(b))", input: "ab" },
@@ -165,6 +165,19 @@ export const matchCases = [
   { pattern: "(?m)^Sherlock", js: `${BOL}Sherlock`, input: "xSherlock\nSherlock\r\nSherlock", starts: [0, 9, 10, 20] },
   { pattern: "(\\w+)@(\\w+)", js: `(${W}+)@(${W}+)`, input: "@bad alice@example ! é@日本 bob@test", replacement: "${2}:${1}" },
   { pattern: "[01]*1[01]{12}", input: "0000101010101010100" },
+  // GD17: nullable loop priority agrees between find, captures, and Rust regex.
+  { pattern: "<(.*?)+>", js: "<([^\\n]*?)>", input: "<><b>", replacement: "[${1}]" },
+  { pattern: "<(.*?)*>", js: "<([^\\n]*?)>", input: "<><b>", replacement: "[${1}]" },
+  { pattern: "<(.*?){2,}>", js: "<([^\\n]*?)>", input: "<><b>", replacement: "[${1}]" },
+  { pattern: "<(.*?)+>(?:z{600})?", js: "<([^\\n]*?)>(?:z{600})?", input: "<><b>" },
+  { pattern: "(|a)+(ab|)", js: "()(ab|)", input: "ab", replacement: "<${0},${2}>" },
+  { pattern: "(|a)+", js: "()", input: "aaa" },
+  { pattern: "(|a)*", js: "()", input: "aaa" },
+  { pattern: "(a??)+", js: "()", input: "aaa" },
+  { pattern: "(a??)*", js: "()", input: "aaa" },
+  { pattern: "(a*?)*", js: "()", input: "aaa" },
+  { pattern: "((?:a|b*?)+)", js: "(ab|)", input: "abb" },
+  { pattern: "((?:a|b*?)*)", js: "(ab|)", input: "abb" },
 ];
 
 // Rejected and accepted patterns: [pattern, kind or null, offset, message]. `repeat` builds a pattern from
