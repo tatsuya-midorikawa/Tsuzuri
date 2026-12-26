@@ -43,6 +43,43 @@ pub(super) fn check_graph_only(
     })
 }
 
+pub(super) fn type_function_targets(
+    tf: &TypedTypeFunction,
+    names: &Names,
+    types: &TypeContext<'_>,
+    span: Span,
+    result: &mut BTreeSet<usize>,
+) -> Result<(), Diagnostic> {
+    let (receiver, name, module) = (&tf.receiver, &tf.name, &tf.module);
+    if matches!(receiver, Type::Variable(_)) {
+        result.extend(
+            names
+                .functions
+                .values()
+                .filter(|info| {
+                    info.name
+                        .rsplit_once('.')
+                        .is_some_and(|(owner, member)| owner == info.module && member == name)
+                        && info.visible_from(module)
+                        && names.searchable(module, &info.module)
+                        && (types.records.iter().any(|record| {
+                            record
+                                .name
+                                .rsplit_once('.')
+                                .is_some_and(|(owner, _)| owner == info.module)
+                        }) || types
+                            .unions
+                            .iter()
+                            .any(|union| union.module() == info.module))
+                })
+                .map(|info| info.id),
+        );
+    } else {
+        result.insert(names.member_function(module, receiver, name, types, span)?);
+    }
+    Ok(())
+}
+
 fn collect_references(
     expression: &TypedExpr,
     classes: &Classes,
@@ -57,33 +94,7 @@ fn collect_references(
         result.insert(id);
     }
     if let TypedExprKind::TypeFunction(tf) = &expression.kind {
-        let (receiver, name, module) = (&tf.receiver, &tf.name, &tf.module);
-        if matches!(receiver, Type::Variable(_)) {
-            result.extend(
-                names
-                    .functions
-                    .values()
-                    .filter(|info| {
-                        info.name
-                            .rsplit_once('.')
-                            .is_some_and(|(owner, member)| owner == info.module && member == name)
-                            && info.visible_from(module)
-                            && names.searchable(module, &info.module)
-                            && (types.records.iter().any(|record| {
-                                record
-                                    .name
-                                    .rsplit_once('.')
-                                    .is_some_and(|(owner, _)| owner == info.module)
-                            }) || types
-                                .unions
-                                .iter()
-                                .any(|union| union.module() == info.module))
-                    })
-                    .map(|info| info.id),
-            );
-        } else {
-            result.insert(names.member_function(module, receiver, name, types, expression.span)?);
-        }
+        type_function_targets(tf, names, types, expression.span, result)?;
     }
     result.extend(classes.recursion_targets(expression, types, caller));
     for child in expression.children() {

@@ -774,6 +774,9 @@ impl KgModel {
             dep_seed_nodes.as_ref(),
             keep_parts,
         );
+        edges.extend(super::facts::tested_by_edges(module, &capture, &table));
+        edges.sort_by(|a, b| a.key().cmp(&b.key()).then_with(|| a.json().cmp(&b.json())));
+        edges.dedup();
         drop(table);
         let file_keys: BTreeMap<&str, String> = modules
             .iter()

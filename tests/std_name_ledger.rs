@@ -564,6 +564,13 @@ const LEDGER: &[Entry] = &[
         class: Class::Kept(REPORT),
     },
     Entry {
+        file: "src/kg/facts.rs",
+        function: "tested_by_target",
+        kinds: "K3",
+        names: &[],
+        class: Class::Kept(REPORT),
+    },
+    Entry {
         file: "src/kg_capture.rs",
         function: "std_function_id",
         kinds: "K3",

@@ -1193,3 +1193,175 @@ fn affected_value_is_a_directory_a_kg_or_a_revision() {
         );
     }
 }
+
+#[test]
+fn gc88_affected_tests_cover_std_instances_defaults_and_type_functions() {
+    let root = fresh("gc88-affected");
+    let base = root.join("base");
+    std::fs::create_dir_all(&base).unwrap();
+    let files: &[(&str, &str)] = &[
+        (
+            "Tsuzuri.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        ),
+        ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+        (
+            "Calc.tz",
+            "\
+def plus :: i64 -> i64 -> i64 = \\a b -> a + b
+
+def same :: i64 -> i64 -> bool = \\a b -> a == b
+
+def bye :: i64 -> unit = \\n -> assert (n == 1)
+
+def double :: i64 -> i64 = \\n -> n * 2
+",
+        ),
+        ("Side.tz", "def sides :: i64 -> i64 = \\n -> n * 4\n"),
+        (
+            "Money.tz",
+            "\
+record Money { n: i64 }
+
+instance Add<Money> { fn add a b = Money { n: Calc.plus a.n b.n } }
+
+instance Eq<Money> {
+    fn eq a b = Calc.same a.n b.n
+    fn ne a b = not (Calc.same a.n b.n)
+}
+
+instance Drop<Money> { fn drop _m = Calc.bye 1 }
+",
+        ),
+        (
+            "Shape.tt",
+            "\
+class Shape<'a> {
+    def edge :: ref 'a -> i64
+    def twice :: ref 'a -> i64 = \\s -> Calc.double (Shape.edge s)
+}
+",
+        ),
+        (
+            "Sq.tz",
+            "\
+record Sq { side: i64 }
+
+instance Shape<Sq> { fn edge s = Side.sides s.side }
+
+def make :: unit -> dyn Shape = \\() -> Dyn.of (Sq { side: 3 })
+",
+        ),
+        (
+            "Point.tz",
+            "record Point { x: i64 }\n\ndef size :: Point -> i64 = \\p -> p.x\n",
+        ),
+        (
+            "Next.tz",
+            "def next :: 'T -> i64\n    @'T : #size = \\v -> 'T.size v + 1\n",
+        ),
+        (
+            "T.tz",
+            "\
+test \"operator\" =
+    let m = Money { n: 1 } + Money { n: 2 }
+    assert (m.n == 3)
+
+test \"tuple\" = assert ((Money { n: 1 }, 5) == (Money { n: 1 }, 5))
+
+test \"maybe\" = assert (Some (Money { n: 1 }) == Some (Money { n: 1 }))
+
+test \"default\" = assert (Shape.twice (ref Sq { side: 3 }) == 24)
+
+test \"member\" = assert (Next.next (Point { x: 3 }) == 4)
+
+test \"dyn\" =
+    let d = Sq.make ()
+    assert (Shape.edge d == 12)
+",
+        ),
+    ];
+    for (name, body) in files {
+        std::fs::write(base.join(name), body).unwrap();
+    }
+    let build = tsuzuri(&root, &["kg", "build", "base"]);
+    assert!(build.status.success(), "{}", stderr(&build));
+
+    let cases = [
+        (
+            "plus",
+            "Calc.tz",
+            "a + b",
+            "a - b",
+            "affected: all 6 tests (an instance of a std class reaches the change)",
+        ),
+        (
+            "same",
+            "Calc.tz",
+            "a == b",
+            "a != b",
+            "affected: all 6 tests (an instance of a std class reaches the change)",
+        ),
+        (
+            "bye",
+            "Calc.tz",
+            "n == 1",
+            "n == 2",
+            "affected: all 6 tests (an instance of a std class reaches the change)",
+        ),
+        (
+            "double",
+            "Calc.tz",
+            "n * 2",
+            "n * 3",
+            "affected: all 6 tests (an instance of a std class reaches the change)",
+        ),
+        (
+            "sides",
+            "Side.tz",
+            "n * 4",
+            "n * 5",
+            "affected: 2 of 6 tests (base)",
+        ),
+        (
+            "size",
+            "Point.tz",
+            "p.x",
+            "p.x * 2",
+            "affected: 1 of 6 tests (base)",
+        ),
+    ];
+    for (label, file, from, to, header) in cases {
+        let head = root.join(format!("head-{label}"));
+        std::fs::create_dir_all(&head).unwrap();
+        for (name, body) in files {
+            let content = if *name == file {
+                body.replace(from, to)
+            } else {
+                (*body).to_owned()
+            };
+            std::fs::write(head.join(name), content).unwrap();
+        }
+        let name = format!("head-{label}");
+        let listed = tsuzuri(&root, &["test", &name, "--affected", "base", "--list"]);
+        assert_eq!(
+            listed.status.code(),
+            Some(0),
+            "{label}: {}",
+            stderr(&listed)
+        );
+        let out = stdout(&listed);
+        assert!(
+            out.lines().next() == Some(header),
+            "{label}: expected '{header}', got:\n{out}"
+        );
+        let selected = numbers(&out, false);
+        let run = stdout(&tsuzuri(&root, &["test", &name]));
+        let failed = numbers(&run, true);
+        assert!(!failed.is_empty(), "{label}: {run}");
+        assert!(
+            failed.is_subset(&selected),
+            "{label}: failed={failed:?} selected={selected:?}\n{run}"
+        );
+    }
+}
