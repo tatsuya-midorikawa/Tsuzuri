@@ -1944,3 +1944,263 @@ test "gd51" =
         assert_eq!(snippet, col_text, "{bad}\n{snippet:?}\n{}", err.message);
     }
 }
+
+#[test]
+fn ga80_dual_pattern_and_expression_arguments() {
+    let repro_1a = r#"
+def g :: ((i64 * i64) * bool) -> i64 = \value ->
+    match value with
+    | ((_, -1), _) -> 1
+    | _ -> 0
+"#;
+    let repro_1b = r#"
+union Wrap = Empty | Full of i64
+def payload_tuple :: (Maybe<(i64 * i64)> * bool) -> i64 = \value -> match value with | (Maybe.Some (1, -1), true) -> 1 | _ -> 0
+def nested_first :: ((i64 * i64) * bool) -> i64 = \value -> match value with | ((-1, _), _) -> 1 | _ -> 0
+def nested_float :: ((i64 * f64) * bool) -> i64 = \value -> match value with | ((_, -1.5), _) -> 1 | _ -> 0
+def nested_suffix :: ((i64 * i8) * bool) -> i64 = \value -> match value with | ((_, -1i8), _) -> 1 | _ -> 0
+def case_in_tuple :: (Wrap * bool) -> i64 = \value -> match value with | (Full -1, _) -> 1 | _ -> 0
+def case_paren_in_tuple :: (Wrap * bool) -> i64 = \value -> match value with | (Full (-1), _) -> 1 | _ -> 0
+def nested_or :: (i64 * bool) -> i64 = \value -> match value with | ((1 | -1), _) -> 1 | _ -> 0
+def nested_as :: ((i64 * i64) * bool) -> i64 = \value -> match value with | ((_, -1) as _pair, _) -> 1 | _ -> 0
+def nested_second :: (bool * ((i64 * i64) * bool)) -> i64 = \value -> match value with | (_, ((_, -1), _)) -> 1 | _ -> 0
+def in_array :: [((i64 * i64) * bool)] -> i64 = \values -> match values with | [((_, -1), _)] -> 1 | _ -> 0
+def in_payload :: Maybe<((i64 * i64) * bool)> -> i64 = \value -> match value with | Maybe.Some ((_, -1), true) -> 1 | _ -> 0
+def function_guard :: ((i64 * i64) * bool) -> i64 = \value ->
+    | ((_, -1), _) -> 1
+    | _ -> 0
+def match_lambda :: ((i64 * i64) * bool) -> i64 = \match
+    | ((_, -1), _) -> 1
+    | _ -> 0
+def if_let :: ((i64 * i64) * bool) -> i64 = \value -> if let ((_, -1), _) = value then 1 else 0
+def let_else :: ((i64 * i64) * bool) -> i64 = \value ->
+    let ((n, -1), _) = value else return 0
+    n - 6
+def while_let :: ((i64 * i64) * bool) -> i64 = \value ->
+    let mut count = 0
+    while let ((_, -1), _) = value when count < 1 do
+        count = count + 1
+    count
+"#;
+    let repro_2a = r#"
+def g :: i64 -> i64 = \value ->
+    match value with
+    | (1 | -1) -> 1
+    | _ -> 0
+"#;
+    let repro_2b = r#"
+union Wrap = Empty | Full of i64
+def (|Wrapped|_|) :: i64 -> Maybe<Wrap> = \n -> if n == 0 then Maybe.None else Maybe.Some (Full n)
+def (|Halved|_|) :: i64 -> Maybe<(i64 * i64)> = \n -> if n % 2 == 0 then Maybe.Some (n / 2, -1) else Maybe.None
+def group_case :: Wrap -> i64 = \value -> match value with | (Full -1) -> 1 | _ -> 0
+def group_case_paren :: Wrap -> i64 = \value -> match value with | (Full (-1)) -> 1 | _ -> 0
+def group_payload :: Maybe<(i64 * i64)> -> i64 = \value -> match value with | (Maybe.Some (1, -1)) -> 1 | _ -> 0
+def group_or_both :: i64 -> i64 = \value -> match value with | (-2 | -1) -> 1 | _ -> 0
+def group_and :: i64 -> i64 = \value -> match value with | (n & -1) -> n + 2 | _ -> 0
+def payload_case :: Maybe<Wrap> -> i64 = \value -> match value with | Maybe.Some (Full -1) -> 1 | _ -> 0
+def payload_case_paren :: Maybe<Wrap> -> i64 = \value -> match value with | Maybe.Some (Full (-1)) -> 1 | _ -> 0
+def payload_or :: Maybe<i64> -> i64 = \value -> match value with | Maybe.Some (1 | -1) -> 1 | _ -> 0
+def recognizer_result_case :: i64 -> i64 = \value -> match value with | Wrapped (Full -1) -> 1 | _ -> 0
+def recognizer_result_tuple :: i64 -> i64 = \value -> match value with | Halved ((_, -1)) -> 1 | _ -> 0
+def function_guard :: i64 -> i64 = \value ->
+    | (1 | -1) -> 1
+    | _ -> 0
+"#;
+    let annotated = r#"
+def generic :: (Maybe<i64> * bool) -> i64 = \value -> match value with | ((_x: Maybe<i64>), _) -> 1
+def product :: ((i64 * i64) * bool) -> i64 = \value -> match value with | ((_x: (i64 * i64)), _) -> 1
+"#;
+    let preserved = r#"
+const MAX: i64 = 4
+def (|Divisible|_|) :: i64 -> i64 -> bool = \divisor n -> n % divisor == 0
+def (|Between|_|) :: i64 -> i64 -> i64 -> bool = \lo hi n -> lo <= n && n <= hi
+def (|Within|_|) :: (i64 * i64) -> i64 -> bool = \bounds n ->
+    match bounds with
+    | (lo, hi) -> lo <= n && n <= hi
+def (|Sums|_|) :: Maybe<(i64 * i64)> -> i64 -> bool = \key n ->
+    match key with
+    | Maybe.Some (a, b) -> a + b == n
+    | Maybe.None -> false
+def plus :: i64 -> i64 -> i64 = \divisor value -> match value with | Divisible (divisor + 1) -> 1 | _ -> 0
+def minus :: i64 -> i64 -> i64 = \divisor value -> match value with | Divisible (divisor - 1) -> 1 | _ -> 0
+def negative :: i64 -> i64 = \value -> match value with | Divisible (-1) -> 1 | _ -> 0
+def negative_plus :: i64 -> i64 -> i64 = \n value -> match value with | Divisible (-1 + n) -> 1 | _ -> 0
+def two_arguments :: i64 -> i64 -> i64 -> i64 = \lo hi value -> match value with | Between (lo - 1) (hi + 1) -> 1 | _ -> 0
+def constant :: i64 -> i64 = \value -> match value with | Divisible (MAX - 1) -> 1 | _ -> 0
+def constant_tight :: i64 -> i64 = \value -> match value with | Divisible (MAX -1) -> 1 | _ -> 0
+def bit_or :: i64 -> i64 = \value -> match value with | Divisible (1 | -1) -> 1 | _ -> 0
+def constructor :: i64 -> i64 = \value -> match value with | Sums (Maybe.Some (1, -1)) -> 1 | _ -> 0
+def tuple_element :: i64 -> i64 -> i64 = \lo value -> match value with | Within (lo, (MAX - 1)) -> 1 | _ -> 0
+def nested_tuple :: i64 -> i64 -> i64 = \lo value -> match value with | Within ((lo, -1)) -> 1 | _ -> 0
+"#;
+    let extra_forms = r#"
+record P { dx: i64 }
+record Cfg { divisor: i64 }
+def twice :: i64 -> i64 = \x -> x * 2
+def (|Divisible|_|) :: i64 -> i64 -> bool = \d n -> n % d == 0
+def (|Quot|_|) :: i64 -> i64 -> Maybe<i64> = \d n -> if n % d == 0 then Some (n / d) else None
+def (|Two|_|) :: (i64 * i64) -> i64 -> bool = \bounds n ->
+    match bounds with
+    | (a, b) -> a + b == n
+def (|Near|_|) :: Maybe<i64> -> i64 -> bool = \m n ->
+    match m with
+    | Some k -> n == k
+    | None -> false
+def (|InSet|_|) :: ref [i64] -> i64 -> bool = \set value -> Array.contains value set
+def (|By|_|) :: ref Cfg -> i64 -> bool = \cfg value -> value % cfg.divisor == 0
+def check_all :: i64 -> ref [i64] -> i64 -> i64 = \k xs value ->
+    match value with
+    | Divisible (twice 2) -> 1
+    | Divisible (xs[0]) -> 2
+    | Divisible (k ** 2) -> 3
+    | Divisible (k <<< 1) -> 4
+    | Divisible (k |> twice) -> 5
+    | Divisible (match k with | 2 -> 4 | _ -> 3) -> 6
+    | Two (k + 1, 2) -> 7
+    | Two (twice k, 9) -> 8
+    | Divisible (k | 3) -> 9
+    | Divisible (k as i64) -> 10
+    | Near (Some k) -> 11
+    | Near (Some 3) -> 12
+    | Divisible (Int.max 2 3) -> 13
+    | Divisible (24 >>> k) -> 14
+    | Divisible (k ^^^ 1) -> 15
+    | Divisible (k ||| 1) -> 16
+    | Divisible (k &&& 6) -> 17
+    | Divisible (~~~k) -> 18
+    | InSet [1, 2] | InSet [3, 4] -> 19
+    | InSet [5, 6] & n when n > 5 -> 20
+    | By Cfg { divisor: 7 } as _whole -> 21
+    | _ -> 0
+def check_shorthand :: i64 -> i64 -> i64 = \divisor n ->
+    match n with
+    | By Cfg { divisor } -> 1
+    | _ -> 0
+def check_if_let :: i64 -> i64 = \n -> if let InSet [12, 13] = n then 1 else 0
+def check_guard :: i64 -> i64 = \n ->
+    | InSet [12, 13] -> 1
+    | _ -> 0
+def check_pat_forms :: i64 -> (i64 * i64) -> Maybe<P> -> i64 = \k pair mp ->
+    match (pair, mp) with
+    | ((Divisible (k + 1), 0), _) -> 1
+    | ((Quot k q, _), _) -> q
+    | (_, Some (P { dx = -1 })) -> 2
+    | _ -> 0
+"#;
+    for source in [repro_1a, repro_1b, repro_2a, repro_2b, annotated] {
+        accepts(source);
+    }
+    let extra_module = analyze_with_edition(extra_forms, Edition::LATEST).unwrap_or_else(|error| {
+        panic!(
+            "{extra_forms}\n{}: {} at {:?}",
+            error.code, error.message, error.span
+        )
+    });
+    let ir = llvm::emit(&extra_module, llvm::Entry::Library).unwrap();
+    assert_eq!(ir, llvm::emit(&extra_module, llvm::Entry::Library).unwrap());
+    llvm::emit_target(&extra_module, llvm::Entry::Library, true).unwrap();
+    let module = analyze(preserved).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    assert!(
+        module.warnings.is_empty(),
+        "unexpected warnings: {:?}",
+        module.warnings
+    );
+
+    // 60-deep nested `((((_, -1), _), _), _)` must parse linearly without exponential blowup.
+    let mut pat = String::from("(_, -1)");
+    for _ in 0..59 {
+        pat = format!("({pat}, _)");
+    }
+    let mut ty = String::from("(i64 * i64)");
+    for _ in 0..59 {
+        ty = format!("({ty} * i64)");
+    }
+    let deep = format!(
+        "def deep :: {ty} -> i64 = \\value ->\n    match value with\n    | {pat} -> 1\n    | _ -> 0\n"
+    );
+    accepts(&deep);
+
+    rejects(
+        "def g :: i64 -> i64 = \\value ->\n    match value with\n    | (value + 1) -> 1\n    | _ -> 0\n",
+        "E1020",
+    );
+    rejects(
+        "def g :: Maybe<i64> -> i64 = \\m ->\n    match m with\n    | Some (1 + 2) -> 1\n    | _ -> 0\n",
+        "E1020",
+    );
+    for bad in [
+        "def (|InSet|_|) :: ref [i64] -> i64 -> bool = \\s v -> Array.contains v s\ndef f :: i64 -> i64 = \\n -> match n with | InSet [1, _] -> 1 | _ -> 0",
+        "def (|InSet|_|) :: ref [i64] -> i64 -> bool = \\s v -> Array.contains v s\ndef f :: i64 -> i64 = \\n -> match n with | InSet [1, ..rest] -> 1 | _ -> 0",
+        "def (|InSet|_|) :: ref [i64] -> i64 -> bool = \\s v -> Array.contains v s\ndef f :: i64 -> i64 = \\n -> match n with | InSet [12; 13] -> 1 | _ -> 0",
+        "record Cfg { divisor: i64 }\ndef (|By|_|) :: ref Cfg -> i64 -> bool = \\c v -> v % c.divisor == 0\ndef f :: i64 -> i64 = \\n -> match n with | By Cfg { divisor = 4 } -> 1 | _ -> 0",
+        "def f :: Maybe<[i64]> -> i64 -> i64 = \\m k -> match m with | Some [k + 1] -> 1 | _ -> 0",
+    ] {
+        assert!(analyze(bad).is_err(), "expected error for:\n{bad}");
+    }
+}
+
+#[test]
+fn ga80_recognizer_expression_args_do_not_collide_with_and_bang_bindings() {
+    use tsuzuri::driver::{TestOptions, run_tests};
+    let ok = r#"
+def (|Offset|) :: ref [i64] -> i64 -> i64 = \a n -> a[0] + a[1] + n
+def (|Has|_|) :: ref [i64] -> i64 -> bool = \a n -> a[0] + a[1] == n
+def (|Only|_|) :: ref [i64] -> i64 -> Maybe<unit> = \a n ->
+    if a[0] + a[1] == n then Some () else None
+def run_ok :: unit -> Maybe<i64> = \() ->
+    let bias = 10
+    let! Offset [bias, 20] x = Some 1
+    and! bias = Some 2
+    return x + bias
+def run_bool_partial :: unit -> Maybe<i64> = \() ->
+    let bias = 10
+    let! Has ([bias, -20]) = Some (-18)
+    and! bias = Some 2
+    return bias
+def run_unit_partial :: unit -> Maybe<i64> = \() ->
+    let bias = 10
+    let! Only ([bias, -20]) = Some (-18)
+    and! bias = Some 2
+    return bias
+test "ga80_and_bang" =
+    assert (run_ok () == Some 25)
+    assert (run_bool_partial () == Some 2)
+    assert (run_unit_partial () == Some 2)
+"#;
+    let module = analyze(ok).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let report = run_tests(&module, &TestOptions::default()).unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}\n{}",
+        report.results[0].failure,
+        report.results[0].output
+    );
+    let dup = "\
+def (|Offset|) :: ref [i64] -> i64 -> i64 = \\a n -> a[0] + a[1] + n
+def run_bad :: unit -> Maybe<i64> = \\() ->
+    let bias = 10
+    let! Offset [bias, 20] x = Some 1
+    and! x = Some 2
+    return x
+";
+    let err = analyze(dup).expect_err("duplicate payload binding must fail");
+    assert_eq!(err.code, "E1001", "{}", err.message);
+    assert!(
+        err.message.contains("duplicate and! binding name"),
+        "{}",
+        err.message
+    );
+    let dup_simple = "\
+def run_bad :: unit -> Maybe<i64> = \\() ->
+    let! x = Some 1
+    and! x = Some 2
+    return x
+";
+    let err = analyze(dup_simple).expect_err("duplicate simple and! binding must fail");
+    assert_eq!(err.code, "E1001", "{}", err.message);
+    assert!(
+        err.message.contains("duplicate and! binding name"),
+        "{}",
+        err.message
+    );
+}

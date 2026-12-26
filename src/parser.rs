@@ -498,6 +498,11 @@ struct Parser<'a> {
     /// A57: one counter for each `|>` or `|?>` whose right side is being read: the `$` seen
     /// in that right side, outside the right sides of the pipelines nested in it.
     pipe_topics: Vec<usize>,
+    /// Memoized speculative expression parses keyed by opening token index (`(`, `[`, `[|`,
+    /// `Name`), active only while `speculative_pattern_depth > 0`, preventing exponential
+    /// re-parsing when nested active-pattern arguments contain `match` (GA80).
+    pattern_expr_memo: BTreeMap<usize, control::MemoExpr>,
+    speculative_pattern_depth: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -588,6 +593,8 @@ impl<'a> Parser<'a> {
             in_ensures: false,
             pending_window_borrows: Vec::new(),
             pipe_topics: Vec::new(),
+            pattern_expr_memo: BTreeMap::new(),
+            speculative_pattern_depth: 0,
         }
     }
 
@@ -642,6 +649,8 @@ impl<'a> Parser<'a> {
             in_ensures: self.in_ensures,
             pending_window_borrows: Vec::new(),
             pipe_topics: Vec::new(),
+            pattern_expr_memo: BTreeMap::new(),
+            speculative_pattern_depth: 0,
         };
         #[cfg(test)]
         PROBES.with(|probes| {
@@ -662,6 +671,13 @@ thread_local! {
     /// The probes made (`Parser::probe`) and the records that they carried, which a unit test
     /// counts.
     static PROBES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    /// Speculative expression parses on `pattern_expr_memo` misses (GA80).
+    static SPECULATIVE_EXPR_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn note_speculative_expr_parse() {
+    SPECULATIVE_EXPR_PARSES.with(|count| count.set(count.get() + 1));
 }
 
 impl Parser<'_> {
@@ -6325,9 +6341,6 @@ impl Parser<'_> {
         if !bind || !self.at(&TokenKind::And) {
             return Ok(ComputationStatementKind::Let(binding, bind));
         }
-        let mut bound = Vec::new();
-        binding.bound_names(&mut bound);
-        let mut names: BTreeSet<String> = bound.into_iter().map(|ident| ident.text).collect();
         let mut bindings = vec![binding];
         while self.eat(&TokenKind::And) {
             let and_span = self.tokens[self.position - 1].span;
@@ -6338,17 +6351,6 @@ impl Parser<'_> {
             let mut binding = self.binding_value(true, and_span, BindingHead::LetBang)?;
             if let Some(pair) = &mut binding.pattern {
                 pair.1 = MatchOrigin::ComputationDestructuring;
-            }
-            let mut next_bound = Vec::new();
-            binding.bound_names(&mut next_bound);
-            for ident in next_bound {
-                if !names.insert(ident.text) {
-                    return Err(Diagnostic::of(
-                        DiagnosticKind::DuplicateAndBinding,
-                        "duplicate and! binding name",
-                        ident.span,
-                    ));
-                }
             }
             if bindings.len() >= MAX_NESTING {
                 return Err(Diagnostic::of(
@@ -7891,6 +7893,11 @@ impl Parser<'_> {
     }
 
     fn collection_literal(&mut self) -> Result<Expr, Diagnostic> {
+        if !self.pattern_expr_memo.is_empty()
+            && let Some(expr) = self.replay_pattern_expr_memo(self.position)
+        {
+            return expr;
+        }
         let start = self.take();
         let list = start.kind == TokenKind::LeftList;
         let values = self.expressions(if list {
@@ -9261,6 +9268,13 @@ impl Parser<'_> {
         allow_record: bool,
         stop_at_newline: bool,
     ) -> Result<Expr, Diagnostic> {
+        if allow_record
+            && !stop_at_newline
+            && !self.pattern_expr_memo.is_empty()
+            && let Some(expr) = self.replay_pattern_expr_memo(self.position)
+        {
+            return expr;
+        }
         let mut name = self.ident()?;
         if self.at(&TokenKind::PathSep) {
             self.path_segments(&mut name)?;
@@ -9937,11 +9951,10 @@ mod tests {
     /// every annotation before the source's last `:?` on a probe, and a copy of the whole parser
     /// copied every `dyn` type parsed so far, so a source with many annotated patterns, many
     /// `dyn` types and a type test at its end parsed in quadratic time. By hand: each of the 40
-    /// arms `(x: i64, d: dyn Format)` comes before the last `:?`, so the one scan of the arm
-    /// (`type_test_ahead`) reads both of its annotations (80 probes), and each `own`
-    /// before a type is probed once by `own_type_ahead` (41); at the 40th arm, 79 `dyn` types and
-    /// the noncanonical `&i64` are already parsed. The parse itself is unchanged: 80 `dyn` types
-    /// and a type test.
+    /// Each `own` before a type is probed once by `own_type_ahead` (41); the 80 probes that
+    /// `type_test_ahead` previously ran on each arm's annotations in `grouped_pattern` are gone
+    /// (GA80). At the 40th arm, 79 `dyn` types and the noncanonical `&i64` are already parsed.
+    /// The parse itself is unchanged: 80 `dyn` types and a type test.
     #[test]
     fn probes_carry_no_records() {
         let mut source = String::from("def small :: &i64 -> i64 = \\r -> deref r\n\n");
@@ -9959,8 +9972,36 @@ mod tests {
         assert_eq!(program.dyn_types.len(), 80);
         assert_eq!(program.noncanonical.len(), 1);
         assert!(program.uses_anonymous_unions);
-        assert_eq!(made, 80 + 41);
+        assert_eq!(made, 41);
         assert_eq!(carried, 0);
+    }
+
+    #[test]
+    fn nested_active_pattern_match_uses_bounded_probes() {
+        for form in [
+            ("Divisible (1 * (match k with | ", " -> 2 | _ -> 3))"),
+            ("Divisible (Divisible (match k with | ", " -> 2 | _ -> 3))"),
+        ] {
+            let mut pat = String::from("1");
+            for _ in 0..20 {
+                pat = format!("{}{pat}{}", form.0, form.1);
+            }
+            let source = format!(
+                "def (|Divisible|_|) :: i64 -> i64 -> bool = \\d n -> n % d == 0\ndef f :: i64 -> i64 = \\k ->\n    match k with\n    | {pat} -> 1\n    | _ -> 0\n"
+            );
+            PROBES.with(|probes| probes.set((0, 0)));
+            SPECULATIVE_EXPR_PARSES.with(|count| count.set(0));
+            parse_with_source(&source, 0, Edition::E2026).unwrap();
+            let (made, carried) = PROBES.with(std::cell::Cell::get);
+            let parses = SPECULATIVE_EXPR_PARSES.with(std::cell::Cell::get);
+            assert!(made <= 20 * 20, "probes={made} for {:?}", form.0);
+            assert!(
+                parses > 0 && parses <= 20 * 20,
+                "speculative parses={parses} for {:?}",
+                form.0
+            );
+            assert_eq!(carried, 0);
+        }
     }
 
     #[test]

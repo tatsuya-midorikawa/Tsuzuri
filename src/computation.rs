@@ -431,7 +431,27 @@ fn lower_in_module(
 
 fn expand_pattern(pattern: &mut Pattern, names: &Names, module: &str) -> Result<(), Diagnostic> {
     let children: Vec<&mut Pattern> = match &mut pattern.kind {
-        PatternKind::Literal(value) | PatternKind::Argument(value) => {
+        PatternKind::Literal(value) => {
+            expand(value, names, module)?;
+            pattern.depth = value.depth;
+            return bounded_depth(pattern.depth, pattern.span);
+        }
+        PatternKind::Argument(value, alternative) => {
+            if let Some(alternative) = alternative {
+                if expand(value, names, module).is_err() {
+                    let PatternKind::Argument(_, Some(mut inner)) =
+                        std::mem::replace(&mut pattern.kind, PatternKind::Wildcard)
+                    else {
+                        unreachable!()
+                    };
+                    expand_pattern(&mut inner, names, module)?;
+                    *pattern = *inner;
+                    return Ok(());
+                }
+                expand_pattern(alternative, names, module)?;
+                pattern.depth = value.depth.max(alternative.depth);
+                return bounded_depth(pattern.depth, pattern.span);
+            }
             expand(value, names, module)?;
             pattern.depth = value.depth;
             return bounded_depth(pattern.depth, pattern.span);
@@ -479,13 +499,38 @@ fn expand_block(
                 &mut binding.value
             }
             ComputationStatementKind::LetAnd(bindings) => {
-                for binding in bindings {
+                for binding in bindings.iter_mut() {
                     if let Some((pattern, _)) = binding.pattern.as_deref_mut() {
                         expand_pattern(pattern, names, module)?;
                     }
                     expand(&mut binding.value, names, module)?;
                     if let Some(let_else) = &mut binding.else_branch {
                         expand(&mut let_else.body, names, module)?;
+                    }
+                }
+                let mut seen = BTreeSet::new();
+                for (slot, binding) in bindings.iter().enumerate() {
+                    let mut bound = Vec::new();
+                    if let Some((pattern, _)) = binding.pattern.as_deref() {
+                        names.pattern_binders(module, pattern, &mut bound);
+                    } else if binding.name.provenance == Provenance::User
+                        && binding.name.text != "_"
+                    {
+                        bound.push(binding.name.clone());
+                    }
+                    if slot > 0 {
+                        for ident in &bound {
+                            if seen.contains(&ident.text) {
+                                return Err(Diagnostic::of(
+                                    DiagnosticKind::DuplicateAndBinding,
+                                    "duplicate and! binding name",
+                                    ident.span,
+                                ));
+                            }
+                        }
+                    }
+                    for ident in bound {
+                        seen.insert(ident.text);
                     }
                 }
                 depth = depth.max(statement.depth());

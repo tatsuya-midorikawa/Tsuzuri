@@ -1756,7 +1756,10 @@ impl Checker<'_> {
                 }
                 return self.active_pattern(name, arguments, matched);
             }
-            PatternKind::Argument(_) => {
+            PatternKind::Argument(_, Some(alternative)) => {
+                return self.pattern_alternatives(alternative, matched, mode);
+            }
+            PatternKind::Argument(_, None) => {
                 return Err(Diagnostic::of(
                     DiagnosticKind::ExpressionInPattern,
                     "expressions are only allowed as recognizer arguments; use 'when' for a guard",
@@ -2145,36 +2148,7 @@ impl Checker<'_> {
     /// active recognizers and bindings. An unqualified case of another module
     /// that meets a recognizer of this module is ambiguous.
     fn pattern_case(&self, name: &Ident) -> Result<Option<(usize, usize, bool)>, Diagnostic> {
-        let case = match self.names.case_path(self.module, &name.text, name.span) {
-            Ok(Some(case)) => case,
-            Ok(None) => return Ok(None),
-            Err(error)
-                if !name.text.contains(['.', ':'])
-                    && error.kind == Some(DiagnosticKind::PrivateNameAccess.id()) =>
-            {
-                return match self.active_recognizer(name)? {
-                    Some(_) => Ok(None),
-                    None => Err(error),
-                };
-            }
-            Err(error) => return Err(error),
-        };
-        if !name.text.contains(['.', ':'])
-            && case.info.module != self.module
-            && self
-                .names
-                .has_active_pattern(self.module, &format!("{}.{}", self.module, name.text))
-        {
-            return Err(Diagnostic::of(
-                DiagnosticKind::AmbiguousPatternName,
-                format!(
-                    "'{}' names both the union case '{}' and an active pattern of module '{}'; qualify the case as '{}'",
-                    name.text, case.info.name, self.module, case.info.name
-                ),
-                name.span,
-            ));
-        }
-        Ok(Some((case.info.id, case.case, case.has_payload)))
+        self.names.pattern_case(self.module, name)
     }
 
     /// A case pattern tests the tag of the matched union, then matches the
@@ -2623,11 +2597,7 @@ impl Checker<'_> {
     /// is one more argument than the recognizer's extra parameters (its parameters but the
     /// input), and none for a partial recognizer whose declared result is `bool`.
     fn poisoned_payload<'p>(&self, id: usize, arguments: &'p [Pattern]) -> Option<&'p Pattern> {
-        let declared = self.names.declared.get(id)?;
-        let arity = declared.parameters.len();
-        (arity > 0 && !declared.bool_partial && arguments.len() == arity)
-            .then(|| arguments.last())
-            .flatten()
+        self.names.active_payload(id, arguments)
     }
 
     /// The names that `pattern` binds, read from its syntax alone (G45): its bindings that are no
@@ -2635,74 +2605,7 @@ impl Checker<'_> {
     /// lists, the payloads of cases and recognizers, and the first side of an or-pattern. A value
     /// argument of a recognizer binds nothing.
     fn payload_binders(&self, pattern: &Pattern, binders: &mut Vec<Ident>) {
-        match &pattern.kind {
-            PatternKind::Wildcard | PatternKind::Argument(_) | PatternKind::Literal(_) => {}
-            PatternKind::Binding(name) => {
-                if !name.text.contains(['.', ':'])
-                    && matches!(self.pattern_case(name), Ok(None))
-                    && matches!(self.active_recognizer(name), Ok(None))
-                {
-                    binders.push(name.clone());
-                }
-            }
-            // A case comes before a recognizer of the same name, as in `pattern_alternatives`.
-            PatternKind::Apply(name, arguments) => match self.pattern_case(name) {
-                Ok(Some(_)) => {
-                    for argument in arguments {
-                        self.payload_binders(argument, binders);
-                    }
-                }
-                Ok(None) => {
-                    if let Ok(Some((id, _))) = self.active_recognizer(name)
-                        && let Some(payload) = self.poisoned_payload(id, arguments)
-                    {
-                        self.payload_binders(payload, binders);
-                    }
-                }
-                Err(_) => {}
-            },
-            PatternKind::Tuple(patterns)
-            | PatternKind::Array(patterns)
-            | PatternKind::List(patterns) => {
-                for pattern in patterns {
-                    self.payload_binders(pattern, binders);
-                }
-            }
-            PatternKind::ArrayRest(rest_pat) => {
-                for pattern in &rest_pat.prefix {
-                    self.payload_binders(pattern, binders);
-                }
-                if let Some(rest) = &rest_pat.rest
-                    && rest.text != "_"
-                    && !rest.text.contains(['.', ':'])
-                {
-                    binders.push(rest.clone());
-                }
-                for pattern in &rest_pat.suffix {
-                    self.payload_binders(pattern, binders);
-                }
-            }
-            PatternKind::Record(_, fields) => {
-                for field in fields {
-                    self.payload_binders(&field.pattern, binders);
-                }
-            }
-            PatternKind::Cons(left, right) | PatternKind::And(left, right) => {
-                self.payload_binders(left, binders);
-                self.payload_binders(right, binders);
-            }
-            PatternKind::Or(left, _) => self.payload_binders(left, binders),
-            PatternKind::As(pattern, name) => {
-                self.payload_binders(pattern, binders);
-                binders.push(name.clone());
-            }
-            PatternKind::Annotated(pattern, _) => self.payload_binders(pattern, binders),
-            PatternKind::TypeTest(_, binder, _) => {
-                if let Some(name) = binder.as_ref().filter(|name| name.text != "_") {
-                    binders.push(name.clone());
-                }
-            }
-        }
+        self.names.pattern_binders(self.module, pattern, binders);
     }
 
     fn active_recognizer(&self, name: &Ident) -> Result<Option<(usize, ActiveCase)>, Diagnostic> {
@@ -2737,7 +2640,7 @@ impl Checker<'_> {
                 }
                 kind
             }
-            PatternKind::Literal(expression) | PatternKind::Argument(expression) => {
+            PatternKind::Literal(expression) | PatternKind::Argument(expression, _) => {
                 return Ok((**expression).clone());
             }
             PatternKind::Tuple(elements) => ExprKind::Tuple(
@@ -3334,4 +3237,139 @@ fn unchanged_while_let_candidate(
         exclusive_bindings,
         guard_locals,
     })
+}
+
+impl Names {
+    /// Resolves a pattern name to a union case, which takes precedence over
+    /// active recognizers and bindings. An unqualified case of another module
+    /// that meets a recognizer of this module is ambiguous.
+    pub(in crate::check) fn pattern_case(
+        &self,
+        module: &str,
+        name: &Ident,
+    ) -> Result<Option<(usize, usize, bool)>, Diagnostic> {
+        let case = match self.case_path(module, &name.text, name.span) {
+            Ok(Some(case)) => case,
+            Ok(None) => return Ok(None),
+            Err(error)
+                if !name.text.contains(['.', ':'])
+                    && error.kind == Some(DiagnosticKind::PrivateNameAccess.id()) =>
+            {
+                return match self.active_pattern(module, &name.text, name.span)? {
+                    Some(_) => Ok(None),
+                    None => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
+        };
+        if !name.text.contains(['.', ':'])
+            && case.info.module != module
+            && self.has_active_pattern(module, &format!("{module}.{}", name.text))
+        {
+            return Err(Diagnostic::of(
+                DiagnosticKind::AmbiguousPatternName,
+                format!(
+                    "'{}' names both the union case '{}' and an active pattern of module '{}'; qualify the case as '{}'",
+                    name.text, case.info.name, module, case.info.name
+                ),
+                name.span,
+            ));
+        }
+        Ok(Some((case.info.id, case.case, case.has_payload)))
+    }
+
+    pub(in crate::check) fn active_payload<'p>(
+        &self,
+        id: usize,
+        arguments: &'p [Pattern],
+    ) -> Option<&'p Pattern> {
+        let declared = self.declared.get(id)?;
+        let arity = declared.parameters.len();
+        (arity > 0 && !declared.bool_partial && arguments.len() == arity)
+            .then(|| arguments.last())
+            .flatten()
+    }
+
+    /// The names that `pattern` binds, read from its syntax alone (G45): its bindings that are no
+    /// case or recognizer, the names of `as` and of a type test, through tuples, records, arrays,
+    /// lists, the payloads of cases and recognizers, and the first side of an or-pattern. A value
+    /// argument of a recognizer binds nothing.
+    pub(in crate::check) fn pattern_binders(
+        &self,
+        module: &str,
+        pattern: &Pattern,
+        binders: &mut Vec<Ident>,
+    ) {
+        match &pattern.kind {
+            PatternKind::Wildcard | PatternKind::Argument(_, None) | PatternKind::Literal(_) => {}
+            PatternKind::Argument(_, Some(alternative)) => {
+                self.pattern_binders(module, alternative, binders);
+            }
+            PatternKind::Binding(name) => {
+                if !name.text.contains(['.', ':'])
+                    && matches!(self.pattern_case(module, name), Ok(None))
+                    && matches!(self.active_pattern(module, &name.text, name.span), Ok(None))
+                {
+                    binders.push(name.clone());
+                }
+            }
+            // A case comes before a recognizer of the same name, as in `pattern_alternatives`.
+            PatternKind::Apply(name, arguments) => match self.pattern_case(module, name) {
+                Ok(Some(_)) => {
+                    for argument in arguments {
+                        self.pattern_binders(module, argument, binders);
+                    }
+                }
+                Ok(None) => {
+                    if let Ok(Some((id, _))) = self.active_pattern(module, &name.text, name.span)
+                        && let Some(payload) = self.active_payload(id, arguments)
+                    {
+                        self.pattern_binders(module, payload, binders);
+                    }
+                }
+                Err(_) => {}
+            },
+            PatternKind::Tuple(patterns)
+            | PatternKind::Array(patterns)
+            | PatternKind::List(patterns) => {
+                for pattern in patterns {
+                    self.pattern_binders(module, pattern, binders);
+                }
+            }
+            PatternKind::ArrayRest(rest_pat) => {
+                for pattern in &rest_pat.prefix {
+                    self.pattern_binders(module, pattern, binders);
+                }
+                if let Some(rest) = &rest_pat.rest
+                    && rest.text != "_"
+                    && !rest.text.contains(['.', ':'])
+                {
+                    binders.push(rest.clone());
+                }
+                for pattern in &rest_pat.suffix {
+                    self.pattern_binders(module, pattern, binders);
+                }
+            }
+            PatternKind::Record(_, fields) => {
+                for field in fields {
+                    self.pattern_binders(module, &field.pattern, binders);
+                }
+            }
+            PatternKind::Cons(left, right) | PatternKind::And(left, right) => {
+                self.pattern_binders(module, left, binders);
+                self.pattern_binders(module, right, binders);
+            }
+            PatternKind::Or(left, _) => self.pattern_binders(module, left, binders),
+            PatternKind::As(pattern, name) => {
+                self.pattern_binders(module, pattern, binders);
+                binders.push(name.clone());
+            }
+            PatternKind::Annotated(pattern, _) => self.pattern_binders(module, pattern, binders),
+            PatternKind::TypeTest(_, binder, _) => {
+                if let Some(name) = binder.as_ref().filter(|name| name.text != "_") {
+                    binders.push(name.clone());
+                }
+            }
+        }
+    }
 }

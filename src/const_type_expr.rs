@@ -1853,6 +1853,7 @@ fn visit_pattern_types(pat: &Pattern, on_type: &mut impl FnMut(&TypeExpr)) {
             }
         }
         PatternKind::As(inner, _) => visit_pattern_types(inner, on_type),
+        PatternKind::Argument(_, Some(inner)) => visit_pattern_types(inner, on_type),
         _ => {}
     }
 }

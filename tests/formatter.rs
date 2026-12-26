@@ -1400,3 +1400,50 @@ fn gd51_multiline_application_and_let_block_format_idempotently() {
         ast_fingerprint(parser::parse(&first.formatted).unwrap()),
     );
 }
+
+#[test]
+fn ga80_preserves_negative_pattern_and_subtraction_spacing() {
+    let source = "\
+const MAX: i64 = 4
+union Wrap = Empty | Full of i64
+
+def (|Wrapped|_|) :: i64 -> Maybe<Wrap> = \\n -> if n == 0 then Maybe.None else Maybe.Some (Full n)
+def (|Divisible|_|) :: i64 -> i64 -> bool = \\d n -> n % d == 0
+def (|Within|_|) :: (i64 * i64) -> i64 -> bool = \\bounds n ->
+    match bounds with
+    | (lo, hi) -> lo <= n && n <= hi
+
+def check :: Wrap -> Maybe<Wrap> -> i64 -> i64 -> i64 = \\w mw lo value ->
+    match (w, mw, value) with
+    | ((Full -1), _, _) -> 1
+    | ((Full (-1)), _, _) -> 2
+    | (_, Maybe.Some (Full -1), _) -> 3
+    | (_, Maybe.Some (Full (-1)), _) -> 4
+    | (_, _, Wrapped (Full -1)) -> 5
+    | (_, _, Divisible (MAX - 1)) -> 6
+    | (_, _, Within (lo, (MAX - 1))) -> 7
+    | _ -> 0
+";
+    let first = format_source("Main.tz", source, SourceKind::Code).unwrap();
+    for line in [
+        "    | ((Full -1), _, _) -> 1",
+        "    | ((Full (-1)), _, _) -> 2",
+        "    | (_, Maybe.Some (Full -1), _) -> 3",
+        "    | (_, Maybe.Some (Full (-1)), _) -> 4",
+        "    | (_, _, Wrapped (Full -1)) -> 5",
+        "    | (_, _, Divisible (MAX - 1)) -> 6",
+        "    | (_, _, Within (lo, (MAX - 1))) -> 7",
+    ] {
+        assert!(
+            first.formatted.lines().any(|actual| actual == line),
+            "missing line `{line}` in:\n{}",
+            first.formatted
+        );
+    }
+    let second = format_source("Main.tz", &first.formatted, SourceKind::Code).unwrap();
+    assert!(!second.changed);
+    assert_eq!(
+        ast_fingerprint(parser::parse(source).unwrap()),
+        ast_fingerprint(parser::parse(&first.formatted).unwrap()),
+    );
+}

@@ -1602,7 +1602,13 @@ impl Canonical {
                 self.pattern(pattern);
                 self.ident(name);
             }
-            Argument(value) | Literal(value) => self.expression(value),
+            Argument(value, alternative) => {
+                self.expression(value);
+                if let Some(alternative) = alternative {
+                    self.pattern(alternative);
+                }
+            }
+            Literal(value) => self.expression(value),
             TypeTest(ty, binder, span) => {
                 *span = Span::default();
                 self.ty(ty);

@@ -3277,9 +3277,10 @@ impl Wire for PatternKind {
                 name.put(out)?;
                 arguments.put(out)
             }
-            Argument(value) => {
+            Argument(value, alternative) => {
                 out.tag("PatternKind", 3);
-                value.put(out)
+                value.put(out)?;
+                alternative.put(out)
             }
             Literal(value) => {
                 out.tag("PatternKind", 4);
@@ -3357,7 +3358,9 @@ impl Wire for PatternKind {
             2 => variant(input, |input| {
                 Ok(Apply(Ident::get(input)?, Vec::get(input)?))
             }),
-            3 => variant(input, |input| Ok(Argument(Box::get(input)?))),
+            3 => variant(input, |input| {
+                Ok(Argument(Box::get(input)?, Option::get(input)?))
+            }),
             4 => variant(input, |input| Ok(Literal(Box::get(input)?))),
             5 => variant(input, |input| Ok(Tuple(Vec::get(input)?))),
             6 => variant(input, |input| {
@@ -4580,6 +4583,20 @@ def at :: i64 -> ref [i32] -> i32 = \\i xs ->
             interface(source),
             interface(&source.replace("r >= 0", "r > 0"))
         );
+    }
+
+    #[test]
+    fn round_trips_ambiguous_argument_pattern() {
+        let source = "\
+const MAX: i64 = 4
+union Wrap = Empty | Full of i64
+def (|Divisible|_|) :: i64 -> i64 -> bool = \\d n -> n % d == 0
+def f :: Wrap -> i64 -> i64 = \\w n ->
+    match (w, n) with
+    | (Full -1, Divisible (MAX - 1)) -> 1
+    | _ -> 0
+";
+        assert!(round_trips(source, 0).is_some());
     }
 
     const GOLDEN: &str = concat!(

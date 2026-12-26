@@ -1105,7 +1105,7 @@ impl<'a> Checker<'a> {
         ) && self.names.warning_options.shadowing
         {
             let mut bound = Vec::new();
-            pattern.bound_names(&mut bound);
+            self.names.pattern_binders(self.module, pattern, &mut bound);
             for ident in bound {
                 if !ident.text.starts_with('_')
                     && self

@@ -1061,7 +1061,13 @@ impl TypeReferences<'_> {
                 self.pattern(right);
             }
             As(pattern, _) => self.pattern(pattern),
-            Argument(value) | Literal(value) => self.expression(value),
+            Argument(value, alternative) => {
+                self.expression(value);
+                if let Some(alternative) = alternative {
+                    self.pattern(alternative);
+                }
+            }
+            Literal(value) => self.expression(value),
             TypeTest(ty, ..) => self.ty(ty),
             Wildcard | Binding(_) => {}
         }
