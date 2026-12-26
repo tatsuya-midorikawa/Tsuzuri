@@ -1014,7 +1014,7 @@ fn spacing(
     }
     if current.kind == Bang
         && !hints.prefixes.contains(&current.span.start)
-        && (matches!(previous.kind, Let | Do | Return | Yield)
+        && (matches!(previous.kind, Let | Do | Return | Yield | Match)
             || matches!(&previous.kind, Ident(name) if name == "use"))
     {
         return "";

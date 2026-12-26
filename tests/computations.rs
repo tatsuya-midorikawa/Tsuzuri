@@ -3764,3 +3764,65 @@ fn gd91_destructuring_let_before_bind_and_numeric_literal_builders() {
         llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
     }
 }
+
+#[test]
+fn gd94_spaced_bang_reads_as_logical_not() {
+    let no_return_from =
+        "def Return :: 'a -> 'a = \\v -> v\ndef Bind :: 'a -> ('a -> 'b) -> 'b = \\v k -> k v\n";
+    let accepted = [
+        vec![(
+            "Main.tz",
+            "def is_odd :: i64 -> bool = \\n ->\n    let even = n % 2 == 0\n    return !even\ndef pick :: bool -> i64 = \\ok ->\n    match !ok with\n    | true -> 1\n    | false -> 2\ndef flip :: bool -> Maybe<bool> = \\ok -> Maybe {\n    let! _ = Some 1\n    return !ok\n}\n",
+        )],
+        vec![(
+            "Main.tz",
+            "def a :: bool -> bool = \\even -> { let x = even; return !x }\ndef b :: bool -> i64 = \\ok -> { match !ok with | true -> 1 | false -> 2 }\n",
+        )],
+        vec![(
+            "Main.tz",
+            "def f :: bool -> bool = \\ok ->\n    if true then\n        match !ok with\n        | true -> return true\n        | false -> return false\n    false\n",
+        )],
+        vec![(
+            "Main.tz",
+            "let ok = true\nmatch !ok with\n| true -> Debug.print \"1\"\n| false -> Debug.print \"2\"\n",
+        )],
+        vec![(
+            "Main.tz",
+            "let f = \\(n: i64) ->\n    let even = n % 2 == 0\n    return !even\nDebug.print (str (f 3))\n",
+        )],
+        vec![(
+            "Main.tz",
+            "const def is_odd :: i64 -> bool = \\n ->\n    let even = n % 2 == 0\n    return !even\n",
+        )],
+        vec![(
+            "Main.tz",
+            "def f :: bool -> bool = \\even ->\n    let x = even\n    return\n        !x\ndef g :: bool -> bool = \\even ->\n    let x = even\n    return /* c */ !x\n",
+        )],
+        vec![(
+            "Main.tz",
+            "def f :: bool -> IO<unit> = \\ok -> IO {\n    do !ok |> ignore\n    return ()\n}\n",
+        )],
+        vec![
+            ("NoRf.tc", no_return_from),
+            (
+                "Main.tz",
+                "def f :: bool -> bool = \\seen -> NoRf {\n    let! x = seen\n    return !x\n}\n",
+            ),
+        ],
+    ];
+    for files in accepted {
+        let module = analyze_modules(&files)
+            .unwrap_or_else(|e| panic!("{files:?}\n{}: {}", e.code, e.message));
+        llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    }
+
+    // Programs that previously abused spaced `!` as keyword-bang now fail with E1003.
+    for source in [
+        "def ret :: Maybe<i64> -> Maybe<i64> = \\m -> Maybe {\n    let! _x = m\n    return ! Some 3\n}\n",
+        "def act :: Maybe<unit> -> Maybe<i64> = \\m -> Maybe {\n    do !m\n    return 1\n}\n",
+        "def pick :: Maybe<bool> -> Maybe<i64> = \\m -> Maybe {\n    match !m with\n    | true -> return 1\n    | false -> return 2\n}\n",
+    ] {
+        let err = analyze_modules(&[("Main.tz", source)]).expect_err(source);
+        assert_eq!(err.code, "E1003", "{source}\n{}", err.message);
+    }
+}
