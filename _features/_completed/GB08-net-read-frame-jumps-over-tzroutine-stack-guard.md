@@ -7,9 +7,9 @@
 | 優先度 | P1（`extern` のない安全なコードが、既定の設定で、ほかの `tzroutine` のローカル変数を黙って書き換える。起きるのは、`Net.read` の上で約 80 KiB のスタックを使い、しかも見積もりが約 26 KiB 以下になるときだけなので、P0 にはしない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 後続 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | PM13・TZ02・TZ08 |
-| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 親 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（スタックが溢れたらトラップで終わるという、文書の約束のとおりにする） |

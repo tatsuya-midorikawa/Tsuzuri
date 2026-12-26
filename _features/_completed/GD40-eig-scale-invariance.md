@@ -7,9 +7,9 @@
 | 優先度 | P1（単位を変えただけの行列で、固有ベクトルが 1 桁も合わない。`f64` では要素が `1e-8`、`f32` では `3e-4` の行列から起きる。`Result.Ok` を返すので、呼び出し側は気付けない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 後続 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC08 |
-| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 親 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと、行列を 2 のべき倍した実行の比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試し、native と wasm32 の `-O0`・`-O3`、`--backend fast`、AddressSanitizer で直ることを確かめた。GD41 と GD45 の修正も同時に当てた複製で、`suite_numeric` の `linalg::`・`polynomial::`・`tensor_ops::` のテスト 11 個が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある結果を返すように直すだけである） |

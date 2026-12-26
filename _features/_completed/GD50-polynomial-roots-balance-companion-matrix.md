@@ -7,9 +7,9 @@
 | 優先度 | P1（根が 1〜12 の多項式や、遮断周波数 1000 Hz の 5 次の Butterworth フィルターの分母のような普通の入力で、根が 1 桁も合わない。`Result.Ok` を返すので、呼び出し側は気付けない） |
 | 規模 | M |
 | 依存 | GD41（先に直さないと、`Linalg.eig` が誤った固有ベクトルを返す行列が増える。「進め方」5） |
-| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 後続 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC08・NC09 |
-| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 親 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと、既知の根を持つ多項式の実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、GD41 の「進め方」1〜3 と GD40 の修正と一緒に、ソースの複製に当てて試した。`tests/linalg.rs` と `tests/polynomial.rs` のテスト、`node tests/features.mjs <コンパイラ> polynomial` が通った。リポジトリのテスト全体は実行していない。Linux と Windows は確かめていない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。平衡化の費用を、固有値だけを求める経路を分けて取り戻し、今より遅くしない。`tsuzuri-docs` の単根の精度の約束に条件を足す |

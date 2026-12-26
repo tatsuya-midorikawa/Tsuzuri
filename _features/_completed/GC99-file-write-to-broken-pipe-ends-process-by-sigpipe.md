@@ -7,9 +7,9 @@
 | 優先度 | P1（tzroutine か `Parallel.*` を使うプログラムを `\| head` につなぐか、FIFO に書くだけで、文書が `Result.Error` を約束する場所でプロセスが終わる。後片付けや、ほかの tzroutine の仕事が失われる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 後続 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | E27・E08・GA23・W32・PM22 |
-| 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
+| 親 | [PW17](../../_perfs/_completed/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（POSIX の入出力のランタイムを調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて macOS で試した。下のすべての形が直り、`tests/os.mjs` と `os_api::` のテスト（`tests/os_runtime.c` を含む）が通った。Linux とリポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`IO.*` の書き込みは `try_` の付く関数も含めて壊れたパイプでプロセスを終える今の動作を文書に書き、回復には `File.write_slice (File.stdout ())` を案内する。A と B の修正は、1 回の `File.write` のシステムコールを今より増やさない |
