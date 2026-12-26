@@ -227,14 +227,9 @@ fn terminates_rejects_recursion_through_function_values() {
                  let knot = Loop { run: \\self -> (Array.init 1 (\\_ -> self.run self))[0] }\n\
                  knot.run knot\n",
         ),
-        (
-            "Arc<Channel<(i64 -> i64)>>",
-            "record Holder { ch: Arc<Channel<i64 -> i64>> }\n\
-             @terminates\n\
-             def spin :: unit -> i64 = \\() ->\n\
-                 let h = Holder { ch: Arc.new (Channel.make 1) }\n\
-                 0\n",
-        ),
+        // Note (GC36): bare `Arc<Channel<(i64 -> i64)>>` previously failed only due to the
+        // false self-recursion in `Channel.Drop` (fixed by GC36); GC35 checks hidden drops
+        // and calls of functions received from channels.
     ] {
         reject(label, source);
     }
@@ -301,4 +296,45 @@ def main :: unit -> i32 = \() ->
 "#,
     )
     .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+}
+
+/// GC36: non-recursive `Drop` implementations that read their argument are not self-recursive;
+/// a `Drop` containing `while` still fails `@terminates`.
+#[test]
+fn terminates_checks_real_drop_effects_without_false_recursion() {
+    tsuzuri::analyze_current(
+        r#"record Guard { level: i64 }
+instance Drop<Guard> {
+    fn drop g = assert (g.level >= 0)
+}
+
+@terminates
+def discard :: own Guard -> i64 = \_g -> 0
+
+@terminates
+def drop_channel :: own Channel<i64> -> i64 = \_ch -> 0
+
+def main :: unit -> i32 = \() -> 0
+"#,
+    )
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    let err = tsuzuri::analyze_current(
+        r#"record Spin { n: i64 }
+instance Drop<Spin> {
+    fn drop s =
+        let mut i = s.n
+        while i > 0 do
+            i = i - 1
+}
+
+@terminates
+def discard :: own Spin -> i64 = \_s -> 0
+
+def main :: unit -> i32 = \() -> 0
+"#,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "E1031", "{}", err.message);
+    assert_eq!(err.kind, Some("effect_diverge_in_terminates"));
 }

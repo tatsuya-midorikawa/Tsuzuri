@@ -676,6 +676,28 @@ fn contract_lines_of_returned_lambdas_are_rejected() {
     }
 }
 
+/// GC36: contract lines that only read a borrowed value whose type has a user `Drop` do not drop
+/// it and are accepted.
+#[test]
+fn contract_lines_accept_borrowed_reads_of_droppable_values() {
+    for drop_body in ["assert (g.level >= 0)", "()"] {
+        tsuzuri::analyze_current(&format!(
+            "record Guard {{ level: i64 }}\n\
+             instance Drop<Guard> {{\n    fn drop g = {drop_body}\n}}\n\
+             pure def level :: ref Guard -> i64 = \\g -> g.level\n\
+             def read_direct :: ref Guard -> i64 = \\g ->\n\
+                 @requires g.level >= 0\n\
+                 @ensures \\r -> r == g.level\n\
+                 g.level\n\
+             def read_via_pure :: ref Guard -> i64 = \\g ->\n\
+                 @requires level g >= 0\n\
+                 level g\n\
+             {MAIN}"
+        ))
+        .unwrap_or_else(|e| panic!("{drop_body}: {}: {}", e.code, e.message));
+    }
+}
+
 /// Review 3 of #64: the 32 contract lines of a function may take more than 255 `@old` values;
 /// the woven body is laid out by counts that do not wrap, in `check` and in `off`.
 #[test]
