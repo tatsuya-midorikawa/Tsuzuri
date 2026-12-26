@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | PR32・TZ08 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。どの長さでも行が混ざらなくなり、期待値を直した `tests/io.mjs` が通った。最後の確保が失敗したときの後始末は、`main` の `5ff7a166` の `io.c` に当て、C のハーネスで確かめた。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりに 1 行を返す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `IO.gets` と `IO.try_gets` を 2 つ以上のスレッドから同時に呼ぶネイティブのプログラム。最適化レベルとバックエンドによらない。Linux と Windows も同じ行を通る（実行していない）。WebAssembly は別の実装で、1 行の読み取りの途中でほかの tzroutine に切り替わらないので、起きない（ソースを読んで確かめた） |
@@ -98,11 +98,28 @@ $ ./app < lines.txt
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、1 行の長さが 1,025・1,026・1,500・10,000 バイトの入力で、`-O0` でも `-O3` でも、5 回とも `3000 lines, 0 mixed` を出力する。
-- [ ] `tests/io.mjs` の C のハーネスで、1,026 バイトと 1,048,577 バイトの行の `tsuzuri_alloc` が、行と同じ大きさの 1 回になる。空行は 0 回、1,025 バイト以下の行は 1 回のままで、変わらない。
-- [ ] `src/runtime/io.c` で、`tsuzuri_alloc` と `tsuzuri_free` が `stdin` のロックを持つ間に呼ばれない（`TZ_IO_LOCK` から `TZ_IO_UNLOCK` までの間に、この 2 つの呼び出しがない）。
-- [ ] 10,000 バイトの行の読み取りで、最後の確保が失敗したときも、バッファを広げる `malloc` が失敗したときも、トラップした後に `malloc` した領域が 1 つも残らず、`stdin` のロックも放されている（C のハーネス）。
-- [ ] `node tests/io.mjs target/debug/tsuzuri` が通る。
+- [x] 再現プログラムが、1 行の長さが 1,025・1,026・1,500・10,000 バイトの入力で、`-O0` でも `-O3` でも、5 回とも `3000 lines, 0 mixed` を出力する（全 40/40 通過）。
+- [x] `tests/io.mjs` の C のハーネスで、1,026 バイトと 1,048,577 バイトの行の `tsuzuri_alloc` が、行と同じ大きさの 1 回になる。空行は 0 回、1,025 バイト以下の行は 1 回のままで、変わらない。
+- [x] `src/runtime/io.c` で、`tsuzuri_alloc` と `tsuzuri_free` が `stdin` のロックを持つ間に呼ばれない（`TZ_IO_LOCK` から `TZ_IO_UNLOCK` までの間に、この 2 つの呼び出しがない）。
+- [x] 10,000 バイトの行の読み取りで、最後の確保が失敗したときも、バッファを広げる `malloc` が失敗したときも、トラップした後に `malloc` した領域が 1 つも残らず、`stdin` のロックも放されている（C のハーネス）。
+- [x] `node tests/io.mjs target/debug/tsuzuri` が通る。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容:
+  - `src/runtime/io.c`: POSIX 節に `#include <stdlib.h>` を追加し、`trap.c` / `tzroutine.c` と同じ `TSUZURI_TRAP_HOOKS_DEFINED` ガード付きで `tsuzuri_trap_hooks`（POSIX は weak hidden、Windows は `tz.weak.tsuzuri_trap_hooks` の weak alias）を宣言した。
+  - `src/runtime/io.c`: `tz_io_read_line_inner` で行を読み終えるまで `TZ_IO_LOCK(stdin)` を保持し、1,025 バイト超の行は `malloc` と `memcpy` と `free` で 2 倍ずつ拡張する（`realloc` は使わない）。ロック解放後、長さ > 0 なら `tsuzuri_trap_hooks.allocate` があればそちらを使い、なければ `tsuzuri_alloc` を呼ぶ。拡張 `malloc` または最終確保に失敗したときは、ロック解放と `free(buf)` を済ませてから `tsuzuri_alloc(INT64_MAX)` でトラップさせる。
+  - `tests/io.mjs`: PR32 の C ハーネスの期待値を 1,026 バイト・1,048,577 バイトとも確定長 1 回へ更新し、`-Dmalloc=tz_test_malloc -Dfree=tz_test_free` で `io.c` を別コンパイルして拡張 `malloc` 失敗と最終 `tsuzuri_trap_hooks.allocate` 失敗時の解放・ロック解放（POSIX は別スレッドの `ftrylockfile`）を確認するテストを追加した（Windows UCRT 互換のため `freopen(argv[1], "rb", stdin)` を使用）。また、独立の一時プロジェクトで 4 つの tzroutine が 10,000 バイト × 3,000 行を読む回帰テストを `-O0`・`-O3` で追加した。
+  - `docs/architecture/02-build-cache-and-platform.md`: 「標準入出力」の `tz_io_read_line_inner` の記述を更新した（`docs/architecture.md` の再生成はバッチトレイン統合時に実施）。
+- 変更前再現（HEAD `71561e74`、macOS arm64）:
+  - 10,000 バイト × 3,000 行 × 3 回: `3003 lines, 1551 mixed` / `3003 lines, 1547 mixed` / `3003 lines, 1568 mixed`。
+- 変更後検証（macOS arm64）:
+  - 再現プログラム（1,025・1,026・1,500・10,000 バイト × `-O0`・`-O3` × 5 回）: 40/40 で `3000 lines, 0 mixed`。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`。
+  - `TZ_IO_LOCK(stdin)`〜`TZ_IO_UNLOCK(stdin)` 間の `tsuzuri_alloc` / `tsuzuri_free` 検索: 0 件。
+  - `node tests/io.mjs target/debug/tsuzuri`: 通過（PR32/GD01 readln ハーネス・同時 `IO.gets`・ASan/UBSan すべて通過）。
+- `tsuzuri-docs` 同期: 不要（既存の `tsuzuri-docs/docs/stdlib/sys/io.md` の記載どおり）。
+- 変更したファイル: `src/runtime/io.c`, `tests/io.mjs`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GD01-concurrent-io-gets-mixes-lines-over-1025-bytes.md`。
 
 ## 対象外
 
