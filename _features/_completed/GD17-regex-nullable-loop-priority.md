@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | D09・D27 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正とテストは、ソースの複製に当てて試し、`regex` の E2E テスト（native と wasm32 の `-O0`・`-O3`）と `tests/regex.rs` が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりの値に戻す修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `Regex` のすべての検索・捕捉・置換・分割の関数（`_utf8`・`_bytes`・`_text`・反復子を含む）。空の一致を優先する本体を、欲張り（greedy）の `+`・`{n,}`・`*` で繰り返すパターン。native の `-O0`・`-O3`・`--backend fast` と wasm32 の `-O0`・`-O3` で同じ値になる。x86-64、Windows、wasm64 では確かめていない |
@@ -128,10 +128,10 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] 「現状」の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で、3 行とも `find (0, 2) captures [(0, 2), (1, 1)] replace_all [][b]` を出力する。
-- [ ] A の表のすべての行で、`find` と `captures` の要素 0 が「正しい範囲」になる。B の `(|a)*`・`(a??)*`・`(a*?)*`（入力 `aaa`）と `(^|,)*`（入力 `,,a`）が (0, 0) を返し、`(a*)*`（入力 `b`）の `captures` が `[(0, 0), (0, 0)]` を返す。
-- [ ] `<(.*?)+>(?:\b!)?` が `<><b>` と `<><b>é` で、`<(.*?)+>(?:z{200})?` と `<(.*?)+>(?:z{600})?` が `<><b>` で、どれも (0, 2) を返す。
-- [ ] 次のプログラムが `0 of 320` を出力する（今は `52 of 320`。A に加えて、B の修正を片方の関数だけに入れると `30 of 320` に、`emit` で空に一致できない本体にも入れると `20 of 320` になる。A だけを直しても `0 of 320` になるので、B は 2 つ目の条件で確かめる）。
+- [x] 「現状」の `Main.tz` が、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で、3 行とも `find (0, 2) captures [(0, 2), (1, 1)] replace_all [][b]` を出力する。
+- [x] A の表のすべての行で、`find` と `captures` の要素 0 が「正しい範囲」になる。B の `(|a)*`・`(a??)*`・`(a*?)*`（入力 `aaa`）と `(^|,)*`（入力 `,,a`）が (0, 0) を返し、`(a*)*`（入力 `b`）の `captures` が `[(0, 0), (0, 0)]` を返す。
+- [x] `<(.*?)+>(?:\b!)?` が `<><b>` と `<><b>é` で、`<(.*?)+>(?:z{200})?` と `<(.*?)+>(?:z{600})?` が `<><b>` で、どれも (0, 2) を返す。
+- [x] 次のプログラムが `0 of 320` を出力する（今は `52 of 320`。A に加えて、B の修正を片方の関数だけに入れると `30 of 320` に、`emit` で空に一致できない本体にも入れると `20 of 320` になる。A だけを直しても `0 of 320` になるので、B は 2 つ目の条件で確かめる）。
 
 ```text
 def differs :: ref string -> bool = \pattern ->
@@ -159,8 +159,30 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `((?:a|b*?)+)` を `abb` に使った `find` と `captures` の要素 0 が、今と同じ (0, 2) のままである。
-- [ ] `node tests/regex-cases.mjs`、`node tests/features.mjs target/debug/tsuzuri regex`、`cargo nextest run --locked --test suite_stdlib regex::` が通る。`tests/regex-cases.mjs` の既存の期待値で変わるのは、`(a*)*` の `captures` だけである。
+- [x] `((?:a|b*?)+)` を `abb` に使った `find` と `captures` の要素 0 が、今と同じ (0, 2) のままである。
+- [x] `node tests/regex-cases.mjs`、`node tests/features.mjs target/debug/tsuzuri regex`、`cargo nextest run --locked --test suite_stdlib regex::` が通る。`tests/regex-cases.mjs` の既存の期待値で変わるのは、`(a*)*` の `captures` だけである。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容:
+  - `std/Regex.tz`:
+    - `nullable` ヘルパー関数を追加（`NODE_EMPTY` / `NODE_ASSERT` / `NODE_GROUP` / `NODE_REPEAT` / `NODE_CONCAT` / `NODE_ALTERNATE`）。
+    - A: `emit_bnfa` の `x{n,}`（`maximum < 0 && bv != 0`）で、ループ本体を最後の 1 回として共用し（`let mut cur = loop_body`, `let mut c = 1`）、`emit` と同じ構造に揃えた。
+    - B: `nullable` な本体に対する `x*`（`maximum < 0 && b == 0`）を、`emit` では末尾 `OP_JUMP` の代わりに `OP_SPLIT`、`emit_bnfa` では `sp` とは別の `exit_pc`（同じ分岐先を持つ `BOP_SPLIT`）をループ末尾の遷移先とする `(x+)?` 形に変更。非 nullable 本体は既存形を保持。
+  - `tests/regex-cases.mjs`: `(a*)*` の期待値を `[[0, 0], [0, 0]]` に修正し、GD17 の 12 ケース（`js` 等価表現付き）を追加。
+  - `tests/regex-v8.mjs`, `tests/fixtures/regex/Cases.tz`: `npx --yes --package=node@24 node tests/regex-cases.mjs --write`（Node v24.24.0, Unicode 17.0, ICU 78.3）で再生成（既存期待値の変更はなし、新規 12 ケース追加のみ）。
+  - `tests/regex.rs`: `d27_hybrid_dfa_simd_bytes_api_and_fallbacks` に `differs_find_captures`（320 通り）と A/B 再現・表・境界・非回帰テストを追加し、`report.results.len()` を `5` から `6` に更新。
+- 変更前再現（HEAD `77361eec`、macOS arm64）:
+  - A: `<(.*?)+>` が `find (0, 5) captures [(0, 2), (1, 1)] replace_all []`、`<(.*?)*>` が `find (0, 5) captures [(0, 5), (1, 4)] replace_all [><b]`。
+  - B: `52 of 320`。
+- 変更後検証（macOS arm64、Node v26.15.1 / v24.24.0 Unicode 17.0）:
+  - 再現 A・B（既定・`-O0`・`-O3`・`--backend fast`）: 全 4 条件で 3 行とも `find (0, 2) captures [(0, 2), (1, 1)] replace_all [][b]`、および `0 of 320`。
+  - `cargo fmt --all -- --check`: 通過。
+  - `cargo nextest run --locked --test suite_stdlib regex::`: 通過（`d27_hybrid_dfa_simd_bytes_api_and_fallbacks` 6 テスト × native/wasm32 `-O0`/`-O3`）。
+  - `node tests/features.mjs target/debug/tsuzuri regex`: `regex: native/WASM at O0/O3 passed`、`features: 2658 cases passed`。
+  - `npx --yes --package=node@24 node tests/regex-cases.mjs`: `the 2386 V8 expectations equal V8's with Unicode 17.0`、`regex cases: 2658 expectations`。
+- `tsuzuri-docs` 同期: 要（`docs/stdlib/text/regex.md` の「優先順位は Perl / RE2 / Rust `regex` と同じ」から「Perl」を削除。`(?:a|b??)+` を `aab` に適用すると Rust `regex` と `Regex` は `(0, 3)`、Perl は `(0, 2)`）。
+- 変更したファイル: `std/Regex.tz`, `tests/regex-cases.mjs`, `tests/regex-v8.mjs`, `tests/fixtures/regex/Cases.tz`, `tests/regex.rs`, `_features/_completed/GD17-regex-nullable-loop-priority.md`, `_features/_completed/GD17-appendix-model.md`。
 
 ## 対象外
 
