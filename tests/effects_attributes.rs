@@ -342,6 +342,155 @@ fn unused_owned_parameters_run_their_destructors() {
     ));
 }
 
+/// GC36: reading a borrowed value or dropping a weak reference does not run the target's `Drop`;
+/// values destroyed by `Anchor.read` / `Anchor.read_shared` still count their `Drop`.
+#[test]
+fn drops_that_never_run_are_not_counted_and_anchor_reads_count_drops() {
+    let guard =
+        "record Guard { level: i64 }\ninstance Drop<Guard> { fn drop g = assert (g.level >= 0) }\n";
+    let alloc_guard = "record Guard { level: i64 }\ninstance Drop<Guard> { fn drop g = ignore ((Array.init g.level (\\i -> i)).length) }\n";
+
+    // Accepted reads and weak-reference drops.
+    tsuzuri::analyze_current(
+        r#"record Guard { level: i64 }
+instance Drop<Guard> { fn drop g = assert (g.level >= 0) }
+record Holder { g: Guard, tag: i64 }
+record WeakBox { w: Rc.Weak<Guard> }
+
+@no_trap
+@terminates
+def level :: ref Guard -> i64 = \g -> g.level
+
+@no_trap
+def read_shapes :: ref [Guard] -> ref Maybe<Guard> -> ref Arc<Guard> -> ref Holder -> ref mut Guard -> i64 = \gs mg a h gm ->
+    let mut total = gs.length
+    if gs.length > 0 then total = total + gs[0].level
+    for g in gs do total = total + g.level
+    let mv = match mg with | Some g -> g.level | None -> 0
+    gm.level = 1
+    total + mv + (Arc.get a).level + h.tag
+
+@no_trap
+def forget_rc_weak :: own Rc.Weak<Guard> -> i64 = \_w -> 0
+
+@no_trap
+def forget_arc_weak :: own Arc.Weak<Guard> -> i64 = \_w -> 0
+
+@no_trap
+def forget_weak_box :: own WeakBox -> i64 = \_b -> 0
+
+def main :: unit -> i32 = \() -> 0
+"#,
+    )
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    tsuzuri::analyze_current(&format!(
+        "{alloc_guard}@no_alloc\ndef level :: ref Guard -> i64 = \\g -> g.level\n{MAIN}"
+    ))
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // Rejected actual drops (including `Anchor.read_shared` even when callback ignores the value).
+    for (label, source) in [
+        (
+            "own Guard unused",
+            format!("{guard}@no_trap\ndef f :: own Guard -> i64 = \\_g -> 0\n{MAIN}"),
+        ),
+        (
+            "own Guard read then dropped",
+            format!("{guard}@no_trap\ndef f :: own Guard -> i64 = \\g -> g.level\n{MAIN}"),
+        ),
+        (
+            "own Maybe<Guard>",
+            format!("{guard}@no_trap\ndef f :: own Maybe<Guard> -> i64 = \\_m -> 0\n{MAIN}"),
+        ),
+        (
+            "own [Guard]",
+            format!("{guard}@no_trap\ndef f :: own [Guard] -> i64 = \\_gs -> 0\n{MAIN}"),
+        ),
+        (
+            "own Rc<Guard>",
+            format!("{guard}@no_trap\ndef f :: own Rc<Guard> -> i64 = \\_r -> 0\n{MAIN}"),
+        ),
+        (
+            "local Guard created",
+            format!(
+                "{guard}@no_trap\ndef f :: i64 -> i64 = \\n ->\n    let g = Guard {{ level: n }}\n    g.level\n{MAIN}"
+            ),
+        ),
+        (
+            "overwrite ref mut with new Guard",
+            format!(
+                "{guard}@no_trap\ndef f :: ref mut Guard -> i64 -> unit = \\g n -> deref g = Guard {{ level: n }}\n{MAIN}"
+            ),
+        ),
+        (
+            "overwrite ref mut with own Guard",
+            format!(
+                "{guard}@no_trap\ndef f :: ref mut Guard -> own Guard -> unit = \\g next -> deref g = next\n{MAIN}"
+            ),
+        ),
+        (
+            "Vec.clear_mut",
+            format!(
+                "{guard}@no_trap\ndef f :: ref mut Vec<Guard> -> unit = \\v -> Vec.clear_mut v\n{MAIN}"
+            ),
+        ),
+        (
+            "ignore Vec.pop_mut",
+            format!(
+                "{guard}@no_trap\ndef f :: ref mut Vec<Guard> -> unit = \\v -> ignore (Vec.pop_mut v)\n{MAIN}"
+            ),
+        ),
+        (
+            "ignore Channel.try_recv",
+            format!(
+                "{guard}@no_trap\ndef f :: ref Channel<Guard> -> unit = \\ch -> ignore (Channel.try_recv ch)\n{MAIN}"
+            ),
+        ),
+        (
+            "discard Rc.upgrade",
+            format!(
+                "{guard}@no_trap\ndef f :: ref Rc.Weak<Guard> -> i64 = \\w ->\n    ignore (Rc.upgrade w)\n    0\n{MAIN}"
+            ),
+        ),
+        (
+            "Array.fold callback dropping Guard",
+            format!(
+                "{guard}@no_trap\ndef f :: ref [i64] -> i64 = \\xs -> Array.fold (\\acc n -> acc + (Guard {{ level: n }}).level) 0 xs\n{MAIN}"
+            ),
+        ),
+        (
+            "Anchor.read_shared reading Guard",
+            format!(
+                "{guard}@no_trap\ndef f :: i64 -> Result<i64, Anchor.Error> = \\key -> Anchor.read_shared (\\(g: ref Guard) -> g.level) key\n{MAIN}"
+            ),
+        ),
+        (
+            "Anchor.read_shared ignoring Guard",
+            format!(
+                "{guard}@no_trap\ndef f :: i64 -> Result<i64, Anchor.Error> = \\key -> Anchor.read_shared (\\(_g: ref Guard) -> 1) key\n{MAIN}"
+            ),
+        ),
+    ] {
+        let err = tsuzuri::analyze_current(&source)
+            .expect_err(&format!("{label}: expected E1031\n{source}"));
+        assert_eq!(err.code, "E1031", "{label}: {}", err.message);
+        assert_eq!(
+            err.kind,
+            Some("effect_trap_in_no_trap"),
+            "{label}: {}",
+            err.message
+        );
+    }
+
+    let alloc_err = tsuzuri::analyze_current(&format!(
+        "{alloc_guard}@no_alloc\ndef f :: own Guard -> i64 = \\_g -> 0\n{MAIN}"
+    ))
+    .unwrap_err();
+    assert_eq!(alloc_err.code, "E1031", "{}", alloc_err.message);
+    assert_eq!(alloc_err.kind, Some("effect_alloc_in_no_alloc"));
+}
+
 /// Review of #63: `Os.__write` and `Os.__open` copy the path into the C heap and may wait for the
 /// other end of a FIFO, so the `File` functions that reach them allocate and may not terminate.
 #[test]

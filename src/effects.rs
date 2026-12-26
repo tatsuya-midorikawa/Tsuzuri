@@ -1470,17 +1470,29 @@ impl State<'_> {
         }
         let types = self.module.types();
         let found = std::cell::RefCell::new(Vec::new());
-        types.stored_all(ty, |part| {
-            if part.has_user_drop(&types) {
-                if let Some(&id) = self.module.user_drops.get(part) {
-                    found.borrow_mut().push(id);
-                } else {
-                    // A Drop type without a specialized `Drop.drop` still runs user code.
-                    found.borrow_mut().push(usize::MAX);
+        types.stored_all_closed(
+            ty,
+            |part| {
+                if part.has_user_drop(&types) {
+                    if let Some(&id) = self.module.user_drops.get(part) {
+                        found.borrow_mut().push(id);
+                    } else {
+                        // A Drop type without a specialized `Drop.drop` still runs user code.
+                        found.borrow_mut().push(usize::MAX);
+                    }
                 }
-            }
-            true
-        });
+                true
+            },
+            |part| {
+                matches!(
+                    part,
+                    Type::Shared(
+                        _,
+                        crate::check::SharedKind::RcWeak | crate::check::SharedKind::ArcWeak
+                    )
+                )
+            },
+        );
         let mut found = found.into_inner();
         found.sort_unstable();
         found.dedup();
@@ -2227,7 +2239,10 @@ impl<'s, 'a> Scan<'s, 'a> {
             if track_main && expression.ty.reaches_main_handle(&types) {
                 self.source(Effect::MainThread, expression.span, "main-handle");
             }
-            if user_drops && !matches!(expression.kind, TypedExprKind::Return(_)) {
+            if user_drops
+                && !matches!(expression.kind, TypedExprKind::Return(_))
+                && !expression.is_place()
+            {
                 self.user_drop(&expression.ty, expression.span);
             }
             // M01: the result of a call is a value that this function owns; an Objective-C
@@ -2415,7 +2430,11 @@ impl<'s, 'a> Scan<'s, 'a> {
                 self.builtin(instance.builtin, span);
                 if matches!(
                     instance.builtin,
-                    Builtin::VecClearMut | Builtin::VecTruncateMut | Builtin::VecSetUnchecked
+                    Builtin::VecClearMut
+                        | Builtin::VecTruncateMut
+                        | Builtin::VecSetUnchecked
+                        | Builtin::AnchorRead
+                        | Builtin::AnchorReadShared
                 ) && let Some(element) = instance.types.first()
                 {
                     if !self.state.module.user_drops.is_empty() {

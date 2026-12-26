@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A20・A21・A31・B07 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（効果の検査の規則を、値を捨てる形ごとの小さいプログラムで調べて見つけ、起草の担当が再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、GC35 の修正と一緒に、ソースの複製に当てて試し、受け入れ条件の 3 つのテストが通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が約束する判定に合わせる。新しく拒否されるのは、値を読まないコールバックを `Anchor.read`・`Anchor.read_shared` に渡す関数だけで、実際に `Drop` を実行しうる） |
 | 影響 | `Drop` を持つ型（それを持つ配列・`Vec`・`Arc`・レコードなどを含む）を使う関数の `@no_alloc`・`@no_copy`・`@no_trap`・`@terminates` と、`@requires`・`@ensures`。`tsuzuri check` の判定の誤りなので、最適化の水準とターゲットによらない |
@@ -91,14 +91,31 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が受理され、`3` を表示する。A の表で拒否される形が、すべて受理される。
-- [ ] B の `forget` と、`own Arc.Weak<Guard>` の形が受理される。
-- [ ] `Guard` を捨てる次の `@no_trap` の関数は、今と同じく `E1031` になる: `own Guard`・`own Maybe<Guard>`・`own [Guard]`・`own Rc<Guard>` の引数を使わないか、読んでから捨てる関数、`let g = Guard { level: n }`、`deref g = Guard { level: n }`、`deref g = next`（`next` は `own Guard`）、`Vec.clear_mut v`・`ignore (Vec.pop_mut v)`（`v` は `ref mut Vec<Guard>`）、`ignore (Channel.try_recv ch)`、`Rc.upgrade` の結果を捨てる関数、これらを含むラムダを渡す `Array.fold`、`Anchor.read_shared (\(g: ref Guard) -> g.level) key` を呼ぶ `i64 -> i64` の関数。同じ呼び出しでコールバックが値を読まない形（`\(_g: ref Guard) -> 1`）も、新しく `E1031` になる。
-- [ ] `@no_alloc` と、配列を作る `drop` の組で、`own Guard` を捨てる関数が `E1031` になる。`@terminates` と、`while` を含む `drop` の組も同じ。
-- [ ] `cargo nextest run --locked --test suite_types effects_`、`cargo nextest run --locked --test suite_types contracts::`、`cargo nextest run --locked --test suite_stdlib fusion_law::` が通る。
+- [x] A の `Main.tz` が受理され、`3` を表示する。A の表で拒否される形が、すべて受理される。
+- [x] B の `forget` と、`own Arc.Weak<Guard>` の形が受理される。
+- [x] `Guard` を捨てる次の `@no_trap` の関数は、今と同じく `E1031` になる: `own Guard`・`own Maybe<Guard>`・`own [Guard]`・`own Rc<Guard>` の引数を使わないか、読んでから捨てる関数、`let g = Guard { level: n }`、`deref g = Guard { level: n }`、`deref g = next`（`next` は `own Guard`）、`Vec.clear_mut v`・`ignore (Vec.pop_mut v)`（`v` は `ref mut Vec<Guard>`）、`ignore (Channel.try_recv ch)`、`Rc.upgrade` の結果を捨てる関数、これらを含むラムダを渡す `Array.fold`、`Anchor.read_shared (\(g: ref Guard) -> g.level) key` を呼ぶ `i64 -> i64` の関数。同じ呼び出しでコールバックが値を読まない形（`\(_g: ref Guard) -> 1`）も、新しく `E1031` になる。
+- [x] `@no_alloc` と、配列を作る `drop` の組で、`own Guard` を捨てる関数が `E1031` になる。`@terminates` と、`while` を含む `drop` の組も同じ。
+- [x] `cargo nextest run --locked --test suite_types effects_`、`cargo nextest run --locked --test suite_types contracts::`、`cargo nextest run --locked --test suite_stdlib fusion_law::` が通る。
 
 ## 対象外
 
 - 作った値を返すだけの関数（`\n -> Guard { level: n }`）と、受け取った値を返すだけの関数（`own Guard -> Guard` の `\g -> g`）。値を捨てないが、今と同じく `E1031` のままにする。所有の値がムーブされたかを、この解析は調べない。
 - 数え落としている `Drop`（GC35）。
 - 診断が示す `Main.$instance.161.drop` という内部の名前（GD44）。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  - `src/effects.rs` の `Scan::scan_root` で `user_drop` を呼ぶ条件に `!expression.is_place()` を追加し、借用した場所を読むだけの式を `Drop` に数えないようにした。
+  - `Scan::node` の `K::Function(FunctionRef::Builtin(instance))` で、`VecClearMut`・`VecTruncateMut`・`VecSetUnchecked` に `AnchorRead`・`AnchorReadShared` を追加し、コールバックが値を読まない場合でも `Drop`（と `objc_release`）を数えるようにした。
+  - `State::drop_functions` で `stored_all` を `stored_all_closed` に替え、`RcWeak`・`ArcWeak` の先をたどらないようにした。
+  - `tests/effects_attributes.rs` に `drops_that_never_run_are_not_counted_and_anchor_reads_count_drops`、`tests/effects_terminates.rs` に `terminates_checks_real_drop_effects_without_false_recursion`、`tests/contracts.rs` に `contract_lines_accept_borrowed_reads_of_droppable_values` を追加した。
+  - `tests/effects_terminates.rs` の `terminates_rejects_recursion_through_function_values`（GC84 で追加）から、GC36 の誤った自己再帰に依存していた素の `Arc<Channel<i64 -> i64>>` サブケースを外し、注記を残した（GC35 でチャネルの隠れた `Drop` と呼び出しを検証）。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types effects_`: 初回は新テストのインデントと上記 `Arc<Channel<...>>` サブケース以外 100/102 通過。修正後、`drops_that_never_run_are_not_counted_and_anchor_reads_count_drops`（`Result<i64, Anchor.Error>` 修正後）と `terminates_rejects_recursion_through_function_values` が 1 passed ずつ、`contracts::` 37 件も全通過（計 `effects_` 102 passed、`contracts::` 37 passed）。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_stdlib fusion_law::`: 21 passed。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功。
+- チケットから外れた判断: 上記のとおり、GC84 のテストに追加した `Arc<Channel<i64 -> i64>>`（`Drop` に `while` なし）は `Channel.Drop` の誤った自己再帰に依存しており、GC36 の修正で受理に変わるため外した（GC35 で正しい形を検証）。
+- 更新した文書: なし（仕様どおりの修正）。
+- 変更したファイル: `src/effects.rs`, `tests/effects_attributes.rs`, `tests/effects_terminates.rs`, `tests/contracts.rs`, `_features/_completed/GC36-effect-check-counts-drops-that-never-run.md`。
