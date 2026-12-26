@@ -727,3 +727,152 @@ test "pr97 same inside swapped ref mut or-patterns" =
     );
     run_native_and_wasm(&runtime_source, 2);
 }
+
+#[test]
+fn ga80_nested_negative_literals_and_active_pattern_arguments() {
+    let source = r#"
+const MAX: i64 = 4
+union Wrap = Empty | Full of i64
+record P { dx: i64 }
+record Cfg { divisor: i64 }
+record Point { dx: i64, dy: i64 }
+
+def (|Wrapped|_|) :: i64 -> Maybe<Wrap> = \n -> if n == 0 then Maybe.None else Maybe.Some (Full n)
+def (|Divisible|_|) :: i64 -> i64 -> bool = \divisor n -> n % divisor == 0
+def (|Between|_|) :: i64 -> i64 -> i64 -> bool = \lo hi n -> lo <= n && n <= hi
+def (|Within|_|) :: (i64 * i64) -> i64 -> bool = \bounds n ->
+    match bounds with
+    | (lo, hi) -> lo <= n && n <= hi
+def (|Sums|_|) :: Maybe<(i64 * i64)> -> i64 -> bool = \key n ->
+    match key with
+    | Maybe.Some (a, b) -> a + b == n
+    | Maybe.None -> false
+def (|Near|_|) :: Maybe<i64> -> i64 -> bool = \m n ->
+    match m with
+    | Some k -> n == k
+    | None -> false
+def (|Has|_|) :: ref [i64] -> i64 -> bool = \xs n -> Array.contains n xs
+def (|InSet|_|) :: ref [i64] -> i64 -> bool = \set value -> Array.contains value set
+def (|InList|_|) :: ref [|i64|] -> i64 -> bool = \set value -> List.contains value set
+def (|By|_|) :: ref Cfg -> i64 -> bool = \cfg value -> value % cfg.divisor == 0
+def (|Digits|_|) :: i64 -> i64 -> Maybe<[i64]> = \base value ->
+    if value < base * base then Some [value / base, value % base] else None
+def (|Moved|_|) :: i64 -> i64 -> Maybe<Point> = \by value ->
+    if value > by then Some (Point { dx: value - by, dy: by }) else None
+
+def nested_pair :: ((i64 * i64) * bool) -> i64 = \v -> match v with | ((_, -1), _) -> 1 | _ -> 0
+def payload_pair :: (Maybe<(i64 * i64)> * bool) -> i64 = \v -> match v with | (Maybe.Some (1, -1), true) -> 1 | _ -> 0
+def group_or :: i64 -> i64 = \v -> match v with | (1 | -1) -> 1 | _ -> 0
+def group_case :: Wrap -> i64 = \v -> match v with | (Full -1) -> 1 | _ -> 0
+def payload_case :: Maybe<Wrap> -> i64 = \v -> match v with | Maybe.Some (Full -1) -> 1 | _ -> 0
+def recog_case :: i64 -> i64 = \v -> match v with | Wrapped (Full -1) -> 1 | _ -> 0
+def some_some_neg :: Maybe<Maybe<i64>> -> i64 = \v -> match v with | Some (Some (-1)) -> 1 | _ -> 0
+def some_pair_neg :: Maybe<(i64 * i64)> -> i64 = \v -> match v with | Some ((-1, 1)) -> 1 | _ -> 0
+def some_rec_eq :: Maybe<P> -> i64 = \v -> match v with | Some (P { dx = -1 }) -> 1 | _ -> 0
+
+def plus :: i64 -> i64 -> i64 = \d v -> match v with | Divisible (d + 1) -> 1 | _ -> 0
+def minus :: i64 -> i64 -> i64 = \d v -> match v with | Divisible (d - 1) -> 1 | _ -> 0
+def negative :: i64 -> i64 = \v -> match v with | Divisible (-1) -> 1 | _ -> 0
+def negative_plus :: i64 -> i64 -> i64 = \n v -> match v with | Divisible (-1 + n) -> 1 | _ -> 0
+def two_arguments :: i64 -> i64 -> i64 -> i64 = \lo hi v -> match v with | Between (lo - 1) (hi + 1) -> 1 | _ -> 0
+def constant :: i64 -> i64 = \v -> match v with | Divisible (MAX - 1) -> 1 | _ -> 0
+def constant_tight :: i64 -> i64 = \v -> match v with | Divisible (MAX -1) -> 1 | _ -> 0
+def bit_or :: i64 -> i64 = \v -> match v with | Divisible (1 | -1) -> 1 | _ -> 0
+def constructor :: i64 -> i64 = \v -> match v with | Sums (Maybe.Some (1, -1)) -> 1 | _ -> 0
+def tuple_element :: i64 -> i64 -> i64 = \lo v -> match v with | Within (lo, (MAX - 1)) -> 1 | _ -> 0
+def nested_tuple :: i64 -> i64 -> i64 = \lo v -> match v with | Within ((lo, -1)) -> 1 | _ -> 0
+
+def preserved_args :: i64 -> ref [i64] -> i64 -> i64 = \k xs v ->
+    match v with
+    | Divisible (k & -2 as i64) -> 1
+    | Divisible ((k + 1) as i64) -> 2
+    | Divisible ((k + 1) | 3) -> 3
+    | Divisible (xs[(k + 1)]) -> 4
+    | Near (Some (k + 1)) -> 5
+    | Near (Some (-1)) -> 6
+    | Near (Some xs[(k + 1)]) -> 7
+    | Has ([-1, k]) -> 8
+    | Has ([(k + 1), 2]) -> 9
+    | _ -> 0
+
+def array_arg :: i64 -> i64 = \n -> match n with | InSet [12, 13] -> 1 | _ -> 0
+def empty_arg :: i64 -> i64 = \n -> match n with | InSet [] -> 1 | _ -> 0
+def list_arg :: i64 -> i64 = \n -> match n with | InList [|12, 13|] -> 1 | _ -> 0
+def rec_arg :: i64 -> i64 = \n -> match n with | By Cfg { divisor: 4 } -> 1 | _ -> 0
+def dynamic_array :: i64 -> i64 -> i64 = \d n ->
+    match n with
+    | InSet [d, 20] -> 1
+    | InSet [d - 1, d + 1] -> 2
+    | _ -> 0
+
+def case_shadow :: Maybe<[i64]> -> i64 -> i64 = \m b ->
+    match m with
+    | Some [1, b] -> b
+    | Some [2] | Some [3] -> -b
+    | Some [4, n] & Some [_, 5] -> n
+    | Some [6] as whole when Maybe.is_some whole -> 6
+    | _ -> 0
+
+def payload_shadow :: i64 -> i64 = \n ->
+    match n with
+    | Digits 10 [4, low] -> low
+    | Moved 100 Point { dx: 1, dy } -> dy
+    | _ -> -1
+
+test "ga80 negative literal patterns" =
+    Test.is_true (nested_pair ((7, -1), true) == 1 && nested_pair ((7, 1), true) == 0)
+    Test.is_true (payload_pair (Maybe.Some (1, -1), true) == 1 && payload_pair (Maybe.Some (1, 1), true) == 0)
+    Test.is_true (group_or (-1) == 1 && group_or 1 == 1 && group_or 2 == 0)
+    Test.is_true (group_case (Full (-1)) == 1 && group_case (Full 1) == 0)
+    Test.is_true (payload_case (Maybe.Some (Full (-1))) == 1 && payload_case (Maybe.Some (Full 1)) == 0)
+    Test.is_true (recog_case (-1) == 1 && recog_case 1 == 0)
+    Test.is_true (some_some_neg (Some (Some (-1))) == 1 && some_some_neg (Some (Some 1)) == 0)
+    Test.is_true (some_pair_neg (Some (-1, 1)) == 1 && some_pair_neg (Some (1, 1)) == 0)
+    Test.is_true (some_rec_eq (Some (P { dx: -1 })) == 1 && some_rec_eq (Some (P { dx: 1 })) == 0)
+
+test "ga80 preserved and unparenthesized active pattern arguments" =
+    Test.is_true (plus 2 9 == 1 && minus 4 9 == 1 && negative 9 == 1 && negative_plus 4 9 == 1)
+    Test.is_true (two_arguments 1 5 6 == 1 && constant 9 == 1 && constant_tight 9 == 1)
+    Test.is_true (bit_or 9 == 1 && constructor 0 == 1 && tuple_element 1 2 == 1 && nested_tuple (-9) (-5) == 1)
+    let xs = [10, 11, 13, 17]
+    Test.is_true (preserved_args 2 (ref xs) 2 == 1)
+    Test.is_true (preserved_args 2 (ref xs) 17 == 4)
+    Test.is_true (preserved_args 2 (ref xs) (-1) == 6)
+    Test.is_true (array_arg 12 == 1 && array_arg 14 == 0 && empty_arg 12 == 0)
+    Test.is_true (list_arg 12 == 1 && list_arg 14 == 0 && rec_arg 12 == 1 && rec_arg 13 == 0)
+    Test.is_true (dynamic_array 12 12 == 1 && dynamic_array 12 13 == 2 && dynamic_array 12 14 == 0)
+    Test.is_true (case_shadow (Some [1, 7]) 9 == 7 && case_shadow (Some [3]) 9 == -9)
+    Test.is_true (case_shadow (Some [4, 5]) 9 == 5 && case_shadow (Some [6]) 9 == 6 && case_shadow None 9 == 0)
+    Test.is_true (payload_shadow 43 == 3 && payload_shadow 101 == 100 && payload_shadow 7 == -1)
+"#;
+    let module = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::LATEST)
+        .unwrap_or_else(|error| panic!("{}: {}", error.code, error.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{target:?} -O{optimization} {}: {}",
+                    error.code, error.message
+                )
+            });
+            assert_eq!(report.results.len(), 2);
+            for result in &report.results {
+                assert!(
+                    result.failure.is_none(),
+                    "{target:?} -O{optimization} {}: {:?}\n{}",
+                    result.case.name,
+                    result.failure,
+                    result.output
+                );
+            }
+        }
+    }
+}

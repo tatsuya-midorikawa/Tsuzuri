@@ -2342,7 +2342,8 @@ fn pattern_type_tests<'e>(pattern: &'e Pattern, found: &mut Vec<&'e TypeExpr>) {
             pattern_type_tests(right, found);
         }
         As(pattern, _) | Annotated(pattern, _) => pattern_type_tests(pattern, found),
-        Wildcard | Binding(_) | Literal(_) | Argument(_) => {}
+        Wildcard | Binding(_) | Literal(_) | Argument(_, None) => {}
+        Argument(_, Some(alternative)) => pattern_type_tests(alternative, found),
     }
 }
 

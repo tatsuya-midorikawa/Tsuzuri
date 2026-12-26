@@ -753,7 +753,10 @@ impl Program {
                 PatternKind::Cons(a, b) | PatternKind::Or(a, b) | PatternKind::And(a, b) => {
                     in_pattern(a) || in_pattern(b)
                 }
-                PatternKind::Argument(expr) | PatternKind::Literal(expr) => in_expr(expr),
+                PatternKind::Argument(expr, alternative) => {
+                    in_expr(expr) || alternative.as_deref().is_some_and(in_pattern)
+                }
+                PatternKind::Literal(expr) => in_expr(expr),
                 PatternKind::Wildcard | PatternKind::Binding(_) => false,
             }
         }
@@ -3280,7 +3283,11 @@ pub enum PatternKind {
     Wildcard,
     Binding(Ident),
     Apply(Ident, Vec<Pattern>),
-    Argument(Box<Expr>),
+    /// A parenthesized, bracketed, or `Name { ... }` argument read as an expression; when it
+    /// also parsed as a valid pattern at an uppercase-name argument position, the pattern reading
+    /// is kept alongside it so type checking chooses by whether the callee is a union case or a
+    /// recognizer (GA80).
+    Argument(Box<Expr>, Option<Box<Pattern>>),
     Literal(Box<Expr>),
     Tuple(Vec<Pattern>),
     Record(Option<Ident>, Vec<RecordPatternField>),
@@ -3314,7 +3321,13 @@ impl Pattern {
     fn visit_expressions_mut(&mut self, visitor: &mut impl FnMut(&mut Expr) -> bool) {
         use PatternKind::*;
         match &mut self.kind {
-            Literal(value) | Argument(value) => value.visit_mut(visitor),
+            Literal(value) => value.visit_mut(visitor),
+            Argument(value, alternative) => {
+                value.visit_mut(visitor);
+                if let Some(alternative) = alternative {
+                    alternative.visit_expressions_mut(visitor);
+                }
+            }
             Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {
                 for pattern in patterns {
                     pattern.visit_expressions_mut(visitor);
@@ -3342,7 +3355,13 @@ impl Pattern {
     fn visit_expressions(&self, visitor: &mut impl FnMut(&Expr)) {
         use PatternKind::*;
         match &self.kind {
-            Literal(value) | Argument(value) => value.visit(visitor),
+            Literal(value) => value.visit(visitor),
+            Argument(value, alternative) => {
+                value.visit(visitor);
+                if let Some(alternative) = alternative {
+                    alternative.visit_expressions(visitor);
+                }
+            }
             Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {
                 for pattern in patterns {
                     pattern.visit_expressions(visitor);
@@ -3370,14 +3389,20 @@ impl Pattern {
     pub fn bound_names(&self, out: &mut Vec<Ident>) {
         use PatternKind::*;
         match &self.kind {
-            Wildcard | Argument(_) | Literal(_) => {}
+            Wildcard | Argument(_, None) | Literal(_) => {}
+            Argument(_, Some(alternative)) => alternative.bound_names(out),
             Binding(name) => {
                 if !name.text.as_bytes()[0].is_ascii_uppercase() && !name.text.contains(['.', ':'])
                 {
                     out.push(name.clone());
                 }
             }
-            Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {
+            Apply(_, patterns) => {
+                if let Some(last) = patterns.last() {
+                    last.bound_names(out);
+                }
+            }
+            Tuple(patterns) | Array(patterns) | List(patterns) => {
                 for pattern in patterns {
                     pattern.bound_names(out);
                 }

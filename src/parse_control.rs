@@ -1,5 +1,67 @@
 use super::*;
 
+#[derive(Clone)]
+pub(super) struct SpeculativeRecords {
+    noncanonical: Vec<Noncanonical>,
+    dyn_types: Vec<TypeExpr>,
+    pending_window_borrows: Vec<(Span, bool)>,
+    uses_anonymous_unions: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct MemoExpr {
+    result: Result<(Expr, usize, usize, SpeculativeRecords), (Diagnostic, usize)>,
+}
+
+struct ParserCheckpoint {
+    type_remainder: Option<Token>,
+    type_trailing: Option<Token>,
+    position: usize,
+    previous_end: usize,
+    nesting: usize,
+    in_routine: bool,
+    in_entry_root: bool,
+    ended_inline_body: Option<(usize, usize)>,
+    stop_at_arm: bool,
+    stop_at_arrow: bool,
+    pattern_type_arrow: bool,
+    type_offside: Option<usize>,
+    extern_signature: bool,
+    probing_own: bool,
+    slice_context: Option<bool>,
+    stop_at_slice_dotdot: bool,
+    region_suffix: bool,
+    in_handler: bool,
+    exception_arms: bool,
+    uses_anonymous_unions: bool,
+    contract_site: Option<usize>,
+    method_body: bool,
+    site_lambdas: usize,
+    in_ensures: bool,
+    noncanonical: Vec<Noncanonical>,
+    noncanonical_replace: usize,
+    dyn_types: Vec<TypeExpr>,
+    pending_window_borrows: Vec<(Span, bool)>,
+    pipe_topics_len: usize,
+    site_contracts: Vec<ContractClause>,
+    pending_statement: Option<ComputationStatement>,
+}
+
+#[derive(Clone, Copy)]
+enum SpeculativeExprKind {
+    Group,
+    Collection,
+    RecordOrComputation,
+}
+
+fn is_active_value_pattern(pattern: &Pattern) -> bool {
+    match &pattern.kind {
+        PatternKind::Binding(_) | PatternKind::Literal(_) | PatternKind::Argument(..) => true,
+        PatternKind::Tuple(elements) => elements.iter().all(is_active_value_pattern),
+        _ => false,
+    }
+}
+
 impl Parser<'_> {
     pub(super) fn function_name(&mut self) -> Result<Ident, Diagnostic> {
         self.last_active_pattern = None;
@@ -369,6 +431,11 @@ impl Parser<'_> {
     }
 
     pub(super) fn grouped_expression(&mut self) -> Result<Expr, Diagnostic> {
+        if !self.pattern_expr_memo.is_empty()
+            && let Some(expr) = self.replay_pattern_expr_memo(self.position)
+        {
+            return expr;
+        }
         let start = self.take().span;
         let outer = self.stop_at_arm;
         let outer_arrow = self.stop_at_arrow;
@@ -1815,7 +1882,7 @@ impl Parser<'_> {
         let (kind, depth) = match &self.current().kind {
             TokenKind::Ident(_) => return self.named_pattern(),
             TokenKind::LeftBrace => return self.record_pattern(None),
-            TokenKind::LeftParen => return self.grouped_pattern(),
+            TokenKind::LeftParen => return self.grouped_pattern(false),
             TokenKind::LeftBracket | TokenKind::LeftList => return self.collection_pattern(),
             TokenKind::Minus => {
                 self.take();
@@ -1906,7 +1973,7 @@ impl Parser<'_> {
                         | TokenKind::Minus
                 )
             {
-                arguments.push(self.pattern(4)?);
+                arguments.push(self.named_pattern_argument()?);
             }
             if !arguments.is_empty() {
                 let span = name.span.through(arguments.last().unwrap().span);
@@ -1928,120 +1995,376 @@ impl Parser<'_> {
         self.make_pattern(kind, span, 1)
     }
 
-    fn grouped_pattern(&mut self) -> Result<Pattern, Diagnostic> {
-        let start = self.take().span;
-        if self.pattern_argument_expression() {
-            return self.pattern_expression_argument(start);
+    fn named_pattern_argument(&mut self) -> Result<Pattern, Diagnostic> {
+        self.enter()?;
+        let result = match &self.current().kind {
+            TokenKind::LeftParen => self.grouped_pattern(true),
+            TokenKind::LeftBracket | TokenKind::LeftList => self.collection_or_expr_pattern(),
+            TokenKind::Ident(_) if self.record_or_computation_ahead() => {
+                self.record_or_expr_pattern()
+            }
+            _ => self.pattern_atom(),
+        };
+        if result.is_ok() {
+            self.nesting -= 1;
         }
-        if self.eat(&TokenKind::RightParen) {
-            let span = start.through(self.tokens[self.position - 1].span);
-            let value = self.make(ExprKind::Unit, span, 1)?;
-            return self.make_pattern(PatternKind::Literal(Box::new(value)), span, 1);
+        result
+    }
+
+    fn record_or_computation_ahead(&self) -> bool {
+        let mut index = self.position;
+        if !matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(TokenKind::Ident(_))
+        ) {
+            return false;
         }
-        let outer_type_arrow = std::mem::replace(&mut self.pattern_type_arrow, true);
-        let mut first = self.pattern(0)?;
-        if !self.eat(&TokenKind::Comma) {
-            let end = self.expect(&TokenKind::RightParen, "')' after the pattern")?;
-            // A type test keeps its own extent in its kind, where the checker reports what is
-            // wrong with the test (A25, review rounds 1 and 3).
-            first.span = start.through(end.span);
-            self.pattern_type_arrow = outer_type_arrow;
-            return Ok(first);
-        }
-        let mut values = vec![first];
-        loop {
-            values.push(self.pattern(0)?);
-            if !self.eat(&TokenKind::Comma) {
+        index += 1;
+        let mut segments = 1usize;
+        while segments < 18 {
+            if matches!(
+                self.tokens.get(index).map(|token| &token.kind),
+                Some(TokenKind::PathSep | TokenKind::Dot)
+            ) && matches!(
+                self.tokens.get(index + 1).map(|token| &token.kind),
+                Some(TokenKind::Ident(_))
+            ) {
+                index += 2;
+                segments += 1;
+            } else {
                 break;
             }
         }
-        let end = self.expect(&TokenKind::RightParen, "')' after the tuple pattern")?;
-        self.pattern_type_arrow = outer_type_arrow;
-        let depth = values.iter().map(|value| value.depth).max().unwrap() + 1;
-        self.make_pattern(PatternKind::Tuple(values), start.through(end.span), depth)
-    }
-
-    fn pattern_expression_argument(&mut self, start: Span) -> Result<Pattern, Diagnostic> {
-        let outer = self.enter_delimited();
-        let expression = self.expression(0, true);
-        self.leave_delimited(outer);
-        let expression = expression?;
-        let end = self.expect(
-            &TokenKind::RightParen,
-            "')' after the active pattern argument",
-        )?;
-        let depth = expression.depth + 1;
-        self.make_pattern(
-            PatternKind::Argument(Box::new(expression)),
-            start.through(end.span),
-            depth,
+        matches!(
+            self.tokens.get(index).map(|token| &token.kind),
+            Some(TokenKind::LeftBrace)
         )
     }
 
-    fn pattern_argument_expression(&self) -> bool {
-        // A type test of the group itself makes it a pattern: its type may hold a `<` (A24).
-        if self.type_test_ahead(true) {
-            return false;
+    fn grouped_pattern(&mut self, as_argument: bool) -> Result<Pattern, Diagnostic> {
+        let start_pos = self.position;
+        if self
+            .tokens
+            .get(start_pos + 1)
+            .is_some_and(|token| token.kind == TokenKind::RightParen)
+        {
+            let start = self.take().span;
+            let end = self.take().span;
+            let span = start.through(end);
+            let value = self.make(ExprKind::Unit, span, 1)?;
+            return self.make_pattern(PatternKind::Literal(Box::new(value)), span, 1);
         }
-        if matches!(
-            self.current().kind,
-            TokenKind::Ampersand | TokenKind::If | TokenKind::Backslash | TokenKind::New
-        ) {
-            return true;
-        }
-        let mut depth = 0usize;
-        for (index, token) in self.tokens[self.position..].iter().enumerate() {
-            match token.kind {
-                TokenKind::RightParen if depth == 0 => break,
-                TokenKind::LeftParen => depth += 1,
-                TokenKind::RightParen => depth -= 1,
-                TokenKind::Plus
-                | TokenKind::Star
-                | TokenKind::Slash
-                | TokenKind::Percent
-                | TokenKind::EqualEqual
-                | TokenKind::BangEqual
-                | TokenKind::Less
-                | TokenKind::Greater
-                | TokenKind::LessEqual
-                | TokenKind::GreaterEqual
-                | TokenKind::AndAnd
-                | TokenKind::OrOr
-                | TokenKind::Bang
-                | TokenKind::Ref
-                | TokenKind::Deref => return true,
-                TokenKind::Minus
-                    if index != 0
-                        || !matches!(
-                            self.tokens.get(self.position + 1).map(|token| &token.kind),
-                            Some(TokenKind::Integer(_) | TokenKind::Float(_))
-                        ) =>
-                {
-                    return true;
-                }
-                TokenKind::Comma
-                | TokenKind::Colon
-                | TokenKind::DoubleColon
-                | TokenKind::Arrow
-                | TokenKind::End
-                    if depth == 0 =>
-                {
+        self.dual_pattern(
+            start_pos,
+            as_argument,
+            SpeculativeExprKind::Group,
+            |parser| {
+                let start = parser.take().span;
+                parser.grouped_pattern_body(start)
+            },
+        )
+    }
+
+    fn grouped_pattern_body(&mut self, start: Span) -> Result<Pattern, Diagnostic> {
+        let outer_type_arrow = std::mem::replace(&mut self.pattern_type_arrow, true);
+        let result = (|| {
+            let mut first = self.pattern(0)?;
+            if !self.eat(&TokenKind::Comma) {
+                let end = self.expect(&TokenKind::RightParen, "')' after the pattern")?;
+                // A type test keeps its own extent in its kind, where the checker reports what is
+                // wrong with the test (A25, review rounds 1 and 3).
+                first.span = start.through(end.span);
+                return Ok(first);
+            }
+            let mut values = vec![first];
+            loop {
+                values.push(self.pattern(0)?);
+                if !self.eat(&TokenKind::Comma) {
                     break;
                 }
-                _ => {}
             }
-            if matches!(&token.kind, TokenKind::Ident(name) if name.as_bytes()[0].is_ascii_lowercase())
-                && self
-                    .tokens
-                    .get(self.position + index + 1)
-                    .is_some_and(|next| {
-                        matches!(next.kind, TokenKind::Ident(_) | TokenKind::LeftParen)
-                    })
+            let end = self.expect(&TokenKind::RightParen, "')' after the tuple pattern")?;
+            let depth = values.iter().map(|value| value.depth).max().unwrap() + 1;
+            self.make_pattern(PatternKind::Tuple(values), start.through(end.span), depth)
+        })();
+        self.pattern_type_arrow = outer_type_arrow;
+        result
+    }
+
+    fn collection_or_expr_pattern(&mut self) -> Result<Pattern, Diagnostic> {
+        self.dual_pattern(
+            self.position,
+            true,
+            SpeculativeExprKind::Collection,
+            Self::collection_pattern,
+        )
+    }
+
+    fn record_or_expr_pattern(&mut self) -> Result<Pattern, Diagnostic> {
+        self.dual_pattern(
+            self.position,
+            true,
+            SpeculativeExprKind::RecordOrComputation,
+            Self::named_pattern,
+        )
+    }
+
+    fn dual_pattern(
+        &mut self,
+        start_pos: usize,
+        as_argument: bool,
+        expr_kind: SpeculativeExprKind,
+        parse_pattern: impl FnOnce(&mut Self) -> Result<Pattern, Diagnostic>,
+    ) -> Result<Pattern, Diagnostic> {
+        self.speculative_pattern_depth += 1;
+        let result = self.dual_pattern_inner(start_pos, as_argument, expr_kind, parse_pattern);
+        self.speculative_pattern_depth -= 1;
+        if self.speculative_pattern_depth == 0 {
+            self.pattern_expr_memo.clear();
+        }
+        result
+    }
+
+    fn dual_pattern_inner(
+        &mut self,
+        start_pos: usize,
+        as_argument: bool,
+        expr_kind: SpeculativeExprKind,
+        parse_pattern: impl FnOnce(&mut Self) -> Result<Pattern, Diagnostic>,
+    ) -> Result<Pattern, Diagnostic> {
+        let checkpoint = self.take_checkpoint();
+        let pat_result = parse_pattern(self);
+        if let Ok(pat) = pat_result {
+            if !as_argument || is_active_value_pattern(&pat) {
+                let pat_records = self.take_records();
+                self.restore_records(checkpoint);
+                self.apply_records(pat_records, false);
+                return Ok(pat);
+            }
+            let pat_pos = self.position;
+            let pat_prev = self.previous_end;
+            let pat_records = self.take_records();
+            self.reset_to_checkpoint(&checkpoint);
+            let expr_outcome = self.parse_speculative_expr(start_pos, expr_kind);
+            self.restore_checkpoint(checkpoint);
+            self.position = pat_pos;
+            self.previous_end = pat_prev;
+            self.apply_records(pat_records, false);
+            return match expr_outcome {
+                Ok((expr, expr_pos, _, expr_records)) if expr_pos == pat_pos => {
+                    self.apply_records(expr_records, true);
+                    let span = pat.span;
+                    let depth = expr.depth.max(pat.depth);
+                    self.make_pattern(
+                        PatternKind::Argument(Box::new(expr), Some(Box::new(pat))),
+                        span,
+                        depth,
+                    )
+                }
+                _ => Ok(pat),
+            };
+        }
+        let pat_err = pat_result.unwrap_err();
+        let pat_fail_pos = self.position;
+        let _ = self.take_records();
+        self.reset_to_checkpoint(&checkpoint);
+        let expr_outcome = self.parse_speculative_expr(start_pos, expr_kind);
+        self.restore_checkpoint(checkpoint);
+        match expr_outcome {
+            Ok((expr, expr_pos, expr_prev, expr_records)) => {
+                self.position = expr_pos;
+                self.previous_end = expr_prev;
+                self.apply_records(expr_records, false);
+                let span = expr.span;
+                let depth = expr.depth + 1;
+                self.make_pattern(PatternKind::Argument(Box::new(expr), None), span, depth)
+            }
+            Err((expr_err, expr_fail_pos)) => Err(if pat_fail_pos > expr_fail_pos {
+                pat_err
+            } else {
+                expr_err
+            }),
+        }
+    }
+
+    fn parse_speculative_expr(
+        &mut self,
+        start_pos: usize,
+        expr_kind: SpeculativeExprKind,
+    ) -> Result<(Expr, usize, usize, SpeculativeRecords), (Diagnostic, usize)> {
+        if let Some(entry) = self.pattern_expr_memo.get(&start_pos) {
+            return entry.result.clone();
+        }
+        #[cfg(test)]
+        crate::parser::note_speculative_expr_parse();
+        let parsed = match expr_kind {
+            SpeculativeExprKind::Group => {
+                let outer = self.enter_delimited();
+                let res = self.grouped_expression();
+                self.leave_delimited(outer);
+                res
+            }
+            SpeculativeExprKind::Collection => self.collection_literal(),
+            SpeculativeExprKind::RecordOrComputation => self.identifier_expression(true, false),
+        };
+        let records = self.take_records();
+        let outcome = match parsed {
+            Ok(expr) => Ok((expr, self.position, self.previous_end, records)),
+            Err(error) => Err((error, self.position)),
+        };
+        self.pattern_expr_memo.insert(
+            start_pos,
+            MemoExpr {
+                result: outcome.clone(),
+            },
+        );
+        outcome
+    }
+
+    pub(super) fn replay_pattern_expr_memo(
+        &mut self,
+        start: usize,
+    ) -> Option<Result<Expr, Diagnostic>> {
+        let entry = self.pattern_expr_memo.get(&start)?.clone();
+        Some(match entry.result {
+            Ok((expr, position, previous_end, records)) => {
+                self.position = position;
+                self.previous_end = previous_end;
+                self.apply_records(records, false);
+                Ok(expr)
+            }
+            Err((error, position)) => {
+                self.position = position;
+                Err(error)
+            }
+        })
+    }
+
+    fn take_checkpoint(&mut self) -> ParserCheckpoint {
+        let uses_anonymous_unions = self.uses_anonymous_unions;
+        self.uses_anonymous_unions = false;
+        ParserCheckpoint {
+            type_remainder: self.type_remainder.clone(),
+            type_trailing: self.type_trailing.clone(),
+            position: self.position,
+            previous_end: self.previous_end,
+            nesting: self.nesting,
+            in_routine: self.in_routine,
+            in_entry_root: self.in_entry_root,
+            ended_inline_body: self.ended_inline_body,
+            stop_at_arm: self.stop_at_arm,
+            stop_at_arrow: self.stop_at_arrow,
+            pattern_type_arrow: self.pattern_type_arrow,
+            type_offside: self.type_offside,
+            extern_signature: self.extern_signature,
+            probing_own: self.probing_own,
+            slice_context: self.slice_context,
+            stop_at_slice_dotdot: self.stop_at_slice_dotdot,
+            region_suffix: self.region_suffix,
+            in_handler: self.in_handler,
+            exception_arms: self.exception_arms,
+            uses_anonymous_unions,
+            contract_site: self.contract_site,
+            method_body: self.method_body,
+            site_lambdas: self.site_lambdas,
+            in_ensures: self.in_ensures,
+            noncanonical: std::mem::take(&mut self.noncanonical),
+            noncanonical_replace: std::mem::replace(&mut self.noncanonical_replace, 0),
+            dyn_types: std::mem::take(&mut self.dyn_types),
+            pending_window_borrows: std::mem::take(&mut self.pending_window_borrows),
+            pipe_topics_len: self.pipe_topics.len(),
+            site_contracts: std::mem::take(&mut self.site_contracts),
+            pending_statement: self.pending_statement.take(),
+        }
+    }
+
+    fn reset_to_checkpoint(&mut self, checkpoint: &ParserCheckpoint) {
+        self.type_remainder = checkpoint.type_remainder.clone();
+        self.type_trailing = checkpoint.type_trailing.clone();
+        self.position = checkpoint.position;
+        self.previous_end = checkpoint.previous_end;
+        self.nesting = checkpoint.nesting;
+        self.in_routine = checkpoint.in_routine;
+        self.in_entry_root = checkpoint.in_entry_root;
+        self.ended_inline_body = checkpoint.ended_inline_body;
+        self.stop_at_arm = checkpoint.stop_at_arm;
+        self.stop_at_arrow = checkpoint.stop_at_arrow;
+        self.pattern_type_arrow = checkpoint.pattern_type_arrow;
+        self.type_offside = checkpoint.type_offside;
+        self.extern_signature = checkpoint.extern_signature;
+        self.probing_own = checkpoint.probing_own;
+        self.slice_context = checkpoint.slice_context;
+        self.stop_at_slice_dotdot = checkpoint.stop_at_slice_dotdot;
+        self.region_suffix = checkpoint.region_suffix;
+        self.in_handler = checkpoint.in_handler;
+        self.exception_arms = checkpoint.exception_arms;
+        self.uses_anonymous_unions = false;
+        self.contract_site = checkpoint.contract_site;
+        self.method_body = checkpoint.method_body;
+        self.site_lambdas = checkpoint.site_lambdas;
+        self.in_ensures = checkpoint.in_ensures;
+        self.noncanonical.clear();
+        self.noncanonical_replace = 0;
+        self.dyn_types.clear();
+        self.pending_window_borrows.clear();
+        self.pipe_topics.truncate(checkpoint.pipe_topics_len);
+        self.site_contracts.clear();
+        self.pending_statement = None;
+    }
+
+    fn restore_records(&mut self, checkpoint: ParserCheckpoint) {
+        self.uses_anonymous_unions = checkpoint.uses_anonymous_unions;
+        self.noncanonical = checkpoint.noncanonical;
+        self.noncanonical_replace = checkpoint.noncanonical_replace;
+        self.dyn_types = checkpoint.dyn_types;
+        self.pending_window_borrows = checkpoint.pending_window_borrows;
+        self.pipe_topics.truncate(checkpoint.pipe_topics_len);
+        self.site_contracts = checkpoint.site_contracts;
+        self.pending_statement = checkpoint.pending_statement;
+    }
+
+    fn restore_checkpoint(&mut self, checkpoint: ParserCheckpoint) {
+        self.reset_to_checkpoint(&checkpoint);
+        self.restore_records(checkpoint);
+    }
+
+    fn take_records(&mut self) -> SpeculativeRecords {
+        let uses_anonymous_unions = std::mem::replace(&mut self.uses_anonymous_unions, false);
+        SpeculativeRecords {
+            noncanonical: std::mem::take(&mut self.noncanonical),
+            dyn_types: std::mem::take(&mut self.dyn_types),
+            pending_window_borrows: std::mem::take(&mut self.pending_window_borrows),
+            uses_anonymous_unions,
+        }
+    }
+
+    fn apply_records(&mut self, records: SpeculativeRecords, dedup: bool) {
+        self.uses_anonymous_unions |= records.uses_anonymous_unions;
+        for item in records.noncanonical {
+            if !dedup
+                || !self
+                    .noncanonical
+                    .iter()
+                    .any(|existing| existing.span == item.span && existing.kind == item.kind)
             {
-                return true;
+                self.push_noncanonical(item);
             }
         }
-        false
+        for ty in records.dyn_types {
+            if !dedup
+                || !self
+                    .dyn_types
+                    .iter()
+                    .any(|existing| existing.span == ty.span)
+            {
+                self.dyn_types.push(ty);
+            }
+        }
+        for borrow in records.pending_window_borrows {
+            if !dedup || !self.pending_window_borrows.contains(&borrow) {
+                self.pending_window_borrows.push(borrow);
+            }
+        }
     }
 
     fn collection_pattern(&mut self) -> Result<Pattern, Diagnostic> {

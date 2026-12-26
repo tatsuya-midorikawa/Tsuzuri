@@ -3,7 +3,7 @@
 //! as part of a generated `Main.tz` through the pipeline of `tsuzuri run`, so nothing but that
 //! source carries over between inputs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -372,17 +372,26 @@ impl Session {
                 }
             })
             .collect();
-        let bindings = merge_statements(&self.bindings, &input.bindings, &decl_values, loaded_from)
-            .into_iter()
-            .map(|placed| match placed {
-                Placed::Session(index) => self.bindings[index].clone(),
-                Placed::Input(index) => {
-                    let mut item = input.bindings[index].clone();
-                    item.loaded_from = input.loaded_from.clone();
-                    item
-                }
-            })
-            .collect();
+        let active_patterns =
+            merged_active_patterns(&self.declarations, &input.declarations, loaded_from);
+        let refined_input = refine_binding_items(&input.bindings, &active_patterns);
+        let bindings = merge_statements(
+            &self.bindings,
+            &refined_input,
+            &decl_values,
+            loaded_from,
+            &active_patterns,
+        )
+        .into_iter()
+        .map(|placed| match placed {
+            Placed::Session(index) => self.bindings[index].clone(),
+            Placed::Input(index) => {
+                let mut item = refined_input[index].clone();
+                item.loaded_from = input.loaded_from.clone();
+                item
+            }
+        })
+        .collect();
         Self {
             declarations,
             bindings,
@@ -443,6 +452,7 @@ fn merge_statements(
     input: &[Item],
     decl_values: &[String],
     loaded_from: Option<&Path>,
+    active_patterns: &ActivePatterns,
 ) -> Vec<Placed> {
     let rebound: std::collections::BTreeSet<&str> = input
         .iter()
@@ -462,11 +472,11 @@ fn merge_statements(
     let shares_name = |a: &Item, b: &Item| a.names.iter().any(|name| b.names.contains(name));
     let input_idents: Vec<_> = input
         .iter()
-        .map(|item| free_value_refs(&item.text))
+        .map(|item| free_value_refs(&item.text, active_patterns))
         .collect();
     let session_idents: Vec<_> = session
         .iter()
-        .map(|item| free_value_refs(&item.text))
+        .map(|item| free_value_refs(&item.text, active_patterns))
         .collect();
     let after: Vec<usize> = input
         .iter()
@@ -1000,17 +1010,33 @@ fn signature_names(tokens: &[Token], start: usize, end: usize) -> Vec<Key> {
     Vec::new()
 }
 
+fn active_pattern_payload<'p>(
+    name: &Ident,
+    patterns: &'p [crate::syntax::Pattern],
+    active_patterns: &ActivePatterns,
+) -> Option<Option<&'p crate::syntax::Pattern>> {
+    let &(arity, bool_partial) = active_patterns.get(&name.text)?;
+    let payload = (arity > 0 && !bool_partial && patterns.len() == arity)
+        .then(|| patterns.last())
+        .flatten();
+    Some(payload)
+}
+
 /// GC83 (B): collects guaranteed variable binders into `fixed` (including `as` and `TypeTest`
 /// binders and array-rest binders) and unqualified `PatternKind::Binding` names into `candidates`
 /// so resolved nullary union cases and active-pattern recognizers can be dropped after checking.
 fn pattern_all_names(
     pattern: &crate::syntax::Pattern,
+    active_patterns: &ActivePatterns,
     fixed: &mut Vec<String>,
     candidates: &mut Vec<String>,
 ) {
     use crate::syntax::PatternKind::*;
     match &pattern.kind {
-        Wildcard | Argument(_) | Literal(_) => {}
+        Wildcard | Argument(_, None) | Literal(_) => {}
+        Argument(_, Some(alternative)) => {
+            pattern_all_names(alternative, active_patterns, fixed, candidates);
+        }
         TypeTest(_, binder, _) => {
             if let Some(name) = binder
                 && name.text != "_"
@@ -1024,14 +1050,25 @@ fn pattern_all_names(
                 candidates.push(name.text.clone());
             }
         }
-        Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {
+        Apply(name, patterns) => {
+            if let Some(payload) = active_pattern_payload(name, patterns, active_patterns) {
+                if let Some(payload) = payload {
+                    pattern_all_names(payload, active_patterns, fixed, candidates);
+                }
+            } else {
+                for item in patterns {
+                    pattern_all_names(item, active_patterns, fixed, candidates);
+                }
+            }
+        }
+        Tuple(patterns) | Array(patterns) | List(patterns) => {
             for item in patterns {
-                pattern_all_names(item, fixed, candidates);
+                pattern_all_names(item, active_patterns, fixed, candidates);
             }
         }
         ArrayRest(rest_pat) => {
             for item in &rest_pat.prefix {
-                pattern_all_names(item, fixed, candidates);
+                pattern_all_names(item, active_patterns, fixed, candidates);
             }
             if let Some(rest) = &rest_pat.rest
                 && rest.text != "_"
@@ -1040,38 +1077,166 @@ fn pattern_all_names(
                 fixed.push(rest.text.clone());
             }
             for item in &rest_pat.suffix {
-                pattern_all_names(item, fixed, candidates);
+                pattern_all_names(item, active_patterns, fixed, candidates);
             }
         }
         Record(_, fields) => {
             for field in fields {
-                pattern_all_names(&field.pattern, fixed, candidates);
+                pattern_all_names(&field.pattern, active_patterns, fixed, candidates);
             }
         }
         Cons(left, right) | And(left, right) => {
-            pattern_all_names(left, fixed, candidates);
-            pattern_all_names(right, fixed, candidates);
+            pattern_all_names(left, active_patterns, fixed, candidates);
+            pattern_all_names(right, active_patterns, fixed, candidates);
         }
-        Or(left, _) => pattern_all_names(left, fixed, candidates),
+        Or(left, _) => pattern_all_names(left, active_patterns, fixed, candidates),
         As(inner, name) => {
-            pattern_all_names(inner, fixed, candidates);
+            pattern_all_names(inner, active_patterns, fixed, candidates);
             if !name.text.contains(['.', ':']) {
                 fixed.push(name.text.clone());
             }
         }
-        Annotated(inner, _) => pattern_all_names(inner, fixed, candidates),
+        Annotated(inner, _) => pattern_all_names(inner, active_patterns, fixed, candidates),
     }
 }
 
-fn binding_all_names(binding: &crate::syntax::Binding) -> (Vec<String>, Vec<String>) {
+fn pattern_bound_idents(
+    pattern: &crate::syntax::Pattern,
+    active_patterns: &ActivePatterns,
+    out: &mut Vec<Ident>,
+) {
+    use crate::syntax::PatternKind::*;
+    match &pattern.kind {
+        Wildcard | Argument(_, None) | Literal(_) => {}
+        Argument(_, Some(alternative)) => {
+            pattern_bound_idents(alternative, active_patterns, out);
+        }
+        Binding(name) => {
+            if !name.text.as_bytes()[0].is_ascii_uppercase() && !name.text.contains(['.', ':']) {
+                out.push(name.clone());
+            }
+        }
+        Apply(name, patterns) => {
+            if let Some(payload) = active_pattern_payload(name, patterns, active_patterns) {
+                if let Some(payload) = payload {
+                    pattern_bound_idents(payload, active_patterns, out);
+                }
+            } else {
+                for item in patterns {
+                    pattern_bound_idents(item, active_patterns, out);
+                }
+            }
+        }
+        Tuple(patterns) | Array(patterns) | List(patterns) => {
+            for item in patterns {
+                pattern_bound_idents(item, active_patterns, out);
+            }
+        }
+        ArrayRest(rest_pat) => {
+            for item in &rest_pat.prefix {
+                pattern_bound_idents(item, active_patterns, out);
+            }
+            if let Some(rest) = &rest_pat.rest
+                && rest.text != "_"
+                && !rest.text.contains(['.', ':'])
+            {
+                out.push(rest.clone());
+            }
+            for item in &rest_pat.suffix {
+                pattern_bound_idents(item, active_patterns, out);
+            }
+        }
+        Record(_, fields) => {
+            for field in fields {
+                pattern_bound_idents(&field.pattern, active_patterns, out);
+            }
+        }
+        Cons(left, right) | And(left, right) => {
+            pattern_bound_idents(left, active_patterns, out);
+            pattern_bound_idents(right, active_patterns, out);
+        }
+        Or(left, _) => pattern_bound_idents(left, active_patterns, out),
+        As(inner, name) => {
+            pattern_bound_idents(inner, active_patterns, out);
+            if !name.text.contains(['.', ':']) {
+                out.push(name.clone());
+            }
+        }
+        Annotated(inner, _) => pattern_bound_idents(inner, active_patterns, out),
+        TypeTest(_, binder, _) => {
+            if let Some(name) = binder
+                && name.text != "_"
+                && !name.text.contains(['.', ':'])
+            {
+                out.push(name.clone());
+            }
+        }
+    }
+}
+
+fn binding_all_names(
+    binding: &crate::syntax::Binding,
+    active_patterns: &ActivePatterns,
+) -> (Vec<String>, Vec<String>) {
     let mut fixed = Vec::new();
     let mut candidates = Vec::new();
     if let Some((pattern, _)) = binding.pattern.as_deref() {
-        pattern_all_names(pattern, &mut fixed, &mut candidates);
+        pattern_all_names(pattern, active_patterns, &mut fixed, &mut candidates);
     } else if binding.name.provenance == Provenance::User && binding.name.text != "_" {
         fixed.push(binding.name.text.clone());
     }
     (fixed, candidates)
+}
+
+fn refine_binding_items(items: &[Item], active_patterns: &ActivePatterns) -> Vec<Item> {
+    if active_patterns.is_empty() {
+        return items.to_vec();
+    }
+    items
+        .iter()
+        .map(|item| {
+            if item.is_rec_group {
+                return item.clone();
+            }
+            let Ok(parsed) = crate::parser::parse(&item.text) else {
+                return item.clone();
+            };
+            let Some(Expr {
+                kind: ExprKind::Block { bindings, .. },
+                ..
+            }) = &parsed.entry
+            else {
+                return item.clone();
+            };
+            let [binding] = bindings.as_slice() else {
+                return item.clone();
+            };
+            let Some((pattern, _)) = binding.pattern.as_deref() else {
+                return item.clone();
+            };
+            let mut bound = Vec::new();
+            pattern_bound_idents(pattern, active_patterns, &mut bound);
+            let (fixed_names, candidates) = binding_all_names(binding, active_patterns);
+            let mut all_names = fixed_names.clone();
+            for name in candidates {
+                if !all_names.contains(&name) {
+                    all_names.push(name);
+                }
+            }
+            let mut refined = item.clone();
+            refined.keys = bound
+                .iter()
+                .map(|ident| Key::Binding(ident.text.clone()))
+                .collect();
+            refined.names = all_names;
+            refined.fixed_names = fixed_names.into_iter().collect();
+            refined.bindings = bound
+                .into_iter()
+                .map(|ident| (ident.text, ident.span.start))
+                .collect();
+            refined
+        })
+        .collect()
 }
 
 /// The entry code's top-level statements (named `let`s and `;`-ended statements, kept in the
@@ -1111,7 +1276,8 @@ fn statements(text: &str, tokens: &[Token], entry: &Expr) -> (Vec<Item>, Body) {
         let start = skip_separators(text, boundary, end);
         let mut bound = Vec::new();
         binding.bound_names(&mut bound);
-        let (fixed_names, candidates) = binding_all_names(binding);
+        let empty_active = ActivePatterns::new();
+        let (fixed_names, candidates) = binding_all_names(binding, &empty_active);
         let mut all_names = fixed_names.clone();
         for name in candidates {
             if !all_names.contains(&name) {
@@ -1316,11 +1482,15 @@ fn generate(session: &Session, input: &Input, tail: Tail<'_>) -> Generated {
     let decl_values = input.declaration_value_names();
     let loaded_from = input.loaded_from.as_deref();
     let decl_placed = merge_declarations(&session.declarations, &input.declarations, loaded_from);
+    let active_patterns =
+        merged_active_patterns(&session.declarations, &input.declarations, loaded_from);
+    let refined_input = refine_binding_items(&input.bindings, &active_patterns);
     let bind_placed = merge_statements(
         &session.bindings,
-        &input.bindings,
+        &refined_input,
         &decl_values,
         loaded_from,
+        &active_patterns,
     );
     for (items, offsets, inputs, merged) in [
         (
@@ -1332,7 +1502,7 @@ fn generate(session: &Session, input: &Input, tail: Tail<'_>) -> Generated {
         (
             &session.bindings,
             binding_offsets,
-            &input.bindings,
+            &refined_input,
             bind_placed,
         ),
     ] {
@@ -1918,27 +2088,175 @@ fn collect_non_binders(
     declared_non_binders(merged_decls, out);
 }
 
-fn free_value_refs(text: &str) -> BTreeSet<String> {
-    fn add_pattern_names(pattern: &crate::syntax::Pattern, bound: &mut BTreeSet<String>) {
+type ActivePatterns = BTreeMap<String, (usize, bool)>;
+
+fn is_bool_type(
+    ty: &crate::syntax::TypeExpr,
+    aliases: &BTreeMap<String, crate::syntax::TypeExpr>,
+) -> bool {
+    let mut current = ty;
+    for _ in 0..16 {
+        let crate::syntax::TypeExprKind::Named(name) = &current.kind else {
+            return false;
+        };
+        if name == "bool" {
+            return true;
+        }
+        let Some(next) = aliases.get(name) else {
+            return false;
+        };
+        current = next;
+    }
+    false
+}
+
+fn declared_active_patterns(decls: &[Item]) -> ActivePatterns {
+    let mut aliases = BTreeMap::new();
+    let mut parsed_decls = Vec::with_capacity(decls.len());
+    for decl in decls {
+        if let Ok(parsed) = crate::parser::parse(&decl.text) {
+            for alias in &parsed.type_aliases {
+                aliases.insert(alias.name.text.clone(), alias.target.clone());
+            }
+            parsed_decls.push(parsed);
+        }
+    }
+    let mut out = ActivePatterns::new();
+    for parsed in &parsed_decls {
+        for union in &parsed.unions {
+            for case in &union.cases {
+                out.remove(&case.name.text);
+            }
+        }
+        for pattern in &parsed.active_patterns {
+            if let Some(function) = parsed
+                .functions
+                .iter()
+                .find(|function| function.name.text == pattern.function)
+            {
+                let arity = function.parameters.len();
+                let bool_partial = pattern.partial && is_bool_type(&function.result, &aliases);
+                for case in &pattern.cases {
+                    out.insert(case.text.clone(), (arity, bool_partial));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn merged_active_patterns(
+    session: &[Item],
+    input: &[Item],
+    loaded_from: Option<&Path>,
+) -> ActivePatterns {
+    let merged: Vec<Item> = merge_declarations(session, input, loaded_from)
+        .into_iter()
+        .map(|placed| match placed {
+            Placed::Session(index) => session[index].clone(),
+            Placed::Input(index) => input[index].clone(),
+        })
+        .collect();
+    declared_active_patterns(&merged)
+}
+
+fn free_value_refs(text: &str, active_patterns: &ActivePatterns) -> BTreeSet<String> {
+    fn add_pattern_names(
+        pattern: &crate::syntax::Pattern,
+        active_patterns: &ActivePatterns,
+        bound: &mut BTreeSet<String>,
+    ) {
         let mut fixed = Vec::new();
         let mut candidates = Vec::new();
-        pattern_all_names(pattern, &mut fixed, &mut candidates);
+        pattern_all_names(pattern, active_patterns, &mut fixed, &mut candidates);
         for name in fixed.into_iter().chain(candidates) {
             if name != "_" {
                 bound.insert(name);
             }
         }
     }
-    fn add_binding_names(binding: &crate::syntax::Binding, bound: &mut BTreeSet<String>) {
-        let (fixed, candidates) = binding_all_names(binding);
+    fn add_binding_names(
+        binding: &crate::syntax::Binding,
+        active_patterns: &ActivePatterns,
+        bound: &mut BTreeSet<String>,
+    ) {
+        let (fixed, candidates) = binding_all_names(binding, active_patterns);
         for name in fixed.into_iter().chain(candidates) {
             if name != "_" {
                 bound.insert(name);
             }
+        }
+    }
+    fn collect_pattern_exprs(
+        pattern: &crate::syntax::Pattern,
+        active_patterns: &ActivePatterns,
+        bound: &BTreeSet<String>,
+        out: &mut BTreeSet<String>,
+    ) {
+        use crate::syntax::PatternKind::*;
+        match &pattern.kind {
+            Literal(expr) | Argument(expr, _) => collect_expr(expr, active_patterns, bound, out),
+            Apply(name, patterns) => {
+                if let Some(payload) = active_pattern_payload(name, patterns, active_patterns) {
+                    let expr_count = if payload.is_some() {
+                        patterns.len() - 1
+                    } else {
+                        patterns.len()
+                    };
+                    for arg in &patterns[..expr_count] {
+                        match &arg.kind {
+                            Argument(expr, _) | Literal(expr) => {
+                                collect_expr(expr, active_patterns, bound, out);
+                            }
+                            Binding(ident) => {
+                                if !ident.text.contains(['.', ':']) && !bound.contains(&ident.text)
+                                {
+                                    out.insert(ident.text.clone());
+                                }
+                            }
+                            _ => collect_pattern_exprs(arg, active_patterns, bound, out),
+                        }
+                    }
+                    if let Some(payload) = payload {
+                        collect_pattern_exprs(payload, active_patterns, bound, out);
+                    }
+                } else {
+                    for item in patterns {
+                        collect_pattern_exprs(item, active_patterns, bound, out);
+                    }
+                }
+            }
+            Tuple(patterns) | Array(patterns) | List(patterns) => {
+                for item in patterns {
+                    collect_pattern_exprs(item, active_patterns, bound, out);
+                }
+            }
+            ArrayRest(rest_pat) => {
+                for item in &rest_pat.prefix {
+                    collect_pattern_exprs(item, active_patterns, bound, out);
+                }
+                for item in &rest_pat.suffix {
+                    collect_pattern_exprs(item, active_patterns, bound, out);
+                }
+            }
+            Record(_, fields) => {
+                for field in fields {
+                    collect_pattern_exprs(&field.pattern, active_patterns, bound, out);
+                }
+            }
+            Cons(left, right) | And(left, right) | Or(left, right) => {
+                collect_pattern_exprs(left, active_patterns, bound, out);
+                collect_pattern_exprs(right, active_patterns, bound, out);
+            }
+            As(inner, _) | Annotated(inner, _) => {
+                collect_pattern_exprs(inner, active_patterns, bound, out);
+            }
+            Wildcard | Binding(_) | TypeTest(..) => {}
         }
     }
     fn collect_range(
         range: &crate::syntax::RangeKey,
+        active_patterns: &ActivePatterns,
         bound: &BTreeSet<String>,
         out: &mut BTreeSet<String>,
     ) {
@@ -1950,11 +2268,12 @@ fn free_value_refs(text: &str) -> BTreeSet<String> {
         .into_iter()
         .flatten()
         {
-            collect_expr(expr, bound, out);
+            collect_expr(expr, active_patterns, bound, out);
         }
     }
     fn collect_block(
         block: &crate::syntax::ComputationBlock,
+        active_patterns: &ActivePatterns,
         bound: &BTreeSet<String>,
         out: &mut BTreeSet<String>,
     ) {
@@ -1963,77 +2282,94 @@ fn free_value_refs(text: &str) -> BTreeSet<String> {
         for stmt in &block.statements {
             match &stmt.kind {
                 Let(binding, _) => {
-                    collect_expr(&binding.value, &inner, out);
-                    if let Some(let_else) = &binding.else_branch {
-                        collect_expr(&let_else.body, &inner, out);
+                    collect_expr(&binding.value, active_patterns, &inner, out);
+                    if let Some((pattern, _)) = binding.pattern.as_deref() {
+                        collect_pattern_exprs(pattern, active_patterns, &inner, out);
                     }
-                    add_binding_names(binding, &mut inner);
+                    if let Some(let_else) = &binding.else_branch {
+                        collect_expr(&let_else.body, active_patterns, &inner, out);
+                    }
+                    add_binding_names(binding, active_patterns, &mut inner);
                 }
                 LetAnd(bindings) => {
                     for binding in bindings {
-                        collect_expr(&binding.value, &inner, out);
+                        collect_expr(&binding.value, active_patterns, &inner, out);
+                        if let Some((pattern, _)) = binding.pattern.as_deref() {
+                            collect_pattern_exprs(pattern, active_patterns, &inner, out);
+                        }
                         if let Some(let_else) = &binding.else_branch {
-                            collect_expr(&let_else.body, &inner, out);
+                            collect_expr(&let_else.body, active_patterns, &inner, out);
                         }
                     }
                     for binding in bindings {
-                        add_binding_names(binding, &mut inner);
+                        add_binding_names(binding, active_patterns, &mut inner);
                     }
                 }
                 Match(value, arms) => {
-                    collect_expr(value, &inner, out);
+                    collect_expr(value, active_patterns, &inner, out);
                     for arm in arms {
+                        collect_pattern_exprs(&arm.pattern, active_patterns, &inner, out);
                         let mut arm_bound = inner.clone();
-                        add_pattern_names(&arm.pattern, &mut arm_bound);
+                        add_pattern_names(&arm.pattern, active_patterns, &mut arm_bound);
                         if let Some(guard) = &arm.guard {
-                            collect_expr(guard, &arm_bound, out);
+                            collect_expr(guard, active_patterns, &arm_bound, out);
                         }
-                        collect_block(&arm.body, &arm_bound, out);
+                        collect_block(&arm.body, active_patterns, &arm_bound, out);
                     }
                 }
-                Do(expr) | Operation(_, expr) | Expression(expr) => collect_expr(expr, &inner, out),
+                Do(expr) | Operation(_, expr) | Expression(expr) => {
+                    collect_expr(expr, active_patterns, &inner, out);
+                }
                 If(cond, then_b, else_b) => {
-                    collect_expr(cond, &inner, out);
-                    collect_block(then_b, &inner, out);
+                    collect_expr(cond, active_patterns, &inner, out);
+                    collect_block(then_b, active_patterns, &inner, out);
                     if let Some(else_b) = else_b {
-                        collect_block(else_b, &inner, out);
+                        collect_block(else_b, active_patterns, &inner, out);
                     }
                 }
                 IfLet(il) => {
-                    collect_expr(&il.value, &inner, out);
+                    collect_expr(&il.value, active_patterns, &inner, out);
+                    collect_pattern_exprs(&il.pattern, active_patterns, &inner, out);
                     let mut then_bound = inner.clone();
-                    add_pattern_names(&il.pattern, &mut then_bound);
+                    add_pattern_names(&il.pattern, active_patterns, &mut then_bound);
                     if let Some(guard) = &il.guard {
-                        collect_expr(guard, &then_bound, out);
+                        collect_expr(guard, active_patterns, &then_bound, out);
                     }
-                    collect_block(&il.then_branch, &then_bound, out);
+                    collect_block(&il.then_branch, active_patterns, &then_bound, out);
                     if let Some(else_b) = &il.else_branch {
-                        collect_block(else_b, &inner, out);
+                        collect_block(else_b, active_patterns, &inner, out);
                     }
                 }
                 For(pat, source, body) => {
-                    collect_expr(source, &inner, out);
+                    collect_expr(source, active_patterns, &inner, out);
+                    collect_pattern_exprs(pat, active_patterns, &inner, out);
                     let mut body_bound = inner.clone();
-                    add_pattern_names(pat, &mut body_bound);
-                    collect_block(body, &body_bound, out);
+                    add_pattern_names(pat, active_patterns, &mut body_bound);
+                    collect_block(body, active_patterns, &body_bound, out);
                 }
                 While(cond, body) => {
-                    collect_expr(cond, &inner, out);
-                    collect_block(body, &inner, out);
+                    collect_expr(cond, active_patterns, &inner, out);
+                    collect_block(body, active_patterns, &inner, out);
                 }
                 WhileLet(wl) => {
-                    collect_expr(&wl.value, &inner, out);
+                    collect_expr(&wl.value, active_patterns, &inner, out);
+                    collect_pattern_exprs(&wl.pattern, active_patterns, &inner, out);
                     let mut body_bound = inner.clone();
-                    add_pattern_names(&wl.pattern, &mut body_bound);
+                    add_pattern_names(&wl.pattern, active_patterns, &mut body_bound);
                     if let Some(guard) = &wl.guard {
-                        collect_expr(guard, &body_bound, out);
+                        collect_expr(guard, active_patterns, &body_bound, out);
                     }
-                    collect_block(&wl.body, &body_bound, out);
+                    collect_block(&wl.body, active_patterns, &body_bound, out);
                 }
             }
         }
     }
-    fn collect_expr(expr: &Expr, bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
+    fn collect_expr(
+        expr: &Expr,
+        active_patterns: &ActivePatterns,
+        bound: &BTreeSet<String>,
+        out: &mut BTreeSet<String>,
+    ) {
         use ExprKind::*;
         match &expr.kind {
             Integer(..)
@@ -2052,7 +2388,7 @@ fn free_value_refs(text: &str) -> BTreeSet<String> {
             | DynDispatch { .. } => {}
             Return(value) => {
                 if let Some(value) = value {
-                    collect_expr(value, bound, out);
+                    collect_expr(value, active_patterns, bound, out);
                 }
             }
             Name(ident) | QualifiedFunction(ident) => {
@@ -2071,7 +2407,7 @@ fn free_value_refs(text: &str) -> BTreeSet<String> {
             | FromEnd(inner)
             | Borrow(inner, _, _)
             | Dereference(inner, _)
-            | Cast(inner, _) => collect_expr(inner, bound, out),
+            | Cast(inner, _) => collect_expr(inner, active_patterns, bound, out),
             Binary(_, lhs, rhs)
             | Index(lhs, rhs)
             | OptionalIndex(lhs, rhs)
@@ -2085,13 +2421,13 @@ fn free_value_refs(text: &str) -> BTreeSet<String> {
             }
             | NewArray(_, lhs, rhs)
             | NewList(_, lhs, rhs) => {
-                collect_expr(lhs, bound, out);
-                collect_expr(rhs, bound, out);
+                collect_expr(lhs, active_patterns, bound, out);
+                collect_expr(rhs, active_patterns, bound, out);
             }
             Call(callee, args) => {
-                collect_expr(callee, bound, out);
+                collect_expr(callee, active_patterns, bound, out);
                 for arg in args {
-                    collect_expr(arg, bound, out);
+                    collect_expr(arg, active_patterns, bound, out);
                 }
             }
             Lambda(params, body) => {
@@ -2101,72 +2437,75 @@ fn free_value_refs(text: &str) -> BTreeSet<String> {
                         inner.insert(name.text.clone());
                     }
                 }
-                collect_expr(body, &inner, out);
+                collect_expr(body, active_patterns, &inner, out);
             }
             Select(arms) => {
                 for arm in arms {
                     let mut arm_bound = bound.clone();
                     match &arm.head {
                         crate::syntax::SelectHead::Recv { name, channel } => {
-                            collect_expr(channel, bound, out);
+                            collect_expr(channel, active_patterns, bound, out);
                             if name.text != "_" {
                                 arm_bound.insert(name.text.clone());
                             }
                         }
                         crate::syntax::SelectHead::Send { value, channel } => {
-                            collect_expr(value, bound, out);
-                            collect_expr(channel, bound, out);
+                            collect_expr(value, active_patterns, bound, out);
+                            collect_expr(channel, active_patterns, bound, out);
                         }
                         _ => {}
                     }
                     if let Some(guard) = &arm.guard {
-                        collect_expr(guard, &arm_bound, out);
+                        collect_expr(guard, active_patterns, &arm_bound, out);
                     }
-                    collect_expr(&arm.body, &arm_bound, out);
+                    collect_expr(&arm.body, active_patterns, &arm_bound, out);
                 }
             }
-            Computation(_, block) => collect_block(block, bound, out),
+            Computation(_, block) => collect_block(block, active_patterns, bound, out),
             If {
                 condition,
                 then_branch,
                 else_branch,
             } => {
-                collect_expr(condition, bound, out);
-                collect_expr(then_branch, bound, out);
-                collect_expr(else_branch, bound, out);
+                collect_expr(condition, active_patterns, bound, out);
+                collect_expr(then_branch, active_patterns, bound, out);
+                collect_expr(else_branch, active_patterns, bound, out);
             }
             IfLet(il) => {
-                collect_expr(&il.value, bound, out);
+                collect_expr(&il.value, active_patterns, bound, out);
+                collect_pattern_exprs(&il.pattern, active_patterns, bound, out);
                 let mut then_bound = bound.clone();
-                add_pattern_names(&il.pattern, &mut then_bound);
+                add_pattern_names(&il.pattern, active_patterns, &mut then_bound);
                 if let Some(guard) = &il.guard {
-                    collect_expr(guard, &then_bound, out);
+                    collect_expr(guard, active_patterns, &then_bound, out);
                 }
-                collect_expr(&il.then_branch, &then_bound, out);
-                collect_expr(&il.else_branch, bound, out);
+                collect_expr(&il.then_branch, active_patterns, &then_bound, out);
+                collect_expr(&il.else_branch, active_patterns, bound, out);
             }
             While { condition, body } => {
-                collect_expr(condition, bound, out);
-                collect_expr(body, bound, out);
+                collect_expr(condition, active_patterns, bound, out);
+                collect_expr(body, active_patterns, bound, out);
             }
             WhileLet(wl) => {
-                collect_expr(&wl.value, bound, out);
+                collect_expr(&wl.value, active_patterns, bound, out);
+                collect_pattern_exprs(&wl.pattern, active_patterns, bound, out);
                 let mut body_bound = bound.clone();
-                add_pattern_names(&wl.pattern, &mut body_bound);
+                add_pattern_names(&wl.pattern, active_patterns, &mut body_bound);
                 if let Some(guard) = &wl.guard {
-                    collect_expr(guard, &body_bound, out);
+                    collect_expr(guard, active_patterns, &body_bound, out);
                 }
-                collect_expr(&wl.body, &body_bound, out);
+                collect_expr(&wl.body, active_patterns, &body_bound, out);
             }
             For {
                 pattern,
                 source,
                 body,
             } => {
-                collect_expr(source, bound, out);
+                collect_expr(source, active_patterns, bound, out);
+                collect_pattern_exprs(pattern, active_patterns, bound, out);
                 let mut body_bound = bound.clone();
-                add_pattern_names(pattern, &mut body_bound);
-                collect_expr(body, &body_bound, out);
+                add_pattern_names(pattern, active_patterns, &mut body_bound);
+                collect_expr(body, active_patterns, &body_bound, out);
             }
             Range {
                 start,
@@ -2174,35 +2513,37 @@ fn free_value_refs(text: &str) -> BTreeSet<String> {
                 finish,
                 ..
             } => {
-                collect_expr(start, bound, out);
+                collect_expr(start, active_patterns, bound, out);
                 if let Some(step) = step {
-                    collect_expr(step, bound, out);
+                    collect_expr(step, active_patterns, bound, out);
                 }
-                collect_expr(finish, bound, out);
+                collect_expr(finish, active_patterns, bound, out);
             }
             Match { value, arms, .. } => {
-                collect_expr(value, bound, out);
+                collect_expr(value, active_patterns, bound, out);
                 for arm in arms {
+                    collect_pattern_exprs(&arm.pattern, active_patterns, bound, out);
                     let mut arm_bound = bound.clone();
-                    add_pattern_names(&arm.pattern, &mut arm_bound);
+                    add_pattern_names(&arm.pattern, active_patterns, &mut arm_bound);
                     if let Some(guard) = &arm.guard {
-                        collect_expr(guard, &arm_bound, out);
+                        collect_expr(guard, active_patterns, &arm_bound, out);
                     }
-                    collect_expr(&arm.body, &arm_bound, out);
+                    collect_expr(&arm.body, active_patterns, &arm_bound, out);
                 }
             }
             Try(t) => {
-                collect_expr(&t.body, bound, out);
+                collect_expr(&t.body, active_patterns, bound, out);
                 for arm in &t.arms {
+                    collect_pattern_exprs(&arm.pattern, active_patterns, bound, out);
                     let mut arm_bound = bound.clone();
-                    add_pattern_names(&arm.pattern, &mut arm_bound);
+                    add_pattern_names(&arm.pattern, active_patterns, &mut arm_bound);
                     if let Some(guard) = &arm.guard {
-                        collect_expr(guard, &arm_bound, out);
+                        collect_expr(guard, active_patterns, &arm_bound, out);
                     }
-                    collect_expr(&arm.body, &arm_bound, out);
+                    collect_expr(&arm.body, active_patterns, &arm_bound, out);
                 }
                 if let Some(finally) = &t.finally {
-                    collect_expr(finally, bound, out);
+                    collect_expr(finally, active_patterns, bound, out);
                 }
             }
             Block { bindings, result } => {
@@ -2216,78 +2557,88 @@ fn free_value_refs(text: &str) -> BTreeSet<String> {
                             i += 1;
                         }
                         for binding in &bindings[start..i] {
-                            add_binding_names(binding, &mut inner);
+                            add_binding_names(binding, active_patterns, &mut inner);
                         }
                         for binding in &bindings[start..i] {
-                            collect_expr(&binding.value, &inner, out);
+                            collect_expr(&binding.value, active_patterns, &inner, out);
+                            if let Some((pattern, _)) = binding.pattern.as_deref() {
+                                collect_pattern_exprs(pattern, active_patterns, &inner, out);
+                            }
                             if let Some(let_else) = &binding.else_branch {
-                                collect_expr(&let_else.body, &inner, out);
+                                collect_expr(&let_else.body, active_patterns, &inner, out);
                             }
                         }
                     } else {
                         let binding = &bindings[i];
-                        collect_expr(&binding.value, &inner, out);
-                        if let Some(let_else) = &binding.else_branch {
-                            collect_expr(&let_else.body, &inner, out);
+                        collect_expr(&binding.value, active_patterns, &inner, out);
+                        if let Some((pattern, _)) = binding.pattern.as_deref() {
+                            collect_pattern_exprs(pattern, active_patterns, &inner, out);
                         }
-                        add_binding_names(binding, &mut inner);
+                        if let Some(let_else) = &binding.else_branch {
+                            collect_expr(&let_else.body, active_patterns, &inner, out);
+                        }
+                        add_binding_names(binding, active_patterns, &mut inner);
                         i += 1;
                     }
                 }
-                collect_expr(result, &inner, out);
+                collect_expr(result, active_patterns, &inner, out);
             }
             Record { fields, .. } => {
                 for field in fields {
-                    collect_expr(&field.value, bound, out);
+                    collect_expr(&field.value, active_patterns, bound, out);
                 }
             }
             RecordUpdate { base, fields } => {
-                collect_expr(base, bound, out);
+                collect_expr(base, active_patterns, bound, out);
                 for field in fields {
-                    collect_expr(&field.value, bound, out);
+                    collect_expr(&field.value, active_patterns, bound, out);
                 }
             }
             Array(items) | List(items) | Tuple(items) => {
                 for item in items {
-                    collect_expr(item, bound, out);
+                    collect_expr(item, active_patterns, bound, out);
                 }
             }
             OptionalPipe(lhs, rhs) => {
-                collect_expr(lhs, bound, out);
+                collect_expr(lhs, active_patterns, bound, out);
                 let mut rhs_bound = bound.clone();
                 rhs_bound.insert("$".to_owned());
-                collect_expr(rhs, &rhs_bound, out);
+                collect_expr(rhs, active_patterns, &rhs_bound, out);
             }
             ArenaCyclic(ac) => {
-                collect_expr(&ac.arena, bound, out);
+                collect_expr(&ac.arena, active_patterns, bound, out);
                 let mut inner = bound.clone();
                 for (name, _, value) in &ac.bindings {
-                    collect_expr(value, &inner, out);
+                    collect_expr(value, active_patterns, &inner, out);
                     if name.text != "_" {
                         inner.insert(name.text.clone());
                     }
                 }
                 if let Some(result) = &ac.result {
-                    collect_expr(result, &inner, out);
+                    collect_expr(result, active_patterns, &inner, out);
                 }
             }
             Slice { value, range, .. } => {
-                collect_expr(value, bound, out);
-                collect_range(range, bound, out);
+                collect_expr(value, active_patterns, bound, out);
+                collect_range(range, active_patterns, bound, out);
             }
             MultiIndex { value, keys, .. } => {
-                collect_expr(value, bound, out);
+                collect_expr(value, active_patterns, bound, out);
                 for key in keys.iter() {
                     match key {
-                        crate::syntax::IndexComponent::Expr(e) => collect_expr(e, bound, out),
-                        crate::syntax::IndexComponent::Range(r) => collect_range(r, bound, out),
+                        crate::syntax::IndexComponent::Expr(e) => {
+                            collect_expr(e, active_patterns, bound, out);
+                        }
+                        crate::syntax::IndexComponent::Range(r) => {
+                            collect_range(r, active_patterns, bound, out);
+                        }
                         crate::syntax::IndexComponent::Whole(_) => {}
                     }
                 }
             }
             Interpolated(interp) => {
                 for hole in &interp.holes {
-                    collect_expr(&hole.value, bound, out);
+                    collect_expr(&hole.value, active_patterns, bound, out);
                 }
             }
         }
@@ -2296,7 +2647,7 @@ fn free_value_refs(text: &str) -> BTreeSet<String> {
     if let Ok(program) = crate::parser::parse(text)
         && let Some(entry) = &program.entry
     {
-        collect_expr(entry, &BTreeSet::new(), &mut out);
+        collect_expr(entry, active_patterns, &BTreeSet::new(), &mut out);
     }
     out
 }
@@ -3141,5 +3492,47 @@ mod tests {
             err_shadow.contains("E2000"),
             "expected partial-shadow rejection, got stderr={err_shadow:?}"
         );
+    }
+
+    #[test]
+    fn ga80_repl_preserves_session_bindings_used_in_recognizer_arguments() {
+        let mut s = Session::default().merged(&classify_text(
+            "def (|Offset|) :: ref [i64] -> i64 -> i64 = \\a n -> a[0] + a[1] + n\nlet bias = 10",
+        ));
+        s = s.merged(&classify_text("let Offset ([-1, bias]) x = 1"));
+        assert_eq!(
+            texts(&s.bindings),
+            ["let bias = 10", "let Offset ([-1, bias]) x = 1"]
+        );
+        let (out, err) = session(
+            "def (|Offset|) :: ref [i64] -> i64 -> i64 = \\a n -> a[0] + a[1] + n\nlet bias = 10\nlet Offset ([-1, bias]) x = 1\nx\nbias\n",
+        );
+        assert_eq!(err, "");
+        assert!(out.contains("it: i64 = 10"), "got stdout={out:?}");
+        assert_eq!(out.matches("it: i64 = 10").count(), 2, "got stdout={out:?}");
+
+        let (out_add, err_add) = session(
+            "def (|Add|) :: i64 -> i64 -> i64 = \\k n -> k + n\nlet k = 7\nlet Add k y = 5\ny\nk\n",
+        );
+        assert_eq!(err_add, "");
+        assert!(out_add.contains("it: i64 = 12"), "got stdout={out_add:?}");
+        assert!(out_add.contains("it: i64 = 7"), "got stdout={out_add:?}");
+
+        let mut sb = Session::default().merged(&classify_text(
+            "def (|Has|_|) :: ref [i64] -> i64 -> bool = \\a n -> a[0] + a[1] == n\nlet bias = 10",
+        ));
+        sb = sb.merged(&classify_text("let Has ([bias, -20]) = -10"));
+        assert_eq!(
+            texts(&sb.bindings),
+            ["let bias = 10", "let Has ([bias, -20]) = -10"]
+        );
+        assert_eq!(sb.bindings[1].names, Vec::<String>::new());
+        assert_eq!(sb.bindings[1].keys, Vec::<Key>::new());
+        let (out_bool, err_bool) = session(
+            "def (|Has|_|) :: ref [i64] -> i64 -> bool = \\a n -> a[0] + a[1] == n\nlet bias = 10\nmatch (-10) with | Has ([bias, -20]) -> 1 | _ -> 0\nbias\n",
+        );
+        assert_eq!(err_bool, "");
+        assert!(out_bool.contains("it: i32 = 1"), "got stdout={out_bool:?}");
+        assert!(out_bool.contains("it: i32 = 10"), "got stdout={out_bool:?}");
     }
 }

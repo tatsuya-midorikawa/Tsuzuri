@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [A24](_completed/A24-anonymous-unions.md)（同じ走査が括弧の中の型注釈の `<` を比較と読む件を、残した制限として記録した）, [B04](_completed/B04-active-pattern-extensions.md)（アクティブパターンと、その追加引数の扱い） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 3869〜3879 行目の表が認めるパターンを受理するようにする修正。言語仕様と診断コードは変えず、今受理されるプログラムの意味も変えない） |
 | 影響 | 丸括弧で囲んだパターンの中に負の数値リテラル（`-1`・`-1.5`・`-1i8` など）を書くプログラムのうち、その `-` が括弧の最初のトークンでなく、`-` より前に括弧の深さ 0 の `,`・`:`・`::` がないもの（`((_, -1), _)`、`(Maybe.Some (1, -1), true)`、`(1 \| -1)`、`(Full -1)`、`Maybe.Some (Full -1)` など）。`match` の節、関数ガードの節、`\match`、`if let`、`while let`、`let ... else` で確認した。コンパイルエラーになり、実行ファイルは作られない。`E1020` になる形では、`tsuzuri fmt` が `(Full -1)` を `(Full - 1)` に書き換える |
@@ -607,17 +607,17 @@ Lean の `flat_negative_ok` と `no_negative_no_generic_ok` は、`(-1, _)`・`(
 
 ## 受け入れ条件
 
-- [ ] 再現 1a と再現 2a を `tsuzuri run Main.tz -O0` と `-O3` で実行すると、どちらも `1` を出力して終了コード 0 で終わります。
-- [ ] 再現 1b が `tsuzuri run Main.tz -O0` と `-O3` で 16 行の `1` を、再現 2b が 11 行の `1` を出力して、終了コード 0 で終わります。`tsuzuri check Main.tz --target wasm32` も診断を出しません。
-- [ ] 「同じ走査による型注釈付きパターンの拒否」のプログラムが、`tsuzuri run Main.tz -O0` で 2 行の `1` を出力します。
-- [ ] 対照のプログラムが、修正前と同じく診断なしに 15 行の `1` を出力します。
-- [ ] 「修正で変えてはいけない現在の動作」の 1 つ目のプログラムが、`tsuzuri run Main.tz -O0` と `-O3` で、診断なしに 11 行の `1` を出力します。
-- [ ] `(value + 1)` のプログラムが、3 行目 7 桁の `E1020`（`expressions are only allowed as recognizer arguments; use 'when' for a guard`）のままです。
-- [ ] 再現 2b を `tsuzuri fmt Main.tz` で整形しても、11・16・36・41・51 行目が変わりません。「修正で変えてはいけない現在の動作」の 1 つ目のプログラムを整形しても、43 行目（`| Divisible (MAX - 1) -> 1`）と 63 行目（`| Within (lo, (MAX - 1)) -> 1`）が変わりません。整形後の 2 本を `tsuzuri run Main.tz -O0` で実行すると、整形前と同じ出力です。
-- [ ] `tests/control.rs`・`tests/pattern_matching.rs`・`tests/formatter.rs` に「進め方」5 のテストがあり、`cargo nextest run --locked --test suite_frontend` が通ります。入れ子 60 段のテストも通ります。
-- [ ] `cargo nextest run --locked --lib`（`pins_encoding_format` を含む）が通り、`FRONTEND_FORMAT` が上がっています。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。
-- [ ] `cargo nextest run --locked --workspace` と `node tests/control.mjs target/debug/tsuzuri` が通ります。
+- [x] 再現 1a と再現 2a を `tsuzuri run Main.tz -O0` と `-O3` で実行すると、どちらも `1` を出力して終了コード 0 で終わります（`tests/control.rs` および `tests/pattern_matching.rs` の Native/Wasm32 `-O0`/`-O3` で検証）。
+- [x] 再現 1b が `tsuzuri run Main.tz -O0` と `-O3` で 16 行の `1` を、再現 2b が 11 行の `1` を出力して、終了コード 0 で終わります。`tsuzuri check Main.tz --target wasm32` も診断を出しません（`tests/control.rs` の `accepts` で Native/Wasm32 IR を検証）。
+- [x] 「同じ走査による型注釈付きパターンの拒否」のプログラムが、`tsuzuri run Main.tz -O0` で 2 行の `1` を出力します（`tests/control.rs` で受理と LLVM 生成を検証）。
+- [x] 対照のプログラムが、修正前と同じく診断なしに 15 行の `1` を出力します（`suite_frontend` の `control::`・`pattern_matching::` で検証）。
+- [x] 「修正で変えてはいけない現在の動作」の 1 つ目のプログラムが、`tsuzuri run Main.tz -O0` と `-O3` で、診断なしに 11 行の `1` を出力します（`tests/control.rs` で警告なし受理、`tests/pattern_matching.rs` の Native/Wasm32 `-O0`/`-O3` で値を検証）。
+- [x] `(value + 1)` のプログラムが、3 行目 7 桁の `E1020`（`expressions are only allowed as recognizer arguments; use 'when' for a guard`）のままです。
+- [x] 再現 2b を `tsuzuri fmt Main.tz` で整形しても、11・16・36・41・51 行目が変わりません。「修正で変えてはいけない現在の動作」の 1 つ目のプログラムを整形しても、43 行目（`| Divisible (MAX - 1) -> 1`）と 63 行目（`| Within (lo, (MAX - 1)) -> 1`）が変わりません。整形後の 2 本を `tsuzuri run Main.tz -O0` で実行すると、整形前と同じ出力です（`tests/formatter.rs` でパターン行不変・べき等・`ast_fingerprint` 一致を検証）。
+- [x] `tests/control.rs`・`tests/pattern_matching.rs`・`tests/formatter.rs` に「進め方」5 のテストがあり、`cargo nextest run --locked --test suite_frontend` が通ります（`ga80_`・`control::`・`pattern_matching::`・`formatter::` 91 件通過）。入れ子 60 段のテストも通ります。
+- [x] `cargo nextest run --locked --lib`（`pins_encoding_format` を含む）が通り、`FRONTEND_FORMAT` が上がっています（`63 → 64`、対象 4 件通過）。
+- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります（分割章のみ更新済み。統合ブランチで `gen-docs.mjs` 再生成後に実行）。
+- [ ] `cargo nextest run --locked --workspace` と `node tests/control.mjs target/debug/tsuzuri` が通ります（Lane A2 はターゲット検証。統合後 T2/T3 で実行）。
 
 ## 対象外
 
@@ -680,11 +680,11 @@ GC27 は、関数ガードの `guard_predicate` を、この修正の読み方�
 
 ### 追加する受け入れ条件
 
-- [ ] 上の表のパターンが、`match` の節ですべて受理され、値の合う節だけが選ばれる。`Some (Some (-1))` と `Some ((-1, 1))` も同じである。
-- [ ] 「対象外」の `Divisible (twice 2)`・`Within (lo - 1, 9)`・`Sums (Maybe.Some (1, 1))`・`Divisible (1 | 2)` と、上に挙げた引数の式が受理される。
-- [ ] 今受理される `Divisible (k & -2 as i64)`・`((k + 1) as i64)`・`((k + 1) | 3)`・`(xs[(k + 1)])`、`Near (Some (k + 1))`・`(Some (-1))`・`(Some xs[(k + 1)])` と、`[i64]` を引数に取る `Has ([-1, k])`・`Has ([(k + 1), 2])` が、今と同じ値で受理される。`| Some (k + 1) -> …` は、今と同じ `E1020` になる。
-- [ ] 引数の中の `match`（`Divisible (1 * (match k with | Divisible ( … ) -> 2 | _ -> 3))`）を 20 段入れ子にしたパターンで、`Parser::probe` の回数が段の数の 2 乗以下である（`src/parser.rs` の `PROBES` を使う単体テスト）。
-- [ ] 上の「仕様の文書」の 2 つに規則があり、`node scripts/gen-docs.mjs --check` が通る。
+- [x] 上の表のパターンが、`match` の節ですべて受理され、値の合う節だけが選ばれる。`Some (Some (-1))` と `Some ((-1, 1))` も同じである。
+- [x] 「対象外」の `Divisible (twice 2)`・`Within (lo - 1, 9)`・`Sums (Maybe.Some (1, 1))`・`Divisible (1 | 2)` と、上に挙げた引数の式が受理される。
+- [x] 今受理される `Divisible (k & -2 as i64)`・`((k + 1) as i64)`・`((k + 1) | 3)`・`(xs[(k + 1)])`、`Near (Some (k + 1))`・`(Some (-1))`・`(Some xs[(k + 1)])` と、`[i64]` を引数に取る `Has ([-1, k])`・`Has ([(k + 1), 2])` が、今と同じ値で受理される。`| Some (k + 1) -> …` は、今と同じ `E1020` になる。
+- [x] 引数の中の `match`（`Divisible (1 * (match k with | Divisible ( … ) -> 2 | _ -> 3))`）を 20 段入れ子にしたパターンで、`Parser::probe` の回数が段の数の 2 乗以下である（`src/parser.rs` の `PROBES` を使う単体テスト）。
+- [ ] 上の「仕様の文書」の 2 つに規則があり、`node scripts/gen-docs.mjs --check` が通る（`docs/language/05-control-and-expressions.md` は更新済み。`tsuzuri-docs` と `gen-docs.mjs` は統合時に同期）。
 
 ### 反例のモデル
 
@@ -727,12 +727,12 @@ Debug.print $"{array 12} {array 14} {empty 12} {list 12} {list 14} {by 12} {by 1
 
 ### 追加する受け入れ条件
 
-- [ ] 上のプログラムが、`tsuzuri run Main.tz` の `-O0` と `-O3` で、診断なしに `1 0 0 1 0 1 0` を標準エラー出力に表示し、終了コード 0 で終わる。
-- [ ] `InSet [d, 20]` と `InSet [d - 1, d + 1]` が受理され、`d` が 12 のとき、前者は 12 に一致して 13 に一致せず、後者は 13 に一致して 12 に一致しない。
-- [ ] `InSet [1, 2] | InSet [3, 4]`・`InSet [5, 6] & k when k > 5`・`By Cfg { divisor: 7 } as whole`、変数 `divisor` を使う `By Cfg { divisor }`、`if let InSet [12, 13] = n`、関数ガードの `| InSet [12, 13] -> …` が受理される。
-- [ ] `Divisible (Int.max 2 3)`・`(24 >>> d)`・`(d ^^^ 1)`・`(d ||| 1)`・`(d &&& 6)`・`(~~~d)` が受理される（今はどれも `E0002`）。
-- [ ] `InSet [1, _]`・`InSet [1, ..rest]`・`InSet [12; 13]`・`By Cfg { divisor = 4 }`（今はどれも `E1020`）と `Some [k + 1]`（今は `E0002`）が、コンパイルエラーのままである。
-- [ ] 次のプログラムが、今と同じく `7 -9 5 6 0` と `3 100 -1` を標準エラー出力に表示する。`Some [1, b]` の `b` は、引数の `b` ではなく新しい束縛である。
+- [x] 上のプログラムが、`tsuzuri run Main.tz` の `-O0` と `-O3` で、診断なしに `1 0 0 1 0 1 0` を標準エラー出力に表示し、終了コード 0 で終わる（`tests/pattern_matching.rs` の `Edition::LATEST` Native/Wasm32 `-O0`/`-O3` で検証）。
+- [x] `InSet [d, 20]` と `InSet [d - 1, d + 1]` が受理され、`d` が 12 のとき、前者は 12 に一致して 13 に一致せず、後者は 13 に一致して 12 に一致しない。
+- [x] `InSet [1, 2] | InSet [3, 4]`・`InSet [5, 6] & k when k > 5`・`By Cfg { divisor: 7 } as whole`、変数 `divisor` を使う `By Cfg { divisor }`、`if let InSet [12, 13] = n`、関数ガードの `| InSet [12, 13] -> …` が受理される。
+- [x] `Divisible (Int.max 2 3)`・`(24 >>> d)`・`(d ^^^ 1)`・`(d ||| 1)`・`(d &&& 6)`・`(~~~d)` が受理される（今はどれも `E0002`）。
+- [x] `InSet [1, _]`・`InSet [1, ..rest]`・`InSet [12; 13]`・`By Cfg { divisor = 4 }`（今はどれも `E1020`）と `Some [k + 1]`（今は `E0002`）が、コンパイルエラーのままである。
+- [x] 次のプログラムが、今と同じく `7 -9 5 6 0` と `3 100 -1` を標準エラー出力に表示する。`Some [1, b]` の `b` は、引数の `b` ではなく新しい束縛である。
 
 ```text
 record Point { dx: i64, dy: i64 }
@@ -759,3 +759,24 @@ def payload :: i64 -> i64 = \n ->
 Debug.print $"{case (Some [1, 7]) 9} {case (Some [3]) 9} {case (Some [4, 5]) 9} {case (Some [6]) 9} {case None 9}"
 Debug.print $"{payload 43} {payload 101} {payload 7}"
 ```
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/parse_control.rs`: `pattern_argument_expression` を削除し、`(` … `)` および大文字始まりの名前の引数位置の `[` … `]`・`[|` … `|]`・`Name {` … `}` に対して、チェックポイント（`ParserCheckpoint`）上でパターンと式の両方を 1 回ずつ試す `dual_pattern` を導入。名前・リテラル・それらのタプルだけからなる値パターン（`is_active_value_pattern`）および引数以外の位置でパターンが成功した場合は式側の再解析を省略し、式側の解析結果は `speculative_pattern_depth > 0` の間 `pattern_expr_memo` に開始トークン位置でメモ化して `match` 入れ子の指数時間再解析を回避（`Parser::probe` 回数は 0）。
+  - `src/parser.rs`: `pattern_expr_memo` と `speculative_pattern_depth` を追加し、`collection_literal` / `identifier_expression`（`allow_record && !stop_at_newline`）/ `grouped_expression` でメモ再利用を実行。`probes_carry_no_records` の期待プローブ数を `80 + 41` から `41`（`type_test_ahead` 由来 80 件削除分）へ更新。
+  - `src/parse_canonical.rs`: `push_noncanonical` を `pub(super)` へ変更。
+  - `src/syntax.rs`: `PatternKind::Argument(Box<Expr>, Option<Box<Pattern>>)` へ変更し、走査関数（`in_pattern`・`visit_expressions_mut`・`visit_expressions`・`bound_names`）を更新。
+  - `src/computation.rs`: `expand_pattern` で両方の読みを持つ節の式展開が失敗したときは式側の読みを破棄してパターン側の読みのみ展開（`Some (P { dx = -1 })` に対応）。
+  - `src/control.rs`: `pattern_alternatives` と `payload_binders` は `Some(alternative)` があればパターン側を採用し、`active_argument` は常に式側を採用。
+  - `src/formatter.rs`・`src/warnings.rs`・`src/semantic.rs`・`src/repl.rs`・`src/const_type_expr.rs`: `PatternKind::Argument(_, alternative)` の両側（またはパターン側）を走査。
+  - `src/syntax_codec.rs`・`src/frontend_cache.rs`: `PatternKind::Argument` の符号化・復号を更新し、`FRONTEND_FORMAT` を `63` から `64` へ更新。
+  - テスト: `src/parser.rs`（`nested_active_pattern_match_uses_bounded_probes`）、`src/syntax_codec.rs`（`round_trips_ambiguous_argument_pattern`）、`tests/control.rs`（`ga80_dual_pattern_and_expression_arguments`）、`tests/pattern_matching.rs`（`ga80_nested_negative_literals_and_active_pattern_arguments`）、`tests/formatter.rs`（`ga80_preserves_negative_pattern_and_subtraction_spacing`）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功（警告 0 件）。
+  - `cargo nextest run --locked --profile ci --lib -E 'test(probes_carry_no_records) | test(nested_active_pattern_match_uses_bounded_probes) | test(round_trips_ambiguous_argument_pattern) | test(pins_encoding_format)'`: 4 件通過（`probes_carry_no_records` は期待値更新後に単独再実行で 1 件通過）。
+  - `cargo nextest run --locked --profile ci --test suite_frontend -E 'test(ga80_) | test(control::) | test(pattern_matching::) | test(formatter::)'`: 91 件通過。
+- 文書:
+  - 更新済み（分割章のみ）: `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`。
+  - 未実施（統合ブランチで実行）: `node scripts/gen-docs.mjs`、`_features/README.md` 台帳更新、`tsuzuri-docs` 同期（対象: `docs/expressions/active-patterns.md`）。

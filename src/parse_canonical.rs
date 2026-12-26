@@ -5,7 +5,7 @@
 use super::*;
 
 impl Parser<'_> {
-    fn push_noncanonical(&mut self, finding: Noncanonical) {
+    pub(super) fn push_noncanonical(&mut self, finding: Noncanonical) {
         let rejected = finding.kind.rejected_in(self.edition);
         if !rejected && !finding.kind.warned_in(self.edition) {
             return;

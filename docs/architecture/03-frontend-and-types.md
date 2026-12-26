@@ -150,6 +150,7 @@ Error スタブは借用（loan）を持たないため、この回復パスで�
 発散ガード束縛 `let <pattern> [: Type] = <expr> else <diverging_expr>`（B15）も構文 AST の `Binding.else_branch`（`LetElse`）と `MatchOrigin::LetElse` に保持することでフロントエンドキャッシュ（`syntax_codec.rs`）および `tsuzuri fmt`（`formatter.rs`）の往復べき等性を保ちつつ、`checker_expr.rs`（`lower_pattern_binding`）で後続ブロック残余 `<rest>` を第 1 アーム、`<diverging_expr>` をワイルドカード第 2 アームとする `TypedExprKind::Match` へ下降します。`control.rs` の `expr_diverges` が第 2 アーム全実行経路の発散性（`return`・包含ループへの `break`／`continue`・`unreachable ()`・制約なし多相ボトム戻り値関数呼び出し・全経路発散の分岐／`match`／無限 `while true`）を検証して非発散経路を `E1003` で拒否し、`exhaustiveness.rs` が反駁不可能パターンに対する到達不能 `else` アーム警告 `W1003` を報告します。
 
 パターンマッチは、左から右へと順序付けられた `Test`（判定）および `Bind`（束縛）のステップ列と、マッチ成功時の束縛元への参照へと展開されます。
+`parse_control.rs` は `(` … `)`（および大文字始まりの名前の引数位置の `[` … `]`・`[|` … `|]`・`Name {` … `}`）について、トークン先読みの判定関数を持たず、パターンと式の両方の読みを試します（GA80）。大文字始まりの名前の引数位置で両方が同じ閉じ括弧まで読めたときは `PatternKind::Argument(expr, Some(pat))` として両方を保持し、型検査（`control.rs`）が union ケースおよびペイロード位置では `pat`、認識関数の追加引数位置では `expr` を選びます（`computation.rs` の `expand_pattern` は、両方の読みを持つ節で式の展開に失敗したら式の読みだけを捨てます）。引数以外の位置ではパターンとしての読みを優先し、式だけ読めた場合は `PatternKind::Argument(expr, None)` として `E1020` で拒否します。解析中の式側の読みは開始トークン位置ごとにメモ化し（`pattern_expr_memo`）、入れ子の `match` を含む引数で再解析が指数時間にならないようにしています。
 OR パターン（`|`）では各分岐間で束縛変数名とその型を完全に一致させ、最初に成立した側でガード条件を 1 回だけ評価します。
 ガードの評価が失敗した場合は直ちに次の match 節へと進み、同一の OR パターンの別の選択肢を再試行することはありません。
 データ構造の長さ検査は各要素のロードよりも先行して行われ、共有参照を辿る場合も既存の借用規則が厳密に適用されます。
