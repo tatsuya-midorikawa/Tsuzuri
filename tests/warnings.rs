@@ -638,6 +638,128 @@ fn deprecation_warnings_reach_the_cli_and_match_with_and_without_the_frontend_ca
 }
 
 #[test]
+fn gb62_warns_on_deprecated_type_annotations_in_do_bodies_instances_and_type_apply() {
+    use std::process::Command;
+
+    let lib = "\
+namespace Lib
+
+/// @deprecated use Article
+record Item { price: i64 }
+
+def make :: i64 -> Item = \\n -> Item { price: n }
+";
+    let shop_with_cost = "\
+def cost :: i64 -> i64 = \\n ->
+    let item: Lib::Store.Item = Lib::Store.make n
+    item.price
+
+def main :: unit -> i32 = \\() ->
+    let item: Lib::Store.Item = Lib::Store.make 7
+    do! IO.puts (item.price + cost 1)
+    0
+";
+    let root = package_root(
+        "gb62",
+        &[
+            (
+                "lib/Tsuzuri.toml",
+                "[package]\nname = \"lib\"\nversion = \"0.1.0\"\n",
+            ),
+            ("lib/Store.tz", lib),
+            (
+                "shop/Tsuzuri.toml",
+                "[package]\nname = \"shop\"\nversion = \"0.1.0\"\n[dependencies]\nlib = { path = \"../lib\" }\n",
+            ),
+            ("shop/Main.tz", shop_with_cost),
+        ],
+    );
+    let shop = root.join("shop");
+    let no_cache = std::path::Path::new("");
+    let project = tsuzuri::driver::Project::load(&shop).unwrap();
+    let module = project.analyze().unwrap();
+    let expected = [
+        (
+            "Main.tz".to_owned(),
+            2,
+            26,
+            "W1005: 'Lib::Store.Item' is deprecated: use Article".to_owned(),
+        ),
+        (
+            "Main.tz".to_owned(),
+            6,
+            26,
+            "W1005: 'Lib::Store.Item' is deprecated: use Article".to_owned(),
+        ),
+    ];
+    assert_eq!(located(&project, &module.warnings), expected);
+
+    // Without `cost`, `tsuzuri check --deny-warnings shop` must still exit 1.
+    let shop_without_cost = "\
+def main :: unit -> i32 = \\() ->
+    let item: Lib::Store.Item = Lib::Store.make 7
+    do! IO.puts item.price
+    0
+";
+    std::fs::write(shop.join("Main.tz"), shop_without_cost).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["check", "--deny-warnings"])
+        .arg(&shop)
+        .env("TSUZURI_CACHE_DIR", no_cache)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("Main.tz:2:26: warning[W1005]"), "{stderr}");
+
+    // `instance` extra args, `TypeApply` (`::<...>`), and builder-named `Maybe { ... }` (once).
+    let extra = "\
+instance Mul<i64, Lib::Store.Item, i64> {
+    fn mul scale item = scale * item.price
+}
+
+def nothing :: unit -> Maybe<'a> = \\() -> None
+
+def pick :: unit -> Maybe<i64> = \\() ->
+    Maybe {
+        let item: Lib::Store.Item = Lib::Store.make 7
+        return item.price
+    }
+
+def main :: unit -> i32 = \\() ->
+    let _empty = nothing::<Lib::Store.Item> ()
+    0
+";
+    std::fs::write(shop.join("Main.tz"), extra).unwrap();
+    let project = tsuzuri::driver::Project::load(&shop).unwrap();
+    let module = project.analyze().unwrap();
+    assert_eq!(
+        located(&project, &module.warnings),
+        [
+            (
+                "Main.tz".to_owned(),
+                1,
+                30,
+                "W1005: 'Lib::Store.Item' is deprecated: use Article".to_owned(),
+            ),
+            (
+                "Main.tz".to_owned(),
+                9,
+                30,
+                "W1005: 'Lib::Store.Item' is deprecated: use Article".to_owned(),
+            ),
+            (
+                "Main.tz".to_owned(),
+                14,
+                39,
+                "W1005: 'Lib::Store.Item' is deprecated: use Article".to_owned(),
+            ),
+        ]
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn warn_unwrap_reports_maybe_and_result_get_in_root_package() {
     use std::process::Command;
 

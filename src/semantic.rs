@@ -1173,6 +1173,9 @@ pub(super) fn collect_with_declarations(
                 links,
                 true,
             );
+            for ty in constraint_types(&declaration.constraints) {
+                type_entry(&mut index, ty, module.name, names, &types, links, true);
+            }
         }
         for class in &program.classes {
             index.document(&class.name, class.doc.as_ref());
@@ -1185,6 +1188,9 @@ pub(super) fn collect_with_declarations(
                     .map_or(class.name.span, |method| method.result.span),
                 format!("class {shown}.{}", class.name.text),
             );
+            for ty in constraint_types(&class.superclasses) {
+                type_entry(&mut index, ty, module.name, names, &types, links, true);
+            }
             for method in &class.methods {
                 index.document(&method.name, method.doc.as_ref());
                 for ty in method.parameters.iter().chain([&method.result]) {
@@ -1213,6 +1219,13 @@ pub(super) fn collect_with_declarations(
                 links,
                 true,
             );
+            for ty in instance
+                .extra_args
+                .iter()
+                .chain(constraint_types(&instance.constraints))
+            {
+                type_entry(&mut index, ty, module.name, names, &types, links, true);
+            }
             index.symbol(
                 &instance.class,
                 5,
@@ -1323,20 +1336,8 @@ pub(super) fn collect_with_declarations(
                     let span = expression.span;
                     names_in_parentheses.insert((span.source, span.start, span.end), name.span);
                 }
-                let annotations: Vec<&TypeExpr> = match &expression.kind {
-                    ExprKind::Block { bindings, .. } => bindings
-                        .iter()
-                        .filter_map(|binding| binding.annotation.as_ref())
-                        .collect(),
-                    ExprKind::ArenaCyclic(cyclic) => cyclic
-                        .bindings
-                        .iter()
-                        .filter_map(|(_, ann, _)| ann.as_ref())
-                        .collect(),
-                    ExprKind::Cast(_, ty) => vec![ty],
-                    ExprKind::NewArray(ty, ..) | ExprKind::NewList(ty, ..) => vec![&**ty],
-                    _ => Vec::new(),
-                };
+                let mut annotations = Vec::new();
+                expression_annotations(expression, &mut annotations);
                 for ty in annotations {
                     type_entry(&mut index, ty, module.name, names, &types, links, false);
                 }
@@ -1636,8 +1637,14 @@ pub(super) fn collect_type_uses(
                 visit_ty(&parameter.ty);
             }
             visit_ty(&declaration.result);
+            for ty in constraint_types(&declaration.constraints) {
+                visit_ty(ty);
+            }
         }
         for class in &program.classes {
+            for ty in constraint_types(&class.superclasses) {
+                visit_ty(ty);
+            }
             for method in &class.methods {
                 for ty in method.parameters.iter().chain([&method.result]) {
                     visit_ty(ty);
@@ -1646,6 +1653,13 @@ pub(super) fn collect_type_uses(
         }
         for instance in &program.instances {
             visit_ty(&instance.ty);
+            for ty in instance
+                .extra_args
+                .iter()
+                .chain(constraint_types(&instance.constraints))
+            {
+                visit_ty(ty);
+            }
         }
     }
     let mut decl_offset = 0usize;
@@ -1698,24 +1712,10 @@ pub(super) fn collect_type_uses(
                 let mut visit_ty = |ty: &TypeExpr| {
                     walk_type_expr(&mut raw, ty, module.name, names, &types, &links)
                 };
-                match &expression.kind {
-                    ExprKind::Block { bindings, .. } => {
-                        for binding in bindings {
-                            if let Some(ann) = &binding.annotation {
-                                visit_ty(ann);
-                            }
-                        }
-                    }
-                    ExprKind::ArenaCyclic(cyclic) => {
-                        for (_, ann, _) in &cyclic.bindings {
-                            if let Some(ann) = ann {
-                                visit_ty(ann);
-                            }
-                        }
-                    }
-                    ExprKind::Cast(_, ty) => visit_ty(ty),
-                    ExprKind::NewArray(ty, ..) | ExprKind::NewList(ty, ..) => visit_ty(ty),
-                    _ => {}
+                let mut annotations = Vec::new();
+                expression_annotations(expression, &mut annotations);
+                for ty in annotations {
+                    visit_ty(ty);
                 }
                 let mut tested = Vec::new();
                 type_tests(expression, &mut tested);
@@ -2249,6 +2249,73 @@ fn implicit_dereference(expression: &TypedExpr) -> bool {
 /// arms of a `match`, of a function with guards and of a handler, the pattern of a `for`, and the
 /// statements of a computation. The expressions inside those patterns and statements are visited
 /// by themselves.
+fn constraint_types(constraints: &[ConstraintExpr]) -> impl Iterator<Item = &TypeExpr> {
+    constraints
+        .iter()
+        .flat_map(|constraint| std::iter::once(&constraint.ty).chain(&constraint.extra_args))
+}
+
+fn expression_annotations<'e>(expression: &'e Expr, found: &mut Vec<&'e TypeExpr>) {
+    match &expression.kind {
+        ExprKind::Block { bindings, .. } => {
+            found.extend(
+                bindings
+                    .iter()
+                    .filter_map(|binding| binding.annotation.as_ref()),
+            );
+        }
+        ExprKind::ArenaCyclic(cyclic) => {
+            found.extend(
+                cyclic
+                    .bindings
+                    .iter()
+                    .filter_map(|(_, ann, _)| ann.as_ref()),
+            );
+        }
+        ExprKind::Cast(_, ty) => found.push(ty),
+        ExprKind::NewArray(ty, ..) | ExprKind::NewList(ty, ..) => found.push(ty),
+        ExprKind::TypeApply(_, args) => found.extend(args.iter()),
+        ExprKind::Computation(_, block) => computation_annotations(block, found),
+        _ => {}
+    }
+}
+
+fn computation_annotations<'e>(block: &'e ComputationBlock, found: &mut Vec<&'e TypeExpr>) {
+    use ComputationStatementKind::*;
+    for statement in &block.statements {
+        match &statement.kind {
+            Let(binding, _) => found.extend(binding.annotation.as_ref()),
+            LetAnd(bindings) => {
+                found.extend(
+                    bindings
+                        .iter()
+                        .filter_map(|binding| binding.annotation.as_ref()),
+                );
+            }
+            Match(_, arms) => {
+                for arm in arms {
+                    computation_annotations(&arm.body, found);
+                }
+            }
+            If(_, then_block, else_block) => {
+                computation_annotations(then_block, found);
+                if let Some(block) = else_block {
+                    computation_annotations(block, found);
+                }
+            }
+            IfLet(if_let) => {
+                computation_annotations(&if_let.then_branch, found);
+                if let Some(block) = &if_let.else_branch {
+                    computation_annotations(block, found);
+                }
+            }
+            For(_, _, body) | While(_, body) => computation_annotations(body, found),
+            WhileLet(while_let) => computation_annotations(&while_let.body, found),
+            Do(_) | Operation(..) | Expression(_) => {}
+        }
+    }
+}
+
 fn type_tests<'e>(expression: &'e Expr, found: &mut Vec<&'e TypeExpr>) {
     match &expression.kind {
         ExprKind::Match { arms, .. } => {

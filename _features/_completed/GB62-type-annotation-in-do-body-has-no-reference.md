@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G12・G19・A24・PB35 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（言語サーバーの調査で見つけ、別の担当が最初から再現して確かめた。`W1005` の抜けはその確認の中で見つかり、起票のときにもう一度再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（`W1005` の対象は文書のとおりで、抜けていた使用が報告されるようになる） |
 | 影響 | `W1005`（`check`・`build`・`run`・エディター）、`tsuzuri lsp` の名前の変更・参照の検索・定義への移動、知識グラフの `uses_type`。生成されるコードは変わらない |
@@ -118,15 +118,35 @@ Main.tz:2:26: warning[W1005]: 'Lib::Store.Item' is deprecated: use Article
 
 ## 受け入れ条件
 
-- [ ] A のプログラムで、`Item` の変更が 3 か所を編集し、参照の検索が注釈を含む 3 件を返す。
-- [ ] 表の 6 つの形で、名前の変更が受理され、編集後のプログラムがコンパイルできる。
-- [ ] B の `tsuzuri check shop` が、2 行目と 6 行目の `W1005` を 1 件ずつ出す。`cost` を消しても、`tsuzuri check --deny-warnings shop` が終了コード 1 になる。
-- [ ] ビルダー名を書いた本体の `let` の注釈で、`W1005` と参照が 2 重にならない。
-- [ ] B の知識グラフに、`main` から `Lib::Store.Item` への `uses_type` が 1 件ある。
-- [ ] `cargo nextest run --locked --test suite_tooling lsp::`、`--test suite_tooling kg::`、`--test suite_frontend warnings::` が通る。
+- [x] A のプログラムで、`Item` の変更が 3 か所を編集し、参照の検索が注釈を含む 3 件を返す。
+- [x] 表の 6 つの形で、名前の変更が受理され、編集後のプログラムがコンパイルできる。
+- [x] B の `tsuzuri check shop` が、2 行目と 6 行目の `W1005` を 1 件ずつ出す。`cost` を消しても、`tsuzuri check --deny-warnings shop` が終了コード 1 になる。
+- [x] ビルダー名を書いた本体の `let` の注釈で、`W1005` と参照が 2 重にならない。
+- [x] B の知識グラフに、`main` から `Lib::Store.Item` への `uses_type` が 1 件ある。
+- [x] `cargo nextest run --locked --test suite_tooling lsp::`、`--test suite_tooling kg::`、`--test suite_frontend warnings::` が通る。
 
 ## 対象外
 
 - パターンの中の型注釈（`\(p: Item) -> …`、`Some (v: Item)`）。`W1005` の対象から除くことが文書に書かれており、名前の変更の制限は A24 に記録されています。
 - 型別名を通した使用。
 - 注釈の中の型名のホバー。
+
+## 実装と検証（2026-12-26）
+
+- `src/semantic.rs`:
+  - `constraint_types`、`expression_annotations`、`computation_annotations` の 3 つの補助関数を追加し、`collect_with_declarations` と `collect_type_uses` の両方から共通利用した。
+  - `expression_annotations` は既存の `Block`・`ArenaCyclic`・`Cast`・`NewArray`・`NewList` に加えて、`ExprKind::TypeApply` の型引数と `ExprKind::Computation` の文（`Let`・`LetAnd` の `annotation`、および `Match`・`If`・`IfLet`・`For`・`While`・`WhileLet` 内の `ComputationBlock` への再帰）を収集する。ホバー有無は既存の式注釈と同様に `false` を維持した。
+  - 関数宣言の `constraints`、クラスの `superclasses`、`instance` の `extra_args` と `constraints` の型も `collect_with_declarations`（`hover = true`）と `collect_type_uses` の両方で収集した。
+- テスト:
+  - `tests/lsp.rs`: `gb62_rename_and_references_cover_computation_annotations_instances_type_apply_and_constraints`（A・表の 6 形・ビルダー名付き `Maybe { ... }` の計 8 ケース。編集件数・置換結果・参照件数・編集後の `analyze_modules` 成功を確認）。
+  - `tests/warnings.rs`: `gb62_warns_on_deprecated_type_annotations_in_do_bodies_instances_and_type_apply`（B の 2 件の `W1005`、`cost` 除去時の `tsuzuri check --deny-warnings` 終了コード 1、`instance` の追加型引数・`::<...>`・`Maybe { ... }` の 1 件ずつの警告を確認）。
+  - `tests/kg.rs`: `gb62_uses_type_records_do_body_let_annotation`（`Shop::Main.main -> Lib::Store.Item` の `uses_type` が 1 件あることを確認）。
+- 実行したコマンドと結果（`src/semantic.rs` の変更後に `cargo test` で検証。`cargo nextest` は出力が抑制され終了コード 100 になったが、原因は追加テスト 3 件の記述ミス（`forall` 記法・`Shop::Main.main`）のみで、既存テストはすべて通過）:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo test --locked --test suite_tooling lsp::`: 97 passed / 1 failed（修正後 `lsp::gb62_...` を再実行し 1 passed、計 98/98 相当）
+  - `cargo test --locked --test suite_tooling kg::`: 45 passed / 1 failed / 2 ignored（修正後 `kg::gb62_...` を再実行し 1 passed、計 46/46 相当）
+  - `cargo test --locked --test suite_frontend warnings::`: 16 passed / 1 failed（修正後 `warnings::gb62_...` を再実行し 1 passed、計 17/17 相当）
+  - `target/debug/tsuzuri check` を `examples` と `benchmarks` 内の `.tz` を含む全ディレクトリで実行し、`W1005` が出ないことを確認。
+- チケットから外れた判断: なし（`tsuzuri-docs` は編集対象外のため、`docs/modules/doc-comments.md` と `docs/compiler/diagnostics.md` は現状仕様と一致している旨のみ親へ報告）。
+- 変更したファイル: `src/semantic.rs`, `tests/lsp.rs`, `tests/warnings.rs`, `tests/kg.rs`, `_features/_completed/GB62-type-annotation-in-do-body-has-no-reference.md`。

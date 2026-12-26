@@ -5574,3 +5574,116 @@ Debug.print (k (ops_of 1) 0 5)\n";
     assert_eq!(hints[0]["position"], json!({"line": 8, "character": 69}));
     assert_eq!(hints[0]["label"], json!("copy (local)"));
 }
+
+#[test]
+fn gb62_rename_and_references_cover_computation_annotations_instances_type_apply_and_constraints() {
+    use serde_json::json;
+
+    let check_case = |label: &str,
+                      source: &str,
+                      needle: &str,
+                      from: &str,
+                      to: &str,
+                      count: usize| {
+        let mut uri = String::new();
+        let responses = scripted(&[("Main.tz", source)], "utf-16", |path| {
+            uri = path("Main.tz");
+            vec![
+                rename_request(1, &uri, source, needle, to),
+                json!({"id": 2, "method": "textDocument/references", "params": {"textDocument": {"uri": uri}, "position": position(source, needle, "utf-16"), "context": {"includeDeclaration": true}}}),
+            ]
+        });
+        let edits = responses[0]["result"]["changes"][uri.as_str()]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: {:?}", responses[0]));
+        assert_eq!(edits.len(), count, "{label}: {edits:?}");
+        let renamed = apply_text_edits(source, edits);
+        assert_eq!(renamed, source.replace(from, to), "{label}");
+        let references = responses[1]["result"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: {:?}", responses[1]));
+        assert_eq!(references.len(), count, "{label}: {references:?}");
+        analyze_modules(&[("Main.tz", &renamed)])
+            .unwrap_or_else(|err| panic!("{label}: renamed source failed to analyze: {err:?}"));
+    };
+
+    // Case A: `let item: Item = ...` in a `do!` body.
+    check_case(
+        "do_let",
+        "record Item { price: i64 }\n\ndef main :: unit -> i32 = \\() ->\n    let item: Item = Item { price: 7 }\n    do! IO.puts item.price\n    0\n",
+        "Item {",
+        "Item",
+        "Entry",
+        3,
+    );
+
+    // Table row 1: `let!` and `and!` annotations inside a computation body.
+    check_case(
+        "let_bang_and_bang",
+        "record Item { price: i64 }\n\ndef load :: unit -> Maybe<Item> = \\() -> Some (Item { price: 7 })\n\ndef total :: unit -> Maybe<i64> = \\() ->\n    let! item: Item = load ()\n    and! extra: Item = load ()\n    return item.price + extra.price\n",
+        "Item {",
+        "Item",
+        "Entry",
+        5,
+    );
+
+    // Table row 2: `let` annotations inside `for`, `while`, and `if` within a `do!` body.
+    check_case(
+        "nested_computation_blocks",
+        "record Item { price: i64 }\n\ndef main :: unit -> i32 = \\() ->\n    let mut sum = 0\n    for i in 0 .. 2 do\n        let a: Item = Item { price: i }\n        do! IO.puts a.price\n        sum = sum + a.price\n    while sum < 0 do\n        let b: Item = Item { price: sum }\n        do! IO.puts b.price\n        sum = sum + 1\n    if sum >= 0 then\n        let c: Item = Item { price: sum }\n        do! IO.puts c.price\n    0\n",
+        "Item {",
+        "Item",
+        "Entry",
+        7,
+    );
+
+    // Table row 3: script-form `Main.tz` with `let item: Item = ...` followed by `do!`.
+    check_case(
+        "script_do",
+        "record Item { price: i64 }\nlet item: Item = Item { price: 7 }\ndo! IO.puts item.price\n0\n",
+        "Item {",
+        "Item",
+        "Entry",
+        3,
+    );
+
+    // Table row 4: second and later type arguments in `instance Mul<i64, Vec2, Vec2>`.
+    check_case(
+        "instance_extra_args",
+        "record Vec2 { x: i64 }\ninstance Mul<i64, Vec2, Vec2> {\n    fn mul k v = Vec2 { x: k * v.x }\n}\n",
+        "Vec2 {",
+        "Vec2",
+        "Pair2",
+        4,
+    );
+
+    // Table row 5: explicit type argument in `nothing::<Item> ()`.
+    check_case(
+        "type_apply",
+        "record Item { price: i64 }\ndef nothing :: unit -> Maybe<'a> = \\() -> None\ndef main :: unit -> i32 = \\() ->\n    let _x = nothing::<Item> ()\n    0\n",
+        "Item {",
+        "Item",
+        "Entry",
+        2,
+    );
+
+    // Table row 6: constraint type argument in `Iterator<'a, Item> =>`.
+    check_case(
+        "constraint_extra_arg",
+        "record Item { price: i64 }\ndef total :: Iterator<'a, Item> => own 'a -> i64 = \\it ->\n    let _ = it\n    0\n",
+        "Item {",
+        "Item",
+        "Entry",
+        2,
+    );
+
+    // Builder-named body `Maybe { ... }` must not duplicate references.
+    check_case(
+        "builder_named_maybe",
+        "record Item { price: i64 }\ndef pick :: unit -> Maybe<i64> = \\() ->\n    Maybe {\n        let item: Item = Item { price: 7 }\n        return item.price\n    }\n",
+        "Item {",
+        "Item",
+        "Entry",
+        3,
+    );
+}
