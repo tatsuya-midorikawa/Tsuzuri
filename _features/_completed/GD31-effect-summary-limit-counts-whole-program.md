@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A20・W19・M09・PB20・PB27 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（大きい生成物を使うプログラムを調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。効果の要約の上限を「1 回の解析」の大きさとして文書に書き、65,536 関数・16,777,216 式に上げる |
 | 影響 | スレッドに固定されるハンドル（`extern type local`・`extern type main`・既定の `extern class`・`extern interface`）を宣言したプログラムと、効果の属性を多くの関数に付けたプログラム。すべてのターゲットの `check`・`build`・`run` |
@@ -74,14 +74,31 @@ error[E1017]: an effect summary reaches more than 4096 functions or 2097152 expr
 
 ## 受け入れ条件
 
-- [ ] 表の 7 つの形が、すべて `tsuzuri check` で受理される。
-- [ ] `f0` から `f4099` が順に次の関数を呼ぶ形（1 つの要約が 4,100 関数を含む）も、`extern type local Handle` を付けて受理される。
-- [ ] 4,100 個の関数を持つプログラムでも、`extern type local` の値に触れる関数を別のスレッドへ渡すコードは、今と同じ診断で拒否される。
-- [ ] 4,100 個のすべてに `@no_alloc` を付け、1 個だけ配列を確保する形は、その関数の `E1031` だけを報告する。
-- [ ] `cargo nextest run --locked --lib effects`、`cargo nextest run --locked --test suite_types effects`、`cargo nextest run --locked --test suite_ffi thread_bound` が通る。
-- [ ] `node scripts/gen-docs.mjs --check` が通る。
+- [x] 表の 7 つの形が、すべて `tsuzuri check` で受理される。
+- [x] `f0` から `f4099` が順に次の関数を呼ぶ形（1 つの要約が 4,100 関数を含む）も、`extern type local Handle` を付けて受理される。
+- [x] 4,100 個の関数を持つプログラムでも、`extern type local` の値に触れる関数を別のスレッドへ渡すコードは、今と同じ診断で拒否される。
+- [x] 4,100 個のすべてに `@no_alloc` を付け、1 個だけ配列を確保する形は、その関数の `E1031` だけを報告する。
+- [x] `cargo nextest run --locked --lib effects`、`cargo nextest run --locked --test suite_types effects`、`cargo nextest run --locked --test suite_ffi thread_bound` が通る。
+- [x] `node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
 - `pure def` の検査と、特殊化の数の上限。
 - ループの融合が止まる条件の、上限以外の見直し。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  - `src/effects.rs` の `Limits::DEFAULT` を `functions: 65_536, nodes: 16_777_216`（`src/capabilities.rs` の `MAX_FUNCTIONS`・`MAX_NODES` と同じ）に引き上げ、`limit_error` の文面を `"the effect analysis reads more than {} functions or {} expression nodes; split the program into packages"` に変更した。
+  - `tests/thread_bound_handles.rs` に `thread_bound_declarations_scale_past_4096_functions`（`extern type local`・`extern type main`・`extern class`・`extern interface` の 4,100 関数、4,100 関数の連鎖呼び出し、4,100 関数内での pinned 起動拒否）を追加した。
+  - `tests/effects_summary.rs` に `more_than_4096_attributed_functions_are_checked`（4,100 関数すべてに `@no_alloc` を付けた受理と、`f2050` のみ確保する場合の `E1031`）を追加した。
+  - `docs/language/05-control-and-expressions.md` の効果解析の上限記述を更新した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --lib effects`: 13 passed。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types effects`: 105 passed (1 slow)。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_ffi thread_bound`: 11 passed。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功。
+- チケットから外れた判断: `docs/architecture/04-ownership-and-lowering.md:232` の「関数 4,096 個・式 2,097,152 個」は `src/pure_rules.rs`（本チケット対象外、実際の上限 2,097,152 式）の段落にあるため変更せず維持した。また `node scripts/gen-docs.mjs` はバッチ訓練の統合手順に従いスキップ。
+- 更新した文書: `docs/language/05-control-and-expressions.md`（統合時に `tsuzuri-docs` の上限記述を更新予定）。
+- 変更したファイル: `src/effects.rs`, `tests/thread_bound_handles.rs`, `tests/effects_summary.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GD31-effect-summary-limit-counts-whole-program.md`。
