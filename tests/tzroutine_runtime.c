@@ -28,6 +28,9 @@ static void hires_hook_cond_wait(CONDITION_VARIABLE *c, SRWLOCK *m, int64_t ns);
 /* TZ10: a test pauses sysmon's kick between its read of the gate and its signal. */
 static void urgent_kick_pause(void) __attribute__((unused));
 #define TZR_KICK_PAUSE() urgent_kick_pause()
+/* GC19: a test pauses tzr_injectglist after pushing to the ring, before tzr_wakep. */
+static void gc19_inject_pause(void) __attribute__((unused));
+#define TZR_INJECT_PAUSE() gc19_inject_pause()
 /* TZ16: every build lists its Ms (tzr_sched.allm), so that a failed check can print them. */
 #define TZR_TEST_INTROSPECTION 1
 #include "../src/runtime/tzroutine.c"
@@ -5544,6 +5547,225 @@ static void test_anchor_shared_deadlock(void) {
     printf("anchor shared deadlock: ok\n");
 }
 
+/* ---------------------------------------------------------------- GC19: wake idle P after handoff, yield, inject */
+
+static _Atomic int gc19_inject_arm;
+static _Atomic int gc19_inject_paused;
+static _Atomic int gc19_inj_go;
+static void gc19_inject_pause(void) {
+    if (!atomic_exchange(&gc19_inject_arm, 0)) return;
+    atomic_store(&gc19_inject_paused, 1);
+    atomic_store(&gc19_inj_go, 1);
+    int64_t deadline = tzr_nanotime() + 10000000000LL;
+    while (atomic_load(&tzr_sched.npidle) == 0 && tzr_nanotime() < deadline) tzr_os_yield();
+}
+
+static _Atomic int gc19_blockers_ready;
+static _Atomic int gc19_a_ready;
+static _Atomic int gc19_b_spawned;
+static _Atomic int gc19_child_ran;
+static _Atomic int gc19_done;
+static tzr_chan *gc19_lock_ch;
+
+static void gc19_wait_flag(_Atomic int *flag) {
+    int64_t deadline = tzr_nanotime() + 10000000000LL;
+    while (!atomic_load(flag)) {
+        CHECK(tzr_nanotime() < deadline);
+        tzr_os_yield();
+    }
+}
+
+static void gc19_extra_blocker(void *env) {
+    (void)env;
+    atomic_fetch_add(&gc19_blockers_ready, 1);
+    gc19_wait_flag(&gc19_done);
+}
+
+static void gc19_handoff_child(void *env) {
+    (void)env;
+    atomic_store(&gc19_child_ran, 1);
+}
+
+static void gc19_handoff_a(void *env) {
+    int locked = (int)(uintptr_t)env;
+    atomic_store(&gc19_a_ready, 1);
+    gc19_wait_flag(&gc19_b_spawned);
+    if (locked) {
+        tsuzuri_tz_lock_thread();
+        int64_t v = 0;
+        CHECK(tsuzuri_tz_chan_recv(gc19_lock_ch, &v, 1) == TZR_OK);
+        tsuzuri_tz_unlock_thread();
+    } else {
+        tsuzuri_tz_blocking_enter();
+        gc19_wait_flag(&gc19_done);
+        tsuzuri_tz_blocking_exit();
+    }
+}
+
+static void gc19_handoff_b(void *env) {
+    int locked = (int)(uintptr_t)env;
+    gc19_wait_flag(&gc19_a_ready);
+    while (atomic_load(&gc19_blockers_ready) < tzr_sched.nprocs - 2) tzr_os_yield();
+    tsuzuri_tz_go(gc19_handoff_child, NULL);
+    atomic_store(&gc19_b_spawned, 1);
+    gc19_wait_flag(&gc19_child_ran);
+    atomic_store(&gc19_done, 1);
+    if (locked) {
+        int64_t v = 1;
+        CHECK(tsuzuri_tz_chan_send(gc19_lock_ch, &v, 1) == TZR_OK);
+    }
+}
+
+static void test_blocking_handoff_ring(void) {
+    tzr_start();
+    if (tzr_sched.nprocs < 2) {
+        printf("blocking handoff ring: skipped (P=%d)\n", tzr_sched.nprocs);
+        return;
+    }
+    for (int locked = 0; locked < 2; locked++) {
+        atomic_store(&gc19_blockers_ready, 0);
+        atomic_store(&gc19_a_ready, 0);
+        atomic_store(&gc19_b_spawned, 0);
+        atomic_store(&gc19_child_ran, 0);
+        atomic_store(&gc19_done, 0);
+        gc19_lock_ch = chan_make(8, 0);
+        void *scope = tsuzuri_tz_scope_enter();
+        for (int i = 0; i < tzr_sched.nprocs - 2; i++) tsuzuri_tz_go(gc19_extra_blocker, NULL);
+        tsuzuri_tz_go(gc19_handoff_a, (void *)(uintptr_t)locked);
+        tsuzuri_tz_go(gc19_handoff_b, (void *)(uintptr_t)locked);
+        tsuzuri_tz_boundary_leave(scope);
+        CHECK(atomic_load(&gc19_child_ran) == 1);
+        free(gc19_lock_ch);
+    }
+    printf("blocking handoff ring: ok\n");
+}
+
+static _Atomic int gc19_yield_c_ran;
+static _Atomic int gc19_yield_a_back;
+
+static void gc19_yield_child(void *env) {
+    (void)env;
+    atomic_store(&gc19_yield_c_ran, 1);
+    gc19_wait_flag(&gc19_yield_a_back);
+}
+
+static void gc19_yield_parent(void *env) {
+    (void)env;
+    /* Wait until the other P is idle, suppress tzr_wakep via nmspinning during spawn, then yield. */
+    int64_t deadline = tzr_nanotime() + 10000000000LL;
+    while (atomic_load(&tzr_sched.npidle) == 0 && tzr_nanotime() < deadline) tzr_os_yield();
+    CHECK(atomic_load(&tzr_sched.npidle) > 0);
+    atomic_fetch_add(&tzr_sched.nmspinning, 1);
+    tsuzuri_tz_go(gc19_yield_child, NULL);
+    atomic_fetch_sub(&tzr_sched.nmspinning, 1);
+    tsuzuri_tz_yield();
+    atomic_store(&gc19_yield_a_back, 1);
+}
+
+static void test_yield_wakes(void) {
+    tzr_start();
+    if (tzr_sched.nprocs < 2) {
+        printf("yield wakes: skipped (P=%d)\n", tzr_sched.nprocs);
+        return;
+    }
+    atomic_store(&gc19_yield_c_ran, 0);
+    atomic_store(&gc19_yield_a_back, 0);
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(gc19_yield_parent, NULL);
+    tsuzuri_tz_boundary_leave(scope);
+    CHECK(atomic_load(&gc19_yield_c_ran) == 1 && atomic_load(&gc19_yield_a_back) == 1);
+    printf("yield wakes: ok\n");
+}
+
+static _Atomic int gc19_inj_ug_ran;
+static tzr_chan *gc19_inj_lg_ch;
+static tzr_chan *gc19_inj_ug_ch;
+static _Atomic(tzr_g *) gc19_inj_lg;
+static _Atomic(tzr_g *) gc19_inj_ug;
+
+static void gc19_inj_locked_worker(void *env) {
+    (void)env;
+    tsuzuri_tz_lock_thread();
+    atomic_store(&gc19_inj_lg, tzr_this_m()->curg);
+    int64_t v = 0;
+    CHECK(tsuzuri_tz_chan_recv(gc19_inj_lg_ch, &v, 1) == TZR_OK && v == 7);
+    tsuzuri_tz_unlock_thread();
+}
+
+static void gc19_inj_unlocked_worker(void *env) {
+    (void)env;
+    atomic_store(&gc19_inj_ug, tzr_this_m()->curg);
+    int64_t v = 0;
+    CHECK(tsuzuri_tz_chan_recv(gc19_inj_ug_ch, &v, 1) == TZR_OK && v == 9);
+    atomic_store(&gc19_inj_ug_ran, 1);
+}
+
+static void gc19_inj_filler(void *env) {
+    (void)env;
+    while (!atomic_load(&gc19_inj_go)) tzr_os_yield();
+}
+
+static void gc19_inj_driver(void *env) {
+    (void)env;
+    /* Wait until both target Gs are parked and all other Ps are occupied by fillers. */
+    tzr_g *lg = NULL, *ug = NULL;
+    while ((lg = atomic_load(&gc19_inj_lg)) == NULL || (ug = atomic_load(&gc19_inj_ug)) == NULL) tzr_os_yield();
+    while (atomic_load(&lg->status) != TZR_G_WAITING || atomic_load(&ug->status) != TZR_G_WAITING) tzr_os_yield();
+    while (atomic_load(&tzr_sched.npidle) != 0) tzr_os_yield();
+    /* Dequeue both waiters properly, then inject together while a P turns idle. */
+    tzr_lock_acquire(&gc19_inj_lg_ch->lock);
+    tzr_sudog *ls = tzr_dequeue(&gc19_inj_lg_ch->recvq);
+    CHECK(ls != NULL && ls->g == lg);
+    *(int64_t *)ls->elem = 7;
+    ls->success = 1;
+    lg->param = ls;
+    tzr_lock_release(&gc19_inj_lg_ch->lock);
+    tzr_lock_acquire(&gc19_inj_ug_ch->lock);
+    tzr_sudog *us = tzr_dequeue(&gc19_inj_ug_ch->recvq);
+    CHECK(us != NULL && us->g == ug);
+    *(int64_t *)us->elem = 9;
+    us->success = 1;
+    ug->param = us;
+    tzr_lock_release(&gc19_inj_ug_ch->lock);
+    tzr_g_list batch = {0};
+    lg->link = ug;
+    ug->link = NULL;
+    batch.head = lg;
+    batch.tail = ug;
+    batch.count = 2;
+    atomic_store(&gc19_inject_arm, 1);
+    tzr_injectglist(&batch);
+    atomic_store(&gc19_inj_go, 1);
+    /* Hold this P until ug actually runs on the P that turned idle during TZR_INJECT_PAUSE. */
+    gc19_wait_flag(&gc19_inj_ug_ran);
+}
+
+static void test_inject_locked(void) {
+    tzr_start();
+    if (tzr_sched.nprocs < 3) {
+        printf("inject locked: skipped (P=%d)\n", tzr_sched.nprocs);
+        return;
+    }
+    atomic_store(&gc19_inject_arm, 0);
+    atomic_store(&gc19_inject_paused, 0);
+    atomic_store(&gc19_inj_go, 0);
+    atomic_store(&gc19_inj_ug_ran, 0);
+    gc19_inj_lg = NULL;
+    gc19_inj_ug = NULL;
+    gc19_inj_lg_ch = chan_make(8, 0);
+    gc19_inj_ug_ch = chan_make(8, 0);
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_go(gc19_inj_locked_worker, NULL);
+    tsuzuri_tz_go(gc19_inj_unlocked_worker, NULL);
+    for (int i = 0; i < tzr_sched.nprocs - 1; i++) tsuzuri_tz_go(gc19_inj_filler, NULL);
+    tsuzuri_tz_go(gc19_inj_driver, NULL);
+    tsuzuri_tz_boundary_leave(scope);
+    CHECK(atomic_load(&gc19_inject_paused) == 1 && atomic_load(&gc19_inj_ug_ran) == 1);
+    free(gc19_inj_lg_ch);
+    free(gc19_inj_ug_ch);
+    printf("inject locked: ok\n");
+}
+
 static void anchor_pin_worker(void *env) {
     (void)env;
     int64_t tok = anchor_new_i64(314);
@@ -5722,6 +5944,9 @@ int main(int argc, char **argv) {
     RUN("anchor_pin", test_anchor_pin());
     RUN("anchor_shared", test_anchor_shared());
     RUN("anchor_shared_deadlock", test_anchor_shared_deadlock());
+    RUN("blocking_handoff_ring", test_blocking_handoff_ring());
+    RUN("yield_wakes", test_yield_wakes());
+    RUN("inject_locked", test_inject_locked());
     RUN("long_sleep", test_long_sleep()); /* last: its sleeper never ends */
     printf("all passed\n");
     return 0;

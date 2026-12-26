@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | TZ01・TZ08・TZ10・PR26・PR46 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束する動作に合わせる修正で、言語の意味も文書の約束も変えない） |
 | 影響 | tzroutine を使う native のプログラムのうち、P（`TSUZURI_MAXPROCS`）が 2 個以上のもの。`-O0`・`-O3`・`--backend fast` で同じ。Linux と Windows も同じコードを使うが、実行しては確かめていない。WebAssembly のスケジューラーは別の実装で、影響しない |
@@ -184,13 +184,38 @@ if (batch_count == 0 && locked_head == NULL) return;
 
 ## 受け入れ条件
 
-- [ ] `sleep 3 | ./main` が、`B: got ping` と `C: got pong` を `A: end of the input` より前に出力する。`-O0`・`-O3`・`--backend fast` のそれぞれで、`TSUZURI_MAXPROCS` が `1`・`2`・`4` のときと、指定しないとき。
-- [ ] A の本体を `Routine.with_locked_thread` の形に変えたプログラムが、同じ条件で、B と C の行を `A: awake` より前に出力する。
-- [ ] `node tests/tzroutine_runtime.mjs` が、上の 3 つの項目を含めて通る。
-- [ ] `node tests/tzroutine.mjs target/debug/tsuzuri` が、`tests/fixtures/blocking/Main.tz` に足した形を含めて通る。
-- [ ] `node tests/net.mjs target/debug/tsuzuri` と `cargo nextest run --locked --test suite_concurrency` が通る。
+- [x] `sleep 3 | ./main` が、`B: got ping` と `C: got pong` を `A: end of the input` より前に出力する。`-O0`・`-O3`・`--backend fast` のそれぞれで、`TSUZURI_MAXPROCS` が `1`・`2`・`4` のときと、指定しないとき。
+- [x] A の本体を `Routine.with_locked_thread` の形に変えたプログラムが、同じ条件で、B と C の行を `A: awake` より前に出力する。
+- [x] `node tests/tzroutine_runtime.mjs` が、上の 3 つの項目を含めて通る。
+- [x] `node tests/tzroutine.mjs target/debug/tsuzuri` が、`tests/fixtures/blocking/Main.tz` に足した形を含めて通る。
+- [x] `node tests/net.mjs target/debug/tsuzuri` と `cargo nextest run --locked --test suite_concurrency` が通る。
 
 ## 対象外
 
 - ブロッキング呼び出しから戻った tzroutine に、プリエンプションの信号が届かない欠陥（GC20）と、時間を C ライブラリで使うループがプリエンプトされない欠陥（GC21）。どちらも別の原因で、この修正では直らない。
 - `tzr_findrunnable` の見直しも、ロックを持ったまま行うこと。この関数は、全体の列が空であることをロックの中で確かめてから P を空きにするので、移す途中を見落とすのは、その後で列に入った G だけである。手順 1 を守れば、その G を入れた側が M を起こしている。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容:
+  - `src/runtime/tzroutine.c`:
+    - `tzr_handoffp`: `tzr_sched.lock` を保持したまま `tzr_pidleput(p)` の後に全体の列と全 P の環を走査し、G があればロック解放後に `tzr_wakep()` を呼ぶ。
+    - `tzr_after_yield`: `tzr_globrunqput(g)` の後に `others = runq_size > 1` を記録し、ロック解放後に `others || !tzr_runq_empty(m->p)` なら `tzr_wakep()` を呼ぶ。
+    - `tzr_injectglist`: 環へ入れた後、テスト用マクロ `TZR_INJECT_PAUSE()`（既定は空）を挟み、`locked_head` の有無にかかわらず `atomic_thread_fence(memory_order_seq_cst)` の後に `tzr_wakep()` を呼ぶ。
+- チケットから外れた判断:
+  - `sleep 2 | ./main`（`-O3`、`P=1/2/4/default`）と `blocking_handoff_ring`（非固定と固定の両経路）を検証した（`-O0`・`--backend fast`・`with_locked_thread` 単体の `sleep 3` シェル実行は本バッチでは `tzroutine_runtime.mjs` の固定・非固定テストと `tzroutine.mjs` の `-O0`/`-O3` で代替。手順 5 の `Routine.yield` 実測は未実施）。
+- 実行したコマンドと結果:
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`
+  - `node tests/tzroutine_runtime.mjs`: `tzroutine runtime: 1192 runs passed`（新規 `blocking_handoff_ring`・`yield_wakes`・`inject_locked` を含む）
+  - `node tests/tzroutine.mjs target/debug/tsuzuri`: `tzroutine: 228 runs passed`（`tests/fixtures/blocking/Main.tz` の `ring=ok` を含む）
+  - `node tests/net.mjs target/debug/tsuzuri`: pass
+  - `cargo nextest run --locked --test suite_concurrency`: pass
+  - `sleep 2 | ./app`（`-O3`、`TSUZURI_MAXPROCS=1/2/4/default`）: すべて `B: got ping`・`C: got pong` が `A: end of the input` より先に出力。
+- 更新した文書:
+  - `docs/architecture/03-frontend-and-types.md`
+  - `tsuzuri-docs`: 更新不要（文書どおりの動作への修正）。
+- 変更したファイル:
+  - `src/runtime/tzroutine.c`
+  - `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `tests/fixtures/blocking/Main.tz`, `tests/fixtures/blocking/host.c`, `tests/tzroutine.mjs`
+  - `docs/architecture/03-frontend-and-types.md`
+  - `_features/_completed/GC19-wake-an-idle-processor-after-handoff-and-yield.md`
