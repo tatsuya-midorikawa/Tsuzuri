@@ -892,8 +892,8 @@ define internal double @tsuzuri_math_ieee_remainder_f64(double noundef %0, doubl
 72:                                               ; preds = %69
   %73 = tail call double @tsuzuri_math_fabs_f64(double noundef %0) #38
   %74 = tail call double @tsuzuri_math_fabs_f64(double noundef %1) #38
-  %75 = fmul double %74, 5.000000e-01
-  %76 = fcmp ule double %73, %75
+  %75 = fadd double %73, %73
+  %76 = fcmp ule double %75, %74
   br i1 %76, label %82, label %77
 
 77:                                               ; preds = %72
@@ -1095,8 +1095,8 @@ define internal float @tsuzuri_math_ieee_remainder_f32(float noundef %0, float n
   %72 = fcmp olt float %1, 0.000000e+00
   %73 = fneg float %1
   %74 = select i1 %72, float %73, float %1
-  %75 = fmul float %74, 5.000000e-01
-  %76 = fcmp ule float %71, %75
+  %75 = fadd float %71, %71
+  %76 = fcmp ule float %75, %74
   br i1 %76, label %82, label %77
 
 77:                                               ; preds = %68
@@ -1294,7 +1294,7 @@ define internal double @tsuzuri_math_floor_div_f64(double noundef %0, double nou
 
 10:                                               ; preds = %6, %2
   %11 = fadd double %0, %1
-  br label %48
+  br label %54
 
 12:                                               ; preds = %6
   %13 = fcmp une double %1, 0.000000e+00
@@ -1304,7 +1304,7 @@ define internal double @tsuzuri_math_floor_div_f64(double noundef %0, double nou
 
 16:                                               ; preds = %12
   %17 = fdiv double %0, %1
-  br label %48
+  br label %54
 
 18:                                               ; preds = %12
   %19 = fcmp une double %7, 0x7FF0000000000000
@@ -1316,47 +1316,57 @@ define internal double @tsuzuri_math_floor_div_f64(double noundef %0, double nou
 
 22:                                               ; preds = %20
   %23 = fdiv double %0, %1
-  br label %48
+  br label %54
 
 24:                                               ; preds = %20
   %25 = fcmp olt double %0, 0.000000e+00
   %26 = fcmp uge double %1, 0.000000e+00
   %27 = xor i1 %25, %26
   %28 = select i1 %27, double 0.000000e+00, double -1.000000e+00
-  br label %48
+  br label %54
 
 29:                                               ; preds = %18
-  %30 = tail call double @tsuzuri_math_fmod_f64(double noundef %0, double noundef %1) #39
-  %31 = fsub double %0, %30
-  %32 = fdiv double %31, %1
-  %33 = fcmp une double %30, 0.000000e+00
-  %34 = fcmp uge double %1, 0.000000e+00
-  br i1 %33, label %35, label %40
+  %30 = fdiv double %0, %1
+  %31 = tail call double @tsuzuri_math_floor_f64(double noundef %30) #38
+  %32 = fcmp une double %31, %30
+  br i1 %32, label %54, label %33
 
-35:                                               ; preds = %29
-  %36 = fcmp olt double %30, 0.000000e+00
-  %37 = xor i1 %34, %36
-  br i1 %37, label %45, label %38
+33:                                               ; preds = %29
+  %34 = tail call double @tsuzuri_math_fabs_f64(double noundef %30) #38
+  %35 = fcmp ult double %34, 0x4340000000000000
+  br i1 %35, label %36, label %54
 
-38:                                               ; preds = %35
-  %39 = fadd double %32, -1.000000e+00
-  br label %45
+36:                                               ; preds = %33
+  %37 = tail call double @tsuzuri_math_fmod_f64(double noundef %0, double noundef %1) #39
+  %38 = fcmp oeq double %37, 0.000000e+00
+  br i1 %38, label %54, label %39
 
-40:                                               ; preds = %29
-  %41 = fcmp olt double %0, 0.000000e+00
-  %42 = xor i1 %41, %34
-  %43 = select i1 %42, double 1.000000e+00, double -1.000000e+00
-  %44 = tail call noundef double @llvm.copysign.f64(double %32, double %43)
-  br label %45
+39:                                               ; preds = %36
+  %40 = tail call double @tsuzuri_math_fabs_f64(double noundef %37) #38
+  %41 = fmul double %40, 2.000000e+00
+  %42 = tail call double @tsuzuri_math_fabs_f64(double noundef %1) #38
+  %43 = fcmp olt double %37, 0.000000e+00
+  %44 = fcmp uge double %1, 0.000000e+00
+  %45 = xor i1 %44, %43
+  br i1 %45, label %46, label %48
 
-45:                                               ; preds = %35, %38, %40
-  %46 = phi double [ %39, %38 ], [ %32, %35 ], [ %44, %40 ]
-  %47 = tail call double @tsuzuri_math_floor_f64(double noundef %46) #38
-  br label %48
+46:                                               ; preds = %39
+  %47 = fcmp ogt double %41, %42
+  br label %50
 
-48:                                               ; preds = %45, %24, %22, %16, %10
-  %49 = phi double [ %11, %10 ], [ %17, %16 ], [ %23, %22 ], [ %28, %24 ], [ %47, %45 ]
-  ret double %49
+48:                                               ; preds = %39
+  %49 = fcmp olt double %41, %42
+  br label %50
+
+50:                                               ; preds = %48, %46
+  %51 = phi i1 [ %47, %46 ], [ %49, %48 ]
+  %52 = fadd double %31, -1.000000e+00
+  %53 = select i1 %51, double %52, double %31
+  br label %54
+
+54:                                               ; preds = %33, %29, %36, %50, %24, %22, %16, %10
+  %55 = phi double [ %11, %10 ], [ %17, %16 ], [ %23, %22 ], [ %28, %24 ], [ %31, %29 ], [ %31, %33 ], [ %53, %50 ], [ %31, %36 ]
+  ret double %55
 }
 
 ; Function Attrs: nounwind
@@ -1372,7 +1382,7 @@ define internal float @tsuzuri_math_floor_div_f32(float noundef %0, float nounde
 
 10:                                               ; preds = %2
   %11 = fadd float %0, %1
-  br label %80
+  br label %34
 
 12:                                               ; preds = %2
   %13 = icmp eq i32 %6, 0
@@ -1382,7 +1392,7 @@ define internal float @tsuzuri_math_floor_div_f32(float noundef %0, float nounde
 
 16:                                               ; preds = %12
   %17 = fdiv float %0, %1
-  br label %80
+  br label %34
 
 18:                                               ; preds = %12
   %19 = icmp eq i32 %6, 2139095040
@@ -1394,99 +1404,25 @@ define internal float @tsuzuri_math_floor_div_f32(float noundef %0, float nounde
 
 22:                                               ; preds = %20
   %23 = fdiv float %0, %1
-  br label %80
+  br label %34
 
 24:                                               ; preds = %20
   %25 = fcmp olt float %0, 0.000000e+00
   %26 = fcmp uge float %1, 0.000000e+00
   %27 = xor i1 %25, %26
   %28 = select i1 %27, float 0.000000e+00, float -1.000000e+00
-  br label %80
+  br label %34
 
 29:                                               ; preds = %18
   %30 = fpext float %0 to double
   %31 = fpext float %1 to double
-  %32 = tail call double @llvm.fabs.f64(double %30)
-  %33 = bitcast double %32 to i64
-  %34 = icmp samesign ult i64 %33, 9218868437227405313
-  br i1 %34, label %35, label %39
+  %32 = tail call double @tsuzuri_math_floor_div_f64(double noundef %30, double noundef %31) #39
+  %33 = fptrunc double %32 to float
+  br label %34
 
-35:                                               ; preds = %29
-  %36 = tail call double @llvm.fabs.f64(double %31)
-  %37 = bitcast double %36 to i64
-  %38 = icmp samesign ult i64 %37, 9218868437227405313
-  br i1 %38, label %41, label %39
-
-39:                                               ; preds = %35, %29
-  %40 = fadd double %30, %31
-  br label %77
-
-41:                                               ; preds = %35
-  %42 = fcmp une float %1, 0.000000e+00
-  %43 = fcmp une double %32, 0x7FF0000000000000
-  %44 = and i1 %42, %43
-  br i1 %44, label %47, label %45
-
-45:                                               ; preds = %41
-  %46 = fdiv double %30, %31
-  br label %77
-
-47:                                               ; preds = %41
-  %48 = fcmp une double %36, 0x7FF0000000000000
-  br i1 %48, label %58, label %49
-
-49:                                               ; preds = %47
-  %50 = fcmp oeq float %0, 0.000000e+00
-  br i1 %50, label %51, label %53
-
-51:                                               ; preds = %49
-  %52 = fdiv double %30, %31
-  br label %77
-
-53:                                               ; preds = %49
-  %54 = fcmp olt float %0, 0.000000e+00
-  %55 = fcmp uge float %1, 0.000000e+00
-  %56 = xor i1 %54, %55
-  %57 = select i1 %56, double 0.000000e+00, double -1.000000e+00
-  br label %77
-
-58:                                               ; preds = %47
-  %59 = tail call double @tsuzuri_math_fmod_f64(double noundef %30, double noundef %31) #39
-  %60 = fsub double %30, %59
-  %61 = fdiv double %60, %31
-  %62 = fcmp une double %59, 0.000000e+00
-  %63 = fcmp uge float %1, 0.000000e+00
-  br i1 %62, label %64, label %69
-
-64:                                               ; preds = %58
-  %65 = fcmp olt double %59, 0.000000e+00
-  %66 = xor i1 %63, %65
-  br i1 %66, label %74, label %67
-
-67:                                               ; preds = %64
-  %68 = fadd double %61, -1.000000e+00
-  br label %74
-
-69:                                               ; preds = %58
-  %70 = fcmp olt float %0, 0.000000e+00
-  %71 = xor i1 %70, %63
-  %72 = select i1 %71, double 1.000000e+00, double -1.000000e+00
-  %73 = tail call noundef double @llvm.copysign.f64(double %61, double %72)
-  br label %74
-
-74:                                               ; preds = %69, %67, %64
-  %75 = phi double [ %68, %67 ], [ %61, %64 ], [ %73, %69 ]
-  %76 = tail call double @tsuzuri_math_floor_f64(double noundef %75) #38
-  br label %77
-
-77:                                               ; preds = %39, %45, %51, %53, %74
-  %78 = phi double [ %40, %39 ], [ %46, %45 ], [ %52, %51 ], [ %57, %53 ], [ %76, %74 ]
-  %79 = fptrunc double %78 to float
-  br label %80
-
-80:                                               ; preds = %77, %24, %22, %16, %10
-  %81 = phi float [ %11, %10 ], [ %17, %16 ], [ %23, %22 ], [ %28, %24 ], [ %79, %77 ]
-  ret float %81
+34:                                               ; preds = %29, %24, %22, %16, %10
+  %35 = phi float [ %11, %10 ], [ %17, %16 ], [ %23, %22 ], [ %28, %24 ], [ %33, %29 ]
+  ret float %35
 }
 
 ; Function Attrs: nounwind

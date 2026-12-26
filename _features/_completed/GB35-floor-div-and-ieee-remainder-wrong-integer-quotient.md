@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC01・NC06・NC21 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試し、分数で計算した厳密な値とも比べた。複製では、`math.ll` を LLVM 23.1.8 で作り、GB49 と GB50 の修正も入れて、`suite_numeric` の 215 件と `tests/math.mjs --nc01-only` が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある値を返すように直すだけである） |
 | 影響 | A: `Math.floor_div`（`f64` の商、絶対値が 2^29 を超える `f32` の商、両方の型の 0 の符号）、`Tensor.floor_divide_float`、`Tensor.divmod_float`。B: `Math.ieee_remainder`、`Tensor.ieee_remainder`。どの経路も `src/runtime/math.ll` の同じルーチンを呼ぶので、native と wasm32 の `-O0`・`-O3`、`--backend fast` で同じ値になる |
@@ -173,13 +173,37 @@ $ TSUZURI_CLANG=/opt/homebrew/opt/llvm@22/bin/clang TSUZURI_LLVM_LINK=/opt/homeb
 
 ## 受け入れ条件
 
-- [ ] A の再現プログラムが、`tsuzuri run` の既定、`-O0`、`-O3`、`--backend fast` で、商 `3`、`3`、`-7`、`0`、`-0` と、今と同じ余りを出力する。
-- [ ] B の再現プログラムが、同じ 4 つの設定で `f64: -5`、`f32: -5`、`normal: -1.112536929253601e-308` を出力する。
-- [ ] 「見つけ方」のプログラムが、同じ 4 つの設定で `0 0` を出力する。`u` を `1e-45f` に、`wrong_remainders` の `f64` を `f32` に変えても 0 になる。
-- [ ] 「同じ原因のほかの形」の表の呼び出しが、右の列の値を返す。
-- [ ] 商が 0 の符号と無限大: `Math.floor_div (-1.7976931348623157e308) (1.0 / 0.0)` が `-1`、`Math.floor_div 1.0 (1.0 / 0.0)` が `0`、`Math.floor_div 1.0 0.0` が `inf` になる（どれも今と同じ値）。
-- [ ] `python3 -I src/runtime/generate_math.py --check` が通る。
-- [ ] `node tests/math.mjs target/debug/tsuzuri --nc01-only` が、native と wasm32 の `-O0`・`-O3` で、厳密な値との比較を含めて通る。`cargo nextest run --locked --test suite_numeric complex::` が通る。
+- [x] A の再現プログラムが、`tsuzuri run` の既定、`-O0`、`-O3`、`--backend fast` で、商 `3`、`3`、`-7`、`0`、`-0` と、今と同じ余りを出力する。
+- [x] B の再現プログラムが、同じ 4 つの設定で `f64: -5`、`f32: -5`、`normal: -1.112536929253601e-308` を出力する。
+- [x] 「見つけ方」のプログラムが、同じ 4 つの設定で `0 0` を出力する。`u` を `1e-45f` に、`wrong_remainders` の `f64` を `f32` に変えても 0 になる。
+- [x] 「同じ原因のほかの形」の表の呼び出しが、右の列の値を返す。
+- [x] 商が 0 の符号と無限大: `Math.floor_div (-1.7976931348623157e308) (1.0 / 0.0)` が `-1`、`Math.floor_div 1.0 (1.0 / 0.0)` が `0`、`Math.floor_div 1.0 0.0` が `inf` になる（どれも今と同じ値）。
+- [x] `python3 -I src/runtime/generate_math.py --check` が通る。
+- [x] `node tests/math.mjs target/debug/tsuzuri --nc01-only` が、native と wasm32 の `-O0`・`-O3` で、厳密な値との比較を含めて通る。`cargo nextest run --locked --test suite_numeric complex::` が通る。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容:
+  - `src/runtime/math_ext.c`:
+    - A: `tsuzuri_math_floor_div_f64` で `(x - r) / y` の二重丸めをやめ、1 回丸めた商 `q = x / y` と `n = tsuzuri_math_floor_f64(q)` を使い、`n == q && |q| < 2^53` のときだけ `fmod` の剰余 `r` と `|y|` を `2 * |r|` で比較して `n` または `n - 1` を返す（`q == 0` 時の符号は `x / y` に一致）。
+    - B: `tsuzuri_math_ieee_remainder_f64` と `tsuzuri_math_ieee_remainder_f32` の `ex + 1 == ey` 分岐を `ax + ax > ay` に変更（非正規化数付近での `0.5 * ay` の丸めを排除）。
+  - `src/runtime/math.ll`: 固定版 LLVM/Clang 22.1.8（`/opt/homebrew/opt/llvm@22/bin`）で `generate_math.py` により再生成し、`--check` で一致を確認。
+  - `tests/complex.rs`: `floor_div_and_ieee_remainder_gb35` を追加（再現 A・B、`wrong_floors` 200,100 組、`wrong_remainders_f64` 40,000 組、`wrong_remainders_f32` 40,000 組、表の全項目、符号付きゼロ・無限大境界、`-O0`/`-O3`）。
+  - `tests/math.mjs`: NC01 節に `fmod`・`floor_div`・`floor_mod`・`ieee_remainder` の厳密な BigInt オラクル（10 分の 1 の組と非正規化数の組を含む）を追加。
+- 変更前再現（HEAD `76f374a7`、macOS arm64）:
+  - A: `2` / `2` / `-8` / `-0` / `0`。
+  - B: `f64: 6` / `f32: 6` / `normal: 1.1125369292536017e-308`。
+  - `wrong_floors` / `wrong_remainders`: `6373 44`。
+- 変更後検証（macOS arm64、Node v26.15.1、LLVM 22.1.8）:
+  - `generate_math.py --check`: `math.ll is up to date`。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 73 files`。
+  - `cargo fmt --all -- --check`: 通過。
+  - `cargo nextest run --locked --test suite_numeric complex::`: 通過（`floor_div_and_ieee_remainder_gb35` を含む）。
+  - `node tests/math.mjs target/debug/tsuzuri --nc01-only`: 通過（`786051 reference cases + 2250 NC01 extended cases`、native/WASM `-O0`/`-O3`）。
+  - `node tests/size.mjs target/debug/tsuzuri`: 全項目通過（PM17/PM22/PM24/PM25）。
+  - 再現 A・B・`wrong_floors`/`wrong_remainders` の既定・`--backend fast` 実行: 全件一致・`0 0`。
+- `tsuzuri-docs` 同期: 要（`docs/stdlib/numeric/math.md` の `Math.floor_div` に、商の絶対値が `2^53` 以上なら `x / y` を丸めた値を返す点と、商が 0 のときの符号が `x / y` と同じになる点を追記）。
+- 変更したファイル: `src/runtime/math_ext.c`, `src/runtime/math.ll`, `tests/complex.rs`, `tests/math.mjs`, `_features/_completed/GB35-floor-div-and-ieee-remainder-wrong-integer-quotient.md`, `_features/_completed/GB35-appendix-model.md`。
 
 ## 対象外
 

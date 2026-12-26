@@ -160,6 +160,77 @@ def main :: unit -> i32 = \() ->
 }
 
 #[test]
+fn floor_div_and_ieee_remainder_gb35() {
+    let source = r#"
+def wrong_floors :: unit -> i32 = \() ->
+    let mut wrong = 0
+    for i in -1000 ..= 1000 do
+        for j in 1 ..= 100 do
+            let x = i as f64 / 10.0
+            let y = j as f64 / 10.0
+            let exact = Math.floor (x as f128 / y as f128)
+            if Math.floor_div x y as f128 != exact then wrong = wrong + 1
+    wrong
+
+def wrong_remainders_f64 :: unit -> i32 = \() ->
+    let u = 5e-324
+    let mut wrong = 0
+    for a in 1 ..= 200 do
+        for b in 1 ..= 200 do
+            let r = a % b
+            let up = 2 * r > b || (2 * r == b && a / b % 2 == 1)
+            let exact = if up then r - b else r
+            if Math.ieee_remainder (a as f64 * u) (b as f64 * u) != exact as f64 * u then wrong = wrong + 1
+    wrong
+
+def wrong_remainders_f32 :: unit -> i32 = \() ->
+    let v = 1e-45f
+    let mut wrong = 0
+    for a in 1 ..= 200 do
+        for b in 1 ..= 200 do
+            let r = a % b
+            let up = 2 * r > b || (2 * r == b && a / b % 2 == 1)
+            let exact = if up then r - b else r
+            if Math.ieee_remainder (a as f32 * v) (b as f32 * v) != exact as f32 * v then wrong = wrong + 1
+    wrong
+
+def main :: unit -> i32 = \() ->
+    let u = 5e-324
+    let v = 1e-45f
+    let repro_a =
+        Math.floor_div 2.5 0.7 == 3.0 &&
+        Math.floor_div 9.9 3.3 == 3.0 &&
+        Math.floor_div (-0.7) 0.1 == -7.0 &&
+        Math.floor_div (-1.0) (-5.0) == 0.0 && !Math.signbit (Math.floor_div (-1.0) (-5.0)) &&
+        Math.floor_div (-0.0) 5.0 == 0.0 && Math.signbit (Math.floor_div (-0.0) 5.0)
+    let repro_b =
+        Math.ieee_remainder (6.0 * u) (11.0 * u) / u == -5.0 &&
+        Math.ieee_remainder (6.0f * v) (11.0f * v) / v == -5.0f &&
+        Math.ieee_remainder 1.1125369292536017e-308 2.225073858507203e-308 == -1.112536929253601e-308
+    let table_ok =
+        Math.floor_div 2.1 0.7 == 3.0 &&
+        Math.floor_div 2.7 0.7 == 3.0 &&
+        Math.floor_div 1.3 (-0.1) == -13.0 &&
+        Math.floor_div (-1.3) 0.1 == -13.0 &&
+        Math.floor_div 570000000000000.0 0.1 == 5699999999999999.0 &&
+        Math.floor_div 5.0161175029956216e16 (-5.924906721255207) == -8466154386870996.0 &&
+        Math.floor_div 1102893184.0f 1.9286786f == 571838784.0f &&
+        Math.floor_div (-1.0f) (-5.0f) == 0.0f && !Math.signbit (Math.floor_div (-1.0f) (-5.0f)) &&
+        Math.floor_div (-0.0f) 5.0f == 0.0f && Math.signbit (Math.floor_div (-0.0f) 5.0f)
+    let inf_ok =
+        Math.floor_div (-1.7976931348623157e308) (1.0 / 0.0) == -1.0 &&
+        Math.floor_div 1.0 (1.0 / 0.0) == 0.0 && !Math.signbit (Math.floor_div 1.0 (1.0 / 0.0)) &&
+        Math.floor_div 1.0 0.0 == 1.0 / 0.0
+    let counts_ok = wrong_floors () == 0 && wrong_remainders_f64 () == 0 && wrong_remainders_f32 () == 0
+    do! IO.puts (if repro_a && repro_b && table_ok && inf_ok && counts_ok then "PASS" else "FAIL")
+    0i32
+"#;
+    for opt in ["-O0", "-O3"] {
+        assert_eq!(run_native(source, opt).trim(), "PASS", "opt={opt}");
+    }
+}
+
+#[test]
 fn complex_is_pure_no_alloc_and_opt_in() {
     let pure_src = r#"
 @no_alloc
