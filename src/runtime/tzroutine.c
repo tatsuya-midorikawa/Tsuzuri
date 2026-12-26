@@ -178,6 +178,7 @@ static void tzr_fatal(const char *message);
 #endif
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
@@ -196,7 +197,6 @@ static void tzr_fatal(const char *message);
 #endif
 #if defined(__linux__)
 #include <linux/futex.h>
-#include <poll.h>
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/syscall.h>
@@ -399,6 +399,9 @@ __attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_net_wait_c
     intptr_t descriptor, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t), int64_t handle, void *ctx);
 __attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_net_ctx_status_hook)(void *ctx);
 __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_net_close_hook)(intptr_t descriptor);
+#if defined(__linux__)
+__attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_net_dgram_read_hook)(intptr_t descriptor);
+#endif
 #endif
 #endif
 
@@ -1917,6 +1920,9 @@ static int32_t tzr_netpoll_wait(intptr_t fd, int32_t write, int64_t timeout, int
 static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t),
                                     int64_t handle, void *ctx);
 static void tzr_netpoll_close(intptr_t fd);
+#if defined(__linux__)
+static void tzr_netpoll_dgram_read(intptr_t fd);
+#endif
 #endif
 
 static void tzr_init(void) {
@@ -1961,6 +1967,9 @@ static void tzr_init(void) {
     atomic_store_explicit(&tsuzuri_net_wait_hook, tzr_netpoll_wait, memory_order_release);
     atomic_store_explicit(&tsuzuri_net_wait_ctx_hook, tzr_netpoll_wait_ctx, memory_order_release);
     atomic_store_explicit(&tsuzuri_net_close_hook, tzr_netpoll_close, memory_order_release);
+#if defined(__linux__)
+    atomic_store_explicit(&tsuzuri_net_dgram_read_hook, tzr_netpoll_dgram_read, memory_order_release);
+#endif
 #endif
     for (int i = nprocs - 1; i >= 0; i--) {
         tzr_p *p = calloc(1, sizeof *p);
@@ -5475,6 +5484,11 @@ struct tzr_netwait {
     tzr_g *g;
     _Atomic int state;
     tzr_timer timer;
+#if defined(TZ_NET_WINSOCK)
+    struct tzr_netwait *next;
+    uint64_t timer_seq;
+    tzr_p *timer_p;
+#endif
 };
 
 static int tzr_netwait_post(tzr_netwait *w, int outcome) {
@@ -5537,11 +5551,13 @@ typedef struct {
     uint32_t seq[2];            /* kqueue: per dir; epoll: seq[0] for the descriptor (never 0 when armed) */
     int64_t registered_handle;  /* net.c handle permanently armed on this fd, or 0 */
     tzr_netwait *waiter[2];     /* 0 reader, 1 writer */
+    _Atomic uint64_t taker_id[2]; /* last G id handed readiness (never reused) */
     _Atomic uint64_t timer_seq[2]; /* odd = active deadline in timer_p[dir], even = inactive */
     tzr_p *timer_p[2];          /* owner P whose net_timers heap holds the active deadline */
-    uint8_t registered;         /* kqueue: bit 0=READ, bit 1=WRITE; epoll: 1 when in epoll set */
-    uint8_t ready[2];           /* remembered edge-triggered readiness while no waiter was parked */
-    uint8_t cache_pad[53];      /* pads to 128 B (1 Apple Silicon / 2 x86-64 cache lines) without over-alignment */
+    _Atomic uint8_t registered; /* kqueue: bit 0=READ, bit 1=WRITE; epoll: 1 when in epoll set */
+    _Atomic uint8_t ready[2];   /* remembered edge-triggered readiness while no waiter was parked */
+    _Atomic uint8_t waiting[2]; /* 1 while waiter[dir] != NULL (lockless fast check for Linux UDP) */
+    uint8_t cache_pad[35];      /* pads to 128 B (1 Apple Silicon / 2 x86-64 cache lines) without over-alignment */
 } tzr_pd;
 _Static_assert(sizeof(tzr_pd) == 128, "tzr_pd is padded to a 128-byte cache-line stride");
 
@@ -5614,6 +5630,7 @@ static void tzr_pd_expire(void *opaque, int dir, uint64_t seq, tzr_g_list *list)
         tzr_netwait *w = pd->waiter[dir];
         if (w != NULL) {
             pd->waiter[dir] = NULL;
+            atomic_store_explicit(&pd->waiting[dir], 0, memory_order_release);
             (void)tzr_netwait_post_collect(w, TZR_NW_TIMEDOUT, list);
         }
     }
@@ -5624,14 +5641,16 @@ static void tzr_pd_expire(void *opaque, int dir, uint64_t seq, tzr_g_list *list)
 static void tzr_pd_ready(tzr_pd *pd, int dir, tzr_g_list *list) {
     tzr_netwait *w = pd->waiter[dir];
     if (w == NULL) {
-        pd->ready[dir] = 1;
+        atomic_store_explicit(&pd->ready[dir], 1, memory_order_release);
         return;
     }
     pd->waiter[dir] = NULL;
+    atomic_store_explicit(&pd->waiting[dir], 0, memory_order_release);
+    atomic_store_explicit(&pd->taker_id[dir], w->g->id, memory_order_release);
     tzr_pd_cancel_timer_locked(pd, dir);
     if (!tzr_netwait_post_collect(w, TZR_NW_READY, list)) {
         /* Timer already settled w as TIMEDOUT; preserve edge readiness for the next wait. */
-        pd->ready[dir] = 1;
+        atomic_store_explicit(&pd->ready[dir], 1, memory_order_release);
     }
 }
 
@@ -5640,26 +5659,30 @@ static void tzr_pd_wake_close(tzr_pd *pd, int dir, tzr_g_list *list) {
     tzr_netwait *w = pd->waiter[dir];
     if (w == NULL) return;
     pd->waiter[dir] = NULL;
+    atomic_store_explicit(&pd->waiting[dir], 0, memory_order_release);
     tzr_pd_cancel_timer_locked(pd, dir);
     (void)tzr_netwait_post_collect(w, TZR_NW_READY, list);
 }
 
 #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
 static int tzr_pd_is_armed(const tzr_pd *pd, int dir, int64_t handle) {
-    return handle != 0 && pd->registered_handle == handle && (pd->registered & (uint8_t)(1u << dir)) != 0;
+    uint8_t reg = atomic_load_explicit(&pd->registered, memory_order_relaxed);
+    return handle != 0 && pd->registered_handle == handle && (reg & (uint8_t)(1u << dir)) != 0;
 }
 
 /* Registers permanent edge-triggered filters (EV_ADD | EV_CLEAR) on kqueue (pd->lock held). */
 static int tzr_netpoll_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
+    uint8_t reg = atomic_load_explicit(&pd->registered, memory_order_relaxed);
     if (handle != 0 && pd->registered_handle != handle) {
-        pd->ready[0] = 0;
-        pd->ready[1] = 0;
-        pd->registered = 0;
+        atomic_store_explicit(&pd->ready[0], 0, memory_order_release);
+        atomic_store_explicit(&pd->ready[1], 0, memory_order_release);
+        reg = 0;
+        atomic_store_explicit(&pd->registered, 0, memory_order_release);
     } else if (handle == 0) {
-        pd->ready[dir] = 0;
-        if (!pd->registered) pd->ready[1 - dir] = 0;
+        atomic_store_explicit(&pd->ready[dir], 0, memory_order_release);
+        if (!reg) atomic_store_explicit(&pd->ready[1 - dir], 0, memory_order_release);
     }
-    if (handle != 0 && pd->registered == 0) {
+    if (handle != 0 && reg == 0) {
         uint32_t s0 = tzr_next_seq(pd->seq[0]);
         uint32_t s1 = tzr_next_seq(pd->seq[1]);
         struct kevent changes[2];
@@ -5673,7 +5696,7 @@ static int tzr_netpoll_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
         if (kevent(tzr_netpoll_fd, changes, 2, NULL, 0, NULL) == 0) {
             pd->seq[0] = s0;
             pd->seq[1] = s1;
-            pd->registered = 3u;
+            atomic_store_explicit(&pd->registered, 3u, memory_order_release);
             pd->registered_handle = handle;
             return 0;
         }
@@ -5687,17 +5710,18 @@ static int tzr_netpoll_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
 #endif
     if (kevent(tzr_netpoll_fd, &change, 1, NULL, 0, NULL) != 0) return -1;
     pd->seq[dir] = seq;
-    pd->registered |= (uint8_t)(1u << dir);
+    atomic_store_explicit(&pd->registered, (uint8_t)(reg | (uint8_t)(1u << dir)), memory_order_release);
     pd->registered_handle = handle;
     return 0;
 }
 
 static void tzr_netpoll_delete(tzr_pd *pd, intptr_t fd) {
-    if (!pd->registered) return;
+    uint8_t reg = atomic_load_explicit(&pd->registered, memory_order_relaxed);
+    if (!reg) return;
     struct kevent dels[2];
     int ndel = 0;
-    if (pd->registered & 1u) EV_SET(&dels[ndel++], (uintptr_t)fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
-    if (pd->registered & 2u) EV_SET(&dels[ndel++], (uintptr_t)fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+    if (reg & 1u) EV_SET(&dels[ndel++], (uintptr_t)fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+    if (reg & 2u) EV_SET(&dels[ndel++], (uintptr_t)fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
     if (ndel > 0) (void)kevent(tzr_netpoll_fd, dels, ndel, NULL, 0, NULL);
 }
 
@@ -6025,23 +6049,26 @@ static int tzr_uring_cancel_key(uint64_t key) {
  * (POLLIN | POLLRDHUP) separate from on-demand oneshot write (POLLOUT) avoids unnecessary
  * POLLOUT completions and gives each direction its own user_data key (bit 0 = dir). */
 static int tzr_uring_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
-    if (pd->registered != 0 && pd->registered_handle != handle) {
-        if (pd->registered & 1) {
+    uint8_t reg = atomic_load_explicit(&pd->registered, memory_order_relaxed);
+    if (reg != 0 && pd->registered_handle != handle) {
+        if (reg & 1u) {
             (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[0], 0));
             pd->seq[0] = tzr_next_seq(pd->seq[0]);
         }
-        if (pd->registered & 2) {
+        if (reg & 2u) {
             (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[1], 1));
             pd->seq[1] = tzr_next_seq(pd->seq[1]);
         }
-        pd->registered = 0;
-        pd->ready[0] = 0;
-        pd->ready[1] = 0;
-    } else if (pd->registered & (1 << dir)) {
+        reg = 0;
+        atomic_store_explicit(&pd->registered, 0, memory_order_release);
+        atomic_store_explicit(&pd->ready[0], 0, memory_order_release);
+        atomic_store_explicit(&pd->ready[1], 0, memory_order_release);
+    } else if (reg & (uint8_t)(1u << dir)) {
         (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
-        pd->registered &= ~(1 << dir);
+        reg = (uint8_t)(reg & (uint8_t)~(1u << dir));
+        atomic_store_explicit(&pd->registered, reg, memory_order_release);
     }
-    pd->ready[dir] = 0;
+    atomic_store_explicit(&pd->ready[dir], 0, memory_order_release);
     uint32_t seq = tzr_next_seq(pd->seq[dir]);
     tzr_io_uring_sqe sqe;
     memset(&sqe, 0, sizeof sqe);
@@ -6063,7 +6090,7 @@ static int tzr_uring_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
         return -1;
     }
     pd->seq[dir] = seq;
-    pd->registered |= (1 << dir);
+    atomic_store_explicit(&pd->registered, (uint8_t)(reg | (uint8_t)(1u << dir)), memory_order_release);
     pd->registered_handle = handle;
     return 0;
 }
@@ -6087,7 +6114,10 @@ static void tzr_uring_handle_cqe(const tzr_io_uring_cqe *cqe, tzr_g_list *list) 
     tzr_lock_acquire(&pd->lock);
     if (pd->seq[dir] == seq) {
         int more = (cqe->flags & TZR_IORING_CQE_F_MORE) != 0;
-        if (!more) pd->registered &= ~(1 << dir);
+        if (!more) {
+            uint8_t reg = atomic_load_explicit(&pd->registered, memory_order_relaxed);
+            atomic_store_explicit(&pd->registered, (uint8_t)(reg & (uint8_t)~(1u << dir)), memory_order_release);
+        }
         if (cqe->res < 0) {
             if (cqe->res != -ECANCELED) tzr_pd_ready(pd, dir, list);
         } else {
@@ -6297,28 +6327,30 @@ fail:
 }
 
 static int tzr_pd_is_armed(const tzr_pd *pd, int dir, int64_t handle) {
+    uint8_t reg = atomic_load_explicit(&pd->registered, memory_order_relaxed);
     if (tzr_linux_use_uring) {
-        return handle != 0 && pd->registered_handle == handle && (pd->registered & (1 << dir)) != 0;
+        return handle != 0 && pd->registered_handle == handle && (reg & (uint8_t)(1u << dir)) != 0;
     }
     (void)dir;
-    return handle != 0 && pd->registered_handle == handle && pd->registered != 0;
+    return handle != 0 && pd->registered_handle == handle && reg != 0;
 }
 
 /* Registers permanent edge-triggered interest on io_uring (multishot) or epoll (pd->lock held). */
 static int tzr_netpoll_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
     if (tzr_linux_use_uring) return tzr_uring_arm(pd, fd, dir, handle);
+    uint8_t reg = atomic_load_explicit(&pd->registered, memory_order_relaxed);
     if (handle != 0 && pd->registered_handle != handle) {
-        pd->ready[0] = 0;
-        pd->ready[1] = 0;
+        atomic_store_explicit(&pd->ready[0], 0, memory_order_release);
+        atomic_store_explicit(&pd->ready[1], 0, memory_order_release);
     } else if (handle == 0) {
-        pd->ready[dir] = 0;
-        if (!pd->registered) pd->ready[1 - dir] = 0;
+        atomic_store_explicit(&pd->ready[dir], 0, memory_order_release);
+        if (!reg) atomic_store_explicit(&pd->ready[1 - dir], 0, memory_order_release);
     }
     struct epoll_event event;
     uint32_t seq = tzr_next_seq(pd->seq[0]);
     event.events = EPOLLIN | EPOLLOUT | EPOLLET | EPOLLRDHUP;
     event.data.u64 = tzr_pd_key(fd, seq);
-    int op = pd->registered ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
+    int op = reg ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
 #if defined(TZR_TEST_INTROSPECTION)
     atomic_fetch_add_explicit(&tzr_netpoll_arm_syscalls, 1, memory_order_relaxed);
 #endif
@@ -6328,16 +6360,17 @@ static int tzr_netpoll_arm(tzr_pd *pd, intptr_t fd, int dir, int64_t handle) {
         if (epoll_ctl(tzr_netpoll_fd, op, (int)fd, &event) != 0) return -1;
     }
     pd->seq[0] = seq;
-    pd->registered = 1;
+    atomic_store_explicit(&pd->registered, 1, memory_order_release);
     pd->registered_handle = handle;
     return 0;
 }
 
 static void tzr_netpoll_delete(tzr_pd *pd, intptr_t fd) {
-    if (!pd->registered) return;
+    uint8_t reg = atomic_load_explicit(&pd->registered, memory_order_relaxed);
+    if (!reg) return;
     if (tzr_linux_use_uring) {
-        if (pd->registered & 1) (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[0], 0));
-        if (pd->registered & 2) (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[1], 1));
+        if (reg & 1u) (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[0], 0));
+        if (reg & 2u) (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[1], 1));
         return;
     }
     (void)epoll_ctl(tzr_netpoll_fd, EPOLL_CTL_DEL, (int)fd, NULL);
@@ -6419,6 +6452,7 @@ static void tzr_netpoll_wake_ctx(void *opaque, int dir, tzr_netwait *w, int outc
     tzr_lock_acquire(&pd->lock);
     if (pd->waiter[dir] == w) {
         pd->waiter[dir] = NULL;
+        atomic_store_explicit(&pd->waiting[dir], 0, memory_order_release);
         tzr_pd_cancel_timer_locked(pd, dir);
     }
     (void)tzr_netwait_post_collect(w, outcome, list);
@@ -6457,8 +6491,17 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
         return 0; /* ready: net.c sees the closed handle */
     }
     if (tzr_pd_is_armed(pd, dir, handle)) {
-        if (pd->ready[dir]) {
-            pd->ready[dir] = 0;
+        int ready = atomic_load_explicit(&pd->ready[dir], memory_order_relaxed);
+        if (!ready && atomic_load_explicit(&pd->taker_id[dir], memory_order_relaxed) != curg->id) {
+            /* Clear taker_id before poll so a concurrent Linux UDP recvmsg sees a non-matching
+             * taker_id if it finishes after this poll starts (orders with tzr_netpoll_dgram_read). */
+            atomic_store_explicit(&pd->taker_id[dir], 0, memory_order_seq_cst);
+            struct pollfd look = {.fd = (int)fd, .events = dir ? POLLOUT : POLLIN};
+            ready = poll(&look, 1, 0) != 0;
+        }
+        if (ready) {
+            atomic_store_explicit(&pd->ready[dir], 0, memory_order_release);
+            atomic_store_explicit(&pd->taker_id[dir], curg->id, memory_order_release);
             tzr_lock_release(&pd->lock);
             return 0;
         }
@@ -6467,6 +6510,7 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
         return -1;
     }
     pd->waiter[dir] = &w;
+    atomic_store_explicit(&pd->waiting[dir], 1, memory_order_seq_cst);
     if (timeout >= 0) {
         tseq = (atomic_load_explicit(&pd->timer_seq[dir], memory_order_relaxed) + 1u) | 1u;
         atomic_store_explicit(&pd->timer_seq[dir], tseq, memory_order_release);
@@ -6481,16 +6525,18 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
             tzr_lock_acquire(&pd->lock);
             if (pd->waiter[dir] == &w) {
                 pd->waiter[dir] = NULL;
+                atomic_store_explicit(&pd->waiting[dir], 0, memory_order_release);
                 tzr_pd_cancel_timer_locked(pd, dir);
             } else if (atomic_load_explicit(&w.state, memory_order_acquire) == TZR_NW_READY) {
-                pd->ready[dir] = 1;
+                atomic_store_explicit(&pd->ready[dir], 1, memory_order_release);
             }
 #if defined(__linux__)
-            if (handle == 0 && tzr_linux_use_uring && (pd->registered & (1 << dir)) != 0
+            uint8_t reg = atomic_load_explicit(&pd->registered, memory_order_relaxed);
+            if (handle == 0 && tzr_linux_use_uring && (reg & (uint8_t)(1u << dir)) != 0
                 && pd->registered_handle == 0 && pd->waiter[dir] == NULL) {
                 (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
                 pd->seq[dir] = tzr_next_seq(pd->seq[dir]);
-                pd->registered &= ~(1 << dir);
+                atomic_store_explicit(&pd->registered, (uint8_t)(reg & (uint8_t)~(1u << dir)), memory_order_release);
             }
 #endif
             tzr_lock_release(&pd->lock);
@@ -6515,10 +6561,11 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
      * expired or cancelled oneshot POLL_ADD promptly so its kernel file reference drops before close(fd). */
     if (outcome != 0 && handle == 0 && tzr_linux_use_uring) {
         tzr_lock_acquire(&pd->lock);
-        if ((pd->registered & (1 << dir)) != 0 && pd->registered_handle == 0 && pd->waiter[dir] == NULL) {
+        uint8_t reg = atomic_load_explicit(&pd->registered, memory_order_relaxed);
+        if ((reg & (uint8_t)(1u << dir)) != 0 && pd->registered_handle == 0 && pd->waiter[dir] == NULL) {
             (void)tzr_uring_cancel_key(tzr_uring_key(fd, pd->seq[dir], dir));
             pd->seq[dir] = tzr_next_seq(pd->seq[dir]);
-            pd->registered &= ~(1 << dir);
+            atomic_store_explicit(&pd->registered, (uint8_t)(reg & (uint8_t)~(1u << dir)), memory_order_release);
         }
         tzr_lock_release(&pd->lock);
     }
@@ -6541,15 +6588,49 @@ static void tzr_netpoll_close(intptr_t fd) {
     tzr_netpoll_delete(pd, fd);
     pd->seq[0] = tzr_next_seq(pd->seq[0]);
     pd->seq[1] = tzr_next_seq(pd->seq[1]);
-    pd->registered = 0;
+    atomic_store_explicit(&pd->registered, 0, memory_order_release);
     pd->registered_handle = 0;
-    pd->ready[0] = 0;
-    pd->ready[1] = 0;
+    atomic_store_explicit(&pd->ready[0], 0, memory_order_release);
+    atomic_store_explicit(&pd->ready[1], 0, memory_order_release);
+    atomic_store_explicit(&pd->taker_id[0], 0, memory_order_release);
+    atomic_store_explicit(&pd->taker_id[1], 0, memory_order_release);
     tzr_pd_wake_close(pd, 0, &ready);
     tzr_pd_wake_close(pd, 1, &ready);
     tzr_lock_release(&pd->lock);
     if (ready.head != NULL) tzr_injectglist(&ready);
 }
+
+#if defined(__linux__)
+/* Linux UDP splits sk_receive_queue and reader_queue: on weakly-ordered architectures (ARM64),
+ * udp_poll()'s lockless checks can race with recvmsg()'s skb_queue_splice_tail_init() and return
+ * 0 while another datagram stays in reader_queue, dropping the EPOLLET / io_uring POLL_ADD_MULTI
+ * wakeup. Re-checking once on the reading thread (after its own splice) on a shared armed socket
+ * preserves readiness without adding syscalls to single-reader sockets. */
+static void tzr_netpoll_dgram_read(intptr_t fd) {
+    if (atomic_load_explicit(&tzr_netpoll_state, memory_order_acquire) != 1) return;
+    tzr_pd *pd = tzr_pd_of(fd, 0);
+    if (pd == NULL) return;
+    if (atomic_load_explicit(&pd->registered, memory_order_acquire) == 0) return;
+    tzr_m *m = tzr_this_m();
+    uint64_t curg_id = (m != NULL && m->curg != NULL) ? m->curg->id : 0;
+    if (atomic_load_explicit(&pd->waiting[0], memory_order_seq_cst) == 0
+        && (atomic_load_explicit(&pd->ready[0], memory_order_acquire) != 0
+            || (curg_id != 0
+                && atomic_load_explicit(&pd->taker_id[0], memory_order_seq_cst) == curg_id))) {
+        return;
+    }
+    tzr_g_list ready = {0};
+    tzr_lock_acquire(&pd->lock);
+    if (atomic_load_explicit(&pd->registered, memory_order_relaxed) != 0
+        && (pd->waiter[0] != NULL
+            || atomic_load_explicit(&pd->ready[0], memory_order_relaxed) == 0)) {
+        struct pollfd look = {.fd = (int)fd, .events = POLLIN};
+        if (poll(&look, 1, 0) != 0) tzr_pd_ready(pd, 0, &ready);
+    }
+    tzr_lock_release(&pd->lock);
+    if (ready.head != NULL) tzr_injectglist(&ready);
+}
+#endif
 #elif defined(TZ_NET_WINSOCK)
 /* PR21 Phase 1: native Windows IOCP netpoller over \Device\Afd\Tsuzuri (IOCTL_AFD_POLL) +
  * GetQueuedCompletionStatusEx. Replaces the O(N) WSAPoll array and loopback UDP kick with O(1)
@@ -6579,8 +6660,8 @@ typedef struct tzr_win_pd {
     int poll_cancelling;
     ULONG armed_events;
     tzr_netwait *waiter[2];
-    _Atomic uint64_t timer_seq[2]; /* odd = active deadline in timer_p[dir], even = inactive; monotonic across reuse */
-    tzr_p *timer_p[2];
+    _Atomic uint64_t timer_seq[2]; /* monotonic across reuse; 0 and UINT64_MAX reserved */
+    _Atomic uint64_t timer_active[2]; /* 0 = none, single waiter's seq, UINT64_MAX = >=2 timed waiters */
     tzr_io_status_block iosb;
     tzr_afd_poll_info poll_info;
     struct tzr_win_pd *hash_next;
@@ -6644,8 +6725,8 @@ static tzr_win_pd *tzr_win_pd_alloc(SOCKET sock) {
     pd->armed_events = 0;
     pd->waiter[0] = NULL;
     pd->waiter[1] = NULL;
-    pd->timer_p[0] = NULL;
-    pd->timer_p[1] = NULL;
+    atomic_store_explicit(&pd->timer_active[0], 0, memory_order_relaxed);
+    atomic_store_explicit(&pd->timer_active[1], 0, memory_order_relaxed);
     pd->hash_next = NULL;
     pd->free_next = NULL;
     return pd;
@@ -6658,31 +6739,54 @@ static void tzr_win_pd_recycle(tzr_win_pd *pd) {
     tzr_lock_release(&tzr_win_pool_lock);
 }
 
-static void tzr_pd_cancel_timer_locked(tzr_win_pd *pd, int dir) {
-    uint64_t ts = atomic_load_explicit(&pd->timer_seq[dir], memory_order_relaxed);
-    if (ts & 1u) {
-        atomic_store_explicit(&pd->timer_seq[dir], ts + 1u, memory_order_release);
-        tzr_p *tp = pd->timer_p[dir];
-        pd->timer_p[dir] = NULL;
-        if (tp != NULL) atomic_fetch_add_explicit(&tp->net_timers_deleted, 1, memory_order_relaxed);
+static void tzr_win_pd_sync_timer_active_locked(tzr_win_pd *pd, int dir) {
+    uint64_t active = 0;
+    for (tzr_netwait *cur = pd->waiter[dir]; cur != NULL; cur = cur->next) {
+        if (cur->timer_seq == 0) continue;
+        if (active == 0) active = cur->timer_seq;
+        else { active = UINT64_MAX; break; }
     }
+    atomic_store_explicit(&pd->timer_active[dir], active, memory_order_release);
+}
+
+static int tzr_win_pd_unlink_locked(tzr_win_pd *pd, int dir, tzr_netwait *target) {
+    for (tzr_netwait **link = &pd->waiter[dir]; *link != NULL; link = &(*link)->next) {
+        if (*link == target) {
+            *link = target->next;
+            target->next = NULL;
+            if (target->timer_seq != 0) {
+                target->timer_seq = 0;
+                if (target->timer_p != NULL) {
+                    atomic_fetch_add_explicit(&target->timer_p->net_timers_deleted, 1, memory_order_relaxed);
+                    target->timer_p = NULL;
+                }
+                tzr_win_pd_sync_timer_active_locked(pd, dir);
+            }
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int tzr_pd_timer_alive(void *opaque, int dir, uint64_t seq) {
     tzr_win_pd *pd = opaque;
-    return atomic_load_explicit(&pd->timer_seq[dir], memory_order_acquire) == seq;
+    uint64_t active = atomic_load_explicit(&pd->timer_active[dir], memory_order_acquire);
+    return active != 0 && (active == seq || active == UINT64_MAX);
 }
 
 static void tzr_pd_expire(void *opaque, int dir, uint64_t seq, tzr_g_list *list) {
     tzr_win_pd *pd = opaque;
     tzr_lock_acquire(&pd->lock);
-    if (atomic_load_explicit(&pd->timer_seq[dir], memory_order_relaxed) == seq) {
-        atomic_store_explicit(&pd->timer_seq[dir], seq + 1u, memory_order_release);
-        pd->timer_p[dir] = NULL;
-        tzr_netwait *w = pd->waiter[dir];
-        if (w != NULL) {
-            pd->waiter[dir] = NULL;
+    for (tzr_netwait **link = &pd->waiter[dir]; *link != NULL; link = &(*link)->next) {
+        tzr_netwait *w = *link;
+        if (w->timer_seq == seq) {
+            *link = w->next;
+            w->next = NULL;
+            w->timer_seq = 0;
+            w->timer_p = NULL;
+            tzr_win_pd_sync_timer_active_locked(pd, dir);
             (void)tzr_netwait_post_collect(w, TZR_NW_TIMEDOUT, list);
+            break;
         }
     }
     tzr_lock_release(&pd->lock);
@@ -6692,8 +6796,20 @@ static void tzr_win_pd_wake(tzr_win_pd *pd, int dir, tzr_g_list *list) {
     tzr_netwait *w = pd->waiter[dir];
     if (w == NULL) return;
     pd->waiter[dir] = NULL;
-    tzr_pd_cancel_timer_locked(pd, dir);
-    (void)tzr_netwait_post_collect(w, TZR_NW_READY, list);
+    atomic_store_explicit(&pd->timer_active[dir], 0, memory_order_release);
+    while (w != NULL) {
+        tzr_netwait *next = w->next;
+        w->next = NULL;
+        if (w->timer_seq != 0) {
+            w->timer_seq = 0;
+            if (w->timer_p != NULL) {
+                atomic_fetch_add_explicit(&w->timer_p->net_timers_deleted, 1, memory_order_relaxed);
+                w->timer_p = NULL;
+            }
+        }
+        (void)tzr_netwait_post_collect(w, TZR_NW_READY, list);
+        w = next;
+    }
 }
 
 /* Submits an async IOCTL_AFD_POLL IRP on tzr_win_afd for pd (pd->lock held, poll_inflight == 0). */
@@ -6852,10 +6968,7 @@ static void tzr_netpoll_init(void) {
 static void tzr_netpoll_wake_ctx(void *opaque, int dir, tzr_netwait *w, int outcome, tzr_g_list *list) {
     tzr_win_pd *pd = opaque;
     tzr_lock_acquire(&pd->lock);
-    if (pd->waiter[dir] == w) {
-        pd->waiter[dir] = NULL;
-        tzr_pd_cancel_timer_locked(pd, dir);
-    }
+    (void)tzr_win_pd_unlink_locked(pd, dir, w);
     (void)tzr_netwait_post_collect(w, outcome, list);
     tzr_lock_release(&pd->lock);
 }
@@ -6882,7 +6995,7 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
 
     SOCKET sock = (SOCKET)fd;
     int dir = write != 0;
-    tzr_netwait w = {.g = curg, .state = TZR_NW_ARMED};
+    tzr_netwait w = {.g = curg, .state = TZR_NW_ARMED, .next = NULL, .timer_seq = 0, .timer_p = NULL};
     uint64_t tseq = 0;
 
     tzr_win_bucket *b = &tzr_win_buckets[tzr_win_bucket_index(sock)];
@@ -6928,10 +7041,6 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
         tzr_lock_release(&pd->lock);
         return 0;
     }
-    if (pd->waiter[dir] != NULL) {
-        tzr_lock_release(&pd->lock);
-        return -1;
-    }
     if (pd->base_sock == NULL || handle == 0 || pd->registered_handle != handle) {
         pd->base_sock = tzr_win_base_socket(sock);
         pd->registered_handle = handle;
@@ -6947,12 +7056,16 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
         /* Upgrade an in-flight IRP (e.g. concurrent reader + writer) by cancelling and re-submitting on completion. */
         tzr_win_afd_cancel_locked(pd);
     }
-    pd->waiter[dir] = &w;
     if (timeout >= 0) {
-        tseq = (atomic_load_explicit(&pd->timer_seq[dir], memory_order_relaxed) + 1u) | 1u;
+        tseq = atomic_load_explicit(&pd->timer_seq[dir], memory_order_relaxed) + 1u;
+        if (tseq == 0u || tseq == UINT64_MAX) tseq = 1u;
         atomic_store_explicit(&pd->timer_seq[dir], tseq, memory_order_release);
-        pd->timer_p[dir] = owner_p;
+        w.timer_seq = tseq;
+        w.timer_p = owner_p;
     }
+    w.next = pd->waiter[dir];
+    pd->waiter[dir] = &w;
+    if (timeout >= 0) tzr_win_pd_sync_timer_active_locked(pd, dir);
     tzr_lock_release(&pd->lock);
 
     tzr_ctx_netwait cw;
@@ -6960,10 +7073,7 @@ static int32_t tzr_netpoll_wait_ctx(intptr_t fd, int32_t write, int64_t timeout,
         int why = tzr_ctx_register_netwait(ctx, &cw, pd, dir, &w);
         if (why != 0) {
             tzr_lock_acquire(&pd->lock);
-            if (pd->waiter[dir] == &w) {
-                pd->waiter[dir] = NULL;
-                tzr_pd_cancel_timer_locked(pd, dir);
-            }
+            (void)tzr_win_pd_unlink_locked(pd, dir, &w);
             tzr_lock_release(&pd->lock);
             return why == 1 ? 2 : 1;
         }
