@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | PR70・A17・PM07・PR95・PR77 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。最後の使用と判定する条件を広げ、`-O0` を含むすべての設定で、余分な複製をなくす |
 | 影響 | Copy の配列・リスト（要素が関数のものも含む）を値で受け取るローカルのラムダを、`-O1`〜`-O3` でビルドするプログラム。native と wasm32。`-O0` と `--backend fast` では起きない |
@@ -130,13 +130,40 @@ def after :: own S -> i64 = \s ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、既定・`-O0`・`-O1`・`-O3`・`--backend fast` のどれでも `total 499505: 1 blocks, 8000 bytes` と `owners 2` を表示する。
-- [ ] 表の 5 つの形のブロック数が、`-O1` と `-O3` でも `-O0` と同じになる。
-- [ ] 開発用のビルドの `tsuzuri build` が、上の `both` のプログラムで停止しない。
-- [ ] `after` を `tsuzuri check` が受理する。`keep s.a` を `for` の中に移した関数は、今と同じく `E1031` になる。
-- [ ] `cargo nextest run --locked --test suite_ownership --test suite_codegen` と `node tests/last_use_fuzz.mjs target/debug/tsuzuri 300 1000 4` が通る。
+- [x] `Main.tz` が、既定・`-O0`・`-O1`・`-O3`・`--backend fast` のどれでも `total 499505: 1 blocks, 8000 bytes` と `owners 2` を表示する。
+- [x] 表の 5 つの形のブロック数が、`-O1` と `-O3` でも `-O0` と同じになる。
+- [x] 開発用のビルドの `tsuzuri build` が、上の `both` のプログラムで停止しない。
+- [x] `after` を `tsuzuri check` が受理する。`keep s.a` を `for` の中に移した関数は、今と同じく `E1031` になる。
+- [x] `cargo nextest run --locked --test suite_ownership --test suite_codegen` と `node tests/last_use_fuzz.mjs target/debug/tsuzuri 300 1000 4` が通る。
 
 ## 対象外
 
 - ループの中で、パターンが束縛した変数を渡すときの複製（PR95）。そちらの「進め方」1 で `values` の複製もなくなる見込みだが【推定】、`pack.items` の形と `after` は残るので、この修正も要る。
 - `|>` の左辺の複製（PR77）。
+
+## 実装と検証（2026-12-26）
+
+### 変更内容
+- `src/call_specialization.rs`: `single_use_locals` がループ式（`While`・`ForRange`・`ForEach`）の子を別の表 `inner` で数え、`inner` 内の回数だけを `n.max(2)` にして外側の `uses` へ加算するように変更（D-75 承認済みの D1）。ループより前に 1 回だけ使われるローカル変数は 1 回のまま残る。
+- `tests/simplify.rs`: `gd05_inlined_lambda_with_loop_does_not_copy_single_use_inputs` を追加（`emit_simplified` IR で `total`・`pair_sums`・`fn_array_sum`・`list_sum`・`some_sum`・`pack_sum` に `@tz.alloc(` がないことと決定性を検証）。
+- `tests/last_use.rs`: `gd05_single_use_before_loop_moves_field` を追加（`after` が `@no_copy` 受理かつ確保 0、`for` 内に移した `inside` は `E1031`）。
+- `tests/copy_cost.rs`: `gd05_single_use_before_loop_has_no_w1006` を追加（`after` に `W1006` がないこと）。
+- `docs/language/01-overview-and-declarations.md`: 「匿名関数と捕捉」から「それより下（ソースの後ろ）にもループがない」条件を削除。
+
+### 前後の測定（`--allocator counting`）
+- `Main.tz`（PR95 の修正後ですでに `values` が move されるようになっていた）: 修正前後とも既定・`-O0`・`-O1`・`-O3`・`-O0 --backend fast` で `total 499505: 1 blocks, 8000 bytes`、`owners 2`。
+- `pack.items`（`sum_pack`）:
+  - 修正前: `-O0` `1 blocks, 8000 bytes` / `-O1` `2 blocks, 16000 bytes` / `-O3` `2 blocks, 16000 bytes`
+  - 修正後: `-O0` `1 blocks, 8000 bytes` / `-O1` `1 blocks, 8000 bytes` / `-O3` `1 blocks, 8000 bytes`
+- `both`: 開発用ビルドの `tsuzuri build` が成功し、`10 11 ` を出力。
+- `after`: 修正前は `E1031`、修正後は `tsuzuri check` で受理。
+
+### 検証コマンドと結果
+- `cargo fmt --all -- --check`: pass
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership --test suite_codegen`: 852/853 passed → 新規テスト `simplify::gd05_inlined_lambda_with_loop_does_not_copy_single_use_inputs` の `fn_array_sum` から `@no_copy`（関数値引数の `effect_unknown_callee`）を外し、再実行 1/1 passed（853/853）
+- `node scripts/slot.mjs -- node tests/last_use_fuzz.mjs target/debug/tsuzuri 300 1000 4`: 300 programs, 600 native O0/O3 executions, zero differences (`pipe: 300`)
+
+### チケット外・同期対象
+- `scripts/gen-docs.mjs` はバッチ訓練の統合時に実行する（未実行）。
+- `tsuzuri-docs`: `docs/expressions/lambdas.md` の「それより下（ソースの後ろ）にもループがない」条件を削除する同期が必要。

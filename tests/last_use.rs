@@ -1114,3 +1114,38 @@ def narrowed_union :: own ([i64] | string | i64) -> i64 = \value ->
         allocations(source, name, expected);
     }
 }
+
+#[test]
+fn gd05_single_use_before_loop_moves_field() {
+    let source = r"
+record S { a: [i64], n: i64 }
+
+def keep :: own [i64] -> [i64] = \a -> a
+
+@no_copy
+def after :: own S -> i64 = \s ->
+    let t = keep s.a
+    let mut c = 0
+    for _i in 0 ..< 3 do c = c + 1
+    t.length + c
+";
+    allocations(source, "after", 0);
+
+    let err = analyze(
+        r"
+record S { a: [i64], n: i64 }
+
+def keep :: own [i64] -> [i64] = \a -> a
+
+@no_copy
+def inside :: own S -> i64 = \s ->
+    let mut c = 0
+    for _i in 0 ..< 3 do
+        let t = keep s.a
+        c = c + t.length
+    c
+",
+    )
+    .expect_err("reading s.a inside the loop still copies");
+    assert_eq!(err.code, "E1031", "{}", err.message);
+}

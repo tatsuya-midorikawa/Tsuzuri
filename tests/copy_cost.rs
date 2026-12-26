@@ -535,3 +535,18 @@ Debug.print ((second (ref v)).length + (second (ref v)).length)
         second_source.find("(_, numbers)").unwrap() + 4
     );
 }
+
+#[test]
+fn gd05_single_use_before_loop_has_no_w1006() {
+    let source = "\
+record S { a: [i64], n: i64 }
+def keep :: own [i64] -> [i64] = \\a -> a
+def after :: own S -> i64 = \\s ->
+    let t = keep s.a
+    let mut c = 0
+    for _i in 0 ..< 3 do c = c + 1
+    t.length + c
+Debug.print (after (S { a: [1, 2, 3], n: 0 }))
+";
+    assert_warnings(source, &[]);
+}

@@ -709,6 +709,22 @@ pub(crate) fn field_root(mut expression: &TypedExpr) -> Option<(usize, &Type)> {
 
 pub(crate) fn single_use_locals(expression: &TypedExpr) -> BTreeSet<usize> {
     fn count(expression: &TypedExpr, uses: &mut BTreeMap<usize, usize>) {
+        if matches!(
+            expression.kind,
+            TypedExprKind::While { .. }
+                | TypedExprKind::ForRange { .. }
+                | TypedExprKind::ForEach { .. }
+        ) {
+            let mut inner = BTreeMap::new();
+            all_children(expression, &mut |child| {
+                count(child, &mut inner);
+                true
+            });
+            for (id, n) in inner {
+                *uses.entry(id).or_default() += n.max(2);
+            }
+            return;
+        }
         if let TypedExprKind::Local(id) = expression.kind {
             *uses.entry(id).or_default() += 1;
         }
@@ -716,16 +732,6 @@ pub(crate) fn single_use_locals(expression: &TypedExpr) -> BTreeSet<usize> {
             count(child, uses);
             true
         });
-        if matches!(
-            expression.kind,
-            TypedExprKind::While { .. }
-                | TypedExprKind::ForRange { .. }
-                | TypedExprKind::ForEach { .. }
-        ) {
-            for count in uses.values_mut() {
-                *count = (*count).max(2);
-            }
-        }
     }
     let mut uses = BTreeMap::new();
     count(expression, &mut uses);
