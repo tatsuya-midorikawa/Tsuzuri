@@ -2096,6 +2096,66 @@ def main :: Array<string> -> i32 = \\args ->
         rmSync(gd02NetDir, { recursive: true, force: true });
       }
       console.log("Net portable: GD02 closed stdout does not capture Net.connect traffic");
+
+      // GB44: Unix socket clients that write and close before accept must not be dropped on macOS.
+      const gb44Dir = mkdtempSync(join(tmpdir(), "tsuzuri-net-gb44-"));
+      try {
+        const onceDir = join(gb44Dir, "once");
+        mkdirSync(onceDir, { recursive: true });
+        const onceSrc = join(onceDir, "Main.tz");
+        const onceExe = join(onceDir, "once");
+        writeFileSync(onceSrc, `def main :: unit -> i32 = \\() ->
+    let! bound = Net.bind_unix "once.sock"
+    let listener = Result.get bound
+    let! sent = Net.with_unix_connection "once.sock" (Maybe.Some 1000) (\\client -> Net.write_unix client "hello"B (Maybe.Some 1000))
+    do! IO.puts $"client sent: {Result.is_ok (ref (Result.get sent))}"
+    let! got = Net.with_unix_accepted listener (Maybe.Some 500) (\\server -> Net.read_unix server 64 (Maybe.Some 500))
+    match got with
+    | Result.Ok (Result.Ok bytes) -> do! IO.puts $"server read: {bytes.length} bytes"
+    | Result.Ok (Result.Error e) -> do! IO.puts $"read failed: {Net.error_kind e}"
+    | Result.Error e -> do! IO.puts $"accept failed: {Net.error_kind e}"
+    0
+`);
+        execute(compiler, ["build", onceSrc, "-O3", "-o", onceExe]);
+        assert.deepEqual(
+          execute(onceExe, [], { cwd: onceDir }).stdout.trimEnd().split("\n"),
+          ["client sent: true", "server read: 5 bytes"],
+        );
+
+        const burstDir = join(gb44Dir, "burst");
+        mkdirSync(burstDir, { recursive: true });
+        const burstSrc = join(burstDir, "Main.tz");
+        const burstExe = join(burstDir, "burst");
+        writeFileSync(burstSrc, `def main :: unit -> i32 = \\() ->
+    let! bound = Net.bind_unix "log.sock"
+    let listener = Result.get bound
+    let count: Channel<i64> = Channel.make 1
+    let out = Channel.share count
+    tzroutine {
+        let mut received = 0
+        let mut running = true
+        while running do
+            let! got = Net.with_unix_accepted listener (Maybe.Some 1000) (\\server -> Net.read_unix server 64 (Maybe.Some 1000))
+            match got with
+            | Result.Ok _ -> received = received + 1
+            | Result.Error _ -> running = false
+        Channel.send out received
+    }
+    for _ in 0 ..< 100 do
+        let! sent = Net.with_unix_connection "log.sock" (Maybe.Some 1000) (\\client -> Net.write_unix client "hello"B (Maybe.Some 1000))
+        assert (Result.is_ok (ref (Result.get sent)))
+    do! IO.puts $"received {Maybe.get (Channel.recv count)} of 100"
+    0
+`);
+        execute(compiler, ["build", burstSrc, "-O3", "-o", burstExe]);
+        for (let round = 0; round < 3; round++) {
+          rmSync(join(burstDir, "log.sock"), { force: true });
+          assert.equal(execute(burstExe, [], { cwd: burstDir }).stdout, "received 100 of 100\n");
+        }
+      } finally {
+        rmSync(gb44Dir, { recursive: true, force: true });
+      }
+      console.log("Net portable: GB44 Unix accept keeps closed-client data");
     }
 
     console.log("Net portable: connect, accept (after a reset too), read, write, datagrams (to a closed port too), timeouts, closing, E24 BufIo, and E26 send_file passed at -O0 and -O3");

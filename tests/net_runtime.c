@@ -274,8 +274,8 @@ static void connect_and_reset(int port) {
 }
 
 // A connection that its peer reset before accept took it is not an error of accept, which waits for, and returns, the next
-// connection: Windows reports such a connection as WSAECONNRESET from accept (net.c skips it there), macOS drops it or
-// refuses an option on it, and Linux hands it over and fails its first read. So what comes back is the connection that was
+// connection: Windows reports such a connection as WSAECONNRESET from accept (net.c skips it there), macOS and Linux
+// hand it over (macOS checks that the accepted socket kept SO_NOSIGPIPE) and fail its first read. So what comes back is the connection that was
 // reset (and its read fails) or the good one, never an error, and the good one follows. The Windows runtime is checked by its
 // CI only; this pins the contract on the systems that run here, and the case "accept_reset" of the block "portable" of
 // tests/net.mjs runs it on Windows.
@@ -538,6 +538,39 @@ static void test_vectored_and_unix(void) {
     unlink(sock_path);
 }
 
+// GB44: a Unix client that writes a byte and closes before accept must still be accepted with its
+// buffered data intact, followed by EOF, and writing back must fail with EPIPE (never SIGPIPE).
+static void test_accept_unix_closed_client(void) {
+    int baseline = open_descriptors();
+    char sock_path[96];
+    const char *tmp = getenv("TMPDIR");
+    if (tmp == NULL || strlen(tmp) == 0 || strlen(tmp) > 64) tmp = "/tmp";
+    snprintf(sock_path, sizeof sock_path, "%s/tz_gb44_%ld.sock", tmp, (long)getpid());
+    unlink(sock_path);
+
+    int64_t ul = tsuzuri_net_open_unix(2, (const unsigned char *)sock_path, (int64_t)strlen(sock_path), 64);
+    assert(ul > 0);
+    int64_t uc = tsuzuri_net_open_unix(0, (const unsigned char *)sock_path, (int64_t)strlen(sock_path), 5000);
+    assert(uc > 0);
+    unsigned char byte = 'x';
+    struct tz_net_buffer vec = {&byte, 1};
+    assert(tsuzuri_net_write_vectored(1, uc, &vec, 1, 5000) == 0);
+    assert(tsuzuri_net_close(0, uc) == 0);
+
+    int64_t us = tsuzuri_net_accept_unix(ul, 5000);
+    assert(us > 0 && "accept_unix must not drop a connection whose client wrote and closed");
+    unsigned char got = 0;
+    assert(tsuzuri_net_read_into(us, &got, 1, 5000) == 1 && got == 'x');
+    assert(tsuzuri_net_read_into(us, &got, 1, 5000) == 0);
+    int64_t write_status = tsuzuri_net_write_vectored(1, us, &vec, 1, 5000);
+    assert((write_status >> 32) == OTHER && (uint32_t)(write_status & 0xffffffff) == (uint32_t)EPIPE);
+
+    assert(tsuzuri_net_close(0, us) == 0);
+    assert(tsuzuri_net_close(0, ul) == 0);
+    unlink(sock_path);
+    expect_descriptors(baseline);
+}
+
 // The byte of the test file at `index`.
 static unsigned char file_byte(int64_t index) {
     return (unsigned char)((index * 31 + (index / 256) * 7 + (index / 65536)) % 251);
@@ -685,7 +718,7 @@ static void test_send_file(void) {
 // What the next file read of send_file's buffer path does first (once), and whether Linux's sendfile refuses the
 // file as one that it cannot send, which is what puts a send on the buffer path there.
 static void (*during_file_read)(void);
-static int refuse_sendfile;
+static __attribute__((unused)) int refuse_sendfile;
 
 ssize_t tz_test_pread(int descriptor, void *buffer, size_t count, off_t offset) {
     void (*act)(void) = during_file_read;
@@ -765,6 +798,7 @@ int main(void) {
     test_stale();
     test_read_into_and_nodelay();
     test_vectored_and_unix();
+    test_accept_unix_closed_client();
     test_send_file();
     test_send_file_closed_during_read();
     test_accept_reset();
