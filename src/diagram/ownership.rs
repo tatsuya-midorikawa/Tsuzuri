@@ -42,30 +42,38 @@ impl States {
 
 /// The state diagram of one variable, and how many of its events it leaves out to stay within
 /// `MAX_EDGES` transitions; `events` are its events other than copies, in order. A borrow lasts
-/// until the variable's next event.
-fn variable_diagram(events: &[&Event], limit: usize) -> (String, usize) {
+/// until the variable's next event. Under D1 (GB60), events after `Moved` or `Dropped` restart
+/// from the state just before that terminal transition so impossible `Moved -> Borrowed` or
+/// `Dropped -> Borrowed` edges are never drawn.
+fn variable_diagram(events: &[&Event], initial: &'static str, limit: usize) -> (String, usize) {
+    let mut borrowed = Vec::new();
+    if matches!(initial, "Borrowed" | "BorrowedMut") {
+        borrowed.push("s0".to_owned());
+    }
     let mut states = States {
         lines: vec![
             "stateDiagram-v2".to_owned(),
             "    direction LR".to_owned(),
-            "    state \"Owned\" as s0".to_owned(),
+            format!("    state \"{initial}\" as s0"),
             "    [*] --> s0".to_owned(),
         ],
         moved: Vec::new(),
-        borrowed: Vec::new(),
-        current: "Owned",
+        borrowed,
+        current: initial,
         last: "s0".to_owned(),
         step: 0,
         limit,
     };
-    // `[*] --> s0` and the final `--> [*]`.
+    let mut terminals = Vec::new();
+    let mut active_borrow = false;
+    let mut last_has_outgoing = false;
+    // `[*] --> s0` and the single open-tail `--> [*]`.
     let mut transitions = 2;
     let mut omitted = 0;
     for (index, event) in events.iter().enumerate() {
-        let borrowing = matches!(states.current, "Borrowed" | "BorrowedMut");
         let kind = event.event.as_str();
-        let release = borrowing && matches!(kind, "borrow" | "borrow_mut" | "move" | "drop");
-        let needed = 1 + usize::from(release);
+        let release = active_borrow && matches!(kind, "borrow" | "borrow_mut" | "move" | "drop");
+        let needed = 1 + usize::from(release) + usize::from(last_has_outgoing);
         if transitions + needed > MAX_EDGES {
             omitted = events.len() - index;
             break;
@@ -78,25 +86,52 @@ fn variable_diagram(events: &[&Event], limit: usize) -> (String, usize) {
             .unwrap_or_default();
         let line = event.line;
         if release {
-            states.add("Owned", "release");
+            states.add(initial, "release");
         }
         match kind {
-            "borrow" => states.add("Borrowed", &format!("L{line} borrow{to}")),
-            "borrow_mut" => states.add("BorrowedMut", &format!("L{line} borrow_mut{to}")),
+            "borrow" => {
+                states.add("Borrowed", &format!("L{line} borrow{to}"));
+                active_borrow = true;
+                last_has_outgoing = false;
+            }
+            "borrow_mut" => {
+                states.add("BorrowedMut", &format!("L{line} borrow_mut{to}"));
+                active_borrow = true;
+                last_has_outgoing = false;
+            }
             "reborrow" => {
                 let state = if states.current == "BorrowedMut" {
                     "BorrowedMut"
                 } else {
                     "Borrowed"
                 };
-                states.add(state, &format!("L{line} reborrow{to}"))
+                states.add(state, &format!("L{line} reborrow{to}"));
+                active_borrow = true;
+                last_has_outgoing = false;
             }
-            "move" => states.add("Moved", &format!("L{line} move{to}")),
-            _ => states.add("Dropped", &format!("L{line} drop")),
+            _ => {
+                let prev_state = states.current;
+                let prev_last = states.last.clone();
+                if kind == "move" {
+                    states.add("Moved", &format!("L{line} move{to}"));
+                } else {
+                    states.add("Dropped", &format!("L{line} drop"));
+                }
+                terminals.push(states.last.clone());
+                states.current = prev_state;
+                states.last = prev_last;
+                active_borrow = false;
+                last_has_outgoing = true;
+            }
         }
     }
     let mut lines = states.lines;
-    lines.push(format!("    {} --> [*]", states.last));
+    for terminal in &terminals {
+        lines.push(format!("    {terminal} --> [*]"));
+    }
+    if !last_has_outgoing {
+        lines.push(format!("    {} --> [*]", states.last));
+    }
     if !states.moved.is_empty() {
         lines.push("    classDef moved fill:#ffebe9,stroke:#cf222e".to_owned());
     }
@@ -125,11 +160,9 @@ pub fn markdown(
             "the KG has no ownership facts for '{function}'; build the KG with a compiler that records them"
         ),
     };
-    let all = input
-        .facts
-        .get(function)
-        .and_then(|facts| facts.ownership.as_ref())
-        .ok_or_else(unavailable)?;
+    let fact = input.facts.get(function).ok_or_else(unavailable)?;
+    let all = fact.ownership.as_ref().ok_or_else(unavailable)?;
+    let truncated_ownership = fact.truncated_ownership;
     let mut events: Vec<&Event> = all
         .iter()
         .filter(|event| !event.var.starts_with('$'))
@@ -160,13 +193,13 @@ pub fn markdown(
     }
     drawn.truncate(VARIABLE_LIMIT);
     let omitted = variables.len() - drawn.len();
-    let parameters: Vec<(&str, &str)> = input
+    let parameters: Vec<(&str, &str, &str)> = input
         .symbol(function)
         .map(|symbol| {
             symbol
                 .params
                 .iter()
-                .map(|param| (param.name.as_str(), param.ty.as_str()))
+                .map(|param| (param.name.as_str(), param.ty.as_str(), param.conv.as_str()))
                 .collect()
         })
         .unwrap_or_default();
@@ -178,10 +211,16 @@ pub fn markdown(
             .filter(|event| event.event != "copy")
             .copied()
             .collect();
-        let (diagram, omitted) = variable_diagram(&own, limit);
-        let heading = match parameters.iter().find(|(name, _)| name == variable) {
+        let param = parameters.iter().find(|(name, _, _)| name == variable);
+        let initial = match param {
+            Some((_, _, "ref")) => "Borrowed",
+            Some((_, _, "ref_mut")) => "BorrowedMut",
+            _ => "Owned",
+        };
+        let (diagram, omitted) = variable_diagram(&own, initial, limit);
+        let heading = match param {
             // The type as inline code: `<i64>` of `Vec<i64>` is not HTML.
-            Some((_, ty)) => format!("## {variable} (parameter: {})", code_span(ty)),
+            Some((_, ty, _)) => format!("## {variable} (parameter: {})", code_span(ty)),
             None => format!("## {variable}"),
         };
         parts.push(format!("{heading}\n\n```mermaid\n{diagram}```\n"));
@@ -216,7 +255,7 @@ pub fn markdown(
             event.line,
             event.var,
             event.event,
-            event.to.as_deref().unwrap_or("-")
+            event.to.as_deref().unwrap_or("-").replace('|', "\\|")
         ));
     }
     parts.push(table.join("\n") + "\n");
@@ -225,6 +264,12 @@ pub fn markdown(
         parts.push(format!(
             "{} more events are not listed.\n",
             events.len() - LEDGER_LIMIT
+        ));
+    }
+    if truncated_ownership > 0 {
+        cut = true;
+        parts.push(format!(
+            "{truncated_ownership} more events are not recorded.\n"
         ));
     }
     Ok((parts.join("\n"), drawn.len(), cut))

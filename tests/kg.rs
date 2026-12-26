@@ -2224,3 +2224,70 @@ fn gc88_calls_and_tested_by_cover_implicit_paths_and_keep_member_precision() {
     }
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn gb60_return_drop_span_is_point_at_end_and_preserves_early_return_and_break_loop() {
+    let source = "\
+def look :: ref string -> i64 = \\s -> s.length
+
+def tail :: unit -> i64 = \\() ->
+    let s = \"a\" + \"b\"
+    return look s
+
+def early :: i64 -> i64 = \\k ->
+    let s = \"a\" + \"b\"
+    if k > 0 then
+        return look s
+    look s
+
+def loop_break :: unit -> i64 = \\() ->
+    let mut n = 0
+    while true do
+        let s = \"a\" + \"b\"
+        n = n + look s
+        break
+    n
+";
+    let model = one(source);
+    let facts = rows(&text(|o| model.write_facts("Main", o)));
+    let events_of = |id: &str| -> Vec<serde_json::Value> {
+        let row = facts
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap_or_else(|| panic!("missing facts for {id}: {facts:?}"));
+        let mut events: Vec<serde_json::Value> = row["ownership"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| !e["var"].as_str().unwrap_or("").starts_with('$'))
+            .cloned()
+            .collect();
+        events.sort_by_key(|e| {
+            (
+                e["span"]["line"].as_u64().unwrap(),
+                e["span"]["column"].as_u64().unwrap(),
+            )
+        });
+        events
+    };
+    let kinds = |events: &[serde_json::Value]| -> Vec<String> {
+        events
+            .iter()
+            .map(|e| e["event"].as_str().unwrap().to_owned())
+            .collect()
+    };
+
+    let tail = events_of("Main.tail");
+    assert_eq!(kinds(&tail), ["borrow", "drop"], "{tail:?}");
+    assert_eq!(tail[1]["span"]["start"], tail[1]["span"]["end"], "{tail:?}");
+
+    let early = events_of("Main.early");
+    assert_eq!(
+        kinds(&early),
+        ["borrow", "drop", "borrow", "drop"],
+        "{early:?}"
+    );
+
+    let loop_break = events_of("Main.loop_break");
+    assert_eq!(kinds(&loop_break), ["borrow", "drop"], "{loop_break:?}");
+}

@@ -1752,3 +1752,170 @@ fn types_escape_region_braces_and_style_colons() {
     );
     validate_mermaid(&text).unwrap();
 }
+
+#[test]
+fn gb60_ownership_diagram_restarts_after_terminal_reports_truncation_params_and_escapes_pipe() {
+    let build = |conv: &str, events: &[(&str, &str, usize, Option<&str>)], truncated: usize| {
+        let nodes = format!(
+            "{{\"id\":\"M.f\",\"kind\":\"def\",\"module\":\"M\",\"name\":\"f\",\"params\":[{{\"name\":\"p\",\"type\":\"string\",\"conv\":\"{conv}\"}}],\"result\":\"i64\",\"origin\":\"project\",\"span\":{{\"path\":\"M.tz\",\"line\":1,\"column\":1}}}}\n"
+        );
+        let events: Vec<String> = events
+            .iter()
+            .map(|(var, event, line, to)| match to {
+                Some(target) => format!(
+                    "{{\"var\":\"{var}\",\"event\":\"{event}\",\"to\":{},\"span\":{{\"path\":\"M.tz\",\"line\":{line},\"column\":5}}}}",
+                    serde_json::to_string(target).unwrap()
+                ),
+                None => format!(
+                    "{{\"var\":\"{var}\",\"event\":\"{event}\",\"span\":{{\"path\":\"M.tz\",\"line\":{line},\"column\":5}}}}"
+                ),
+            })
+            .collect();
+        let trunc = if truncated > 0 {
+            format!(",\"truncated\":{{\"ownership\":{truncated}}}")
+        } else {
+            String::new()
+        };
+        let facts = format!(
+            "{{\"id\":\"M.f\",\"effects\":[],\"effects_complete\":false,\"ownership\":[{}]{trunc}}}\n",
+            events.join(",")
+        );
+        Input::from_texts(&nodes, "", &[&facts], &[], "").unwrap()
+    };
+
+    // A: branch (`move` then `borrow`) restarts from the pre-move state and ends both states.
+    let branch = build(
+        "own",
+        &[
+            ("s", "move", 13, Some("Main.eat")),
+            ("s", "borrow", 15, Some("Main.look")),
+        ],
+        0,
+    );
+    let out = render(
+        &branch,
+        &no_sources(),
+        &request(Kind::Ownership, Some("M.f")),
+    )
+    .unwrap();
+    assert!(out.text.contains("    [*] --> s0\n"), "{}", out.text);
+    assert!(
+        out.text
+            .contains("    s0 --> s1 : L13 move \u{2192} Main.eat\n"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text
+            .contains("    s0 --> s2 : L15 borrow \u{2192} Main.look\n"),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("    s1 --> [*]\n"), "{}", out.text);
+    assert!(out.text.contains("    s2 --> [*]\n"), "{}", out.text);
+    assert!(!out.text.contains("s1 --> s2"), "{}", out.text);
+    for block in mermaid_blocks(&out.text) {
+        assert_eq!(validate_mermaid(&block), Ok(()), "{block}");
+    }
+
+    // A: `borrow`, `drop`, `borrow`, `drop` never draws `Dropped -> Borrowed`.
+    let early = build(
+        "own",
+        &[
+            ("s", "borrow", 10, Some("Main.look")),
+            ("s", "drop", 10, None),
+            ("s", "borrow", 11, Some("Main.look")),
+            ("s", "drop", 11, None),
+        ],
+        0,
+    );
+    let out = render(
+        &early,
+        &no_sources(),
+        &request(Kind::Ownership, Some("M.f")),
+    )
+    .unwrap();
+    assert!(!out.text.contains("s3 --> s4"), "{}", out.text);
+    assert!(
+        out.text.contains("    s2 --> s4 : L11 borrow"),
+        "{}",
+        out.text
+    );
+    assert!(out.text.contains("    s3 --> [*]\n"), "{}", out.text);
+    assert!(out.text.contains("    s6 --> [*]\n"), "{}", out.text);
+    for block in mermaid_blocks(&out.text) {
+        assert_eq!(validate_mermaid(&block), Ok(()), "{block}");
+    }
+
+    // C: `truncated.ownership` sets `folded` and notes the missing events.
+    let truncated = build("own", &[("s", "borrow", 10, None)], 2);
+    let out = render(
+        &truncated,
+        &no_sources(),
+        &request(Kind::Ownership, Some("M.f")),
+    )
+    .unwrap();
+    assert!(out.folded, "{}", out.text);
+    assert!(
+        out.text.contains("2 more events are not recorded."),
+        "{}",
+        out.text
+    );
+
+    // D: parameter conventions set the initial state (`ref_mut`, `ref`, `own`).
+    let ref_mut = build("ref_mut", &[("p", "reborrow", 5, Some("Main.push"))], 0);
+    let out = render(
+        &ref_mut,
+        &no_sources(),
+        &request(Kind::Ownership, Some("M.f")),
+    )
+    .unwrap();
+    assert!(
+        out.text.contains("state \"BorrowedMut\" as s0"),
+        "{}",
+        out.text
+    );
+    assert!(
+        out.text.contains("state \"BorrowedMut\" as s1"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains("state \"Owned\""), "{}", out.text);
+
+    let ref_in = build("ref", &[("p", "borrow", 5, Some("Main.look"))], 0);
+    let out = render(
+        &ref_in,
+        &no_sources(),
+        &request(Kind::Ownership, Some("M.f")),
+    )
+    .unwrap();
+    assert!(
+        out.text.contains("state \"Borrowed\" as s0"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains(": release"), "{}", out.text);
+
+    let own_in = build("own", &[("p", "borrow", 5, Some("Main.look"))], 0);
+    let out = render(
+        &own_in,
+        &no_sources(),
+        &request(Kind::Ownership, Some("M.f")),
+    )
+    .unwrap();
+    assert!(out.text.contains("state \"Owned\" as s0"), "{}", out.text);
+
+    // E: active-pattern `|` in `event.to` is escaped in the Markdown table.
+    let pipe = build(
+        "own",
+        &[("s", "borrow", 29, Some("Own::Main.(|Short|_|)"))],
+        0,
+    );
+    let out = render(&pipe, &no_sources(), &request(Kind::Ownership, Some("M.f"))).unwrap();
+    assert!(
+        out.text
+            .contains("| 1 | 29 | s | borrow | Own::Main.(\\|Short\\|_\\|) | borrowed_here |"),
+        "{}",
+        out.text
+    );
+}

@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G30・G26 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索とソースの読解で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Moved` と `Dropped` の後の出来事をその前の状態から描き、図が静的近似であることを文書に書く |
 | 影響 | `tsuzuri kg diagram ownership` と MCP の `tz_diagram`。B は `target/tz/kg/facts/*.jsonl` の `drop` の位置も誤る |
@@ -156,17 +156,32 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `branch` の図の遷移が `[*] --> s0`、`s0 --> s1 : L13 move …`、`s0 --> s2 : L15 borrow …`、`s1 --> [*]`、`s2 --> [*]` の 5 本になる。A の表の 5 つの関数の図に、`Moved` か `Dropped` の状態から `[*]` 以外へ出る遷移がない。
-- [ ] `tail` の図が、`return` を消した関数と同じ `Owned → Borrowed → Owned → Dropped` になり、表が `borrow`、`drop` の 2 行になる。
-- [ ] `if k > 0 then return look s` の後に `look s` が続く関数の表が、`borrow`、`drop`、`borrow`、`drop` の 4 行になる。
-- [ ] `while true do` の本体が `let s = "a" + "b"`、`n = n + look s`、`break` の関数の表が、今と同じ `borrow`、`drop` の 2 行である。
-- [ ] `long` の出力に `2 more events are not recorded.` があり、`--json` の `folded` が `true` になる。
-- [ ] `fill` の図の状態が 2 つとも `BorrowedMut` になる。`def plain :: string -> i64 = \s -> look s` の図は `Borrowed` から、`def owned :: own string -> i64 = \s -> look s` の図は今と同じく `Owned` から始まる。
-- [ ] `size` の表の 1 行目が `| 1 | 29 | s | borrow | Own::Main.(\|Short\|_\|) | borrowed_here |` になる。
-- [ ] `cargo nextest run --locked --test suite_tooling diagram` が、`own.ownership.md` の golden を変えずに通る。`cargo nextest run --locked --test suite_tooling kg` が通る。
+- [x] `branch` の図の遷移が `[*] --> s0`、`s0 --> s1 : L13 move …`、`s0 --> s2 : L15 borrow …`、`s1 --> [*]`、`s2 --> [*]` の 5 本になる。A の表の 5 つの関数の図に、`Moved` か `Dropped` の状態から `[*]` 以外へ出る遷移がない。
+- [x] `tail` の図が、`return` を消した関数と同じ `Owned → Borrowed → Owned → Dropped` になり、表が `borrow`、`drop` の 2 行になる。
+- [x] `if k > 0 then return look s` の後に `look s` が続く関数の表が、`borrow`、`drop`、`borrow`、`drop` の 4 行になる。
+- [x] `while true do` の本体が `let s = "a" + "b"`、`n = n + look s`、`break` の関数の表が、今と同じ `borrow`、`drop` の 2 行である。
+- [x] `long` の出力に `2 more events are not recorded.` があり、`--json` の `folded` が `true` になる。
+- [x] `fill` の図の状態が 2 つとも `BorrowedMut` になる。`def plain :: string -> i64 = \s -> look s` の図は `Borrowed` から、`def owned :: own string -> i64 = \s -> look s` の図は今と同じく `Owned` から始まる。
+- [x] `size` の表の 1 行目が `| 1 | 29 | s | borrow | Own::Main.(\|Short\|_\|) | borrowed_here |` になる。
+- [x] `cargo nextest run --locked --test suite_tooling diagram` が、`own.ownership.md` の golden を変えずに通る。`cargo nextest run --locked --test suite_tooling kg` が通る。
 
 ## 対象外
 
 - 必ず `return` で終わるブロックの終わりに記録される、実行されない `drop` を消すこと。
 - どこかの枝で移動した変数に `drop` の出来事がないこと。G26 が決めた動作である。
 - 事実の配列の上限（100 件）を増やすこと。
+
+## 実装と検証（2026-12-26）
+
+- A（D1）: `src/diagram/ownership.rs` の `variable_diagram` で、`Moved` / `Dropped` を追加した後は `states.current` と `states.last` を直前の状態へ戻し、出辺を持たない全終端状態から `--> [*]` を引くように変更。`last_has_outgoing` を用いて `MAX_EDGES` の計算に終端矢印の増分を含めた。
+- B: `src/ownership_control.rs` の `finish_return_scope` が `drop_events` に `Span { start: span.end, ..span }` を渡すよう変更し、事実行の変更に合わせて `src/kg/dependency.rs` の `GRAPH_FORMAT` を `3` から `4` へ上げた。
+- C: `src/diagram/input.rs` の `FactRow` に `truncated_ownership` を追加して `truncated.ownership` を読み、`src/diagram/ownership.rs` で 0 より大きければ表の後に `{n} more events are not recorded.` を出力して `folded` を `true` にする。
+- D: `src/diagram/input.rs` の `Param` に `conv` を追加し、`variable_diagram` の初期状態を `ref` -> `Borrowed`、`ref_mut` -> `BorrowedMut`、その他 -> `Owned` に設定。`active_borrow` で借用中かどうかを追跡し、`release` が初期状態に戻るようにした（初期状態の `s0` も `borrowed` クラスへ登録）。
+- E: `src/diagram/ownership.rs` の Markdown 表で `event.to` の `|` を `\|` にエスケープ。
+- テスト: `tests/diagram.rs` に `gb60_ownership_diagram_restarts_after_terminal_reports_truncation_params_and_escapes_pipe`、`tests/kg.rs` に `gb60_return_drop_span_is_point_at_end_and_preserves_early_return_and_break_loop` を追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功
+  - `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_tooling -E "test(diagram) | test(kg)"`: 214 passed / 215（新規 `diagram` テストの `validate_mermaid` 呼び出しを `mermaid_blocks(&out.text)` に修正し 1 passed / 1、計 215 passed）
+- 文書: 統合時に `tsuzuri-docs` の `diagrams.md` の `ownership` の説明へ D1 の静的近似と 100 件の上限を追記する必要がある。
+- 変更ファイル: `src/diagram/input.rs`, `src/diagram/ownership.rs`, `src/kg/dependency.rs`, `src/ownership_control.rs`, `tests/diagram.rs`, `tests/kg.rs`, `_features/_completed/GB60-diagram-ownership-false-transitions-and-lost-events.md`, `_features/_completed/GB60-appendix-model.md`。
