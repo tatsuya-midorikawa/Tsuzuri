@@ -511,3 +511,124 @@ fn no_copy_rejects_when_guard_lambda_capture_of_pattern_binding() {
     let xs_start = source.find("Some xs").unwrap() + 5;
     assert_eq!(error.span.start..error.span.end, xs_start..xs_start + 2);
 }
+
+#[test]
+fn gd44_diagnostics_avoid_internal_generated_and_host_names() {
+    let assert_clean = |err: &tsuzuri::diagnostic::Diagnostic, label: &str| {
+        assert!(
+            !err.message.contains('$') && !err.message.contains("tsuzuri_host_"),
+            "{label}: message leaked internal name: {}",
+            err.message
+        );
+        for rel in &err.related {
+            assert!(
+                !rel.message.contains('$') && !rel.message.contains("tsuzuri_host_"),
+                "{label}: related leaked internal name: {}",
+                rel.message
+            );
+        }
+    };
+
+    // Exact reproducer B: instance Drop method in @no_trap.
+    let drop_src = "\
+record Ratio { by: i32 }
+instance Drop<Ratio> { fn drop r = assert (100 / r.by != 1000) }
+@no_trap
+def dropped :: i32 -> i32 = \\n ->
+    let _r = Ratio { by: n }
+    n
+def main :: unit -> i32 = \\() -> dropped 1
+";
+    let drop_err = rejects(drop_src, "E1031", "effect_trap_in_no_trap");
+    assert!(
+        drop_err.message.contains(
+            "but this call reaches the instance method 'drop', which divides by a value that may be zero;"
+        ),
+        "{drop_err:?}"
+    );
+    assert!(
+        drop_err
+            .related
+            .iter()
+            .any(|r| r.message == "calls the instance method 'drop'"),
+        "{drop_err:?}"
+    );
+    assert_clean(&drop_err, "drop");
+
+    // Table shapes: instance Add, lambda, let-bound lambda, intrinsic adapter, recursive eq,
+    // contract extern eq, intrinsic Div/Display, str (to_string), union case, @requires,
+    // pure def Debug.print, pure def extern eq.
+    let cases = [
+        (
+            "instance_add",
+            "record Num { v: i32 }\ninstance Add<Num> { fn add a b = Num { v: 100 / (a.v + b.v) } }\ndef total :: ref Num -> ref Num -> Num = \\a b -> deref a + deref b\n@no_trap\ndef go :: ref Num -> ref Num -> Num = \\a b -> total a b\n{MAIN}",
+            "E1031",
+        ),
+        (
+            "lambda",
+            "def twice :: (i32 -> i32) -> i32 -> i32 = \\f x -> f (f x)\n@no_trap\ndef go :: i32 -> i32 = \\k -> twice (\\x -> 100 / x) k\n{MAIN}",
+            "E1031",
+        ),
+        (
+            "let_lambda",
+            "def twice :: (i32 -> i32) -> i32 -> i32 = \\f x -> f (f x)\n@no_trap\ndef outer :: i32 -> i32 = \\k ->\n    let g = \\x -> 100 / x\n    twice g k\n{MAIN}",
+            "E1031",
+        ),
+        (
+            "adapter_add",
+            "record Num { v: i32 }\ninstance Add<Num> { fn add a b = Num { v: 100 / (a.v + b.v) } }\ndef apply2 :: (Num -> Num -> Num) -> Num -> Num = \\f x -> f x x\n@no_trap\ndef go :: Num -> Num = \\k -> apply2 Add.add k\n{MAIN}",
+            "E1031",
+        ),
+        (
+            "intrinsic_div",
+            "def apply2 :: (i32 -> i32 -> i32) -> i32 -> i32 = \\f x -> f x x\n@no_trap\ndef go :: i32 -> i32 = \\k -> apply2 Div.div k\n{MAIN}",
+            "E1031",
+        ),
+        (
+            "intrinsic_display",
+            "def apply1 :: (ref i32 -> string) -> ref i32 -> string = \\f x -> f x\n@no_alloc\ndef go :: ref i32 -> string = \\x -> apply1 Display.display x\n{MAIN}",
+            "E1031",
+        ),
+        (
+            "recursive_eq",
+            "record Box { v: i32 }\ninstance Eq<Box> {\n    fn eq a b = deref a == deref b\n    fn ne a b = false\n}\n{MAIN}",
+            "E1019",
+        ),
+        (
+            "contract_eq_extern",
+            "extern \"host_id\" def host_id :: i32 -> i32\nrecord Box { v: i32 }\ninstance Eq<Box> {\n    fn eq a b = host_id a.v == host_id b.v\n    fn ne a b = !(Eq.eq a b)\n}\ndef check_box :: ref Box -> ref Box -> i32 = \\a b ->\n    @requires (deref a == deref b)\n    a.v\n{MAIN}",
+            "E1033",
+        ),
+        (
+            "to_string",
+            "record Bad { v: i32 }\ninstance Display<Bad> { fn display b = str (100 / b.v) }\n@no_trap\ndef go :: Bad -> string = \\b -> str b\n{MAIN}",
+            "E1031",
+        ),
+        (
+            "case_ctor",
+            "union Tree = Leaf | Node of Tree * i32\ndef mk :: (Tree * i32 -> Tree) -> Tree = \\f -> f (Leaf, 1)\n@no_alloc\ndef go :: unit -> Tree = \\() -> mk Node\n{MAIN}",
+            "E1031",
+        ),
+        (
+            "requires_trap",
+            "def half :: i32 -> i32 = \\x ->\n    @requires (x > 0)\n    x\n@no_trap\ndef go :: i32 -> i32 = \\x -> half x\n{MAIN}",
+            "E1031",
+        ),
+        (
+            "pure_debug_print",
+            "pure def go :: string -> unit = \\a -> Debug.print a\n{MAIN}",
+            "E1029",
+        ),
+        (
+            "pure_eq_extern",
+            "extern \"host_id\" def host_id :: i32 -> i32\nrecord Box { v: i32 }\ninstance Eq<Box> {\n    fn eq a b = host_id a.v == host_id b.v\n    fn ne a b = !(Eq.eq a b)\n}\npure def go :: ref Box -> ref Box -> bool = \\a b -> deref a == deref b\n{MAIN}",
+            "E1029",
+        ),
+    ];
+    for (label, template, code) in cases {
+        let src = template.replace("{MAIN}", MAIN);
+        let err = analyze(&src).expect_err(&format!("{label}: expected {code}"));
+        assert_eq!(err.code, code, "{label}: {err:?}");
+        assert_clean(&err, label);
+    }
+}

@@ -3396,9 +3396,13 @@ impl<'a, 'run> Checker<'a, 'run> {
         let function = &self.module.functions[id];
         let name = function.name.as_str();
         let name = name.split(".$mono.").next().unwrap_or(name);
-        if let Some(rest) = name.strip_prefix("$instance.") {
-            let method = rest.rsplit('.').next().unwrap_or(rest);
-            return format!("the instance method '{method}'");
+        if name.starts_with("$instance.")
+            || matches!(
+                function.module.as_str(),
+                "$intrinsic" | "$builtin" | "$case"
+            )
+        {
+            return crate::check::effects::display_name(&self.module.functions, id);
         }
         if !matches!(function.module.as_str(), "$lambda" | "$once") {
             return format!("'{name}'");

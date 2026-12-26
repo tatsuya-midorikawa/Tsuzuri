@@ -782,7 +782,19 @@ impl<'a> Scanner<'a> {
             .filter(|param| is_while_let_flag_local(param))
             .map(|param| param.id)
             .collect();
-        let scanned = self.scan_body(body, BTreeMap::new(), trusted, effect, None, flag_locals)?;
+        let mut scanned =
+            self.scan_body(body, BTreeMap::new(), trusted, effect, None, flag_locals)?;
+        if let Some((Effect::Host(ref mut name), _)) = scanned.effect
+            && !name.starts_with("data ")
+            && !name.starts_with("view ")
+        {
+            *name = function
+                .qualified_name()
+                .split(".$mono.")
+                .next()
+                .unwrap()
+                .to_owned();
+        }
         self.scanned.insert(id, scanned);
         Ok(())
     }
@@ -1344,7 +1356,9 @@ impl<'a> Scanner<'a> {
                 let chain = path
                     .iter()
                     .take(4)
-                    .map(|(function, _)| format!("'{}'", shown(&self.module.functions[*function])))
+                    .map(|(function, _)| {
+                        crate::check::effects::display_name(&self.module.functions, *function)
+                    })
                     .collect::<Vec<_>>()
                     .join(" -> ");
                 return Ok(Some((
@@ -1378,15 +1392,6 @@ impl<'a> Scanner<'a> {
         }
         false
     }
-}
-
-fn shown(function: &CheckedFunction) -> String {
-    function
-        .qualified_name()
-        .split(".$mono.")
-        .next()
-        .unwrap()
-        .into()
 }
 
 // D-53's query boundary is shared with B10 and F15, independently of `pure def` roots.

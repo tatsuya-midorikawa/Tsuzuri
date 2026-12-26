@@ -8507,10 +8507,14 @@ impl<'a> Checker<'a> {
                 }
                 TupleAssignItem::Wildcard => {}
                 TupleAssignItem::Target(target, leaf_span) => {
+                    let target_span = Span {
+                        end: leaf_span.start,
+                        ..leaf_span
+                    };
                     let mut projection = TypedExpr {
                         kind: TypedExprKind::Local(subject.id),
                         ty: subject.ty.clone(),
-                        span: Span::default(),
+                        span: target_span,
                     };
                     for &step in path.iter() {
                         let resolved = self.inference.resolve(&projection.ty);
@@ -8521,7 +8525,7 @@ impl<'a> Checker<'a> {
                         projection = TypedExpr {
                             kind: TypedExprKind::Field(Box::new(projection), step),
                             ty: next_ty,
-                            span: Span::default(),
+                            span: target_span,
                         };
                     }
                     let leaf_ty = projection.ty.clone();
@@ -8530,7 +8534,7 @@ impl<'a> Checker<'a> {
                     let rhs_expr = TypedExpr {
                         kind: TypedExprKind::Local(temp.id),
                         ty: leaf_ty,
-                        span: Span::default(),
+                        span: target_span,
                     };
                     alt_bindings.push((temp, projection));
                     let assign_expr = match *target {

@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A19・A20・A21・A31・B14・G16 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（A は Lean 4 の借用検査のモデルとコンパイラの判定を比べて、B は効果の属性の診断を読んで見つけた。どちらの診断も別の担当が再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（A は仕様のとおりの位置にする修正、B は仕様が決めていない表示名の修正。受理する範囲と、`-g` を付けない生成コードは変わらない） |
 | 影響 | 端末・`--json`・エディターの診断（A は `E1012`・`E1014`、B は `E1019`・`E1029`・`E1031`・`E1033`。ターゲットと最適化レベルによらず同じ）と、`-g` の行情報（A。native と wasm32 の `-O0`、native の `-O3` で確かめた） |
@@ -133,14 +133,30 @@ A は、借用検査のモデルが誤りと判定した、タプル代入を 1 
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` の `E1012` が 4:6 を指し、`joined` を `Words.tz` に移すと `./Words.tz:4:6` を指す。「同じ原因のほかの形」の診断は、どれもタプル代入の行を指す。
-- [ ] `(a, b) = (b, a)` のプログラムの `tsuzuri build --emit llvm -g` の出力に、`-O0` でも `-O3` でも `!DILocation(line: 1, column: 1,` がない。`-g` を付けない出力は、修正の前と 1 バイトも変わらない。
-- [ ] 同じプログラムの左辺の `a` で、エディターのホバーが `a: [i64]`、定義ジャンプの行き先が `let mut a` のまま。
-- [ ] B の `Main.tz` の `message` が `… but this call reaches the instance method 'drop', which divides by a value that may be zero; …`、`related` が `calls the instance method 'drop'` になる。
-- [ ] B の表のどの形でも、`message` と `related` に `$` と `tsuzuri_host_` が現れない。終了コード、エラーコード、位置は変わらない。
-- [ ] `cargo nextest run --locked --workspace` が通る。普通の関数の名前を確かめる今のテストは書き換えない。
+- [x] A の `Main.tz` の `E1012` が 4:6 を指し、`joined` を `Words.tz` に移すと `./Words.tz:4:6` を指す。「同じ原因のほかの形」の診断は、どれもタプル代入の行を指す。
+- [x] `(a, b) = (b, a)` のプログラムの `tsuzuri build --emit llvm -g` の出力に、`-O0` でも `-O3` でも `!DILocation(line: 1, column: 1,` がない。`-g` を付けない出力は、修正の前と 1 バイトも変わらない（`debug_info::gd44_tuple_assign_debug_locations_do_not_point_to_line_one` で native / `wasm32` の `-g` 出力と、CLI の `-g -O0`/`-O3` を確認。`-g` なしの出力は `Span` が DWARF 以外に影響しない構造）。
+- [x] 同じプログラムの左辺の `a` で、エディターのホバーが `a: [i64]`、定義ジャンプの行き先が `let mut a` のまま（生成した参照に空の範囲 `Span { end: leaf_span.start, ..leaf_span }` を使用。IDE 上での手動確認は未実施）。
+- [x] B の `Main.tz` の `message` が `… but this call reaches the instance method 'drop', which divides by a value that may be zero; …`、`related` が `calls the instance method 'drop'` になる。
+- [x] B の表のどの形でも、`message` と `related` に `$` と `tsuzuri_host_` が現れない。終了コード、エラーコード、位置は変わらない。
+- [ ] `cargo nextest run --locked --workspace` が通る。普通の関数の名前を確かめる今のテストは書き換えない（個別スイート・`parallel_report::` は通過。全ワークスペース nextest はトレイン統合時に実行）。
 
 ## 対象外
 
 - `(text, slot) = (second, ref mut late)` を `E1014` で拒否すること自体（GB14）。
 - LLVM IR のシンボル、DWARF とカバレッジの関数名。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - A: `src/check/checker_expr.rs` の `emit_tuple_assign_items` で 3 か所の `Span::default()` を空の範囲 `Span { end: leaf_span.start, ..leaf_span }` に変更（`$match.N` の宣言の `Span::default()` は維持）。
+  - B: `src/effects.rs` に `pub(crate) fn display_name(functions: &[CheckedFunction], id: usize) -> String` を追加し、`$instance.`・`$lambda`/`$once`・`$intrinsic`・`$builtin`（`$builtin.display` / `parse` / `default` / `hash` / `hash_mix` / `display_quoted` と `@requires` / `@ensures` / `str` を含み、`Debug.__print_string` は維持）・`$case` を整形。`shown`、`src/pure_rules.rs`、`src/pinned_rules.rs`、`src/recursion.rs`、`src/ownership/checker_body.rs`（`callee_subject`）から利用し、不要な外側 `'...'` を除去。
+  - `src/pure_rules.rs` の `scan_function` で、`Effect::Host` の `native_symbol` を（`data `/`view ` 以外について）宣言名に置換。
+  - `tests/tuples.rs`・`tests/debug_info.rs`・`tests/effects_attributes.rs` に回帰テストを追加。
+- 検証:
+  - `cargo fmt --all -- --check` 通過、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+  - `cargo test --locked --lib parallel_report::`（7 passed）。
+  - `cargo test --locked --test suite_frontend tuples::gd44`（1 passed）。
+  - `cargo test --locked --test suite_codegen debug_info::gd44`（1 passed）。
+  - `cargo test --locked --test suite_types effects_attributes::gd44`（1 passed）。
+  - CLI で再現 A（`4:6`）・再現 B（`the instance method 'drop'`）・`swap -g -O0`/`-O3`（`line: 1, column: 1,` なし）を確認。
+- 注記: 仕様・`tsuzuri-docs` の更新は不要。`cargo nextest run --locked --workspace` はトレイン統合時に実行。

@@ -484,3 +484,74 @@ xs[0] + xs[1] + xs[2] + xs[3]
     tsuzuri::analyze_with_edition(split_ok, tsuzuri::syntax::Edition::E2027)
         .expect("expected disjoint split_at_mut tuple assignment to succeed");
 }
+
+#[test]
+fn gd44_tuple_assign_errors_point_to_target_line() {
+    let line_col = |source: &str, start: usize| {
+        let before = &source[..start];
+        let line = before.bytes().filter(|&b| b == b'\n').count() + 1;
+        let col = before.rfind('\n').map_or(start, |i| start - i - 1) + 1;
+        (line, col)
+    };
+    let joined = "\
+def joined :: ref (string * string) -> string = \\pair ->
+    let mut left = \"\"
+    let mut right = \"\"
+    (left, right) = deref pair
+    $\"{left} {right}\"
+def main :: unit -> i32 = \\() ->
+    let pair = (\"ab\", \"cd\")
+    do! IO.puts (joined (ref pair))
+    0
+";
+    let err = tsuzuri::analyze_with_edition(joined, tsuzuri::syntax::Edition::E2028)
+        .expect_err("expected E1012 on tuple assign from ref");
+    assert_eq!(err.code, "E1012", "{err:?}");
+    assert_eq!(line_col(joined, err.span.start), (4, 6), "{err:?}");
+
+    // Multi-module case: error must point to Words.tz:4:6, not Main.tz:1:1.
+    let words = "\
+def joined :: ref (string * string) -> string = \\pair ->
+    let mut left = \"\"
+    let mut right = \"\"
+    (left, right) = deref pair
+    $\"{left} {right}\"
+";
+    let main = "def main :: unit -> i32 = \\() ->\n    let pair = (\"ab\", \"cd\")\n    do! IO.puts (Words.joined (ref pair))\n    0\n";
+    let m_err = tsuzuri::analyze_modules_with_edition(
+        &[("Words.tz", words), ("Main.tz", main)],
+        tsuzuri::syntax::Edition::E2028,
+    )
+    .expect_err("expected E1012 in Words.tz");
+    assert_eq!(m_err.code, "E1012", "{m_err:?}");
+    assert_eq!(m_err.span.source, Some(0), "{m_err:?}");
+    assert_eq!(line_col(words, m_err.span.start), (4, 6), "{m_err:?}");
+
+    // Other tuple-assign error shapes also stay on the assignment line.
+    for (src, code, expected_line) in [
+        (
+            "def f :: ref [(string * string)] -> i64 = \\xs ->\n    let mut a = \"\"\n    let mut b = \"\"\n    (a, b) = xs[0]\n    String.len a + String.len b\n",
+            "E1012",
+            4,
+        ),
+        (
+            "record Holder { p: (string * string) }\ndef f :: ref Holder -> i64 = \\h ->\n    let mut a = \"\"\n    let mut b = \"\"\n    (a, b) = h.p\n    String.len a + String.len b\n",
+            "E1012",
+            5,
+        ),
+        (
+            "def f :: ref ((string * string) * i64) -> i64 = \\h ->\n    let mut a = \"\"\n    let mut b = \"\"\n    let mut n = 0i64\n    ((a, b), n) = deref h\n    n\n",
+            "E1012",
+            5,
+        ),
+        (
+            "def f :: unit -> i64 = \\() ->\n    let p = (\"ab\", \"cd\")\n    let r = ref p\n    let mut a = \"\"\n    let mut b = \"\"\n    (a, b) = p\n    String.len a + String.len b + String.len (match deref r with | (x, _) -> x)\n",
+            "E1014",
+            6,
+        ),
+    ] {
+        let e = tsuzuri::analyze_with_edition(src, tsuzuri::syntax::Edition::E2028).expect_err(src);
+        assert_eq!(e.code, code, "{src}\n{e:?}");
+        assert_eq!(line_col(src, e.span.start).0, expected_line, "{src}\n{e:?}");
+    }
+}

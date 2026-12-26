@@ -4031,19 +4031,89 @@ fn declared_name(function: &CheckedFunction) -> String {
         .to_owned()
 }
 
+/// How a diagnostic names a function: generated helpers, instance methods, lambdas,
+/// intrinsic wrappers/adapters, builtin wrappers, and case constructors are named
+/// without internal `$` markers. The returned string includes quotes when naming a
+/// specific symbol (e.g., `'Main.helper'`), or reads as a phrase (e.g., `the lambda`,
+/// `the instance method 'drop'`).
+pub(crate) fn display_name(functions: &[CheckedFunction], id: usize) -> String {
+    let function = &functions[id];
+    let name = function
+        .name
+        .split(".$mono.")
+        .next()
+        .unwrap_or(&function.name);
+    if let Some(rest) = name.strip_prefix("$instance.") {
+        let method = rest.rsplit('.').next().unwrap_or(rest);
+        return format!("the instance method '{method}'");
+    }
+    match function.module.as_str() {
+        "$lambda" | "$once" => {
+            if let Some(parent) = function.origin.parent
+                && parent != id
+                && let Some(owner) = functions.get(parent)
+            {
+                let mut pending = vec![&owner.body];
+                while let Some(expression) = pending.pop() {
+                    if let TypedExprKind::Block { bindings, .. } = &expression.kind
+                        && let Some((local, _)) = bindings.iter().find(|(_, value)| {
+                            matches!(value.kind, TypedExprKind::Closure(lifted, _) if lifted == id)
+                        })
+                        && !local.name.starts_with('$')
+                    {
+                        return format!("'{}'", local.name);
+                    }
+                    pending.extend(expression.children());
+                }
+            }
+            "the lambda".to_owned()
+        }
+        "$intrinsic" => {
+            let mut parts = name.split('.');
+            if let (Some(class), Some(method)) = (parts.next(), parts.next()) {
+                format!("'{class}.{method}'")
+            } else {
+                format!("'{name}'")
+            }
+        }
+        "$builtin" => {
+            if name.starts_with("to_string") {
+                return "'str'".to_owned();
+            }
+            if name.starts_with("display") {
+                return "'Display.display'".to_owned();
+            }
+            if name.starts_with("hash") {
+                return "'Hash.hash'".to_owned();
+            }
+            let mut pending = vec![&function.body];
+            while let Some(expression) = pending.pop() {
+                if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &expression.kind {
+                    let shown = match instance.builtin {
+                        Builtin::ContractRequires => "@requires",
+                        Builtin::ContractEnsures => "@ensures",
+                        Builtin::Display | Builtin::DisplayQuoted => "Display.display",
+                        Builtin::Parse => "Parse.parse",
+                        Builtin::Default => "Default.default",
+                        Builtin::ToString => "str",
+                        Builtin::Hash => "Hash.hash",
+                        Builtin::HashMix => "Hash.hash_mix",
+                        other => other.name(),
+                    };
+                    return format!("'{shown}'");
+                }
+                pending.extend(expression.children());
+            }
+            format!("'{}'", declared_name(function))
+        }
+        "$case" => format!("'{name}'"),
+        _ => format!("'{}'", declared_name(function)),
+    }
+}
+
 /// How a diagnostic names a function: a generated built-in wrapper by the built-in's name.
 pub(crate) fn shown(module: &CheckedModule, id: usize) -> String {
-    let function = &module.functions[id];
-    if function.module == "$builtin" {
-        let mut pending = vec![&function.body];
-        while let Some(expression) = pending.pop() {
-            if let TypedExprKind::Function(FunctionRef::Builtin(instance)) = &expression.kind {
-                return instance.builtin.name().to_owned();
-            }
-            pending.extend(expression.children());
-        }
-    }
-    declared_name(function)
+    display_name(&module.functions, id)
 }
 
 /// Whether `id` is `root` or a helper that `root` generated (its lambdas), not a built-in wrapper.
@@ -4124,7 +4194,7 @@ impl Report<'_> {
             .take(crate::diagnostic::MAX_RELATED - 1)
             .map(|pair| {
                 (
-                    format!("calls '{}'", shown(self.module, pair[1].0)),
+                    format!("calls {}", shown(self.module, pair[1].0)),
                     pair[0].1,
                 )
             })
@@ -4142,7 +4212,7 @@ impl Report<'_> {
                 let callee = shown(self.module, chain[at].0);
                 let rest: Vec<String> = chain[at..]
                     .iter()
-                    .map(|&(function, _)| format!("'{}'", shown(self.module, function)))
+                    .map(|&(function, _)| shown(self.module, function))
                     .collect();
                 let through = if rest.len() >= 2 && why.code != "cycle" {
                     let mut names = rest[..rest.len().min(4)].join(" -> ");
@@ -4172,7 +4242,7 @@ impl Report<'_> {
             .copied()
             .unwrap_or(function);
         format!(
-            "'{}' -> '{}'",
+            "{} -> {}",
             shown(self.module, function),
             shown(self.module, target)
         )
@@ -4224,7 +4294,7 @@ impl Report<'_> {
             (
                 DiagnosticKind::EffectExternInAttribute,
                 format!(
-                    "'{name}' is marked '@{attribute}' but this call reaches the extern function '{host}', whose effects are not known; remove the call or the attribute"
+                    "'{name}' is marked '@{attribute}' but this call reaches the extern function {host}, whose effects are not known; remove the call or the attribute"
                 ),
                 "remove the call or the attribute".to_owned(),
             )
@@ -4241,7 +4311,7 @@ impl Report<'_> {
                 format!("this expression {what}")
             } else {
                 let (callee, through) = callee.split_once('\u{0}').unwrap();
-                format!("this call reaches '{callee}', which {what}{through}")
+                format!("this call reaches {callee}, which {what}{through}")
             };
             (
                 violation_kind(kind),
@@ -4417,7 +4487,7 @@ impl Report<'_> {
             Diagnostic::of(
                 DiagnosticKind::EffectExternInAttribute,
                 format!(
-                    "'{name}' is marked '@{attribute}' but this call reaches the extern function '{}', whose effects are not known; remove the call or the attribute",
+                    "'{name}' is marked '@{attribute}' but this call reaches the extern function {}, whose effects are not known; remove the call or the attribute",
                     shown(self.module, last)
                 ),
                 span,
@@ -4432,7 +4502,7 @@ impl Report<'_> {
             };
             Diagnostic::of(
                 violation_kind(kind),
-                format!("'{name}' is marked '@{attribute}' but this call reaches '{callee}', which {what}; {help}"),
+                format!("'{name}' is marked '@{attribute}' but this call reaches {callee}, which {what}; {help}"),
                 span,
             )
             .with_help(help)
@@ -4757,7 +4827,7 @@ pub(crate) fn impurities(
                 };
                 let mut reason = impurity_reason(effect, why);
                 if effect == Effect::Extern {
-                    reason = format!("calls the extern function '{}'", shown(module, last));
+                    reason = format!("calls the extern function {}", shown(module, last));
                 }
                 // A lambda of the condition: the source inside it; another function: the call.
                 let outside = chain
@@ -4772,7 +4842,7 @@ pub(crate) fn impurities(
                     .iter()
                     .skip(outside.unwrap_or(chain.len()))
                     .filter(|(id, _)| !module.functions[*id].module.starts_with('$'))
-                    .map(|(id, _)| format!("'{}'", shown(module, *id)))
+                    .map(|(id, _)| shown(module, *id))
                     .collect();
                 if !names.is_empty() {
                     let mut text = names[..names.len().min(4)].join(" -> ");
