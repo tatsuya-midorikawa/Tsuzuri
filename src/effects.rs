@@ -1273,8 +1273,8 @@ pub(crate) struct Limits {
 impl Limits {
     /// The limits of every summary of a compilation.
     pub(crate) const DEFAULT: Limits = Limits {
-        functions: 4_096,
-        nodes: 2_097_152,
+        functions: 65_536,
+        nodes: 16_777_216,
     };
 }
 
@@ -1542,7 +1542,7 @@ fn limit_error(limits: Limits, span: Span) -> Diagnostic {
     Diagnostic::of(
         DiagnosticKind::EffectSummaryLimit,
         format!(
-            "an effect summary reaches more than {} functions or {} expression nodes; split the function",
+            "the effect analysis reads more than {} functions or {} expression nodes; split the program into packages",
             limits.functions, limits.nodes
         ),
         span,

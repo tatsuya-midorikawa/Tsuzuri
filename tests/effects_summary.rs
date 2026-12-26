@@ -166,3 +166,26 @@ fn an_attribute_keeps_the_summary_on_the_module() {
     assert!(summaries.computed.contains(Effect::Copy));
     assert!(!summaries.computed.contains(Effect::Alloc));
 }
+
+/// GD31: attributing 4,100 functions with `@no_alloc` stays within the raised effect analysis
+/// limit (`65_536` functions) and reports `E1031` only on a function that allocates.
+#[test]
+fn more_than_4096_attributed_functions_are_checked() {
+    let mut ok_src = String::new();
+    for i in 0..4100 {
+        ok_src.push_str(&format!(
+            "@no_alloc\ndef f{i} :: i64 -> i64 = \\x -> x + {i}\n"
+        ));
+    }
+    ok_src.push_str(MAIN);
+    tsuzuri::analyze_current(&ok_src).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    let bad_src = ok_src.replace(
+        "def f2050 :: i64 -> i64 = \\x -> x + 2050",
+        "def f2050 :: i64 -> i64 = \\x -> (new [i64] (1, \\_ -> x)).length",
+    );
+    let err = tsuzuri::analyze_current(&bad_src).expect_err("expected E1031 on f2050");
+    assert_eq!(err.code, "E1031", "{}", err.message);
+    assert_eq!(err.kind, Some("effect_alloc_in_no_alloc"));
+    assert!(err.message.contains("Main.f2050"), "{}", err.message);
+}

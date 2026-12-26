@@ -729,3 +729,51 @@ let _f = open_window
         fn_val.message
     );
 }
+
+/// GD31: the effect analysis limit matches whole-program analyses (`65_536` functions), so
+/// declaring thread-bound extern items in a 4,100-function program succeeds while spawning pinned
+/// code is still rejected.
+#[test]
+fn thread_bound_declarations_scale_past_4096_functions() {
+    let mut flat = String::new();
+    for i in 0..4100 {
+        flat.push_str(&format!("def f{i} :: i64 -> i64 = \\x -> x + {i}\n"));
+    }
+    flat.push_str("def main :: Array<string> -> i32 = \\args -> (f1 args.length - 1) as i32\n");
+
+    for decl in [
+        "extern type local Handle\n",
+        "extern type main Handle\n",
+        "extern class Handle : ObjC.Object\n",
+        "extern interface IA : Com.IUnknown \"6f1d8a2e-4c1b-4f7e-9d38-2b5a7c90e011\" {\n    ping :: unit -> i32\n}\n",
+    ] {
+        let source = format!("{decl}{flat}");
+        tsuzuri::analyze_current(&source)
+            .unwrap_or_else(|e| panic!("{decl}: {}: {}", e.code, e.message));
+    }
+
+    // Chained 4,100-function call graph (one summary reaching all 4,100 functions).
+    let mut chained = String::from("extern type local Handle\n");
+    for i in 0..4099 {
+        chained.push_str(&format!("def f{i} :: i64 -> i64 = \\x -> f{} x\n", i + 1));
+    }
+    chained.push_str("def f4099 :: i64 -> i64 = \\x -> x + 1\n");
+    chained.push_str("def main :: unit -> i32 = \\() -> (f0 0) as i32\n");
+    tsuzuri::analyze_current(&chained)
+        .unwrap_or_else(|e| panic!("chained: {}: {}", e.code, e.message));
+
+    // Spawning pinned work inside a 4,100-function program is still rejected.
+    let mut bad = String::from(
+        "extern type local Handle\n\
+         @trusted\nextern \"host_make\" def make_h :: unit -> Handle\n\
+         @trusted\nextern \"host_drop\" def drop_h :: own Handle -> unit\n\
+         def touch :: unit -> unit = \\() -> drop_h (make_h ())\n",
+    );
+    for i in 0..4100 {
+        bad.push_str(&format!("def f{i} :: i64 -> i64 = \\x -> x + {i}\n"));
+    }
+    bad.push_str("def main :: unit -> i32 = \\() ->\n    tzroutine { touch () }\n    0\n");
+    let err = tsuzuri::analyze_current(&bad).expect_err("expected E1013 for spawned pinned work");
+    assert_eq!(err.code, "E1013", "{}", err.message);
+    assert_eq!(err.kind, Some(DiagnosticKind::PinnedCodeSpawned.id()));
+}
