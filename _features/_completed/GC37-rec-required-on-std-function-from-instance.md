@@ -7,9 +7,9 @@
 | 優先度 | P2（自分の型の `Eq` の実装で `Array.contains` や `Array.equal` を呼ぶ、普通のコードが書けない。回避するには、std の関数の写しに `rec` を付けて自分のモジュールに置く） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A07・B09・D08 |
-| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 親 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（効果と再帰の検査の規則を小さいプログラムで調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試し、受け入れ条件の 2 つのテストが通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに `rec` を書いたプログラムを受理する。今受理されるプログラムは拒否されない） |

@@ -372,11 +372,11 @@ let witness_const_eval_4 ()
 
 - `RangeFlags::DEFAULT` と、フラグを付ける規則の変更。既定を `proven` にしたのは [PB44](../_perfs/_completed/PB44-retire-legacy-utf16-string-mode-and-enable-proven-range-flags.md) の決定で、既定のモードが書くフラグの健全性は「形式モデルでの反例」に書いたとおり証明されています。範囲の事実による境界検査の省略の欠陥は [GA62](_completed/GA62-ranges-flow-cfg-soundness.md) と [GA68](_completed/GA68-ranges-flow-facts-after-own-assignment.md) が扱います。
 - `Int.checked_lcm` の `i128`・`i128u` が `--backend fast` で `E2002` になる問題（[GA87](GA87-checked-lcm-i128-fast-backend-e2002.md)）。
-- サフィックスのない数値リテラルの型が記述順で決まる問題（[GA82](GA82-unsuffixed-literal-group-typing-order.md)）。
+- サフィックスのない数値リテラルの型が記述順で決まる問題（[GA82](_completed/GA82-unsuffixed-literal-group-typing-order.md)）。
 - `ref <rvalue>` の一時値の寿命と OWN-034 の文の食い違い（[GA83](GA83-destructuring-let-ref-rvalue-and-own-034-wording.md)）。このチケットが扱う一時値の規則は、`docs/language.md:2805` の部分適用の例の書き方だけです。
 - `String.find`・`String.rfind`・`String.split`・`String.replace` を `const def` から呼べるようにする変更。言語の機能追加で、`docs/language.md:1212` の変更と承認が要ります。
 - 呼ぶ経路が見つからない `src/const_machine.rs` の 5 つの arm と、`is_const_builtin`・`builtin_arg_position` の対応する行の削除。誤った結果を出さず、上の機能追加をするなら使うコードなので、その判断と一緒に扱います。`Utf8String.__from_valid_slice`（`:4057`）と `Utf8String.__from_valid_bytes`（`:4001`。公開の `from_bytes`・`from_slice` と共有）の arm も同じ状態に見えますが、起票時にはプログラムで確かめていません。
-- コンパイル時評価のほかの欠陥（[GA78](GA78-const-utf8string-of-str-lone-surrogate.md)、[GA79](GA79-const-eval-vec-holding-locals-false-e1026.md)）。
+- コンパイル時評価のほかの欠陥（[GA78](_completed/GA78-const-utf8string-of-str-lone-surrogate.md)、[GA79](_completed/GA79-const-eval-vec-holding-locals-false-e1026.md)）。
 - `docs/language.md` と `README.md` の `text` のコードブロックをコンパイルして検査する仕組み。`docs/language.md` には断片のブロックが多く、対象の選び方を決める必要があるので、別のチケットで扱います。
 - `TSUZURI_DROP_PLAN` などほかの環境変数の既定を、文書と `tsuzuri --help` で照合する検査。欠陥 1 の 5 文は 5 通りの書き方で既定を述べていて、決まった表記の照合では見つけられません。
 - `_perfs/README.md:664` など、過去の時点の記録として書かれた台帳の文。

@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 関連 | [GC38](GC38-fmt-refuses-accepted-layouts.md)（`src/formatter.rs` の `spacing`・`Layout::before`・`Layout::token` を変更する）・[GC51](GC51-fmt-prefix-operator-in-parentheses.md)（`Hints::prefixes` の作り方を変更する。`spacing` は変えない）・[GD94](GD94-space-before-bang-read-as-computation-keyword.md)（`spacing` の `:1011` に `Match` を足す）。3 つとも原因が違うので、順序は問わない, [G05](_completed/G05-formatter.md)（空白の規則）, [G46](_completed/G46-formatter-elif-after-else-less-if.md)（同じ種類の不具合）, [G72](_completed/G72-contextual-keywords-in-member-and-field-names.md)（`to`・`downto` のメンバー名）, [B05](_completed/B05-computation-expression-extensions.md)（`and!`）, [B09](_completed/B09-local-let-rec.md)（`let rec ... and` の字下げ） |
+| 関連 | [GC38](GC38-fmt-refuses-accepted-layouts.md)（`src/formatter.rs` の `spacing`・`Layout::before`・`Layout::token` を変更する）・[GC51](GC51-fmt-prefix-operator-in-parentheses.md)（`Hints::prefixes` の作り方を変更する。`spacing` は変えない）・[GD94](_completed/GD94-space-before-bang-read-as-computation-keyword.md)（`spacing` の `:1011` に `Match` を足す）。3 つとも原因が違うので、順序は問わない, [G05](_completed/G05-formatter.md)（空白の規則）, [G46](_completed/G46-formatter-elif-after-else-less-if.md)（同じ種類の不具合）, [G72](_completed/G72-contextual-keywords-in-member-and-field-names.md)（`to`・`downto` のメンバー名）, [B05](_completed/B05-computation-expression-extensions.md)（`and!`）, [B09](_completed/B09-local-let-rec.md)（`let rec ... and` の字下げ） |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -179,7 +179,7 @@ let cex_and_bang_leaves_block (block_indent: pos)
 
 ## 対象外
 
-- `match! m with` を `match ! m with` に書き換える動作と、`match !e`・`return !e`・`yield !e`・`do !e` の読み方。[GD94](GD94-space-before-bang-read-as-computation-keyword.md) の「進め方」4 が、`spacing` の同じ条件に `Match` を足します。GD94 は、この案で承認済みです（D-76）。
+- `match! m with` を `match ! m with` に書き換える動作と、`match !e`・`return !e`・`yield !e`・`do !e` の読み方。[GD94](_completed/GD94-space-before-bang-read-as-computation-keyword.md) の「進め方」4 が、`spacing` の同じ条件に `Match` を足します。GD94 は、この案で承認済みです（D-76）。
 - 縦に揃えた `match!` のアーム、`{` で始まるプレースホルダー、`~ ~ ~n` などの `E2000`。[GC38](GC38-fmt-refuses-accepted-layouts.md) が直します。
 - `f (-1)` を `f (- 1)` に書き換える動作。[GC51](GC51-fmt-prefix-operator-in-parentheses.md) が直します。
 - `E2000` の診断に原因の行を付けることと、拒否されたファイルを飛ばしてディレクトリの残りを整形すること。

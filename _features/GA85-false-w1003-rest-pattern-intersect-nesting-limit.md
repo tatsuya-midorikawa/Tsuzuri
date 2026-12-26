@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [A03](_completed/A03-match-exhaustiveness.md)（網羅性と到達不能な節の検査）, [A44](_completed/A44-byte-string-and-slice-rest-patterns.md)（残りパターン `[head, ..rest]` とバイト列リテラルのパターン）, [GA67](GA67-exhaustiveness-long-bytestring-signature.md)（同じ `src/exhaustiveness.rs` の `Search::signature` が、128 バイト以上のバイト列リテラルの後に `[..]` を置いた `match` を誤って `E1021` で拒否する件。原因の関数が異なる） |
+| 関連 | [A03](_completed/A03-match-exhaustiveness.md)（網羅性と到達不能な節の検査）, [A44](_completed/A44-byte-string-and-slice-rest-patterns.md)（残りパターン `[head, ..rest]` とバイト列リテラルのパターン）, [GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md)（同じ `src/exhaustiveness.rs` の `Search::signature` が、128 バイト以上のバイト列リテラルの後に `[..]` を置いた `match` を誤って `E1021` で拒否する件。原因の関数が異なる） |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -166,7 +166,7 @@ Debug.print (h ""B)
 | 2g | `""B` | `("A × 129"B & [_ × 129])` | 診断なし | `1`・`2`・`0` |
 | 2h | `""B` | `""B \| ([_ × 129] & "A × 129"B)`（再現 2 の AND の両辺を入れ替えた形） | 4 行目に `W1003`（誤った警告） | `1`・`2`・`0` |
 
-2b のリテラルは `ArrayLen(128)` に正規化されるので、`:1639-1641` の同じコンストラクタの分岐が共通部分を作ります。[GA67](GA67-exhaustiveness-long-bytestring-signature.md) の「進め方」1 は、`ArrayLen` に正規化する上限を 127 バイトに下げる案を挙げています。その案を採ると、2b も `:1642` に入ります。
+2b のリテラルは `ArrayLen(128)` に正規化されるので、`:1639-1641` の同じコンストラクタの分岐が共通部分を作ります。[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md) の「進め方」1 は、`ArrayLen` に正規化する上限を 127 バイトに下げる案を挙げています。その案を採ると、2b も `:1642` に入ります。
 
 ### 同じ箇所による、そのほかの現在の動作
 
@@ -212,7 +212,7 @@ Lean の `small_limit_exhaustive_sound` は、上限を 3 にしたモデルで�
 1. **`intersect` と `intersect_slices` にモードを渡します（`src/exhaustiveness.rs`）**
    - `intersect(left, right, wild)`（`:1518`）と `intersect_slices(ctor, left, right, wild)`（`:1485`）に、引数 `mode: Mode` を足します。`Mode` は `Copy` です（`:243`）。
    - 呼び出しは、`normalize` の `:976`（`normalize` が受け取った `mode` を渡します）、`intersect_slices` の中の `:1493`、`intersect` の中の `:1534`・`:1548`・`:1612`・`:1624`・`:1640` です。
-   - `Mode::Row` の結果は、どの分岐でも今と同じにします。行が増えると、`E1021` の判定が変わるためです。`Search::signature`（`:1347`）は、列に `min_len` が 128 を超える `ArrayAtLeast` があると、列の全体を不完全と判定します（`:1394-1396`）。列の最初のコンストラクタが `Literal(Bytes)` のときも同じです（`:1406-1408`、[GA67](GA67-exhaustiveness-long-bytestring-signature.md)）。この 2 つの判定から、行を足すと、今は受理される 3e と 3f が `E1021` になると読めます（コードの読み取りによる見込みで、実行した結果ではありません）。今も、3e の AND の右辺を `[_, ..]` に替えた `match` は、`:1550-1582` が行にリテラルを返すので `E1021` になります（起票時に確認しました）。
+   - `Mode::Row` の結果は、どの分岐でも今と同じにします。行が増えると、`E1021` の判定が変わるためです。`Search::signature`（`:1347`）は、列に `min_len` が 128 を超える `ArrayAtLeast` があると、列の全体を不完全と判定します（`:1394-1396`）。列の最初のコンストラクタが `Literal(Bytes)` のときも同じです（`:1406-1408`、[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md)）。この 2 つの判定から、行を足すと、今は受理される 3e と 3f が `E1021` になると読めます（コードの読み取りによる見込みで、実行した結果ではありません）。今も、3e の AND の右辺を `[_, ..]` に替えた `match` は、`:1550-1582` が行にリテラルを返すので `E1021` になります（起票時に確認しました）。
 2. **経路 1: `hi > MAX_NESTING` のとき、`Mode::Query` では左辺を返します（`:1605-1607`）**
    - `Mode::Row` では、今と同じ空の一覧を返します。
    - `Mode::Query` では、左辺の残りパターンの最小長を `lo` に上げた 1 つのパターン、`ArrayAtLeast { prefix: p1, suffix: s1, min_len: lo }` と `l_args` を返します。このパターンは右辺の要素の検査を持たないので、合致する値の集合は共通部分を含みます。`:243-249` の決まり（合致するかもしれない値は、合致するとみなす）に合います。`lo >= p1 + s1` なので、`:130-131` のコメントの条件 `min_len >= prefix + suffix` も満たします。
@@ -222,7 +222,7 @@ Lean の `small_limit_exhaustive_sound` は、上限を 3 にしたモデルで�
 3. **経路 2: `ArrayLen` と `Literal(Bytes)` の組の分岐を足します（`:1642` の前）**
    - `Mode::Query` で、`bytes.len()` が `ArrayLen` の長さと同じで、配列パターンの各要素がリテラルの同じ位置のバイトに合うときに、`:1575-1578` と同じ `Literal(Bytes)` のパターンを返します。要素の比較は、`variadic_matches_bytes(args, n, 0, bytes)`（`:1474-1483`）で書けます。両辺の順序が逆の組も同じ分岐にします。
    - 長さか要素が合わないときと、`Mode::Row` のときは、今と同じ空の一覧を返します。2d と 2e の警告と、3e の受理は変わりません。
-   - 分岐はバイト列の長さで分けません。[GA67](GA67-exhaustiveness-long-bytestring-signature.md) が正規化の上限を変えても、2b の結果は変わりません。
+   - 分岐はバイト列の長さで分けません。[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md) が正規化の上限を変えても、2b の結果は変わりません。
 4. **入れ子の位置の結果を確かめます**
    - `intersect_slices` は、要素の結果が空のときに全体を空にします（`:1494-1496`）。`Mode::Row` ではこの動作のままにします。`Mode::Query` では、2 で返したパターンが要素になり、追加 1h の問い合わせは `ArrayLen(1)` の中に左辺の残りパターンを持つ形になります。
    - `CoveragePat::Total(Some(payload))`（`:1019-1031`）は、ペイロードを `Mode::Row` で正規化します。この箇所は変えません。
@@ -253,11 +253,11 @@ Lean の `small_limit_exhaustive_sound` は、上限を 3 にしたモデルで�
 ## 対象外
 
 - 網羅的な `match` が、`Search::signature` の `split_len > MAX_NESTING`（`src/exhaustiveness.rs:1394-1396`）によって `E1021` で拒否される件は扱いません。検証者の 1 人が、`[]` から `[_ × 64]` までの 65 個の節に `[_ × 65, ..] & [.., _ × 64]` の節を続けた `match` が `E1021`（`missing: _`）になることを確認しました（64 個の節と `[_ × 64, ..] & [.., _ × 64]` では受理されます）。この `match` は、`intersect` が共通部分を正確に返しても、`split_len` が 129 になるので拒否されます。起票時に、AND を使わない `| [] -> 0 | [_, ..] -> 1 | [_ × 129, ..] -> 2` も同じ `E1021` になることを確認しました（`[_ × 128, ..]` では受理され、3 番目の節に `W1003` が出ます）。この件のチケットはまだありません。
-- 128 バイト以上のバイト列リテラルの後に `[..]` を置いた `match` が `E1021` になる件は、[GA67](GA67-exhaustiveness-long-bytestring-signature.md) で扱います。このチケットと同じ `src/exhaustiveness.rs` と `tests/match_exhaustiveness.rs` を変えるので、同じ作業レーンで続けて直せます。
+- 128 バイト以上のバイト列リテラルの後に `[..]` を置いた `match` が `E1021` になる件は、[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md) で扱います。このチケットと同じ `src/exhaustiveness.rs` と `tests/match_exhaustiveness.rs` を変えるので、同じ作業レーンで続けて直せます。
 - `Mode::Row` で、上限を超える AND の共通部分を行に足すことは扱いません。上の 2 つの件が直るまでは、行を足すと、今は受理される 3e と 3f が `E1021` になる見込みです（「進め方」1）。
 - `Mode::Query` で、経路 1 の問い合わせを左辺より狭くすることは扱いません。前方の節が、右辺の要素の検査に合う値だけを覆っている場合は、修正後も `W1003` が出ません。
 - `MAX_NESTING`（128）の値と、`E1017` の上限（1024 通り、$2^{24}$ ステップ）は変えません。
-- 丸括弧のパターンの中の負のリテラルが式として読まれる件は [GA80](GA80-parenthesized-pattern-nested-negative-literal.md)、`i128` のリテラルの `match` が `-O0` で別の節を選ぶ件は [GA75](_completed/GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)、`match` の節を書き換えずに残す単純化によるコンパイラのパニックは [GA76](_completed/GA76-simplifier-unsubstituted-inlined-parameter-panics.md) で扱います。
+- 丸括弧のパターンの中の負のリテラルが式として読まれる件は [GA80](_completed/GA80-parenthesized-pattern-nested-negative-literal.md)、`i128` のリテラルの `match` が `-O0` で別の節を選ぶ件は [GA75](_completed/GA75-match-i128-switch-wrong-arm-at-o0-aarch64.md)、`match` の節を書き換えずに残す単純化によるコンパイラのパニックは [GA76](_completed/GA76-simplifier-unsubstituted-inlined-parameter-panics.md) で扱います。
 
 ## 追加の調査結果（2026-12-23）
 

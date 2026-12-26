@@ -117,7 +117,7 @@ def main :: unit -> i32 = \() ->
 
 ## 対象外
 
-- 型の中の定数式で、選ばれない分岐のトラップや別のモジュールの定数が拒否される問題は [GC33.md](GC33-type-level-constant-expressions-rejected.md) で直します。
+- 型の中の定数式で、選ばれない分岐のトラップや別のモジュールの定数が拒否される問題は [GC33.md](_completed/GC33-type-level-constant-expressions-rejected.md) で直します。
 - 名前付きの定数の比較が 64 ビットで計算される問題は [GC24.md](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md) で直します。
 - 両辺とも宣言していない名前の比較（`B == C`）は、今と同じく、両方を `i64` とします。`bool` を比べるときは `def g<const B: bool, const C: bool>` と宣言します。
 - `bool` に `Ord` のインスタンスを足すことは扱いません。

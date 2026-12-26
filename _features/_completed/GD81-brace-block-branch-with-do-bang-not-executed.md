@@ -244,7 +244,7 @@ let cex_in_loop () : Lemma (braces [Loop 2 prog] == Some [] /\ spec_l [Loop 2 pr
 - 波括弧ブロックの改行で終わる `unit` でない式（`n + 1`、`IO.puts "x"`）を、インデントブロックと同じ `E1003` にすること。今受理しているプログラムを拒否する変更なので、別に決めます。
 - `let _ = if ... { do! ... } else { ... }` のように、利用者が値を束縛する形。CTL-035 のとおり、`IO` の値のままにします。
 - 結果が `unit` の操作を持つビルダーがあるプロジェクトで、インデントブロックの改行で終わる `AB` が `E1018` になること（`docs/language.md:3432` が、`unit` のアームの本体をそのビルダーが組み立てると定めています）。
-- 最初の束縛より前に分配束縛の `let` がある本体の `E1018`: [GD91](../GD91-implicit-builder-inference-destructuring-let-and-literals.md)。
+- 最初の束縛より前に分配束縛の `let` がある本体の `E1018`: [GD91](GD91-implicit-builder-inference-destructuring-let-and-literals.md)。
 - 捕捉した `let mut` への代入で出る `E1014` の note の誤り: [GA86](../GA86-e1014-note-for-captured-let-mut.md)。
 - `IO<T>` や `Maybe<T>` を返す関数のように、期待する型のビルダーが 1 つに決まる本体で、束縛が制御文の中にだけあるときの読み方と、`match!` の後ろの文の展開: [GD38](GD38-implicit-computation-body-builder-selection.md)。GD38 は、期待する型が `unit` の位置とトップレベルのコードを変えず、期待する型のない文は扱わないので、「欠陥 1」は GD38 の後も残ります。
 - `do!` のある本体で、`unit` でない値を捨てる `x + 10;` が `E1003` になること: [GD35](../GD35-semicolon-discard-rejected-in-do-body.md)。

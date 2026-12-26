@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [D15](_completed/D15-fixed-point-decimal-primitives.md)（`fixed_point_literal` を追加したチケット）, [D16](_completed/D16-rational-primitives.md)（`rational_literal` を追加したチケット）, [NL04](_completed/NL04-sbyte-byte-ubyte-short-suffix-priority.md)（`0xFFbyte` の字句解析と整形を直したチケット。`0byte` は対象に入っていない）, [GD58](GD58-bigint-wide-literals-type-alias-and-patterns.md)（2^128 以上の整数リテラルを `rational_literal`・`fixed_point_literal` に渡すチケット。指数のない文字列を渡すだけで、指数の変換は変えないので、どちらを先に直してもよい） |
+| 関連 | [D15](_completed/D15-fixed-point-decimal-primitives.md)（`fixed_point_literal` を追加したチケット）, [D16](_completed/D16-rational-primitives.md)（`rational_literal` を追加したチケット）, [NL04](_completed/NL04-sbyte-byte-ubyte-short-suffix-priority.md)（`0xFFbyte` の字句解析と整形を直したチケット。`0byte` は対象に入っていない）, [GD58](_completed/GD58-bigint-wide-literals-type-alias-and-patterns.md)（2^128 以上の整数リテラルを `rational_literal`・`fixed_point_literal` に渡すチケット。指数のない文字列を渡すだけで、指数の変換は変えないので、どちらを先に直してもよい） |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -266,8 +266,8 @@ let zero_b_is_always_the_binary_prefix (rest:list chr)
 
 ## 対象外
 
-- 2^128 以上のサフィックスなし整数リテラルが、`bigint` や `f64` の文脈でも `E0002` になる不具合（`src/parser.rs` の `integer`）。[GD58](GD58-bigint-wide-literals-type-alias-and-patterns.md) で扱います。
-- サフィックスのない数値リテラルをまとめて型付けするときに、結果が要素の順序で変わる不具合（[GA82](GA82-unsuffixed-literal-group-typing-order.md)）。
+- 2^128 以上のサフィックスなし整数リテラルが、`bigint` や `f64` の文脈でも `E0002` になる不具合（`src/parser.rs` の `integer`）。[GD58](_completed/GD58-bigint-wide-literals-type-alias-and-patterns.md) で扱います。
+- サフィックスのない数値リテラルをまとめて型付けするときに、結果が要素の順序で変わる不具合（[GA82](_completed/GA82-unsuffixed-literal-group-typing-order.md)）。
 - `Rational.approximate` と有理数の `+`・`-` の不具合（[GD71](_completed/GD71-rational-approximate-and-zero-plus-min.md)）と、実行時の `Parse.parse`、有理数の指数表記、固定小数点の `%` の不具合（[GD77](GD77-fixed-rational-parse-exponent-remainder.md)）。どちらもリテラルの変換は変えません。
 - 補間文字列の最初の `{B}` が `E0001` になる不具合（`src/lexer.rs` の `no_byte_suffix`、[GD39](_completed/GD39-bare-return-operand-and-interpolation-b-hole.md)）。
 - `fx`・`qfx` のスケールを省略したとき、書いた指数からスケールを決める規則。`0e-19fx` のように値が 0 でも、スケールが上限を超えれば `E1003` のままです。

@@ -187,5 +187,5 @@ F* では、最後のアームの入れ子が何段あっても、ラウンド�
 
 - 足したアームが内側の `match` に付くこと。G22 の D11 が決めた既知の制限で、`tests/diagnostic_v2.rs` の `nested_inline_match_fix_is_not_verified_here` が確認しています。このチケットの修正後は、直らない修正案として外れます。
 - `certain` の修正案の中身の誤り（[GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)、[GE09](GE09-e1042-fix-offered-for-temporary-base.md)）。どちらも、修正案を出す側を直します。
-- 網羅性の判定の誤り（[GA67](GA67-exhaustiveness-long-bytestring-signature.md)、[GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md)、[GC47](GC47-missing-unreachable-warning-anonymous-union-bigint.md)）。
+- 網羅性の判定の誤り（[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md)、[GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md)、[GC47](GC47-missing-unreachable-warning-anonymous-union-bigint.md)）。
 - `tz_fix_plan` の `remaining_errors` に `E1036` を数えること（[GC43](GC43-mcp-tz-check-ignores-capabilities.md) の「対象外」）。
