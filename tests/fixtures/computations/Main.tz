@@ -329,4 +329,24 @@ fn implicit_cold =
     let _unused = implicit_cold_work()
     42
 
+export def gd91_destructuring_shadow :: i64 =
+    let f = \(a: i64) ->
+        let (b, a) = (a + 1, a * 10)
+        let! x = Some a
+        return x + b
+    Maybe.or 0 (f 1)
+
+export def gd91_deep_destructuring :: i64 =
+    let a = {
+        let (m, b) = (Some 1i64, 2i64)
+        let! x = m
+        return x + b
+    }
+    let c = {
+        let (m, b) = (a, 2i64)
+        let! x = m
+        return x + b
+    }
+    Maybe.or 0 c
+
 generic 40

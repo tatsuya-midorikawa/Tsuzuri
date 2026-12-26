@@ -1693,6 +1693,22 @@ impl Checker<'_> {
         )
     }
 
+    /// GD91: resolves `pattern` in value mode and binds its first alternative's names for
+    /// speculative builder probing before watermark rollback.
+    pub(in crate::check) fn bind_pattern_for_probe(
+        &mut self,
+        pattern: &Pattern,
+        value: TypedExpr,
+    ) -> Result<(), Diagnostic> {
+        let (alternatives, _) = self.pattern_alternatives(pattern, value, BindingMode::Value)?;
+        if let Some(first) = alternatives.first() {
+            for (name, bound) in &first.bindings {
+                self.bind(name, bound.ty.clone(), false);
+            }
+        }
+        Ok(())
+    }
+
     /// Resolves a pattern into lowering alternatives and, from the same
     /// resolution, the pattern's coverage for the exhaustiveness check.
     fn pattern_alternatives(

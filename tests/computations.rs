@@ -3626,3 +3626,141 @@ def self_do :: i64 -> unit = \n ->
         err_pat.message
     );
 }
+
+#[test]
+fn gd91_destructuring_let_before_bind_and_numeric_literal_builders() {
+    let count_poly = "def Return :: i64 -> i64 = \\value -> value\ndef Bind :: own 'a -> own ('a -> i64) -> i64 = \\value next -> next value + 1\n";
+    let count_i64 = "def Return :: i64 -> i64 = \\value -> value\ndef Bind :: i64 -> own (i64 -> i64) -> i64 = \\value next -> next value + 1\n";
+    let float_b = "def Return :: f64 -> f64 = \\value -> value\ndef Bind :: f64 -> own (f64 -> f64) -> f64 = \\value next -> next value + 0.5\n";
+
+    // Defect 1 accepted shapes (including nested 20-deep destructuring let, shadowing, entry control).
+    for source in [
+        "let (a, b) = (1, 2)\nlet! x = IO.pure a\ndo! IO.puts (x + b)",
+        "let f = \\(n: i64) ->\n    let (a, b) = (n, n + 1)\n    let! x = Some a\n    return x + b\nDebug.print (Maybe.or 0 (f 1))",
+        "record P { x: i64, y: i64 }\nlet f = \\() ->\n    let P { x, y } = P { x: 1, y: 2 }\n    let! v = Some x\n    return v + y\nDebug.print (Maybe.or 0 (f ()))",
+        "let () = Debug.print \"u\"\nlet! x = IO.pure 1\ndo! IO.puts x",
+        "let (a, b) = (1, 2)\nlet (c, d) = (3, 4)\nlet! x = IO.pure (a + c)\ndo! IO.puts (x + b + d)",
+        "let f = \\() ->\n    let (a, b) = (1, 2)\n    do! Some ()\n    return a + b\nMaybe.or 0 (f ())",
+        "let f = \\() ->\n    let (a, b) = (1, 2)\n    match! Some a with\n    | v -> return v + b\nMaybe.or 0 (f ())",
+        "let f = \\() ->\n    let (a, b) = (1, 2)\n    let! x = Some a\n    and! y = Some b\n    return x + y\nMaybe.or 0 (f ())",
+        "let f = \\() ->\n    let (a, b) = (1, 2)\n    return! Some (a + b)\nMaybe.or 0 (f ())",
+        "let v = {\n    let (a, b) = (1, 2)\n    let! x = Some a\n    return x + b\n}\nMaybe.or 0 v",
+        "let (a, b) = (1, 2)\nfor _i in 0 ..< 1 do Debug.print \"loop\"\ndo! IO.puts (a + b)\n0",
+        "let f = \\(a: i64) ->\n    let (b, a) = (a + 1, a * 10)\n    let! x = Some a\n    return x + b\nMaybe.or 0 (f 1)",
+    ] {
+        let module = analyze_modules(&[("Main.tz", source)])
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+        llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    }
+
+    // 20-deep nested destructuring let must not re-probe exponentially.
+    let mut nested = String::from("Some 1i64");
+    for _ in 0..20 {
+        nested = format!("{{ let (m, b) = ({nested}, 2i64); let! x = m; return x + b }}");
+    }
+    let deep_src = format!("let v = {nested}\nDebug.print (Maybe.or 0 v)\n");
+    let deep_mod = analyze_modules(&[("Main.tz", &deep_src)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    llvm::emit(&deep_mod, llvm::Entry::Library).unwrap();
+
+    // Error propagation after destructuring let must not be masked by E1018.
+    let err_type = analyze_modules(&[(
+        "Main.tz",
+        "let (a, b) = (1, \"s\")\nlet! x = IO.pure a\ndo! IO.puts (x + b)",
+    )])
+    .expect_err("type error after destructuring let");
+    assert_eq!(err_type.code, "E1003", "{}", err_type.message);
+
+    let err_exh = analyze_modules(&[(
+        "Main.tz",
+        "let f = \\() ->\n    let Some a = Some 1\n    let! x = Some a\n    return x\n",
+    )])
+    .expect_err("refutable let before bind");
+    assert_eq!(err_exh.code, "E1021", "{}", err_exh.message);
+
+    // Control statement before bind in untyped lambda remains E1018.
+    let err_ctrl = analyze_modules(&[(
+        "Main.tz",
+        "let f = \\() ->\n    let (a, _b) = (1, 2)\n    for _i in 0 ..< 1 do ()\n    let! x = Some a\n    return x\n",
+    )])
+    .expect_err("control before bind in lambda");
+    assert_eq!(err_ctrl.code, "E1018", "{}", err_ctrl.message);
+
+    // Defect 2: numeric literal builders.
+    let err_no_builder = analyze_modules(&[("Main.tz", "let! first = 20\nreturn first")])
+        .expect_err("no builder accepts integer literal");
+    assert_eq!(err_no_builder.code, "E1018", "{}", err_no_builder.message);
+    assert!(
+        err_no_builder
+            .message
+            .contains("no computation builder has a Bind operation for this value"),
+        "{}",
+        err_no_builder.message
+    );
+
+    let err_float_only = analyze_modules(&[
+        ("FloatB.tc", float_b),
+        ("Main.tz", "let! first = 20\nreturn first"),
+    ])
+    .expect_err("float-only builder rejects integer literal with E1003");
+    assert_eq!(err_float_only.code, "E1003", "{}", err_float_only.message);
+
+    for (files, code) in [
+        (
+            vec![
+                ("Count.tc", count_poly),
+                (
+                    "Main.tz",
+                    "def lit :: unit -> i64 = \\() ->\n    let! first = 20\n    let! second = 22\n    return first + second\n",
+                ),
+            ],
+            "count_poly fn",
+        ),
+        (
+            vec![
+                ("Count.tc", count_i64),
+                (
+                    "Main.tz",
+                    "let lit = {\n    let! first = 20\n    return first\n}\nDebug.print lit\n",
+                ),
+            ],
+            "count_i64 block",
+        ),
+        (
+            vec![
+                ("Count.tc", count_poly),
+                ("FloatB.tc", float_b),
+                (
+                    "Main.tz",
+                    "def lit :: unit -> i64 = \\() ->\n    let! first = 20\n    let! second = 22\n    return first + second\n",
+                ),
+            ],
+            "count_poly + float_b fn",
+        ),
+        (
+            vec![
+                ("Count.tc", count_i64),
+                ("FloatB.tc", float_b),
+                (
+                    "Main.tz",
+                    "let a = { let! first = 20; return first }\nlet b = { let! first = 20 + 1; return first }\nlet c = { let! first = -20; return first }\nlet d = { let! first = 2.5; return first }\nDebug.print (a + b + c)\nDebug.print d\n",
+                ),
+            ],
+            "count_i64 + float_b dispatch",
+        ),
+        (
+            vec![
+                ("Count.tc", count_poly),
+                (
+                    "Main.tz",
+                    "let! line = IO.pure (Some 3)\nlet! value = line\ndo! IO.puts value\n",
+                ),
+            ],
+            "preserved IO with count_poly",
+        ),
+    ] {
+        let module =
+            analyze_modules(&files).unwrap_or_else(|e| panic!("{code}: {}: {}", e.code, e.message));
+        llvm::emit_target(&module, llvm::Entry::Library, true).unwrap();
+    }
+}

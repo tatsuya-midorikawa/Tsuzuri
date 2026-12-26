@@ -13769,6 +13769,8 @@ struct Checker<'a> {
     pub(super) suppress_implicit_control_at: Option<Span>,
     /// GD38: memoized failed implicit computation trials (survives watermark rollback).
     pub(super) failed_implicit_trials: BTreeSet<computation::ImplicitTrialKey>,
+    /// GD91: memoized builders probed across destructuring `let` statements (survives rollback).
+    pub(super) probed_implicit_builders: BTreeMap<(Option<usize>, usize, usize), (String, bool)>,
 }
 
 #[path = "check/checker_expr.rs"]
