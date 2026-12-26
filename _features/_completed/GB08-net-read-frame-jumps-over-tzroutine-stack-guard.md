@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | PM13・TZ02・TZ08 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（スタックが溢れたらトラップで終わるという、文書の約束のとおりにする） |
 | 影響 | `tzroutine` の中で `Net.read`・`Net.read_ctx`・`Net.recv_from` を呼ぶ native のプログラム。macOS arm64 の `-O0`・`-O3`・`tsuzuri test` で確かめた。Linux は同じコードを使うが、確かめていない。Windows の `tzroutine` は OS のファイバーのスタックを使い、この割り当てを通らない（確かめていない）。WebAssembly には関係しない |
@@ -161,13 +161,29 @@ frame が 16 KiB を超え、128 KiB のスタックで動く C の関数は次�
 
 ## 受け入れ条件
 
-- [ ] `node tests/tzroutine_runtime.mjs` に足した `child-medium-jump` が、SIGABRT で終わり、標準エラーに `trap: stack overflow` の行を出す。
-- [ ] `Main.tz` を既定の設定でビルドして 5 回実行すると、どれも `changed 0` を出力するか、`trap: stack overflow` で終わる。`changed` の値が 0 以外になる実行はない（見積もりの誤りが残っている間は、トラップになる）。
-- [ ] `TSUZURI_TZROUTINE_STACK_KIB=1024` では、`Main.tz` が今と同じ `changed 0` を出力する。
-- [ ] `node tests/tzroutine_runtime.mjs` の `tiered_stacks`・`stack_size` と、`node tests/tzroutine.mjs target/debug/tsuzuri`（10,000 個の `tzroutine` のテストを含む）が通る。
+- [x] `node tests/tzroutine_runtime.mjs` に足した `child-medium-jump` が、SIGABRT で終わり、標準エラーに `trap: stack overflow` の行を出す。
+- [x] `Main.tz` を既定の設定でビルドして 5 回実行すると、どれも `changed 0` を出力するか、`trap: stack overflow` で終わる。`changed` の値が 0 以外になる実行はない（見積もりの誤りが残っている間は、トラップになる）。
+- [x] `TSUZURI_TZROUTINE_STACK_KIB=1024` では、`Main.tz` が今と同じ `changed 0` を出力する。
+- [x] `node tests/tzroutine_runtime.mjs` の `tiered_stacks`・`stack_size` と、`node tests/tzroutine.mjs target/debug/tsuzuri`（10,000 個の `tzroutine` のテストを含む）が通る（`tests/tzroutine.mjs` は直後の GB09 コミットと同一のランタイムで実行して確認）。
 
 ## 対象外
 
 - 見積もりが実際の frame より小さくなる 2 つの誤り（GB09、GB07）。どちらが先でもよい。`src/llvm_tzroutine_stack.rs` で変えるのは、このチケットではコメントだけである。
 - `extern` の C の関数が、1 つの frame で 128 KiB を超えて確保する場合。`extern` を呼ぶ `tzroutine` は 1 MiB のスタックで動くが、ガードは同じ 128 KiB である。
 - `src/runtime/numeric.c` の `tz_rat_approx_big`。`-O0` の実行ファイル（macOS arm64）では frame が 131,952 バイトあり、128 KiB のガードより 880 バイト大きい。最初の書き込みはガードに当たるので、上限の前後の 76 通りの深さで試した範囲では、どれも `trap: stack overflow` で終わった。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/runtime/tzroutine.c`: `tzr_init` で `tzr_sched.class_guard[TZR_CLASS_MEDIUM] = default_guard;`（128 KiB）に変更し、スロット／スラブのコメント（256 KiB スロット・8 スロット／2 MiB スラブ）と、`tzr_stack_map` のスタックプローブ前提コメントを更新。
+  - `src/llvm_tzroutine_stack.rs`: `bounded_runtime_helper_bytes` のコメントに、Class 0（16 KiB ガード）で呼べるのは 16 KiB 未満の C フレームだけである制約を明記。
+  - `tests/tzroutine_runtime.c`・`tests/tzroutine_runtime.mjs`: `child-medium-jump` を追加。`gb08_waiter_started` で待機 G が先に slot 0 へ配置されたことを保証してから slot 1 の G が 120 KiB 消費後に未プローブ 64 KiB C フレームを呼び出す形にし、`_exit(0)` で回帰時に即終了するよう整理。`guarded` ビルドで SIGABRT + `trap: stack overflow` を検証。
+  - `docs/architecture/05-llvm-wasm-and-abi.md`: Class 1 のガード 128 KiB・スロット 256 KiB・1 スラブ 8 本と、プローブなし C フレームとの不変条件を追記（`docs/architecture.md` の再生成はバッチ統合時に実施）。
+- 検証（macOS arm64）:
+  - 修正前再現: Homebrew LLVM `clang-23`（`___chkstk_darwin` なし）で `child-medium-jump` がガードを飛び越えて終了コード `0` を確認（Apple Clang `/usr/bin/clang` は `___chkstk_darwin` を出すため修正前からトラップ）。
+  - 修正後: Homebrew LLVM `clang-23` で `child-medium-jump` が 3/3 回 `rc=134`・`trap: stack overflow`。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`。
+  - `node scripts/slot.mjs -- node tests/tzroutine_runtime.mjs`: `tzroutine runtime: 1216 runs passed`（`child-medium-jump`・`tiered_stacks`・`stack_size` を含む）。
+  - `Main.tz`（`-O3` 既定）: 5/5 回 `rc=134`・`trap: stack overflow`、`TSUZURI_TZROUTINE_STACK_KIB=1024` で `changed 0`。
+  - `cargo fmt --all -- --check`: 通過。
+- `tsuzuri-docs`: 更新不要（文書どおりのスタックオーバーフロー捕捉への修正）。

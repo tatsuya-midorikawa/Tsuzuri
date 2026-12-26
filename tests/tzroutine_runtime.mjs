@@ -108,6 +108,9 @@ try {
     const smallOverflow = execute(guarded, ["child-small-overflow"], {}, false);
     assert.equal(smallOverflow.signal, "SIGABRT", `${smallOverflow.status} ${smallOverflow.signal}\n${smallOverflow.stderr}`);
     assert.match(smallOverflow.stderr, /^trap: stack overflow$/m);
+    const mediumJump = execute(guarded, ["child-medium-jump"], {}, false);
+    assert.equal(mediumJump.signal, "SIGABRT", `${mediumJump.status} ${mediumJump.signal}\n${mediumJump.stderr}`);
+    assert.match(mediumJump.stderr, /^trap: stack overflow$/m);
     if (process.platform === "linux") {
       // With an unlimited stack the main thread's bounds are unknown, and the scheduler still installs
       // the handler that reports a tzroutine's overflow.
