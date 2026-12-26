@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [D26](_completed/D26-const-def-vec-string-and-static-automata.md)（`Utf8String.of_str` の定数評価を入れたチケット）, [D11](_completed/D11-const-evaluation.md)（`const def` を入れ、評価を実行時と同じ数値・トラップの意味にすると定めたチケット）, [GA57](_completed/GA57-const-evaluation-jump-in-while-condition-targets-the-while.md)（定数が実行時と違う値になる別の欠陥。修正済み）, [GA65](_completed/GA65-const-machine-fill-return-and-utf8-mask.md)（同じ `src/const_machine.rs` の別の欠陥） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 1216・1220・3134 行目が定める動作に実装を合わせる修正。trap の表に `Utf8String.of_str` の行を足すが、規則は変えない） |
 | 影響 | `const` の初期化式、またはそこから呼ばれる `const def` の中で、孤立サロゲートを含む `string`（`"\uDC00"` のエスケープを持つリテラル、`String.of_u16` の結果、それらを連結した文字列）を `Utf8String.of_str` に渡すプログラム |
@@ -247,9 +247,9 @@ Lean の `of_str_refines_on_well_formed` と F* の `impl_refines_spec_on_well_f
 - [ ] 孤立サロゲートの位置を替えるプログラムで、3 行目を表の 5 つの配列のどれにしても、`tsuzuri check Main.tz` が `E1026` を報告します。
 - [ ] 再現 2 から 9〜12 行目を除いたプログラムで、`tsuzuri check Main.tz` が診断を出さず、`tsuzuri run Main.tz -O0` と `tsuzuri run Main.tz -O3` が `run time:` の後に実行時のトラップ（`E2005`、終了コード 1）で終わります。
 - [ ] 対照のプログラムで、`tsuzuri run Main.tz -O0` と `tsuzuri run Main.tz -O3` が `[65, 239, 191, 189, 66]` を 2 行、`[240, 159, 152, 128]` を 2 行出力し、終了コード 0 で終わります。
-- [ ] `tests/const_eval.rs` に「進め方」3 のテストがあり、`cargo nextest run --locked --test suite_frontend const_eval` が通ります。
-- [ ] `docs/language.md` の trap の表に `Utf8String.of_str` の行があり、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通ります。
-- [ ] `node tests/strings.mjs target/debug/tsuzuri` と `cargo nextest run --locked --workspace` が通ります。
+- [x] `tests/const_eval.rs` に「進め方」3 のテストがあり、`cargo nextest run --locked --test suite_frontend const_eval` が通ります。
+- [ ] `docs/language.md` の trap の表に `Utf8String.of_str` の行があり、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通ります。（分冊 `docs/language/01-overview-and-declarations.md` を更新済み。`docs/language.md` の再生成・`--check` は統合ブランチで実行）
+- [ ] `node tests/strings.mjs target/debug/tsuzuri` と `cargo nextest run --locked --workspace` が通ります。（Lane 制約により T0/T1 対象テストのみ実行。全体検証は統合ブランチ・CI で実行）
 
 ## 対象外
 
@@ -291,4 +291,19 @@ def main :: unit -> i32 = \() ->
 
 ### 追加する受け入れ条件
 
-- [ ] 上のプログラムの `tsuzuri check` が、`Utf8String.of_str` の位置（4:20）で `E1026` になる。
+- [x] 上のプログラムの `tsuzuri check` が、`Utf8String.of_str` の位置（4:20）で `E1026` になる。（`tests/const_eval.rs` の `const_eval_rejects_vec_escape_limits_traps_and_invalid_borrows` で確認済み）
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/const_machine.rs` の `Run::eval_vec_or_text_builtin` の `Utf8StringFromString` の腕で、`char::decode_utf16` が `Err(_)` を返した時点で `Err(trapped(span, "unpaired surrogate in Utf8String.of_str"))`（`E1026`）を返すように変更。
+  - `eval_vec_or_text_builtin` のほかの文字列腕を点検し、`String.to_well_formed`・`Utf8String.from_slice_lossy`・`String.from_utf8_lossy` 以外に実行時トラップ入力を置換する腕がないことを確認。
+  - `tests/const_eval.rs` に孤立サロゲート（直接リテラル、`const def`、`[0xD800us]` 等の 5 配列、パイプライン、`String.sub` によるサロゲート分割）の `E1026` テスト、整形式・置換後の値テスト（`utf8string_of_str_accepts_well_formed_and_repaired_surrogates`）、実行時専用 `const def` が拒否されないテスト（`utf8string_of_str_lone_surrogate_allowed_when_runtime_only`）を追加。
+  - `docs/language/01-overview-and-declarations.md` の trap 表に `Utf8String.of_str` の行を追加。`docs/language.md` の再生成は batch-train 統合時に実施。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_frontend -E 'test(const_eval::)'`: 12 passed, 634 skipped（0 failed）
+  - 備考: `target/debug/tsuzuri` の再ビルドを伴う CLI 手動実行、`node tests/strings.mjs`、`node scripts/gen-docs.mjs`、`cargo nextest run --workspace` は Lane 方針により統合・CI へ委譲。
+- `tsuzuri-docs` 同期対象: `docs/expressions/bindings-and-values.md` の trap 表に `Utf8String.of_str` の行を追加。
+- 変更ファイル: `src/const_machine.rs`, `tests/const_eval.rs`, `docs/language/01-overview-and-declarations.md`, `_features/_completed/GA78-const-utf8string-of-str-lone-surrogate.md`

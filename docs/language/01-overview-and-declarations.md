@@ -1230,6 +1230,7 @@ const CRC_TABLE: [i32u] = crc_table()
 | `Vec.with_cap n` の `n` が負 | `const evaluation trapped: negative Vec capacity` |
 | `Utf8String.decode_at` のオフセットが文字境界外 | `const evaluation trapped: invalid UTF-8 character boundary` |
 | `Utf8Char.of_u32_unchecked` の不正なスカラー値 | `const evaluation trapped: invalid Unicode scalar value` |
+| `Utf8String.of_str` の引数が孤立サロゲートを含む | `const evaluation trapped: unpaired surrogate in Utf8String.of_str` |
 | どの arm にも一致しない（`for` の分解パターンなど） | `const evaluation trapped: no pattern matched` |
 
 資源上限は、評価全体で 1 つの予算（1,048,576。評価する式 1 個と、値 1 個の複製ごとにその値のノード数を引きます）、`const def` の呼び出しの深さ 128、値の入れ子 128、配列の長さは残りの予算以下、さらに 1 回の定数評価における局所 `Vec` の仮想確保総バイト数は 16 MiB（16,777,216 バイト）・単一 `Vec` の要素数／容量上限は 262,144 要素です。評価器は Rust の再帰を使わないので、再帰の深さでコンパイラの stack を使い切ることはありません。超過は `E1026`（`compiler limit` または `128 nested const def calls`）です。予算はプログラム全体の全定数で共有するので、大きな表の後に宣言した定数で超過することがあります。

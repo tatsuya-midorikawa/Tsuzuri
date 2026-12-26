@@ -204,6 +204,65 @@ Total
 }
 
 #[test]
+fn utf8string_of_str_accepts_well_formed_and_repaired_surrogates() {
+    let source = |expr: &str| {
+        format!(
+            r#"
+const def fixed :: unit -> [i8u]
+fn fixed _ =
+    let s = String.to_well_formed (String.of_u16 [0x41us, 0xDC00us, 0x42us])
+    Utf8String.to_bytes (Utf8String.of_str (ref s))
+
+const def paired :: unit -> [i8u]
+fn paired _ =
+    let s = String.of_u16 [0xD83Dus, 0xDE00us]
+    Utf8String.to_bytes (Utf8String.of_str (ref s))
+
+const FIXED: [i8u] = fixed ()
+const PAIRED: [i8u] = paired ()
+
+const def pack :: [i8u] -> i64
+fn pack bs =
+    let mut acc = 0
+    for b in bs do
+        acc = acc * 256 + (b as i64)
+    acc
+
+{expr}
+"#
+        )
+    };
+    let fixed_packed: u128 = (0x41u128 << 32) | (0xEF << 24) | (0xBF << 16) | (0xBD << 8) | 0x42;
+    let paired_packed: u128 = (0xF0u128 << 24) | (0x9F << 16) | (0x98 << 8) | 0x80;
+    assert_eq!(
+        entry_int(&source("const R: i64 = pack FIXED\nR"), Edition::E2028),
+        fixed_packed
+    );
+    assert_eq!(
+        entry_int(&source("const R: i64 = pack PAIRED\nR"), Edition::E2028),
+        paired_packed
+    );
+}
+
+#[test]
+fn utf8string_of_str_lone_surrogate_allowed_when_runtime_only() {
+    let source = r#"
+const def lone :: unit -> string
+fn lone _ = String.of_u16 [0x41us, 0xDC00us, 0x42us]
+
+const def encode :: unit -> [i8u]
+fn encode _ =
+    let s = lone ()
+    Utf8String.to_bytes (Utf8String.of_str (ref s))
+
+let _ = encode ()
+0
+"#;
+    analyze_with_edition(source, Edition::E2028)
+        .expect("runtime-only const def must not be const-evaluated");
+}
+
+#[test]
 fn unicode_classification_and_table_generation_in_const_def() {
     let source = r#"
 const Ver: string = Unicode.version ()
@@ -742,6 +801,42 @@ fn const_eval_rejects_vec_escape_limits_traps_and_invalid_borrows() {
         (
             "const def bad_scalar :: utf8char\nfn bad_scalar = Utf8Char.of_u32_unchecked 0xD800i32u\nconst V: utf8char = bad_scalar()\n0",
             "invalid Unicode scalar",
+        ),
+        (
+            "const ENCODED: utf8string = Utf8String.of_str (ref \"A\\uDC00B\")\n0",
+            "unpaired surrogate",
+        ),
+        (
+            "const def lone :: unit -> string\nfn lone _ = String.of_u16 [0x41us, 0xDC00us, 0x42us]\nconst def encode :: unit -> [i8u]\nfn encode _ =\n    let s = lone ()\n    Utf8String.to_bytes (Utf8String.of_str (ref s))\nconst BYTES: [i8u] = encode ()\n0",
+            "unpaired surrogate",
+        ),
+        (
+            "const S: string = String.of_u16 [0xD800us]\nconst E: utf8string = Utf8String.of_str (ref S)\n0",
+            "unpaired surrogate",
+        ),
+        (
+            "const S: string = String.of_u16 [0xD800us, 0x41us]\nconst E: utf8string = Utf8String.of_str (ref S)\n0",
+            "unpaired surrogate",
+        ),
+        (
+            "const S: string = String.of_u16 [0x41us, 0xDBFFus]\nconst E: utf8string = Utf8String.of_str (ref S)\n0",
+            "unpaired surrogate",
+        ),
+        (
+            "const S: string = String.of_u16 [0xDC00us, 0xD800us]\nconst E: utf8string = Utf8String.of_str (ref S)\n0",
+            "unpaired surrogate",
+        ),
+        (
+            "const S: string = String.of_u16 [0xD800us, 0xD83Dus, 0xDE00us]\nconst E: utf8string = Utf8String.of_str (ref S)\n0",
+            "unpaired surrogate",
+        ),
+        (
+            "const LONE: string = \"A\\uDC00B\"\nconst ENCODED: utf8string = (ref LONE) |> Utf8String.of_str\n0",
+            "unpaired surrogate",
+        ),
+        (
+            "const def head :: own string -> i64 -> utf8string = \\title count ->\n    match String.sub 0 count title with\n    | Some part -> Utf8String.of_str part\n    | None -> u8\"\"\nconst HEAD: utf8string = head \"ab😀cd\" 3\n0",
+            "unpaired surrogate",
         ),
     ] {
         let error = analyze_with_edition(source, Edition::E2028).expect_err(source);
