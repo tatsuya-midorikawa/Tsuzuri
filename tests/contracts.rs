@@ -77,6 +77,41 @@ fn keeps_requires_as_an_identifier() {
 }
 
 #[test]
+fn gd86_contracts_pre_evaluate_computed_consts_and_respect_const_params() {
+    for mode in [ContractMode::Check, ContractMode::Off] {
+        for (label, mods) in [
+            (
+                "repro2_requires",
+                vec![(
+                    "Main.tz",
+                    "const LEN: i64 = 2 + 2\ndef k<const K: i64> :: i64 -> i64\nfn k x = x + K\ndef f :: i64 -> i64 = \\x ->\n    @requires (k::<LEN> x) > 0\n    x + 1\nDebug.print (f 1)",
+                )],
+            ),
+            (
+                "V7_ensures",
+                vec![(
+                    "Main.tz",
+                    "const LEN: i64 = 2 + 2\ndef k<const K: i64> :: i64 -> i64\nfn k x = x + K\ndef f :: i64 -> i64 = \\x ->\n    @ensures \\r -> (k::<LEN> r) > 0\n    x + 1\nDebug.print (f 1)",
+                )],
+            ),
+            (
+                "A1_scoped_const_param",
+                vec![
+                    ("Lib.tz", "const A: i64 = 3\n"),
+                    (
+                        "Main.tz",
+                        "const N: i64 = Lib.A + 1\ndef k<const K: i64> :: i64 -> i64\nfn k x = x + K\ndef f<const N: i64> :: i64 -> i64\nfn f x =\n    @requires (k::<N> x) > 0\n    x + N\nDebug.print (f::<2> 1 + N)",
+                    ),
+                ],
+            ),
+        ] {
+            analyze_modules_with_contracts(&mods, mode)
+                .unwrap_or_else(|e| panic!("{label} mode={mode:?}:\n{e:?}"));
+        }
+    }
+}
+
+#[test]
 fn rejects_misplaced_contract_lines() {
     let misplaced = Some("contract_misplaced");
     let error = rejects(

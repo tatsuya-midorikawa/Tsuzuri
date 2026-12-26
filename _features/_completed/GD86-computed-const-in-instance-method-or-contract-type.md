@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（長さに使う定数の事前評価を導入）, [A49](_completed/A49-const-generic-function-specialization.md)（`f::<...>` の定数実引数）, [A21](_completed/A21-contracts-requires-ensures.md)（契約）, [GC33](GC33-type-level-constant-expressions-rejected.md)（同じ事前評価で、修飾した定数名を見つけられない欠陥）, [GC24](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md)（同じ事前評価で、比較を 64 ビットで計算する欠陥） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:1489`・`:4264` が定める書き方を受理する修正で、言語仕様は変えない） |
 | 影響 | 初期化式がリテラル 1 個ではない `i64`・`bool` の `const`（`2 + 2`、`const def` の呼び出しなど）を、`instance` のメソッド本体・`instance` の制約・`class` の既定メソッド・スーパークラスの制約・`@requires`／`@ensures` の条件・`(#name: 型)` の制約・`extern class` などのメンバーの型だけで、長さか定数実引数に使うプログラム |
@@ -196,9 +196,28 @@ let cex_contract_clause_const_not_collected ()
 - [ ] 再現 1・再現 2・V1〜V15 が、`tsuzuri check Main.tz --target wasm32` で終了コード 0 になります。
 - [ ] N1〜N5 が、`tsuzuri check Main.tz` で「正しい診断」の列のコードとメッセージになり、終了コード 1 で終わります。
 - [ ] A1〜A5 が、`tsuzuri run Main.tz -O0` と `-O3` で「今の出力」の値を標準エラー出力へ書き、終了コード 0 で終わります。
-- [ ] 「進め方」6 のテストがあり、`cargo nextest run --locked --test suite_stdlib fixed_arrays` と `cargo nextest run --locked --test suite_types contracts` が通ります。
-- [ ] 既存の定数と型別名のテスト `cargo nextest run --locked --test suite_frontend constants` と `cargo nextest run --locked --test suite_types type_aliases` が、期待値を変えずに通ります。
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
+- [x] 「進め方」6 のテストがあり、`cargo nextest run --locked --test suite_stdlib fixed_arrays` と `cargo nextest run --locked --test suite_types contracts` が通ります。
+- [x] 既存の定数と型別名のテスト `cargo nextest run --locked --test suite_frontend constants` と `cargo nextest run --locked --test suite_types type_aliases` が、期待値を変えずに通ります。
+- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。（Lane 制約により T0/T1 対象テストのみ実行。全体検証は統合ブランチ・CI で実行）
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/const_type_expr.rs` に `ConstPos`（`None` / `Required` / `Ambiguous`）と `TypeConstRefs`（`referenced` / `ambiguous`）、`collect_constraint_const_refs` を追加。
+  - `collect_type_const_refs` と `visit_expr_types` で、`TypeExprKind::Apply` と `ExprKind::TypeApply` の引数を `ConstPos::Ambiguous` とし、`names.named_type(module, name, ty.span).is_ok()` の定数名を `ambiguous` に分けて best-effort 評価（失敗時は無視して `names.const_scalars` に入れない）に変更。
+  - `collect_expr_type_const_refs` に `scoped_const_params: &[String]` を渡し、`#` で始まる関数の `const` パラメーターに `bind_scoped_const_params` を適用してトップレベル同名定数の誤収集を防止（`func.body` と `func.contracts`）。
+  - `pre_evaluate_type_constants` で `ClassDecl`・`InstanceDecl`・`FunctionDecl`・`ConstraintExpr` を `..` なしで分解し、`class.superclasses`・`class.methods` の制約・`class.defaults`・`inst.constraints`・`inst.methods`・`ext.constraints`・`extern_interfaces` / `extern_classes` / `extern_categories` / `extern_protocols` のメンバー型・`func.contracts`・`ConstraintName::Function(_, Some(fn_ty))` を走査対象に追加。
+  - `tests/fixed_arrays.rs` に `gd86_pre_evaluates_computed_consts_in_instances_classes_constraints_and_externs`（再現 1、V1〜V6、V8〜V15、N1〜N5、A2〜A5）を追加。
+  - `tests/contracts.rs` に `gd86_contracts_pre_evaluate_computed_consts_and_respect_const_params`（再現 2、V7、A1、`ContractMode::Check` と `ContractMode::Off`）を追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_stdlib -E 'test(fixed_arrays::)'`: 24 passed, 375 skipped（0 failed）
+  - `cargo nextest run --locked --test suite_types -E 'test(contracts::) | test(type_aliases::)'`: 44 passed, 594 skipped（0 failed）
+  - `cargo nextest run --locked --test suite_frontend -E 'test(constants::)'`: 39 passed, 608 skipped（0 failed）
+  - 備考: CLI 手動実行、`cargo nextest run --workspace`、`node scripts/check-pr-ready.mjs` は Lane 方針により統合・CI へ委譲。
+- 文書: `docs/language.md:1489`・`:4264` および `tsuzuri-docs`（`docs/types/generics.md`・`docs/types/primitive-types.md`・`docs/expressions/functions.md`）は修正後の動作と既に一致しているため変更なし。
+- 変更ファイル: `src/const_type_expr.rs`, `tests/fixed_arrays.rs`, `tests/contracts.rs`, `_features/_completed/GD86-computed-const-in-instance-method-or-contract-type.md`
 
 ## 対象外
 

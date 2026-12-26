@@ -1726,29 +1726,48 @@ fn fast_eval_expr(
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConstPos {
+    None,
+    Required,
+    Ambiguous,
+}
+
+#[derive(Default)]
+struct TypeConstRefs {
+    referenced: Vec<(usize, Span)>,
+    ambiguous: Vec<(usize, Span)>,
+}
+
 fn collect_type_const_refs(
     ty: &TypeExpr,
     module: &str,
     names: &Names,
-    in_length_pos: bool,
-    out: &mut Vec<(usize, Span)>,
+    pos: ConstPos,
+    out: &mut TypeConstRefs,
 ) {
     match &ty.kind {
-        TypeExprKind::Named(name) if in_length_pos => {
+        TypeExprKind::Named(name) if pos != ConstPos::None => {
             if let Some((id, _)) = names.const_scalar(module, name, ty.span) {
-                out.push((id, ty.span));
+                if pos == ConstPos::Ambiguous && names.named_type(module, name, ty.span).is_ok() {
+                    out.ambiguous.push((id, ty.span));
+                } else {
+                    out.referenced.push((id, ty.span));
+                }
             }
         }
         TypeExprKind::ConstExpr(expr) => {
-            visit_referenced_consts(expr, module, names, &mut |id| out.push((id, expr.span)));
+            visit_referenced_consts(expr, module, names, &mut |id| {
+                out.referenced.push((id, expr.span));
+            });
         }
         TypeExprKind::FixedArray(elem, len) => {
-            collect_type_const_refs(elem, module, names, false, out);
-            collect_type_const_refs(len, module, names, true, out);
+            collect_type_const_refs(elem, module, names, ConstPos::None, out);
+            collect_type_const_refs(len, module, names, ConstPos::Required, out);
         }
         TypeExprKind::Apply(_, args) => {
             for arg in args {
-                collect_type_const_refs(arg, module, names, true, out);
+                collect_type_const_refs(arg, module, names, ConstPos::Ambiguous, out);
             }
         }
         TypeExprKind::Regions(inner, _)
@@ -1759,24 +1778,46 @@ fn collect_type_const_refs(
         | TypeExprKind::Reference(inner, _)
         | TypeExprKind::Own(inner)
         | TypeExprKind::Mut(inner)
-        | TypeExprKind::Pure(inner) => collect_type_const_refs(inner, module, names, false, out),
+        | TypeExprKind::Pure(inner) => {
+            collect_type_const_refs(inner, module, names, ConstPos::None, out);
+        }
         TypeExprKind::Tuple(items) => {
             for item in items {
-                collect_type_const_refs(item, module, names, in_length_pos, out);
+                collect_type_const_refs(item, module, names, pos, out);
             }
         }
         TypeExprKind::AnonymousUnion(items) => {
             for item in items {
-                collect_type_const_refs(item, module, names, false, out);
+                collect_type_const_refs(item, module, names, ConstPos::None, out);
             }
         }
         TypeExprKind::Function(params, ret) => {
             for p in params {
-                collect_type_const_refs(p, module, names, false, out);
+                collect_type_const_refs(p, module, names, ConstPos::None, out);
             }
-            collect_type_const_refs(ret, module, names, false, out);
+            collect_type_const_refs(ret, module, names, ConstPos::None, out);
         }
         _ => {}
+    }
+}
+
+fn collect_constraint_const_refs(
+    constraint: &ConstraintExpr,
+    module: &str,
+    names: &Names,
+    out: &mut TypeConstRefs,
+) {
+    let ConstraintExpr {
+        name,
+        ty,
+        extra_args,
+    } = constraint;
+    collect_type_const_refs(ty, module, names, ConstPos::None, out);
+    for extra in extra_args {
+        collect_type_const_refs(extra, module, names, ConstPos::None, out);
+    }
+    if let ConstraintName::Function(_, Some(fn_ty)) = name {
+        collect_type_const_refs(fn_ty, module, names, ConstPos::None, out);
     }
 }
 
@@ -1874,53 +1915,53 @@ fn visit_computation_types(block: &ComputationBlock, on_type: &mut impl FnMut(&T
     }
 }
 
-fn visit_expr_types(expr: &Expr, on_type: &mut impl FnMut(&TypeExpr, bool)) {
+fn visit_expr_types(expr: &Expr, on_type: &mut impl FnMut(&TypeExpr, ConstPos)) {
     expr.visit(&mut |sub| match &sub.kind {
-        ExprKind::Cast(_, ty) => on_type(ty, false),
-        ExprKind::NewArray(ty, _, _) | ExprKind::NewList(ty, _, _) => on_type(ty, false),
+        ExprKind::Cast(_, ty) => on_type(ty, ConstPos::None),
+        ExprKind::NewArray(ty, _, _) | ExprKind::NewList(ty, _, _) => on_type(ty, ConstPos::None),
         ExprKind::TypeApply(_, args) => {
             for arg in args {
-                on_type(arg, true);
+                on_type(arg, ConstPos::Ambiguous);
             }
         }
         ExprKind::Block { bindings, .. } => {
             for b in bindings {
                 if let Some(ty) = &b.annotation {
-                    on_type(ty, false);
+                    on_type(ty, ConstPos::None);
                 }
                 if let Some((pat, _)) = b.pattern.as_deref() {
-                    visit_pattern_types(pat, &mut |t| on_type(t, false));
+                    visit_pattern_types(pat, &mut |t| on_type(t, ConstPos::None));
                 }
             }
         }
         ExprKind::ArenaCyclic(cyclic) => {
             for (_, ann, _) in &cyclic.bindings {
                 if let Some(ty) = ann {
-                    on_type(ty, false);
+                    on_type(ty, ConstPos::None);
                 }
             }
         }
         ExprKind::Match { arms, .. } => {
             for arm in arms {
-                visit_pattern_types(&arm.pattern, &mut |t| on_type(t, false));
+                visit_pattern_types(&arm.pattern, &mut |t| on_type(t, ConstPos::None));
             }
         }
         ExprKind::Try(handled) => {
             for arm in &handled.arms {
-                visit_pattern_types(&arm.pattern, &mut |t| on_type(t, false));
+                visit_pattern_types(&arm.pattern, &mut |t| on_type(t, ConstPos::None));
             }
         }
         ExprKind::IfLet(if_let) => {
-            visit_pattern_types(&if_let.pattern, &mut |t| on_type(t, false));
+            visit_pattern_types(&if_let.pattern, &mut |t| on_type(t, ConstPos::None));
         }
         ExprKind::WhileLet(while_let) => {
-            visit_pattern_types(&while_let.pattern, &mut |t| on_type(t, false));
+            visit_pattern_types(&while_let.pattern, &mut |t| on_type(t, ConstPos::None));
         }
         ExprKind::For { pattern, .. } => {
-            visit_pattern_types(pattern, &mut |t| on_type(t, false));
+            visit_pattern_types(pattern, &mut |t| on_type(t, ConstPos::None));
         }
         ExprKind::Computation(_, block) => {
-            visit_computation_types(block, &mut |t| on_type(t, false));
+            visit_computation_types(block, &mut |t| on_type(t, ConstPos::None));
         }
         _ => {}
     });
@@ -1930,10 +1971,17 @@ fn collect_expr_type_const_refs(
     expr: &Expr,
     module: &str,
     names: &Names,
-    out: &mut Vec<(usize, Span)>,
+    scoped_const_params: &[String],
+    out: &mut TypeConstRefs,
 ) {
-    visit_expr_types(expr, &mut |ty, in_length_pos| {
-        collect_type_const_refs(ty, module, names, in_length_pos, out);
+    visit_expr_types(expr, &mut |ty, pos| {
+        if scoped_const_params.is_empty() {
+            collect_type_const_refs(ty, module, names, pos, out);
+        } else {
+            let mut bound = ty.clone();
+            bind_scoped_const_params(&mut bound, scoped_const_params, pos != ConstPos::None);
+            collect_type_const_refs(&bound, module, names, pos, out);
+        }
     });
 }
 
@@ -1946,7 +1994,7 @@ pub(super) fn pre_evaluate_type_constants(
     const_by_id: &BTreeMap<usize, (String, ConstDecl)>,
     names: &mut Names,
 ) -> Result<(), Diagnostic> {
-    let mut referenced = Vec::new();
+    let mut refs = TypeConstRefs::default();
     let mut decl_offset = 0usize;
     for module in modules {
         let mod_fn_count = module.program.functions.len();
@@ -1957,74 +2005,205 @@ pub(super) fn pre_evaluate_type_constants(
         }
         let m = module.name;
         for alias in &module.program.type_aliases {
-            collect_type_const_refs(&alias.target, m, names, false, &mut referenced);
+            collect_type_const_refs(&alias.target, m, names, ConstPos::None, &mut refs);
         }
         for record in &module.program.records {
             for field in &record.fields {
-                collect_type_const_refs(&field.ty, m, names, false, &mut referenced);
+                collect_type_const_refs(&field.ty, m, names, ConstPos::None, &mut refs);
             }
         }
         for union in &module.program.unions {
             for case in &union.cases {
                 if let Some(payload) = &case.payload {
-                    collect_type_const_refs(payload, m, names, false, &mut referenced);
+                    collect_type_const_refs(payload, m, names, ConstPos::None, &mut refs);
                 }
             }
         }
         for class in &module.program.classes {
-            for method in &class.methods {
+            let ClassDecl {
+                doc: _,
+                name: _,
+                variable: _,
+                kind: _,
+                superclasses,
+                methods,
+                defaults,
+            } = class;
+            for constraint in superclasses {
+                collect_constraint_const_refs(constraint, m, names, &mut refs);
+            }
+            for method in methods {
                 for p in &method.parameters {
-                    collect_type_const_refs(p, m, names, false, &mut referenced);
+                    collect_type_const_refs(p, m, names, ConstPos::None, &mut refs);
                 }
-                collect_type_const_refs(&method.result, m, names, false, &mut referenced);
+                collect_type_const_refs(&method.result, m, names, ConstPos::None, &mut refs);
+                for constraint in &method.constraints {
+                    collect_constraint_const_refs(constraint, m, names, &mut refs);
+                }
+            }
+            for default in defaults {
+                collect_expr_type_const_refs(&default.body, m, names, &[], &mut refs);
             }
         }
         for inst in &module.program.instances {
-            collect_type_const_refs(&inst.ty, m, names, false, &mut referenced);
-            for extra in &inst.extra_args {
-                collect_type_const_refs(extra, m, names, false, &mut referenced);
+            let InstanceDecl {
+                class: _,
+                ty,
+                extra_args,
+                constraints,
+                methods,
+            } = inst;
+            collect_type_const_refs(ty, m, names, ConstPos::None, &mut refs);
+            for extra in extra_args {
+                collect_type_const_refs(extra, m, names, ConstPos::None, &mut refs);
+            }
+            for constraint in constraints {
+                collect_constraint_const_refs(constraint, m, names, &mut refs);
+            }
+            for method in methods {
+                collect_expr_type_const_refs(&method.body, m, names, &[], &mut refs);
             }
         }
         for ext in &module.program.externs {
             for p in &ext.parameters {
-                collect_type_const_refs(p, m, names, false, &mut referenced);
+                collect_type_const_refs(p, m, names, ConstPos::None, &mut refs);
             }
-            collect_type_const_refs(&ext.result, m, names, false, &mut referenced);
+            collect_type_const_refs(&ext.result, m, names, ConstPos::None, &mut refs);
+            for constraint in &ext.constraints {
+                collect_constraint_const_refs(constraint, m, names, &mut refs);
+            }
+        }
+        for iface in &module.program.extern_interfaces {
+            for method in &iface.methods {
+                for p in &method.parameters {
+                    collect_type_const_refs(p, m, names, ConstPos::None, &mut refs);
+                }
+                collect_type_const_refs(&method.result, m, names, ConstPos::None, &mut refs);
+            }
+        }
+        for class in &module.program.extern_classes {
+            for member in &class.members {
+                for p in &member.parameters {
+                    collect_type_const_refs(p, m, names, ConstPos::None, &mut refs);
+                }
+                collect_type_const_refs(&member.result, m, names, ConstPos::None, &mut refs);
+            }
+        }
+        for category in &module.program.extern_categories {
+            for member in &category.members {
+                for p in &member.parameters {
+                    collect_type_const_refs(p, m, names, ConstPos::None, &mut refs);
+                }
+                collect_type_const_refs(&member.result, m, names, ConstPos::None, &mut refs);
+            }
+        }
+        for protocol in &module.program.extern_protocols {
+            for member in &protocol.members {
+                for p in &member.parameters {
+                    collect_type_const_refs(p, m, names, ConstPos::None, &mut refs);
+                }
+                collect_type_const_refs(&member.result, m, names, ConstPos::None, &mut refs);
+            }
         }
         for (_, func) in &declarations[mod_decl_start..mod_decl_start + mod_fn_count] {
-            for p in &func.parameters {
-                collect_type_const_refs(&p.ty, m, names, false, &mut referenced);
+            let FunctionDecl {
+                doc: _,
+                name: _,
+                type_parameters,
+                regions: _,
+                recursion: _,
+                visibility: _,
+                exported: _,
+                constant: _,
+                pure: _,
+                parameters,
+                result,
+                constraints,
+                body,
+                contracts,
+            } = func;
+            let scoped_const_params: Vec<String> = type_parameters
+                .iter()
+                .map(|ident| ident.text.clone())
+                .filter(|name| name.starts_with('#'))
+                .collect();
+            for p in parameters {
+                collect_type_const_refs(&p.ty, m, names, ConstPos::None, &mut refs);
             }
-            collect_type_const_refs(&func.result, m, names, false, &mut referenced);
-            for c in &func.constraints {
-                collect_type_const_refs(&c.ty, m, names, false, &mut referenced);
-                for extra in &c.extra_args {
-                    collect_type_const_refs(extra, m, names, false, &mut referenced);
-                }
+            collect_type_const_refs(result, m, names, ConstPos::None, &mut refs);
+            for c in constraints {
+                collect_constraint_const_refs(c, m, names, &mut refs);
             }
-            collect_expr_type_const_refs(&func.body, m, names, &mut referenced);
+            collect_expr_type_const_refs(body, m, names, &scoped_const_params, &mut refs);
+            for clause in contracts {
+                collect_expr_type_const_refs(
+                    &clause.condition,
+                    m,
+                    names,
+                    &scoped_const_params,
+                    &mut refs,
+                );
+            }
         }
         for constant in &module.program.constants {
-            collect_type_const_refs(&constant.ty, m, names, false, &mut referenced);
-            collect_expr_type_const_refs(&constant.value, m, names, &mut referenced);
+            collect_type_const_refs(&constant.ty, m, names, ConstPos::None, &mut refs);
+            collect_expr_type_const_refs(&constant.value, m, names, &[], &mut refs);
         }
         for test in &module.program.tests {
-            collect_expr_type_const_refs(&test.body, m, names, &mut referenced);
+            collect_expr_type_const_refs(&test.body, m, names, &[], &mut refs);
         }
         for bench in &module.program.benches {
-            collect_expr_type_const_refs(&bench.body, m, names, &mut referenced);
+            collect_expr_type_const_refs(&bench.body, m, names, &[], &mut refs);
         }
         if let Some(entry) = &module.program.entry {
-            collect_expr_type_const_refs(entry, m, names, &mut referenced);
+            collect_expr_type_const_refs(entry, m, names, &[], &mut refs);
         }
     }
-    referenced.retain(|(id, _)| !names.const_scalars.contains_key(id));
-    if referenced.is_empty() {
-        return Ok(());
+    refs.referenced
+        .retain(|(id, _)| !names.const_scalars.contains_key(id));
+    refs.ambiguous
+        .retain(|(id, _)| !names.const_scalars.contains_key(id));
+    if !refs.referenced.is_empty() {
+        let mut deferred = Vec::new();
+        for (id, use_span) in refs.referenced {
+            if names.const_scalars.contains_key(&id) {
+                continue;
+            }
+            let Some((c_mod, c_decl)) = const_by_id.get(&id).cloned() else {
+                continue;
+            };
+            let Some(sort) = declared_scalar_sort(&c_decl.ty) else {
+                // Non-scalar / non-i64-or-bool const: leave `None` in `const_scalars` so `resolve_length`
+                // reports `InvalidLengthConstant`, while still checking cycles if needed.
+                continue;
+            };
+            let mut active = BTreeSet::from([id]);
+            match fast_eval_expr(
+                &c_decl.value,
+                Some(sort),
+                &c_mod,
+                const_by_id,
+                names,
+                &mut active,
+                0,
+            )? {
+                FastEvalOutcome::Val(val) => {
+                    names.const_scalars.insert(id, val);
+                }
+                FastEvalOutcome::Defer => {
+                    deferred.push((id, use_span));
+                }
+            }
+        }
+        if !deferred.is_empty() {
+            evaluate_deferred_via_subcheck(modules, declarations, const_by_id, names, &deferred)?;
+        }
     }
 
-    let mut deferred = Vec::new();
-    for (id, use_span) in referenced {
+    // Names in type/const-arg positions that also resolve as types are tried best-effort: if
+    // evaluation fails, leave them absent so a true type reference succeeds and a true const use
+    // still reports E1005.
+    for (id, use_span) in refs.ambiguous {
         if names.const_scalars.contains_key(&id) {
             continue;
         }
@@ -2032,8 +2211,6 @@ pub(super) fn pre_evaluate_type_constants(
             continue;
         };
         let Some(sort) = declared_scalar_sort(&c_decl.ty) else {
-            // Non-scalar / non-i64-or-bool const: leave `None` in `const_scalars` so `resolve_length`
-            // reports `InvalidLengthConstant`, while still checking cycles if needed.
             continue;
         };
         let mut active = BTreeSet::from([id]);
@@ -2045,20 +2222,23 @@ pub(super) fn pre_evaluate_type_constants(
             names,
             &mut active,
             0,
-        )? {
-            FastEvalOutcome::Val(val) => {
+        ) {
+            Ok(FastEvalOutcome::Val(val)) => {
                 names.const_scalars.insert(id, val);
             }
-            FastEvalOutcome::Defer => {
-                deferred.push((id, use_span));
+            Ok(FastEvalOutcome::Defer) => {
+                let _ = evaluate_deferred_via_subcheck(
+                    modules,
+                    declarations,
+                    const_by_id,
+                    names,
+                    &[(id, use_span)],
+                );
             }
+            Err(_) => {}
         }
     }
-    if deferred.is_empty() {
-        return Ok(());
-    }
-
-    evaluate_deferred_via_subcheck(modules, declarations, const_by_id, names, &deferred)
+    Ok(())
 }
 
 fn collect_type_decl_deps(
@@ -2167,8 +2347,8 @@ fn collect_expr_deps(
     names: &Names,
     out: &mut Vec<(PreDepNode, Span)>,
 ) {
-    visit_expr_types(expr, &mut |ty, in_length_pos| {
-        collect_type_decl_deps(ty, module, modules, names, in_length_pos, out);
+    visit_expr_types(expr, &mut |ty, pos| {
+        collect_type_decl_deps(ty, module, modules, names, pos != ConstPos::None, out);
     });
     expr.visit(&mut |sub| {
         if let Some((qname, span)) = expr_qualified_name(sub) {

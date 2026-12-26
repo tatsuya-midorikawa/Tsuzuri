@@ -978,6 +978,316 @@ fn integer_constants_name_lengths() {
     );
 }
 
+#[test]
+fn gd86_pre_evaluates_computed_consts_in_instances_classes_constraints_and_externs() {
+    let traits_tt = "class Area<'a> {\n    def area :: ref 'a -> i64\n}\n";
+    let assert_same_ir = |label: &str, expr_mods: &[(&str, &str)], lit_mods: &[(&str, &str)]| {
+        let expr_mod = tsuzuri::analyze_modules_current(expr_mods)
+            .unwrap_or_else(|e| panic!("{label} (expr):\n{e:?}"));
+        let lit_mod = tsuzuri::analyze_modules_current(lit_mods)
+            .unwrap_or_else(|e| panic!("{label} (lit):\n{e:?}"));
+        for wasm in [false, true] {
+            let expr_ir = llvm::emit_target(&expr_mod, llvm::Entry::Console, wasm).unwrap();
+            let lit_ir = llvm::emit_target(&lit_mod, llvm::Entry::Console, wasm).unwrap();
+            assert_eq!(expr_ir, lit_ir, "{label} wasm={wasm}");
+        }
+    };
+
+    // Repro 1: instance method body length constant.
+    let repro1 = |side: &str| {
+        format!(
+            "const SIDE: i64 = {side}\nrecord Box {{ w: i64 }}\ninstance Traits.Area<Box> {{\n    fn area b =\n        let cells: [i64; SIDE] = FixedArray.init (\\i -> i)\n        cells.length * b.w\n}}\nDebug.print (Traits.Area.area (Box {{ w: 2 }}))"
+        )
+    };
+    let r1_expr = repro1("3 * 3");
+    let r1_lit = repro1("9");
+    assert_same_ir(
+        "repro1",
+        &[("Traits.tt", traits_tt), ("Main.tz", &r1_expr)],
+        &[("Traits.tt", traits_tt), ("Main.tz", &r1_lit)],
+    );
+
+    // V1: parenthesized const expr in instance method body.
+    let v1 = |side: &str| {
+        format!(
+            "const SIDE: i64 = {side}\nrecord Box {{ w: i64 }}\ninstance Traits.Area<Box> {{\n    fn area b =\n        let cells: [i64; (SIDE + 1)] = FixedArray.init (\\i -> i)\n        cells.length * b.w\n}}\nDebug.print (Traits.Area.area (Box {{ w: 2 }}))"
+        )
+    };
+    let v1_expr = v1("3 * 3");
+    let v1_lit = v1("9");
+    assert_same_ir(
+        "V1",
+        &[("Traits.tt", traits_tt), ("Main.tz", &v1_expr)],
+        &[("Traits.tt", traits_tt), ("Main.tz", &v1_lit)],
+    );
+
+    // V2: bool const generic argument in instance method body.
+    let v2 = |flag: &str| {
+        format!(
+            "const OFF: bool = {flag}\ndef pick<const F: bool> :: i64 -> i64\nfn pick x = if F then x * 10 else x\nrecord Box {{ w: i64 }}\ninstance Traits.Area<Box> {{\n    fn area b = pick::<OFF> b.w\n}}\nDebug.print (Traits.Area.area (Box {{ w: 2 }}))"
+        )
+    };
+    let v2_expr = v2("not true");
+    let v2_lit = v2("false");
+    assert_same_ir(
+        "V2",
+        &[("Traits.tt", traits_tt), ("Main.tz", &v2_expr)],
+        &[("Traits.tt", traits_tt), ("Main.tz", &v2_lit)],
+    );
+
+    // V3: const def call length constant in instance method body.
+    let v3 = |side: &str| {
+        format!(
+            "const def dbl :: i64 -> i64 = \\x -> x * 2\nconst SIDE: i64 = {side}\nrecord Box {{ w: i64 }}\ninstance Traits.Area<Box> {{\n    fn area b =\n        let cells: [i64; SIDE] = FixedArray.init (\\i -> i)\n        cells.length * b.w\n}}\nDebug.print (Traits.Area.area (Box {{ w: 2 }}))"
+        )
+    };
+    let v3_expr = v3("dbl 4");
+    let v3_lit = v3("8");
+    assert_same_ir(
+        "V3",
+        &[("Traits.tt", traits_tt), ("Main.tz", &v3_expr)],
+        &[("Traits.tt", traits_tt), ("Main.tz", &v3_lit)],
+    );
+
+    // V4: cross-module computed const in instance method body.
+    let v4_main = "record Box { w: i64 }\ninstance Traits.Area<Box> {\n    fn area b =\n        let cells: [i64; Lib.LEN] = FixedArray.init (\\i -> i)\n        cells.length * b.w\n}\nDebug.print (Traits.Area.area (Box { w: 2 }))";
+    assert_same_ir(
+        "V4",
+        &[
+            ("Lib.tz", "const LEN: i64 = 2 + 2"),
+            ("Traits.tt", traits_tt),
+            ("Main.tz", v4_main),
+        ],
+        &[
+            ("Lib.tz", "const LEN: i64 = 4"),
+            ("Traits.tt", traits_tt),
+            ("Main.tz", v4_main),
+        ],
+    );
+
+    // V5: Drop instance body.
+    let v5 = |pad: &str| {
+        format!(
+            "const PAD: i64 = {pad}\nrecord R {{ id: i64 }}\ninstance Drop<R> {{\n    fn drop r =\n        let a: [i64; PAD] = FixedArray.init (\\i -> i)\n        Debug.print (a.length + r.id)\n}}\nlet r = R {{ id: 5 }}\nDebug.print r.id"
+        )
+    };
+    let v5_expr = v5("4 * 2");
+    let v5_lit = v5("8");
+    assert_same_ir("V5", &[("Main.tz", &v5_expr)], &[("Main.tz", &v5_lit)]);
+
+    // V6: Display instance body.
+    let v6 = |pad: &str| {
+        format!(
+            "const PAD: i64 = {pad}\ndef k<const K: i64> :: i64 -> i64\nfn k x = x + K\nrecord Tag {{ v: i64 }}\ninstance Display<Tag> {{\n    fn display t = Display.display (k::<PAD> t.v)\n}}\nDebug.print (Display.display (Tag {{ v: 4 }}))"
+        )
+    };
+    let v6_expr = v6("2 + 1");
+    let v6_lit = v6("3");
+    assert_same_ir("V6", &[("Main.tz", &v6_expr)], &[("Main.tz", &v6_lit)]);
+
+    // V8: class default method body.
+    let v8_shape = "class Shape<'a> {\n    def base :: ref 'a -> i64\n    def grown :: ref 'a -> i64\n    fn grown s = Lib.k::<Lib.STEP> (Shape.base s)\n}\n";
+    let v8_main = "record Box { w: i64 }\ninstance Shape.Shape<Box> {\n    fn base b = b.w\n}\nDebug.print (Shape.Shape.grown (Box { w: 2 }))";
+    assert_same_ir(
+        "V8",
+        &[
+            (
+                "Lib.tz",
+                "const STEP: i64 = 1 + 1\ndef k<const K: i64> :: i64 -> i64\nfn k x = x + K",
+            ),
+            ("Shape.tt", v8_shape),
+            ("Main.tz", v8_main),
+        ],
+        &[
+            (
+                "Lib.tz",
+                "const STEP: i64 = 2\ndef k<const K: i64> :: i64 -> i64\nfn k x = x + K",
+            ),
+            ("Shape.tt", v8_shape),
+            ("Main.tz", v8_main),
+        ],
+    );
+
+    // V9: instance constraint.
+    let v9 = |len: &str| {
+        format!(
+            "const LEN: i64 = {len}\nrecord Tag<'a, const N: i64> {{ v: ['a; N] }}\nrecord Box<'a> {{ w: 'a }}\ninstance Copy<Tag<'a, LEN>> => Traits.Area<Box<'a>> {{\n    fn area _b = 1\n}}\nDebug.print (Traits.Area.area (Box {{ w: 2 }}))"
+        )
+    };
+    let v9_expr = v9("2 + 2");
+    let v9_lit = v9("4");
+    assert_same_ir(
+        "V9",
+        &[("Traits.tt", traits_tt), ("Main.tz", &v9_expr)],
+        &[("Traits.tt", traits_tt), ("Main.tz", &v9_lit)],
+    );
+
+    // V10: superclass constraint.
+    let v10_traits =
+        "class Copy<Lib.Tag<'a, Lib.LEN>> => Area<'a> {\n    def area :: ref 'a -> i64\n}\n";
+    let v10_main = "record Box { w: i64 }\ninstance Traits.Area<Box> {\n    fn area b = b.w\n}\nDebug.print (Traits.Area.area (Box { w: 2 }))";
+    assert_same_ir(
+        "V10",
+        &[
+            (
+                "Lib.tz",
+                "const LEN: i64 = 2 + 2\nrecord Tag<'a, const N: i64> { v: ['a; N] }",
+            ),
+            ("Traits.tt", v10_traits),
+            ("Main.tz", v10_main),
+        ],
+        &[
+            (
+                "Lib.tz",
+                "const LEN: i64 = 4\nrecord Tag<'a, const N: i64> { v: ['a; N] }",
+            ),
+            ("Traits.tt", v10_traits),
+            ("Main.tz", v10_main),
+        ],
+    );
+
+    // V11: `(#name: Type)` constraint function type.
+    let v11 = |len: &str| {
+        format!(
+            "const LEN: i64 = {len}\nrecord P {{ x: i64 }}\ndef cells :: P -> [i64; 4]\nfn cells p = FixedArray.init (\\i -> i + p.x)\ndef last :: 'T -> i64\n    @'T : (#cells: 'T -> [i64; LEN]) = \\v -> ('T.cells v)[3]\nDebug.print (last (P {{ x: 5 }}))"
+        )
+    };
+    let v11_expr = v11("2 + 2");
+    let v11_lit = v11("4");
+    assert_same_ir("V11", &[("Main.tz", &v11_expr)], &[("Main.tz", &v11_lit)]);
+
+    // V12-V15: extern class / interface / category / protocol member types.
+    for (label, decl) in [
+        (
+            "V12",
+            "@trusted\nextern class Probe : ObjC.Object {\n    \"read:\" read :: ref V<LEN> -> i64\n}",
+        ),
+        (
+            "V13",
+            "extern interface IProbe : Com.IUnknown \"11111111-2222-3333-4444-555555555555\" {\n    Read :: ref V<LEN> -> i32\n}",
+        ),
+        (
+            "V14",
+            "extern class Probe : ObjC.Object\n@trusted\nextern category Extras : Probe {\n    \"read:\" read :: ref V<LEN> -> i64\n}",
+        ),
+        (
+            "V15",
+            "extern protocol Readable {\n    \"read:\" read :: ref V<LEN> -> i64\n}",
+        ),
+    ] {
+        let source = format!(
+            "const LEN: i64 = 2 + 2\nrecord V<const N: i64> {{ xs: [i32; N] }}\n{decl}\nDebug.print 1"
+        );
+        tsuzuri::analyze_modules_current(&[("Main.tz", &source)])
+            .unwrap_or_else(|e| panic!("{label}:\n{e:?}"));
+    }
+
+    // N1-N5: invalid constants report their true diagnostics instead of non-i64 length E1005.
+    for (label, decl, code, needle) in [
+        (
+            "N1",
+            "const SIDE: i64 = 2 - 5",
+            "E1005",
+            "evaluates to -3, which is negative",
+        ),
+        (
+            "N2",
+            "const SIDE: i64 = 65536 + 1",
+            "E1010",
+            "exceeds 65536 elements",
+        ),
+        (
+            "N3",
+            "const SIDE: i64 = 1 / 0",
+            "E1026",
+            "const division trapped on zero or signed overflow",
+        ),
+        (
+            "N4",
+            "const SIDE: i64 = SIDE + 1",
+            "E1026",
+            "cyclic const definition",
+        ),
+        (
+            "N5_i32",
+            "const SIDE: i32 = 4",
+            "E1005",
+            "a length constant must have type 'i64'",
+        ),
+        (
+            "N5_f64",
+            "const SIDE: f64 = 1.0 + 2.0",
+            "E1005",
+            "a length constant must have type 'i64'",
+        ),
+        (
+            "N5_bool",
+            "const SIDE: bool = not true",
+            "E1005",
+            "a length constant must have type 'i64'",
+        ),
+    ] {
+        let source = format!(
+            "{decl}\nrecord Box {{ w: i64 }}\ninstance Traits.Area<Box> {{\n    fn area b =\n        let cells: [i64; SIDE] = FixedArray.init (\\i -> i)\n        cells.length * b.w\n}}\nDebug.print (Traits.Area.area (Box {{ w: 2 }}))"
+        );
+        let err =
+            tsuzuri::analyze_modules_current(&[("Traits.tt", traits_tt), ("Main.tz", &source)])
+                .expect_err(label);
+        assert_eq!(err.code, code, "{label}: {err:?}");
+        assert!(
+            err.message.contains(needle),
+            "{label}: expected '{needle}', got '{}'",
+            err.message
+        );
+    }
+
+    // A2-A5: accepted programs stay accepted (GC33-affected consts shadowing types or unused).
+    let lib_a = "const A: i64 = 3\n";
+    for (label, mods) in [
+        (
+            "A2",
+            vec![
+                ("Lib.tz", lib_a),
+                ("Traits.tt", traits_tt),
+                (
+                    "Main.tz",
+                    "const Row: i64 = Lib.A + 1\nrecord Row { x: i64 }\nrecord Grid<'a> { v: 'a }\nrecord Box { w: i64 }\ninstance Traits.Area<Box> {\n    fn area b =\n        let g: Grid<Row> = Grid { v: Row { x: b.w } }\n        g.v.x\n}\nDebug.print (Traits.Area.area (Box { w: 2 }) + Row)",
+                ),
+            ],
+        ),
+        (
+            "A3",
+            vec![
+                ("Lib.tz", lib_a),
+                ("Traits.tt", traits_tt),
+                (
+                    "Main.tz",
+                    "const Row: i64 = Lib.A + 1\nrecord Row { x: i64 }\ndef same<'a> :: own 'a -> 'a\nfn same v = v\nrecord Box { w: i64 }\ninstance Traits.Area<Box> {\n    fn area b = (same::<Row> (Row { x: b.w })).x\n}\nDebug.print (Traits.Area.area (Box { w: 2 }) + Row)",
+                ),
+            ],
+        ),
+        (
+            "A4",
+            vec![
+                ("Lib.tz", lib_a),
+                ("Main.tz", "const LEN: i64 = Lib.A + 1\nDebug.print LEN"),
+            ],
+        ),
+        (
+            "A5",
+            vec![
+                ("Lib.tz", lib_a),
+                (
+                    "Main.tz",
+                    "record Size { A: i64 }\nconst def pick :: i64 -> i64\nfn pick x = { let a = Lib.A; let Lib = Size { A: x }; Lib.A + a }\nconst LEN: i64 = pick 3\nDebug.print LEN",
+                ),
+            ],
+        ),
+    ] {
+        tsuzuri::analyze_modules_current(&mods).unwrap_or_else(|e| panic!("{label}:\n{e:?}"));
+    }
+}
+
 /// A16 Phase 2: scalar fixed-length arrays are C array fields of exported records.
 #[test]
 fn exported_records_hold_scalar_fixed_arrays() {
