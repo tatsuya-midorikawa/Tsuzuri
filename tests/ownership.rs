@@ -1419,3 +1419,150 @@ test "non-copy list moves" =
         "E1014",
     );
 }
+
+#[test]
+fn gb63_pattern_view_of_owned_function_is_accepted_and_stays_readonly() {
+    let accepted = r#"
+record Job { run: Owned.Function<i64, i64>, id: i64 }
+
+def size :: ref Maybe<string> -> i64 = \slot ->
+    match slot with
+    | Maybe.Some text -> text.length
+    | Maybe.None -> -1
+
+def fire :: ref Maybe<Owned.Function<i64, i64>> -> i64 -> i64 = \slot x ->
+    match slot with
+    | Maybe.Some f -> Owned.call (ref f) x
+    | Maybe.None -> -1
+
+def generic :: ref 'a -> i64 = \_ -> 1
+def seen :: ref Maybe<'a> -> i64 = \slot -> match slot with | Maybe.Some x -> generic (ref x) | Maybe.None -> 0
+
+def payload :: ref Maybe<Job> -> i64 = \m -> match m with | Maybe.Some x -> x.id | Maybe.None -> 0
+def tuple :: ref (Job * i64) -> i64 = \p -> match p with | (x, k) -> x.id + k
+def head :: ref [|Job|] -> i64 = \l -> match l with | x :: _ -> x.id | [||] -> 0
+def tail :: ref [|Job|] -> i64 = \l -> match l with | _ :: t -> t.length | [||] -> 0
+def first :: ref [Job] -> i64 = \a -> match a with | [x, ..] -> x.id | [] -> 0
+def sum :: ref [(Job * i64)] -> i64 = \v -> { let mut n = 0; for (x, k) in v do n = n + x.id + k; n }
+def guarded :: ref Maybe<Job> -> i64 = \m -> { if let Maybe.Some x = m then x.id else 0 }
+def unwrapped :: ref Maybe<Job> -> i64 = \m -> { let Maybe.Some x = m else return 0; x.id }
+def tested :: ref (i64 | Job) -> i64 = \u -> match u with | :? Job as x -> x.id | _ -> 0
+
+def job :: i64 -> Job = \id -> Job { run: Owned.function (\n -> n + id), id: id }
+
+def number :: ref (i64 | bool | Job) -> i64 = \u ->
+    match u with
+    | :? (i64 | bool) as x -> (match x with | :? i64 as n -> n | :? bool as _b -> 1)
+    | _ -> 0
+
+test "owned function pattern views" =
+    let before = Alloc.snapshot ()
+    let ok = {
+        let text = Maybe.Some (strdup "four");
+        let slot = Maybe.Some (Owned.function (\n -> n * 2));
+        let some = Maybe.Some (job 1);
+        let pair = (job 2, 10);
+        let list = [|job 3, job 4|];
+        let array = [job 5];
+        let pairs = [(job 6, 1), (job 7, 2)];
+        let either: (i64 | Job) = job 8;
+        let a: (i64 | bool | Job) = 5;
+        let b: (i64 | bool | Job) = job 8;
+        size (ref text) == 4
+            && fire (ref slot) 21 == 42
+            && payload (ref some) == 1
+            && tuple (ref pair) == 12
+            && head (ref list) == 3
+            && tail (ref list) == 1
+            && first (ref array) == 5
+            && sum (ref pairs) == 16
+            && guarded (ref some) == 1
+            && unwrapped (ref some) == 1
+            && tested (ref either) == 8
+            && seen (ref some) == 1
+            && number (ref a) == 5
+            && number (ref b) == 0
+    }
+    let delta = Alloc.since before
+    assert ok
+    assert (delta.allocs == delta.frees)
+"#;
+    let module =
+        analyze(accepted).unwrap_or_else(|e| panic!("{accepted}\n{}: {}", e.code, e.message));
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+
+    // Moving a view of `Owned.Function` remains rejected with E1012.
+    rejects_in(
+        "def fire :: ref Maybe<Owned.Function<i64, i64>> -> i64 -> i64 = \\slot x ->\n    match slot with\n    | Maybe.Some f -> { Owned.drop f; x }\n    | Maybe.None -> -1\n0",
+        Edition::E2027,
+        "E1012",
+    );
+
+    // Check Gate drop order and output across default, -O0, and -O0 --backend fast.
+    let gate_src = r#"
+record Gate { id: i64 }
+
+instance Drop<Gate> {
+    fn drop gate =
+        do! IO.puts $"drop {gate.id}"
+}
+
+def fire :: ref Maybe<Owned.Function<i64, i64>> -> i64 -> i64 = \slot x ->
+    match slot with
+    | Maybe.Some f -> Owned.call f x
+    | Maybe.None -> -1
+
+def main :: unit -> i32 = \() ->
+    let gate = Gate { id: 2 }
+    let slot = Maybe.Some (Owned.function (\n -> n * gate.id))
+    do! IO.puts $"{fire (ref slot) 21} {fire (ref slot) 1}"
+    0
+"#;
+    let root = std::env::temp_dir().join(format!("tsuzuri-gb63-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("Main.tz"), gate_src).unwrap();
+    for args in [
+        vec!["run"],
+        vec!["run", "-O0"],
+        vec!["run", "-O0", "--backend", "fast"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(&args)
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .replace("\r\n", "\n"),
+            "42 2\ndrop 2\n",
+            "{args:?}"
+        );
+    }
+    fs::remove_dir_all(&root).unwrap();
+}

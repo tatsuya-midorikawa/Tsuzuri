@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A30・B01・GA83 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（所有する値の入れ物を Lean 4 のモデルと比べる途中で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が受理すると書いているプログラムを受理する修正） |
 | 影響 | `Owned.Function` と、それを含むレコード・タプル・共用体などを、共有借用の先・コレクションの要素・リストの `tail` からパターンで束縛するプログラム。型検査の後の所有権の検査で拒否されるので、最適化レベルとターゲットによらない |
@@ -101,9 +101,9 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`tsuzuri run` の既定・`-O0`・`-O0 --backend fast` で `4 42` を表示する。
-- [ ] 「同じ原因のほかの形」のプログラムが、同じ 3 つの設定で `1 12 3 1 5` と `16 1 1 8 1` の 2 行を表示する。
-- [ ] 次のプログラムの `ref mut` を 3 つとも `ref` に変えたものが、変える前と同じく `42 2`、`drop 2` の順に 1 回ずつ表示する（今は、変えると `E1012`）。
+- [x] 再現プログラムが、`tsuzuri run` の既定・`-O0`・`-O0 --backend fast` で `4 42` を表示する。
+- [x] 「同じ原因のほかの形」のプログラムが、同じ 3 つの設定で `1 12 3 1 5` と `16 1 1 8 1` の 2 行を表示する。
+- [x] 次のプログラムの `ref mut` を 3 つとも `ref` に変えたものが、変える前と同じく `42 2`、`drop 2` の順に 1 回ずつ表示する（今は、変えると `E1012`）。
 
 ```text
 record Gate { id: i64 }
@@ -125,8 +125,8 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] ビューのムーブは拒否されたままである。再現プログラムの 8 行目の本体を `{ Owned.drop f; x }` に替えると、本体の `f` の位置で `E1012` になる（`Maybe<string>` の今の動作と同じ）。
-- [ ] 今も受理される次の絞り込みが、`5 0` を表示するままである。
+- [x] ビューのムーブは拒否されたままである。再現プログラムの 8 行目の本体を `{ Owned.drop f; x }` に替えると、本体の `f` の位置で `E1012` になる（`Maybe<string>` の今の動作と同じ）。
+- [x] 今も受理される次の絞り込みが、`5 0` を表示するままである。
 
 ```text
 record Job { run: Owned.Function<i64, i64>, id: i64 }
@@ -143,9 +143,16 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_ownership` が通る。
+- [x] `cargo nextest run --locked --test suite_ownership` が通る。
 
 ## 対象外
 
 - 所有するリストの `job :: rest` で `Owned.Function` をムーブする形。別の条件（`eligible_phase2_list_arm`）が拒否しているので、GB64 で直す。
 - ふつうの関数値を持つ値（`record Command { name: string, run: i64 -> i64 }`）のビュー。関数値は借用を持ちうるので、今と同じく `E1012` のままにする。仕様への記載は GB64 の D1 で決める。
+
+## 実装と検証（2026-12-26）
+
+- 実装: `src/check.rs` に `TypedMatchArm::binding_carries_loans`（`ty.carries_loans_beside_owned_functions(types)`）を追加し、`TypedMatchArm::views` と `src/ownership_control.rs` の `eval_match` の両方から呼ぶように統一した。`Owned.Function` を借用なしと数える判定だけで、通常の関数型や借用を含む値のビューは引き続き `E1012` のまま。
+- テスト: `tests/ownership.rs` に `gb63_pattern_view_of_owned_function_is_accepted_and_stays_readonly` を追加し、再現プログラム・10 個の関連形・絞り込み（native / wasm32 の `-O0`・`-O3`、`Alloc.since` で確保と解放の一致確認）、`Owned.drop f` の `E1012` 拒否、`Gate` の `42 2` / `drop 2`（既定・`-O0`・`-O0 --backend fast`）を検証した。
+- 文書: 既存の言語仕様・`tsuzuri-docs` と合致するため文書変更は不要。
+- 変更ファイル: `src/check.rs`, `src/ownership_control.rs`, `tests/ownership.rs`, `_features/_completed/GB63-pattern-view-of-owned-function-rejected.md`
