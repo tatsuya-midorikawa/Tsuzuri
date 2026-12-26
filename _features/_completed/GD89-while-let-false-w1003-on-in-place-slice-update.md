@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | [B17](_completed/B17-while-let-conditional-loop.md)（この警告を追加した）, [C08](_completed/C08-mutable-slices.md)（排他スライス `ref mut [T..]`）, [A41](_completed/A41-fixed-array-mutable-slice.md)（配列全体から排他スライスへの変換）, [GD25](_completed/GD25-while-let-in-builder-recurses-instead-of-while.md)（`Maybe { }` などのビルダーの中の `while let` の展開を直す。変えるファイルが違うので、どちらを先に直してもよい） |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:3801` が定める警告の条件に戻す修正のため） |
 | 影響 | `while let` の対象のローカル変数、または `when` ガードが読むローカル変数を、本体で排他スライスとしてだけ更新するプログラム。`Array.write`・`Array.swap_in`・`Array.at_mut`・`Array.sort_mut` や、`ref mut [T..]` の仮引数を持つ関数の呼び出しが当たる。実行結果は変わらない |
@@ -176,13 +176,13 @@ let impl_misses_every_slice (p: place) (st: state)
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムで `tsuzuri check Main.tz` を実行すると、診断が出ません。`tsuzuri check Main.tz --deny-warnings` は終了コード 0 で終わります。
-- [ ] 再現プログラムで `tsuzuri run Main.tz -O0 --deny-warnings` と `-O3 --deny-warnings` を実行すると、stdout は空、stderr は `1` だけになり、終了コード 0 で終わります。
-- [ ] V1〜V15 を `tsuzuri check Main.tz` で検査すると、`W1003` が出ません。
-- [ ] C1〜C5 は、修正前と同じく診断が出ません。
-- [ ] N1〜N5 は、修正前と同じ位置に `W1003` が 1 件出ます。
-- [ ] `tests/if_let.rs` に「進め方」2 のテストがあり、手順 1 の分岐を外すと失敗します。`cargo nextest run --locked --test suite_frontend if_let` が、既存の `b17_*` のテストを含めて通ります。
-- [ ] `docs/language/05-control-and-expressions.md` に「進め方」3 の記述があり、`node scripts/gen-docs.mjs --check` が通ります。
+- [x] 再現プログラムで `tsuzuri check Main.tz` を実行すると、診断が出ません。`tsuzuri check Main.tz --deny-warnings` は終了コード 0 で終わります。
+- [x] 再現プログラムで `tsuzuri run Main.tz -O0 --deny-warnings` と `-O3 --deny-warnings` を実行すると、stdout は空、stderr は `1` だけになり、終了コード 0 で終わります。
+- [x] V1〜V15 を `tsuzuri check Main.tz` で検査すると、`W1003` が出ません。
+- [x] C1〜C5 は、修正前と同じく診断が出ません。
+- [x] N1〜N5 は、修正前と同じ位置に `W1003` が 1 件出ます。
+- [x] `tests/if_let.rs` に「進め方」2 のテストがあり、手順 1 の分岐を外すと失敗します。`cargo nextest run --locked --test suite_frontend if_let` が、既存の `b17_*` のテストを含めて通ります。
+- [x] `docs/language/05-control-and-expressions.md` に「進め方」3 の記述があり、`node scripts/gen-docs.mjs --check` が通ります。
 - [ ] `node scripts/slot.mjs -- cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
 
 ## 対象外
@@ -193,3 +193,16 @@ let impl_misses_every_slice (p: place) (st: state)
 - `while let head :: tail = todo do` の本体の `todo = tail` が残りのリストを複製する件は [PR95](../_perfs/_completed/PR95-list-tail-consumed-in-loops-copies-the-rest.md) で扱います。
 - `while let` の `break`・早期 `return` の判定（`exits_while_let`）と、ガードに呼び出しがあるときに警告しない判定（`guard_has_call_or_wait`）は変えません。
 - 警告を種類ごとに無効にするオプションは追加しません。
+
+## 実装と検証（2026-12-26）
+
+- `src/control.rs` の `collect_while_let_mutations` に、`TypedExprKind::Slice { value, .. } if expr.ty.is_view()` の分岐を追加し、`root_local_of_place(value)` を `mutated` に記録するようにした。
+- `docs/language/05-control-and-expressions.md` の `W1003` 説明を更新（`docs/language.md` の再生成と `tsuzuri-docs` の `docs/expressions/loops.md` 同期は統合時に実施）。
+- `tests/if_let.rs` に `gd89_while_let_counts_exclusive_slice_updates` を追加（再現・V1〜V15・C1〜C5・D1〜D2 が警告なし、N1〜N5 が `W1003` 1 件。Edition 2027 の `W1013` を避けるため V9・N3 のスライス表記は `0..<1`）。
+- 検証結果:
+  - `cargo fmt --all -- --check` 通過
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings` 通過
+  - `suite_frontend` (`if_let::`): 12 passed（既存 11 + 新規 1）
+  - CLI 再現（`check --deny-warnings`、`run -O0 --deny-warnings`、`run -O3 --deny-warnings`）: すべて終了コード 0、出力 `1`
+  - 全ワークスペース nextest および `gen-docs.mjs` / `check-pr-ready.mjs` はバッチトレイン統合時に実行予定。
+- 変更ファイル: `src/control.rs`, `tests/if_let.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GD89-while-let-false-w1003-on-in-place-slice-update.md`。

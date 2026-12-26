@@ -540,6 +540,101 @@ fn b17_while_let_warns_on_irrefutable_pattern_and_unchanged_local() {
 }
 
 #[test]
+fn gd89_while_let_counts_exclusive_slice_updates() {
+    // Repro, V1..V15, C1..C5, and D1..D2 produce no W1003 warnings.
+    for ok_src in [
+        // Repro
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.write 0 9 xs\n    n\n0\n",
+        // V1
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.swap_in 0 1 xs\n    n\n0\n",
+        // V2
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        let p = Array.at_mut 0 xs\n        deref p = 9\n    n\n0\n",
+        // V3
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        match Array.try_at_mut 0 xs with\n        | Some p -> deref p = 9\n        | None -> ()\n    n\n0\n",
+        // V4
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        let (a, _) = Array.split_at_mut 1 xs\n        Array.write 0 9 a\n    n\n0\n",
+        // V5
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.sort_mut xs\n    n\n0\n",
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.fill 0 2 9 xs\n    n\n0\n",
+        // V6
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        xs |> Array.write 0 9\n    n\n0\n",
+        // V7
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        if n > 0 then Array.write 0 9 xs\n    n\n0\n",
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.iter (\\i -> Array.write 0 i xs) [7]\n    n\n0\n",
+        // V8
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.write 0 9 (ref mut xs)\n    n\n0\n",
+        // V9
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        let w = ref mut xs[0..<1]\n        Array.write 0 9 w\n    n\n0\n",
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        let s: ref mut [i64..] = ref mut xs\n        s[0] = 9\n    n\n0\n",
+        // V10
+        "def poke :: ref mut [i64..] -> unit = \\a -> Array.write 0 9 a\ndef f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        poke xs\n    n\n0\n",
+        // V11
+        "record R { xs: [i64] }\ndef f :: unit -> i64 = \\() ->\n    let mut r = R { xs: [3, 0] }\n    let mut n = 0\n    while let R { xs: [3, _] } = r do\n        n = n + 1\n        Array.write 0 9 r.xs\n    n\n0\n",
+        // V12
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = ref xs do\n        n = n + 1\n        Array.write 0 9 xs\n    n\n0\n",
+        // V13
+        "def f :: ref mut [i64] -> i64 = \\xs ->\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.write 0 9 xs\n    n\n0\n",
+        "def f :: ref mut [i64..] -> i64 = \\xs ->\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.write 0 9 xs\n    n\n0\n",
+        "record R { xs: [i64] }\ndef f :: ref mut R -> i64 = \\r ->\n    let mut n = 0\n    while let R { xs: [3, _] } = r do\n        n = n + 1\n        Array.write 0 9 r.xs\n    n\n0\n",
+        // V14
+        "def f :: unit -> i64 = \\() ->\n    let m = Maybe.Some 1\n    let mut ys = [0, 0]\n    let mut n = 0\n    while let Some _ = m when ys[0] < 1 do\n        n = n + 1\n        Array.write 0 5 ys\n    n\n0\n",
+        "def f :: unit -> i64 = \\() ->\n    let m = Maybe.Some 1\n    let mut ys: [i64; 2] = [0, 0]\n    let mut n = 0\n    while let Some _ = m when ys[0] < 1 do\n        n = n + 1\n        Array.write 0 5 ys\n    n\n0\n",
+        // V15
+        "def f :: unit -> IO<i64> = \\() -> IO {\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.write 0 9 xs\n    return n\n}\n0\n",
+        // C1..C5
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        xs[0] = 9\n    n\n0\n",
+        "def poke :: ref mut [i64] -> unit = \\a -> a[0] = 9\ndef f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        poke xs\n    n\n0\n",
+        "def set9 :: ref mut i64 -> unit = \\p -> deref p = 9\ndef f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        set9 (ref mut xs[0])\n    n\n0\n",
+        "def poke :: ref mut [i64..] -> unit = \\a -> Array.write 0 9 a\ndef f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        let r = ref mut xs\n        poke r\n    n\n0\n",
+        "union Holder = Boxed of [i64]\ndef f :: ref mut Holder -> i64 = \\h ->\n    let mut n = 0\n    while let Boxed ([3, _] as xs) = h do\n        n = n + 1\n        Array.write 0 9 xs\n    n\n0\n",
+        // D1..D2 (treated as exclusive borrows like `xs[1] = 9`)
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.write 1 9 xs\n    n\n0\n",
+        "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        xs[1] = 9\n    n\n0\n",
+        "def look :: ref mut [i64..] -> i64 = \\a -> a[0]\ndef f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + look xs\n    n\n0\n",
+    ] {
+        let m = analyze_with_edition(ok_src, Edition::E2027)
+            .unwrap_or_else(|e| panic!("{ok_src}\n{}: {}", e.code, e.message));
+        assert!(m.warnings.is_empty(), "{ok_src}\n{:?}", m.warnings);
+    }
+
+    // N1..N5 still emit exactly one W1003 naming the unchanged local.
+    for (bad_src, name) in [
+        (
+            "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n    n\n0\n",
+            "xs",
+        ),
+        (
+            "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Debug.print xs[0]\n    n\n0\n",
+            "xs",
+        ),
+        (
+            "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        let w = ref xs[0..<1]\n        Debug.print w[0]\n    n\n0\n",
+            "xs",
+        ),
+        (
+            "def f :: unit -> i64 = \\() ->\n    let mut xs = [3, 0]\n    let mut ys = [1, 2]\n    let mut n = 0\n    while let [3, _] = xs do\n        n = n + 1\n        Array.write 0 9 ys\n        Debug.print ys[0]\n    n\n0\n",
+            "xs",
+        ),
+        (
+            "def f :: unit -> i64 = \\() ->\n    let m = Maybe.Some 1\n    let mut ys = [0, 0]\n    let mut n = 0\n    while let Some _ = m when ys[0] < 1 do\n        n = n + 1\n        Debug.print ys[0]\n    n\n0\n",
+            "m",
+        ),
+    ] {
+        let m = analyze_with_edition(bad_src, Edition::E2027)
+            .unwrap_or_else(|e| panic!("{bad_src}\n{}: {}", e.code, e.message));
+        assert_eq!(m.warnings.len(), 1, "{bad_src}\n{:?}", m.warnings);
+        assert_eq!(m.warnings[0].code, "W1003");
+        assert!(
+            m.warnings[0]
+                .message
+                .contains(&format!("'while let' condition '{name}' is never updated")),
+            "{}",
+            m.warnings[0].message
+        );
+    }
+}
+
+#[test]
 fn b15_let_else_matches_two_arm_match_ir_and_handles_flat_chains() {
     let let_else_src = r#"union Resp = Bulk of [ubyte] | IntReply of i64 | NilReply
 record Header { port: i64, host: string }
