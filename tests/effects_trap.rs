@@ -566,6 +566,108 @@ fn matches_do_not_trap() {
     no_trap(
         "def f :: Maybe<i64> -> i64 = \\m ->\n    match m with\n    | Some x -> x\n    | None -> 0",
     );
+    // GC86 A: array-rest patterns check length >= prefix + suffix before extracting elements/rest.
+    let no_trap_current = |source: &str| {
+        tsuzuri::analyze_current(&format!("{source}\ndef main :: unit -> i32 = \\() -> 0\n"))
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    };
+    let trap_current = |source: &str| {
+        let error =
+            tsuzuri::analyze_current(&format!("{source}\ndef main :: unit -> i32 = \\() -> 0\n"))
+                .expect_err(&format!("expected E1031:\n{source}"));
+        assert_eq!(error.code, "E1031", "{source}\n{}", error.message);
+        assert_eq!(
+            error.kind,
+            Some("effect_trap_in_no_trap"),
+            "{source}\n{}",
+            error.message
+        );
+    };
+    no_trap_current(
+        r#"def (|Above|_|) :: i64 -> i64 -> bool = \limit value -> value > limit
+
+record BoxArr { items: [i64] }
+
+@no_trap
+def last_or :: i64 -> ref [i64] -> i64 = \fallback xs ->
+    match xs with
+    | [] -> fallback
+    | [.., last] -> last
+
+@no_trap
+def shapes :: ref [i64] -> ref [[ubyte]] -> ref [string] -> ref [f64] -> ref [|i64|] -> i64 =
+    \xs bs ss fs ls ->
+        let a = match xs with
+            | [head, ..rest] -> head + rest.length
+            | _ -> 0
+        let b = match xs with
+            | [..init, last] -> init.length + last
+            | _ -> 0
+        let c = match xs with
+            | [first, .., last] -> first + last
+            | _ -> 0
+        let d = match xs with
+            | [first, ..mid, last] -> first + mid.length + last
+            | _ -> 0
+        let e = match xs with
+            | [.., 0] -> 1
+            | [.., Above 3] -> 2
+            | [Above 3, ..] -> 3
+            | [x, y] -> x + y
+            | [head, ..] -> head
+            | _ -> 0
+        let f = match bs with
+            | ["GET"B, ..] -> 1
+            | [.., "X"B] -> 2
+            | _ -> 0
+        let g = match ss with
+            | ["a", ..] -> 1
+            | _ -> 0
+        let h = match fs with
+            | [1.5, ..] -> 1
+            | _ -> 0
+        let i = match ls with
+            | [|x, y|] -> x + y
+            | head :: rest -> head + rest.length
+            | [||] -> 0
+        let j = match xs with
+            | ([head, ..rest] as all) -> head + rest.length + all.length
+            | _ -> 0
+        let k = match Some xs with
+            | Some [head, ..rest] | Some [..rest, head] -> head + rest.length
+            | _ -> 0
+        let l = match xs with
+            | [head, ..rest] -> head + rest.length
+            | _ -> 0
+        let m = match BoxArr { items: [1, 2, 3] } with
+            | BoxArr { items: [head, ..rest] } -> head + rest.length
+            | _ -> 0
+        let [head0, ..rest0] = xs else return 0
+        a + b + c + d + e + f + g + h + i + j + k + l + m + head0 + rest0.length
+
+@no_trap
+def proven_active_arg :: ref [i64] -> i64 -> i64 = \xs score ->
+    match score with
+    | Above (if xs.length > 5 then xs[5] else 0) -> 1
+    | _ -> 0
+"#,
+    );
+    // GC86 B: user-supplied arguments to active pattern recognizers are not pattern projections.
+    for source in [
+        "def (|Above|_|) :: i64 -> i64 -> bool = \\limit value -> value > limit\n@no_trap\ndef grade :: ref [i64] -> i64 -> i64 = \\limits score ->\n    match score with\n    | Above (limits[1] * 10) -> 2\n    | _ -> 0",
+        "def (|Above|_|) :: i64 -> i64 -> bool = \\limit value -> value > limit\n@no_trap\ndef grade :: ref [i64] -> i64 -> i64 = \\xs v ->\n    match v with\n    | Above (if v > 3 then xs[5] else 0) -> 1\n    | _ -> 0",
+        "def (|Above|_|) :: i64 -> i64 -> bool = \\limit value -> value > limit\n@no_trap\ndef grade :: ref [i64] -> i64 -> i64 = \\xs v ->\n    match v with\n    | Above (0 + (match v with | 3 -> xs[5] | _ -> 0)) -> 1\n    | _ -> 0",
+        "def (|Above|_|) :: i64 -> i64 -> bool = \\limit value -> value > limit\ndef id2 :: i64 -> i64 = \\x -> x\n@no_trap\ndef grade :: ref [i64] -> i64 -> i64 = \\xs v ->\n    match v with\n    | Above (id2 xs[5]) -> 1\n    | _ -> 0",
+        "def (|MaybeGt|_|) :: i64 -> i64 -> Maybe<i64> = \\limit value -> if value > limit then Some value else None\n@no_trap\ndef grade :: ref [i64] -> i64 -> i64 = \\xs v ->\n    match v with\n    | MaybeGt (xs[0]) x -> x\n    | _ -> 0",
+        "def (|Split|) :: i64 -> i64 -> (i64 * i64) = \\d v -> (d, v)\n@no_trap\ndef grade :: ref [i64] -> i64 -> i64 = \\xs v ->\n    match v with\n    | Split (xs[0]) (a, b) -> a + b",
+        "def (|GenGt|_|) :: Ord<'a> => 'a -> 'a -> bool = \\limit value -> value > limit\n@no_trap\ndef grade :: ref [i64] -> i64 -> i64 = \\xs v ->\n    match v with\n    | GenGt (xs[0]) -> 1\n    | _ -> 0",
+        "def (|Split|) :: i64 -> i64 -> (i64 * i64) = \\d v -> (d, v)\n@no_trap\ndef grade :: ref [i64] -> ref [i64] -> i64 = \\xs ys ->\n    let mut total = 0\n    for Split (xs[0]) (a, b) in ys do\n        total = total + a + b\n    total",
+        "def (|Above|_|) :: i64 -> i64 -> bool = \\limit value -> value > limit\n@no_trap\ndef grade :: ref [i64] -> i64 -> i64 = \\xs v ->\n    let Above (xs[0]) = v else return 0\n    1",
+        "def (|Above|_|) :: i64 -> i64 -> bool = \\limit value -> value > limit\n@no_trap\ndef grade :: ref [i64] -> i64 -> i64 = \\xs v ->\n    match v with\n    | Above (xs[0]) | Above (xs[1]) -> 1\n    | _ -> 0",
+        "def (|Above|_|) :: i64 -> i64 -> bool = \\limit value -> value > limit\n@no_trap\ndef grade :: ref [i64] -> i64 -> i64 = \\xs v ->\n    match v with\n    | (Above (xs[0]) & Above (xs[1])) -> 1\n    | _ -> 0",
+    ] {
+        trap_current(source);
+    }
 }
 
 #[test]

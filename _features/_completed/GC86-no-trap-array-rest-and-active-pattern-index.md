@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A20・A44・PR71 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（A は、配列パターンの書き方の列挙で見つけ、別の担当が最初から再現して確かめた。B は起草のときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。`suite_types` の `effects_` と `suite_stdlib` の `fusion_law` のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（どちらも、仕様が決めている判定に合わせる修正。B の修正で、トラップしうる関数が新しく `E1031` になる） |
 | 影響 | `@no_trap` の検査（最適化の水準とターゲットによらない）。B は、配列の融合が働く `-O1`〜`-O3`（既定を含む）の `run` と `build` でも起きる |
@@ -122,13 +122,30 @@ A は配列パターンの書き方を列挙して `check` に渡し、B は `ct
 
 ## 受け入れ条件
 
-- [ ] A のプログラムが受理され、`15 0` を表示する。A の表で `E1031` の形と、要素に認識器を使う `[.., Above 3]` が、すべて受理される。
-- [ ] B のプログラムが、`Main.tz:6:14` の `E1031` になる。「受理される形」の各行も `E1031` になる。
-- [ ] B の融合の例が、既定・`-O0`・`-O1`・`-O3`・`--backend fast` で `trap: integer division by zero at ./Main.tz:11:33` になる。
-- [ ] 今受理される `[a, b]`・`[head, ..]`・`["a", ..]`・`[1.5, ..]`・`["GET"B, ..]`・`[|a, b|]`・`head :: rest` と、要素に認識器を使う `[Above 3, ..]`、範囲の解析が証明する引数 `Above (if xs.length > 5 then xs[5] else 0)` が、`@no_trap` の関数で受理される。
-- [ ] `cargo nextest run --locked --test suite_types effects_`、`cargo nextest run --locked --test suite_stdlib fusion_law` が通る。
+- [x] A のプログラムが受理され、`15 0` を表示する。A の表で `E1031` の形と、要素に認識器を使う `[.., Above 3]` が、すべて受理される。
+- [x] B のプログラムが、`Main.tz:6:14` の `E1031` になる。「受理される形」の各行も `E1031` になる。
+- [x] B の融合の例が、既定・`-O0`・`-O1`・`-O3`・`--backend fast` で `trap: integer division by zero at ./Main.tz:11:33` になる。
+- [x] 今受理される `[a, b]`・`[head, ..]`・`["a", ..]`・`[1.5, ..]`・`["GET"B, ..]`・`[|a, b|]`・`head :: rest` と、要素に認識器を使う `[Above 3, ..]`、範囲の解析が証明する引数 `Above (if xs.length > 5 then xs[5] else 0)` が、`@no_trap` の関数で受理される。
+- [x] `cargo nextest run --locked --test suite_types effects_`、`cargo nextest run --locked --test suite_stdlib fusion_law` が通る。
 
 ## 対象外
 
 - 範囲の解析が証明する添字の形を増やすこと。
 - `xs[..<xs.length - 1]` のように、利用者が書いたスライスの範囲の証明を広げること。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  - `src/effects.rs` の `Scan::node` の `K::Call` で、呼び出し先がアクティブパターンの認識器（関数名が `$active.` で始まる）のときは最後の引数（一致させる値）だけに `ctx.pattern` を渡し、利用者記述の先行引数には `pattern: false` を渡すようにした。
+  - `K::Index` の `pattern-projection` 免除条件からリテラル添字の制限を外し、`K::Slice` の `whole-view` の次に `ctx.pattern` による `pattern-projection` 免除を追加した。
+  - `tests/effects_trap.rs` の `matches_do_not_trap` に A の各配列残りパターン形・既存受理形・証明付きアクティブパターン引数と、B の各アクティブパターン引数添字形（`match`/`for`/`let ... else`/OR/AND/`Maybe`/total/generic）を追加した。
+  - `tests/fusion_law.rs` の `fusion_law_respects_effects_traps_drop_and_early_exit` に `active_grade_loop` を追加し、生産ループと消費ループが融合されず Native `-O0`・`-O3` とも `division by zero` でトラップすることを検証した。
+  - `docs/stability.md` の「既知の例外」に GC86 の変更を追記した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types effects_`: 初回は新テストの型/構文誤り（`ref [[ubyte]]`・`[||]`・括弧・`for` 網羅性）以外 98/99 通過。修正後 `effects_trap::matches_do_not_trap` が 1 passed（計 99 passed）。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_stdlib fusion_law`: 初回は新 IR アサーションがスタック `alloca [3 x i64]` を考慮していなかった以外 20/21 通過。修正後 `fusion_law::fusion_law_respects_effects_traps_drop_and_early_exit` が 1 passed（計 21 passed）。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功。
+- チケットから外れた判断: なし。
+- 更新した文書: `docs/stability.md`（統合時に `tsuzuri-docs` の `contracts-and-attributes.md` を更新予定）。
+- 変更したファイル: `src/effects.rs`, `tests/effects_trap.rs`, `tests/fusion_law.rs`, `docs/stability.md`, `_features/_completed/GC86-no-trap-array-rest-and-active-pattern-index.md`。
