@@ -1922,6 +1922,35 @@ test "rule_step alias" =
             );
         }
     }
+
+    // GB48: instance method and default implementation bind trailing parameters of a function-alias result.
+    let gb48_mod = tsuzuri::analyze_modules_current(&[
+        (
+            "Makers.tt",
+            "class Maker<'a> {\n    def make :: ref 'a -> Main.Step\n    fn make _r x = x\n}\n",
+        ),
+        (
+            "Main.tz",
+            "type Step = i64 -> i64\nrecord R { k: i64 }\nrecord D {}\ninstance Makers.Maker<R> {\n    fn make r x = x * r.k\n}\ninstance Makers.Maker<D> {}\ntest \"gb48_dyn\" =\n    let r = R { k: 3 }\n    assert ((Makers.Maker.make (ref r)) 7 == 21)\n    let d: dyn Makers.Maker = Dyn.of r\n    let def_r = D {}\n    assert ((Makers.Maker.make (ref d)) 7 == 21)\n    assert ((Makers.Maker.make (ref def_r)) 7 == 7)\n",
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        let report = run_tests(
+            &gb48_mod,
+            &TestOptions {
+                target,
+                optimization: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?}: {}", e.message));
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?}: {:?}",
+            report.results[0].failure
+        );
+    }
 }
 
 #[test]

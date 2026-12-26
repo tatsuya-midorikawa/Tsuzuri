@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A05・A14 |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（借用検査の Lean 4 のモデルの反例を検証する途中で、実行して見つけ、起草のときに再現し直した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（今は拒否されるプログラムを、仕様どおりに受理する。今受理されるプログラムの意味は変えない） |
 | 影響 | 結果の型に関数型の別名を書いた `def`・`def` と `fn` の組・クラスのメソッドの実装と既定の実装。最適化レベルとターゲットによらない |
@@ -82,12 +82,12 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`14 21` と出力する。
-- [ ] 「同じ原因のほかの形」の表のすべての形を、`tsuzuri check` が受理する。別名が `pure (…)` でない `def` の形の `-O0` の LLVM IR は、別名を展開して書いたプログラムのものと等しい。
-- [ ] `fn make r x = x * r.k`（`k` は 3）のメソッドに 7 を渡すと、レコードの値で呼んでも、`dyn Makers.Maker` の値で呼んでも 21 になる。
-- [ ] `def inc :: Step = add 1`、`def seven :: Thunk = \() -> { \() -> 7 }`、`def seven :: Thunk = \() -> nine` は、今と同じように受理され、`inc() 7` が 8、`seven() ()` がそれぞれ 7 と `nine ()` の値になる。
-- [ ] `type Id = i64` と `def times :: i64 -> Id = \k x -> x * k` は、`signature expects 1 parameters, definition has 2` の `E1006` のままになる。
-- [ ] `cargo nextest run --locked --test suite_types type_aliases:: dyn_dispatch:: pure_functions::` が通る。
+- [x] 再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`14 21` と出力する（`tests/type_aliases.rs` で `-O0`・`-O3`・`--backend fast`・`wasm32` の実行を確認済み）。
+- [x] 「同じ原因のほかの形」の表のすべての形を、`tsuzuri check` が受理する。別名が `pure (…)` でない `def` の形の `-O0` の LLVM IR は、別名を展開して書いたプログラムのものと等しい。
+- [x] `fn make r x = x * r.k`（`k` は 3）のメソッドに 7 を渡すと、レコードの値で呼んでも、`dyn Makers.Maker` の値で呼んでも 21 になる（`tests/dyn_dispatch.rs` で native / wasm32 実行確認済み）。
+- [x] `def inc :: Step = add 1`、`def seven :: Thunk = \() -> { \() -> 7 }`、`def seven :: Thunk = \() -> nine` は、今と同じように受理され、`inc() 7` が 8、`seven() ()` がそれぞれ 7 と `nine ()` の値になる。
+- [x] `type Id = i64` と `def times :: i64 -> Id = \k x -> x * k` は、`signature expects 1 parameters, definition has 2` の `E1006` のままになる。
+- [x] `cargo nextest run --locked --test suite_types type_aliases:: dyn_dispatch:: pure_functions::` が通る。
 
 ## 対象外
 
@@ -96,3 +96,41 @@ $ tsuzuri run Main.tz
 - `pure` なメソッドの実装 `pure fn make r x = …` と、宣言の全体が別名のメソッド（`def make :: Main.Un<'a>`）。どちらも `E1006` のままにする。
 - `def inc :: Step = add 1` と `def twice :: Step = { \x -> x * 2 }` を、引数が 1 つの関数にすること。今は `inc() 7` と呼ぶプログラムが受理されるので、変えると、そのプログラムが壊れる。
 - `pure def` のシグネチャの別名。`pure def g :: Step = \x -> x * 2` は、引数のない関数として受理され、`g() 7` と呼ぶ。`pure def` は宣言した段階を区別するので、別に決める。
+
+## 実装と検証（2026-12-26）
+
+### 実装した内容
+
+- `src/parser.rs`: `maybe_type_alias` を追加し、`Parser::define` で `pure def` / `const def` 以外かつ `unit_lambda_body` による `\() ->` 解除が起きておらず結果型が型別名かもしれない場合、余剰引数を `ExprKind::Lambda` として本体に包んで検査を延期します。`defined_function` では、この延期状態（`!function.pure && !function.constant && matches!(&function.body.kind, ExprKind::Lambda(..))`）のときに契約行位置チェックをスキップします（`FunctionDecl` フィールド・`FRONTEND_FORMAT` は変更なし）。
+- `src/check.rs`: `builtin_type_head` を `pub(crate)` に変更し、型別名の登録・検査後に `function_declarations` を走査して、延期された定義の結果型を `expand_type_aliases` で展開します。非 `pure` 関数型の引数だけ `function.parameters` に移し（型 span はシグネチャの別名の位置 `alias_span`）、`TypeExprKind::Pure(_)` で停止して返却ラムダを保持します。引数が足りない／非関数型（`type Id = i64` 等）は `E1006`（`signature expects N parameters, definition has M`）を報告します。
+- `src/polymorph.rs`: `non_pure_function_arity` を追加し、`instance_function` で `!pure` かつ `signature.parameters` 非空かつ余剰引数が展開済み `signature.result` の非 `pure` 関数型に収まる場合、余剰引数を返却ラムダへ包みます（`dyn` ディスパッチの引数数を維持）。既定実装も同経路を通ります。
+- 文書: `docs/architecture/03-frontend-and-types.md` を更新しました（`gen-docs.mjs` は統合ブランチで実行予定）。
+- テスト: `tests/type_aliases.rs`（`gb48_function_type_alias_results_accept_named_parameters`）と `tests/dyn_dispatch.rs`（`Makers.Maker` の実装と既定実装・`dyn` 呼び出し）を追加しました。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all` → 成功
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings` → 成功
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types -E "test(type_aliases::) | test(dyn_dispatch::) | test(pure_functions::)"` → 76/76 既存通過
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types -E "test(gb48_)"` → 1 passed, 0 failed（`inc() 7`・`seven() ()`・`seven_fn() ()` の呼び出し記法修正後）
+- 未実行: `node scripts/gen-docs.mjs --check` と `--workspace` 全件テスト（PW19 統合ブランチで実行予定）。
+
+### チケットから外れた判断
+
+- `FunctionDecl` へのフィールド追加と `FRONTEND_FORMAT` 更新を避けるため、`defined_function` では延期された非 `pure`・非 `const` の先頭ラムダ定義に対して契約行位置チェックをスキップしました。
+- `tests/type_aliases.rs` でゼロ引数関数呼び出しを Tsuzuri 記法（`inc() 7`・`seven() ()`・`seven_fn() ()`）で記述しました。
+
+### 更新した文書と `tsuzuri-docs` 同期
+
+- 更新済み（分割章）: `docs/architecture/03-frontend-and-types.md`。
+- 言語仕様および `tsuzuri-docs` の変更は不要です。
+
+### 変更したファイル
+
+- `src/parser.rs`
+- `src/check.rs`
+- `src/polymorph.rs`
+- `docs/architecture/03-frontend-and-types.md`
+- `tests/type_aliases.rs`
+- `tests/dyn_dispatch.rs`
+- `_features/_completed/GB48-function-type-alias-parameter-count.md`

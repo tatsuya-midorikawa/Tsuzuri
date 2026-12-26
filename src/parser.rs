@@ -359,6 +359,25 @@ pub(crate) fn normalize_definition(
     Ok(definition)
 }
 
+/// Whether `ty` could expand through a type alias to a function type (GB48).
+fn maybe_type_alias(ty: &TypeExpr) -> bool {
+    match &ty.kind {
+        TypeExprKind::Named(name) => {
+            crate::numeric::primitive(name).is_none()
+                && crate::numeric::fixed_point_bits(name).is_none()
+                && !matches!(
+                    name.as_str(),
+                    "bool" | "char" | "string" | "unit" | "bigint" | "never"
+                )
+        }
+        TypeExprKind::Apply(head, _) => {
+            crate::numeric::fixed_point_bits(&head.text).is_none()
+                && !crate::check::builtin_type_head(&head.text)
+        }
+        _ => false,
+    }
+}
+
 /// The lambdas that start `expression`, one in the body of the other (`\a -> \b -> e` has 2).
 fn leading_lambdas(mut expression: &Expr) -> usize {
     let mut count = 0;
@@ -2173,10 +2192,16 @@ impl Parser<'_> {
     ) -> Result<FunctionDecl, Diagnostic> {
         let lambdas = leading_lambdas(&definition.body);
         let mut function = Self::define(signature, type_parameters, definition)?;
+        // A non-pure, non-const definition whose body still starts with a lambda deferred its
+        // extra parameter count check until type aliases are expanded (GB48).
+        let deferred = !function.pure
+            && !function.constant
+            && matches!(&function.body.kind, ExprKind::Lambda(..));
         // The lines of a lambda that the function returns (a later call stage of a `pure def`)
         // would run when the function is called: the site went through more lambdas than became
         // its parameters.
-        if depth > lambdas.saturating_sub(leading_lambdas(&function.body))
+        if !deferred
+            && depth > lambdas.saturating_sub(leading_lambdas(&function.body))
             && let Some(first) = contracts.first()
         {
             return Err(Diagnostic::of(
@@ -4247,14 +4272,40 @@ impl Parser<'_> {
                 definition.name.span,
             ));
         }
+        let mut unwrapped_unit = false;
         if signature.parameters.is_empty() && definition.parameters.is_empty() {
+            let before = leading_lambdas(&definition.body);
             definition.body = unit_lambda_body(definition.body);
+            unwrapped_unit = leading_lambdas(&definition.body) < before;
         }
-        let definition =
+        let mut definition =
             normalize_definition(definition, signature.pure, signature.parameters.len())?;
-        if signature.parameters.len() < definition.parameters.len()
-            || (definition.parameters.is_empty() && !signature.parameters.is_empty())
-        {
+        if signature.parameters.len() < definition.parameters.len() {
+            if !signature.pure
+                && !signature.constant
+                && !unwrapped_unit
+                && maybe_type_alias(&signature.result)
+            {
+                let extra = definition.parameters.split_off(signature.parameters.len());
+                let span = definition.body.span;
+                let depth = definition.body.depth + 1;
+                definition.body = Expr {
+                    kind: ExprKind::Lambda(extra, Box::new(definition.body)),
+                    span,
+                    depth,
+                };
+            } else {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::DefinitionParameterCountMismatch,
+                    format!(
+                        "signature expects {} parameters, definition has {}",
+                        signature.parameters.len(),
+                        definition.parameters.len()
+                    ),
+                    definition.name.span,
+                ));
+            }
+        } else if definition.parameters.is_empty() && !signature.parameters.is_empty() {
             return Err(Diagnostic::of(
                 DiagnosticKind::DefinitionParameterCountMismatch,
                 format!(

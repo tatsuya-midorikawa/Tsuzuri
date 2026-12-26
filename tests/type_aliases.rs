@@ -704,3 +704,106 @@ fn aliases_preserve_ownership_and_borrow_rules() {
     analyze("type Borrowed<'a> = &'a\nrecord View { value: Borrowed<i64> }\nlet value = 42\nlet view = View { value: &value }\nderef view.value").unwrap();
     analyze("type Borrowed = ref i64\nfn read(value: Borrowed) -> i64 { deref value }").unwrap();
 }
+
+#[test]
+fn gb48_function_type_alias_results_accept_named_parameters() {
+    use tsuzuri::analyze_current;
+    use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+
+    let assert_same_ir = |alias_src: &str, direct_src: &str| {
+        let a = analyze_current(alias_src)
+            .unwrap_or_else(|e| panic!("alias {}: {}\n{alias_src}", e.code, e.message));
+        let b = analyze_current(direct_src)
+            .unwrap_or_else(|e| panic!("direct {}: {}\n{direct_src}", e.code, e.message));
+        for wasm in [false, true] {
+            assert_eq!(
+                llvm::emit_target(&a, llvm::Entry::Library, wasm).unwrap(),
+                llvm::emit_target(&b, llvm::Entry::Library, wasm).unwrap(),
+                "wasm={wasm}\n{alias_src}"
+            );
+        }
+    };
+
+    // Repro and non-pure alias variants match expanded LLVM IR.
+    for (alias_src, direct_src) in [
+        (
+            "type Step = i64 -> i64\ndef twice :: Step = \\x -> x * 2\ndef times :: i64 -> Step = \\k x -> x * k\n",
+            "type Step = i64 -> i64\ndef twice :: i64 -> i64 = \\x -> x * 2\ndef times :: i64 -> i64 -> i64 = \\k x -> x * k\n",
+        ),
+        (
+            "type Step = i64 -> i64\ndef times :: i64 -> Step\nfn times k x = x * k\n",
+            "type Step = i64 -> i64\ndef times :: i64 -> i64 -> i64\nfn times k x = x * k\n",
+        ),
+        (
+            "type Fun<'a, 'b> = 'a -> 'b\ndef times :: i64 -> Fun<i64, i64> = \\k x -> x * k\n",
+            "type Fun<'a, 'b> = 'a -> 'b\ndef times :: i64 -> i64 -> i64 = \\k x -> x * k\n",
+        ),
+        (
+            "type Pred<'a> = ref 'a -> bool\ndef long :: i64 -> Pred<string> = \\n text -> text.length > n\n",
+            "type Pred<'a> = ref 'a -> bool\ndef long :: i64 -> ref string -> bool = \\n text -> text.length > n\n",
+        ),
+        (
+            "type Step = i64 -> i64\ntype More = i64 -> Step\ndef f :: More = \\a b -> a - b\n",
+            "type Step = i64 -> i64\ntype More = i64 -> Step\ndef f :: i64 -> i64 -> i64 = \\a b -> a - b\n",
+        ),
+        (
+            "type Thunk = unit -> i64\ndef run :: i64 -> Thunk = \\k () -> k\n",
+            "type Thunk = unit -> i64\ndef run :: i64 -> unit -> i64 = \\k () -> k\n",
+        ),
+    ] {
+        assert_same_ir(alias_src, direct_src);
+    }
+
+    // Pure alias result keeps the inner lambda as a returned value, and existing forms keep working.
+    let kept = "\
+type Step = i64 -> i64
+type Thunk = unit -> i64
+type P = pure (i64 -> i64)
+def add :: i64 -> i64 -> i64 = \\a b -> a + b
+def adder :: i64 -> P = \\k -> \\a -> a + k
+def inc :: Step = add 1
+def nine :: unit -> i64 = \\() -> 9
+def seven :: Thunk = \\() -> { \\() -> 7 }
+def seven_fn :: Thunk = \\() -> nine
+def twice :: Step = \\x -> x * 2
+def times :: i64 -> Step = \\k x -> x * k
+test \"gb48\" =
+    assert (twice 7 == 14 && times 3 7 == 21)
+    assert ((adder 3) 4 == 7)
+    assert (inc() 7 == 8)
+    assert (seven() () == 7 && seven_fn() () == 9)
+";
+    let module = analyze_current(kept).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    for (target, optimization, backend) in [
+        (Target::Native, 0, Backend::Llvm),
+        (Target::Native, 3, Backend::Llvm),
+        (Target::Native, 0, Backend::Fast),
+        (Target::Wasm32, 0, Backend::Llvm),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                backend,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{target:?} -O{optimization} {backend:?}: {}", e.message));
+        assert!(
+            report.results[0].failure.is_none(),
+            "{target:?} -O{optimization} {backend:?}: {:?}",
+            report.results[0]
+        );
+    }
+
+    // Non-function alias still reports E1006 with exact parameter counts.
+    let err = analyze_current("type Id = i64\ndef times :: i64 -> Id = \\k x -> x * k\n")
+        .expect_err("Id must fail");
+    assert_eq!(err.code, "E1006", "{}", err.message);
+    assert_eq!(
+        err.message, "signature expects 1 parameters, definition has 2",
+        "{}",
+        err.message
+    );
+}
