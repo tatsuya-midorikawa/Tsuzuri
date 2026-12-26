@@ -5374,7 +5374,8 @@ static _Atomic int shared_failures;
 static void shared_reader_body(void) {
     int64_t tok = atomic_load(&shared_token);
     void *box = NULL;
-    if (tsuzuri_tz_anchor_begin_shared(tok, &anchor_desc_i64, &box) != 0) {
+    void *slot = NULL;
+    if (tsuzuri_tz_anchor_begin_shared(tok, &anchor_desc_i64, &box, &slot) != 0) {
         atomic_fetch_add(&shared_failures, 1);
         atomic_fetch_add(&shared_reading, 1);
         return;
@@ -5386,8 +5387,9 @@ static void shared_reader_body(void) {
     if (*(int64_t *)box != 4242) atomic_fetch_add(&shared_failures, 1);
     if (atomic_load(&anchor_drops) != 0) atomic_fetch_add(&shared_failures, 1);
     void *again = NULL;
-    if (tsuzuri_tz_anchor_begin_shared(tok, &anchor_desc_i64, &again) != 1) atomic_fetch_add(&shared_failures, 1);
-    (void)tsuzuri_tz_anchor_end(tok, 0);
+    void *again_slot = NULL;
+    if (tsuzuri_tz_anchor_begin_shared(tok, &anchor_desc_i64, &again, &again_slot) != 1) atomic_fetch_add(&shared_failures, 1);
+    tsuzuri_tz_anchor_end_shared(tok, slot);
 }
 #if defined(_WIN32)
 static DWORD WINAPI shared_reader_win(LPVOID p) { (void)p; shared_reader_body(); return 0; }
@@ -5422,22 +5424,23 @@ static void shared_retire_under_readers(int by_token) {
     while (atomic_load(&shared_reading) < SHARED_READERS) tzr_os_yield();
     CHECK(atomic_load(&shared_failures) == 0);
     void *box = NULL;
+    void *slot = NULL;
     if (by_token) {
         /* A token that still has its owner is not released by its number. */
         CHECK(tsuzuri_tz_anchor_release_shared(tok) == 0);
         tsuzuri_tz_anchor_detach(tok);
         /* The drop of the owner that gave the anchor up leaves it readable. */
         tsuzuri_tz_anchor_release(tok);
-        CHECK(tsuzuri_tz_anchor_begin_shared(tok, &anchor_desc_i64, &box) == 0);
+        CHECK(tsuzuri_tz_anchor_begin_shared(tok, &anchor_desc_i64, &box, &slot) == 0);
         CHECK(*(int64_t *)box == 4242);
-        CHECK(tsuzuri_tz_anchor_end(tok, 0) == 1);
+        tsuzuri_tz_anchor_end_shared(tok, slot);
         CHECK(tsuzuri_tz_anchor_release_shared(tok) == 1);
         CHECK(tsuzuri_tz_anchor_release_shared(tok) == 0);
     } else {
         tsuzuri_tz_anchor_release(tok);
     }
     /* Retired under two borrows: no new read begins, and the value is still there for the readers. */
-    CHECK(tsuzuri_tz_anchor_begin_shared(tok, &anchor_desc_i64, &box) == 1);
+    CHECK(tsuzuri_tz_anchor_begin_shared(tok, &anchor_desc_i64, &box, &slot) == 1);
     CHECK(atomic_load(&anchor_drops) == 0);
     CHECK(atomic_load(&anchor_live_allocs) > 0);
     atomic_store(&shared_retired, 1);
@@ -5451,7 +5454,7 @@ static void shared_retire_under_readers(int by_token) {
     CHECK(atomic_load(&shared_failures) == 0);
     CHECK(atomic_load(&anchor_drops) == 1);
     CHECK(atomic_load(&anchor_live_allocs) == 0);
-    CHECK(tsuzuri_tz_anchor_begin_shared(tok, &anchor_desc_i64, &box) == 1);
+    CHECK(tsuzuri_tz_anchor_begin_shared(tok, &anchor_desc_i64, &box, &slot) == 1);
 }
 
 static void test_anchor_shared(void) {
@@ -5461,12 +5464,13 @@ static void test_anchor_shared(void) {
     int64_t shared = anchor_new_shared_i64(7);
     int64_t own = anchor_new_i64(8);
     void *box = NULL;
-    CHECK(tsuzuri_tz_anchor_begin_shared(shared, &anchor_desc_str, &box) == 2);
+    void *slot = NULL;
+    CHECK(tsuzuri_tz_anchor_begin_shared(shared, &anchor_desc_str, &box, &slot) == 2);
     CHECK(tsuzuri_tz_anchor_begin(shared, &anchor_desc_i64, 0, &box) == 2);
-    CHECK(tsuzuri_tz_anchor_begin_shared(own, &anchor_desc_i64, &box) == 2);
-    CHECK(tsuzuri_tz_anchor_begin_shared(shared, &anchor_desc_i64, &box) == 0);
+    CHECK(tsuzuri_tz_anchor_begin_shared(own, &anchor_desc_i64, &box, &slot) == 2);
+    CHECK(tsuzuri_tz_anchor_begin_shared(shared, &anchor_desc_i64, &box, &slot) == 0);
     CHECK(*(int64_t *)box == 7);
-    CHECK(tsuzuri_tz_anchor_end(shared, 0) == 1);
+    tsuzuri_tz_anchor_end_shared(shared, slot);
     /* Only a shared anchor is detached: an anchor of one thread keeps its owner's drop. */
     tsuzuri_tz_anchor_detach(own);
     tsuzuri_tz_anchor_release(own);
@@ -5475,6 +5479,69 @@ static void test_anchor_shared(void) {
     shared_retire_under_readers(0);
     shared_retire_under_readers(1);
     printf("anchor shared: ok\n");
+}
+
+/* GB37: while any shared anchor lives, deadlock is not reported; releasing the last one triggers
+ * deadlock detection and wakes the parked waiter with TZR_DEADLOCK. */
+static _Atomic int shared_dl_ready;
+static _Atomic int shared_dl_released;
+static _Atomic int shared_dl_woke;
+static _Atomic int shared_dl_premature;
+static int64_t shared_dl_tok1;
+static int64_t shared_dl_tok2;
+
+static void shared_dl_releaser(void) {
+    /* Never enter the runtime from this host thread: only create/release shared anchors. */
+    while (!atomic_load(&shared_dl_ready)) tzr_os_yield();
+    block_ms(25);
+    if (atomic_load(&shared_dl_woke)) atomic_store(&shared_dl_premature, 1);
+    tsuzuri_tz_anchor_release(shared_dl_tok1);
+    block_ms(25);
+    if (atomic_load(&shared_dl_woke)) atomic_store(&shared_dl_premature, 1);
+    atomic_store(&shared_dl_released, 1);
+    tsuzuri_tz_anchor_release(shared_dl_tok2);
+}
+#if defined(_WIN32)
+static DWORD WINAPI shared_dl_win(LPVOID p) { (void)p; shared_dl_releaser(); return 0; }
+#else
+static void *shared_dl_posix(void *p) { (void)p; shared_dl_releaser(); return NULL; }
+#endif
+
+static void anchor_shared_deadlock_body(void) {
+    start_watchdog();
+    atomic_store(&shared_dl_ready, 0);
+    atomic_store(&shared_dl_released, 0);
+    atomic_store(&shared_dl_woke, 0);
+    atomic_store(&shared_dl_premature, 0);
+    shared_dl_tok1 = anchor_new_shared_i64(1);
+    shared_dl_tok2 = anchor_new_shared_i64(2);
+#if defined(_WIN32)
+    HANDLE th = CreateThread(NULL, 0, shared_dl_win, NULL, 0, NULL);
+    CHECK(th != NULL);
+#else
+    pthread_t th;
+    CHECK(pthread_create(&th, NULL, shared_dl_posix, NULL) == 0);
+#endif
+    void *scope = tsuzuri_tz_scope_enter();
+    tzr_chan *c = chan_make(8, 0);
+    atomic_store(&shared_dl_ready, 1);
+    int64_t v = 0;
+    int status = tsuzuri_tz_chan_recv(c, &v, 1);
+    int released = atomic_load(&shared_dl_released);
+    atomic_store(&shared_dl_woke, 1);
+#if defined(_WIN32)
+    CHECK(WaitForSingleObject(th, INFINITE) == WAIT_OBJECT_0 && CloseHandle(th));
+#else
+    CHECK(pthread_join(th, NULL) == 0);
+#endif
+    (void)scope;
+    int ok = status == TZR_DEADLOCK && released == 1 && atomic_load(&shared_dl_premature) == 0;
+    _exit(ok ? 56 : 5);
+}
+
+static void test_anchor_shared_deadlock(void) {
+    CHECK_EXITED(run_child("child-anchor-shared-deadlock"), 56);
+    printf("anchor shared deadlock: ok\n");
 }
 
 static void anchor_pin_worker(void *env) {
@@ -5517,6 +5584,7 @@ int main(int argc, char **argv) {
     if (only && strcmp(only, "child-recover") == 0) recover_body();
     if (only && strcmp(only, "child-report") == 0) report_body();
     if (only && strcmp(only, "child-pseudo-outside") == 0) pseudo_outside_body();
+    if (only && strcmp(only, "child-anchor-shared-deadlock") == 0) anchor_shared_deadlock_body();
 #if defined(TZR_ASYNC)
     if (only && strcmp(only, "child-urgent-ignored") == 0) urgent_ignored_body();
     if (only && strcmp(only, "child-urgent-forward") == 0) urgent_forward_body();
@@ -5653,6 +5721,7 @@ int main(int argc, char **argv) {
     RUN("anchor_threads", test_anchor_threads());
     RUN("anchor_pin", test_anchor_pin());
     RUN("anchor_shared", test_anchor_shared());
+    RUN("anchor_shared_deadlock", test_anchor_shared_deadlock());
     RUN("long_sleep", test_long_sleep()); /* last: its sleeper never ends */
     printf("all passed\n");
     return 0;

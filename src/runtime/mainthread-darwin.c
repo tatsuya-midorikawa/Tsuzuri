@@ -79,6 +79,38 @@ static uint64_t tz_mainthread_timers[TZ_MAINTHREAD_TIMERS];
 static int tz_mainthread_timer_count;
 /* The boundary of `main`, of the test or of the last bench sample has ended. */
 static int tz_mainthread_done;
+/* Number of posted functions currently executing outside `tz_mainthread_lock` (GB37). */
+static int tz_mainthread_busy;
+/* Callback from the tzroutine deadlock detector to re-check once nothing remains (GB37). */
+static void (*tz_mainthread_gone)(void);
+
+static int tz_mainthread_pending(void) {
+    /* tz_mainthread_lock held */
+    return !tz_mainthread_done &&
+           (tz_mainthread_ready.first != NULL ||
+            (tz_mainthread_timed.first != NULL && tz_mainthread_timed.first->deadline != UINT64_MAX));
+}
+
+static void (*tz_mainthread_take_gone(void))(void) {
+    /* tz_mainthread_lock held */
+    if (tz_mainthread_gone == NULL || tz_mainthread_busy > 0 || tz_mainthread_pending()) return NULL;
+    void (*gone)(void) = tz_mainthread_gone;
+    tz_mainthread_gone = NULL;
+    return gone;
+}
+
+static int tz_mainthread_waits(void (*again)(void)) {
+    pthread_mutex_lock(&tz_mainthread_lock);
+    int waits = tz_mainthread_busy > 0 || tz_mainthread_pending();
+    if (waits) tz_mainthread_gone = again;
+    pthread_mutex_unlock(&tz_mainthread_lock);
+    return waits;
+}
+
+/* Weak variable (not weak function) so concatenating tzroutine.c and mainthread-darwin.c merges
+ * the tentative declaration in tzroutine.c with this initialized definition (GB37). */
+__attribute__((weak, visibility("hidden"))) int (*tsuzuri_mainthread_waits_hook)(void (*again)(void)) =
+    tz_mainthread_waits;
 
 static void tz_mainthread_unlink(struct tz_mainthread_list *list, int links, struct tz_mainthread_record *record) {
     if (record->prev[links]) {
@@ -131,17 +163,18 @@ static void tz_mainthread_timer(void *context);
 
 /* With the lock: makes sure that a timer of the main queue fires at `deadline` or before it. A
  * deadline that libdispatch saturates never comes, and its function waits for the end of the boundary. */
-static void tz_mainthread_arm(uint64_t deadline, uint64_t now) {
-    if (deadline == UINT64_MAX) return;
+static int tz_mainthread_arm(uint64_t deadline, uint64_t now) {
+    if (deadline == UINT64_MAX) return 0;
     /* A timer that fires earlier looks at the deadlines again when it fires. */
-    if (tz_mainthread_timer_count > 0 && tz_mainthread_timers[tz_mainthread_timer_count - 1] <= deadline) return;
+    if (tz_mainthread_timer_count > 0 && tz_mainthread_timers[tz_mainthread_timer_count - 1] <= deadline) return 1;
     uint64_t delta = deadline > now ? deadline - now : 0;
-    if (delta > (uint64_t)INT64_MAX) return;
+    if (delta > (uint64_t)INT64_MAX) return 0;
     dispatch_time_t when = dispatch_time(DISPATCH_TIME_NOW, (int64_t)delta);
-    if (when == DISPATCH_TIME_FOREVER) return;
+    if (when == DISPATCH_TIME_FOREVER) return 0;
     if (tz_mainthread_timer_count < TZ_MAINTHREAD_TIMERS) tz_mainthread_timers[tz_mainthread_timer_count++] = deadline;
     /* The timer carries its deadline, not a record: nothing dangles when the boundary frees the records. */
     dispatch_after_f(when, dispatch_get_main_queue(), (void *)(uintptr_t)deadline, tz_mainthread_timer);
+    return 1;
 }
 
 /* The main queue calls this on the main thread: the posts that were made before the call began run in
@@ -157,15 +190,19 @@ static void tz_mainthread_drain(void *context) {
         /* After the end of the boundary nothing runs: tsuzuri_mainthread_boundary_done drops what waits. */
         if (record == NULL || tz_mainthread_done || record->order > last) break;
         tz_mainthread_take(record);
+        tz_mainthread_busy++;
         pthread_mutex_unlock(&tz_mainthread_lock);
         record->run(record->box);
         free(record);
         pthread_mutex_lock(&tz_mainthread_lock);
+        tz_mainthread_busy--;
     }
     int again = !tz_mainthread_done && tz_mainthread_ready.first != NULL && !tz_mainthread_draining;
     if (again) tz_mainthread_draining = 1;
+    void (*gone)(void) = tz_mainthread_take_gone();
     pthread_mutex_unlock(&tz_mainthread_lock);
     if (again) dispatch_async_f(dispatch_get_main_queue(), NULL, tz_mainthread_drain);
+    if (gone != NULL) gone();
 }
 
 /* A timer of the main queue fired, on the main thread: the functions whose deadline has come run by
@@ -187,15 +224,22 @@ static void tz_mainthread_timer(void *context) {
         struct tz_mainthread_record *record = tz_mainthread_timed.first;
         if (record == NULL || tz_mainthread_done || record->deadline > now) break;
         tz_mainthread_take(record);
+        tz_mainthread_busy++;
         pthread_mutex_unlock(&tz_mainthread_lock);
         record->run(record->box);
         free(record);
         pthread_mutex_lock(&tz_mainthread_lock);
+        tz_mainthread_busy--;
     }
-    if (!tz_mainthread_done && tz_mainthread_timed.first != NULL) {
-        tz_mainthread_arm(tz_mainthread_timed.first->deadline, tz_mainthread_now());
+    if (!tz_mainthread_done && tz_mainthread_timed.first != NULL &&
+        !tz_mainthread_arm(tz_mainthread_timed.first->deadline, tz_mainthread_now())) {
+        for (struct tz_mainthread_record *it = tz_mainthread_timed.first; it != NULL; it = it->next[1]) {
+            it->deadline = UINT64_MAX;
+        }
     }
+    void (*gone)(void) = tz_mainthread_take_gone();
     pthread_mutex_unlock(&tz_mainthread_lock);
+    if (gone != NULL) gone();
 }
 
 /* MainThread.post (`nanoseconds` 0) and MainThread.after: the main thread calls `run(box)` once, not
@@ -237,7 +281,11 @@ TZ_MAINTHREAD_API void tsuzuri_mainthread_post(int64_t nanoseconds, void (*run)(
         struct tz_mainthread_record *before = tz_mainthread_timed.last;
         while (before != NULL && before->deadline > record->deadline) before = before->prev[1];
         tz_mainthread_link(&tz_mainthread_timed, 1, before, record);
-        if (tz_mainthread_timed.first == record) tz_mainthread_arm(record->deadline, now);
+        if (tz_mainthread_timed.first == record && !tz_mainthread_arm(record->deadline, now)) {
+            for (struct tz_mainthread_record *it = tz_mainthread_timed.first; it != NULL; it = it->next[1]) {
+                it->deadline = UINT64_MAX;
+            }
+        }
     }
     pthread_mutex_unlock(&tz_mainthread_lock);
     if (drain) dispatch_async_f(dispatch_get_main_queue(), NULL, tz_mainthread_drain);
@@ -272,5 +320,7 @@ TZ_MAINTHREAD_API void tsuzuri_mainthread_boundary_done(void) {
         drop(box);
         pthread_mutex_lock(&tz_mainthread_lock);
     }
+    void (*gone)(void) = tz_mainthread_take_gone();
     pthread_mutex_unlock(&tz_mainthread_lock);
+    if (gone != NULL) gone();
 }

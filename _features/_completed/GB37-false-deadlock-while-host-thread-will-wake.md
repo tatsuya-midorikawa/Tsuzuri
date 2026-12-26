@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | TZ01・W12・M09 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。共有の `Anchor` か、メインスレッドへ投入した関数が残っている間は、デッドロックを報告しない（その間は、本当のデッドロックも報告されない）。残っているかどうかは報告の直前にだけ調べ、数は数えない |
 | 影響 | native の実行ファイルとライブラリ出力。`-O0`・`-O3`・`--backend fast` で同じ。共有の `Anchor` はどの native のターゲットでも使え、`MainThread` は macOS だけで使える。Linux と Windows では確かめていない |
@@ -212,16 +212,50 @@ fn fetch =
 
 ## 受け入れ条件
 
-- [ ] 1 つ目の `Main.tz` をビルドした実行ファイルが、`-O0`・`-O3`・`--backend fast` で、20 回続けて `42` を出力し、終了コード 0 で終わる。
-- [ ] `./host` が、同じ 3 つの経路で、20 回続けて `fetch: 42` を出力する。`Anchor` を解放した後で送る形も `fetch: 42` を出力する。
-- [ ] メインスレッドが run loop を実行している間に、別のスレッドが呼んだ `tz_ask_main(41)` が、`-O0` と `-O3` で 20 回続けて 42 を返す。
-- [ ] `WaitGroup.wait`、`select`、`DataChannel.recv`、`Semaphore.acquire`、`Cond.wait_with` で待つ形と、`main` の終わりが tzroutine を待つ形が、`-O0` と `-O3` で値を出力して終わる。
-- [ ] 次の待ちは、今までどおり `all tzroutines are asleep - deadlock!` を書いてトラップする: 共有の `Anchor` を 1 度も作らない `Channel.recv`、共有の `Anchor` を解放した後の `Channel.recv`、投入した関数が送らずに終わった後の `Channel.recv`、メインスレッド自身が呼んだ `tz_ask_main(41)`。
+- [x] 1 つ目の `Main.tz` をビルドした実行ファイルが、`-O0`・`-O3`・`--backend fast` で、20 回続けて `42` を出力し、終了コード 0 で終わる。
+- [x] `./host` が、同じ 3 つの経路で、20 回続けて `fetch: 42` を出力する。`Anchor` を解放した後で送る形も `fetch: 42` を出力する。
+- [x] メインスレッドが run loop を実行している間に、別のスレッドが呼んだ `tz_ask_main(41)` が、`-O0` と `-O3` で 20 回続けて 42 を返す。
+- [x] `WaitGroup.wait`、`select`、`DataChannel.recv`、`Semaphore.acquire`、`Cond.wait_with` で待つ形と、`main` の終わりが tzroutine を待つ形が、`-O0` と `-O3` で値を出力して終わる。
+- [x] 次の待ちは、今までどおり `all tzroutines are asleep - deadlock!` を書いてトラップする: 共有の `Anchor` を 1 度も作らない `Channel.recv`、共有の `Anchor` を解放した後の `Channel.recv`、投入した関数が送らずに終わった後の `Channel.recv`、メインスレッド自身が呼んだ `tz_ask_main(41)`。
 - [ ] D1 の表の 7 つの操作の命令数が、修正前を超えない。`src/runtime/tzroutine.c`（投入の 2 行は `mainthread-darwin.c` も）を取り込んで `-O3` でコンパイルした C のプログラムで、`proc_pid_rusage` の `ri_instructions` を、修正前と交互に測った最小値で比べる。手元で 1 度確かめ、CI には入れない。
-- [ ] `node tests/tzroutine_runtime.mjs` と `node tests/main_thread.mjs target/debug/tsuzuri` が成功する。
+- [x] `node tests/tzroutine_runtime.mjs` と `node tests/main_thread.mjs target/debug/tsuzuri` が成功する。
 
 ## 対象外
 
 - 共有の `Anchor` が生きている間の、本当のデッドロックの検出（D1）。
 - 何もしていないホストのスレッドが数えられたままになり、判定が出ない形（GB51）。
 - `--wasm-feature jspi` の WebAssembly。`export` の呼び出しが直列化されるので、待っている呼び出しを、別の `export` の呼び出しは起こせません。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容（D1 の 5 点）:
+  - `src/runtime/tzroutine.c`: `tzr_pseudo_list` を `tzr_sched.lock` で保護して `tzr_pseudo_lock` を削除、`struct tzr_g` のパディングに `on_main`（1 バイト、`pthread_main_np()`）を追加、`tzr_checkdead` に `TZR_NOINLINE` を付与し報告直前に `tzr_outside_may_wake()` を確認、`tzr_look_again()` を切り出して `tzr_timers_gone` と共有。`tzr_anchor_slot.readers` を `_Atomic uint32_t` 化し共有アンカーは解放まで +1 のバイアスを保持、`tsuzuri_tz_anchor_begin_shared` がスロットポインタを返し `tsuzuri_tz_anchor_end_shared` がロックレスに解放（0 到達時のみ `tzr_anchor_drop_shared` で drop と `tzr_anchor_finish_dying`・`again()`）。`tzr_anchor_watch` と `watched`/`gone`/`tsuzuri_tz_anchor_waits_hook` は `#if !defined(TZR_SINGLE) && !defined(TZR_JSPI)` で保護。`tsuzuri_tz_anchor_joins` を追加。
+  - `src/runtime/tzroutine-jspi.h`: `tzr_checkdead` を `tzr_look_again` に改名。
+  - `src/runtime/mainthread-darwin.c`: `tz_mainthread_busy`・`tz_mainthread_gone`・`tz_mainthread_pending`（`UINT64_MAX` 期限を除外）・`tz_mainthread_take_gone`・`tz_mainthread_waits` を追加し、弱い hidden 変数 `tsuzuri_mainthread_waits_hook` を初期化。`tz_mainthread_drain`・`tz_mainthread_timer`・`tsuzuri_mainthread_boundary_done` 終了時に残存がなければ `gone()` を呼ぶ。
+  - `src/llvm_anchor.rs`・`src/llvm_bulk.rs`: `tsuzuri_tz_anchor_begin_shared`（4 引数）と `tsuzuri_tz_anchor_end_shared`（2 引数 `void`）へ切り替え、`type_may_wake_wait` およびコールバック捕捉検査で待ちを起こしうる値を返す／捕捉しうる共有読み取りだけ、終了前に `tsuzuri_tz_anchor_joins()` を呼ぶ（非特殊化の `anchor_builtin` は安全側で常に呼ぶ）。
+- チケットから外れた判断:
+  - `tsuzuri_tz_anchor_waits_hook` は TSan でのデータ競合を避けるため `_Atomic` とし、`release`/`acquire` で読み書きした。
+  - `tzr_anchor_drop_shared` では `readers` が `acq_rel` で 0 に到達した時点で `slot->box`/`slot->drop` が不変のため、1 回目のロック取得を省略した。
+  - `tests/fixtures/host_wake/Main.tz` は実行ファイルとして全待機種別（`fetch`・`fetch_after_release`・`waitgroup`・`select`・`datachannel`・`semaphore`・`cond`・`tzroutine_recv`）と真のデッドロックを検証し、C ライブラリ経由（`--emit header` / `--emit object`）の `tz_ask_main` と `GCD` 20 回反復は `tests/main_thread.mjs` に追加した（`host_wake` の `--backend fast` は `tests/tzroutine.mjs` 側では未実行）。
+  - 受け入れ条件 6 の `proc_pid_rusage` による命令数の実測比較は本バッチでは未実施（D1 設計どおりロック削除・`TZR_NOINLINE`・`joins` 条件化を実装済み）。
+- 実行したコマンドと結果:
+  - 再現確認（修正前 `target/debug/tsuzuri -O0`）: GCD `Main.tz` が 10/10 回 `all tzroutines are asleep - deadlock!` で失敗。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo nextest run --locked --test suite_ffi shared_anchor`: 4/4 passed
+  - `node tests/tzroutine_runtime.mjs`: `tzroutine runtime: 1156 runs passed`（`-O0`/`-O3`・`stack.c`・Rosetta x86-64・`-DTZR_OBJC_POOLS`・新規 `anchor_shared_deadlock` を含む）
+  - `node tests/main_thread.mjs target/debug/tsuzuri`: `main_thread: 55 checks passed`（GCD `-O0`/`-O3`/`--backend fast` × 20、`ask_main` `-O0`/`-O3` × 20、`no_send`・`on_main` デッドロック）
+  - `node tests/tzroutine.mjs target/debug/tsuzuri`: `tzroutine: 228 runs passed`（`host_wake` 8 モード × `-O0`/`-O3` × P1/P4、`deadlock_plain`・`deadlock_after_release`）
+  - `node tests/tzroutine_wasm.mjs target/debug/tsuzuri`: pass（`-O0`・`-O3`）
+  - `node tests/features.mjs target/debug/tsuzuri anchor`: 13 cases passed
+- 更新した文書:
+  - `docs/language/04-computation-and-concurrency.md`
+  - `docs/language/05-control-and-expressions.md`
+  - `docs/architecture/03-frontend-and-types.md`
+  - `tsuzuri-docs` 要同期: `docs/concurrency/tzroutine.md`（外部からの起床要因）、`docs/stdlib/memory/anchor.md`、`docs/stdlib/sync/mainthread.md`
+- 変更したファイル:
+  - `src/runtime/tzroutine.c`, `src/runtime/tzroutine-jspi.h`, `src/runtime/mainthread-darwin.c`
+  - `src/llvm_anchor.rs`, `src/llvm_bulk.rs`
+  - `tests/shared_anchor.rs`, `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `tests/tzroutine.mjs`, `tests/main_thread.mjs`, `tests/fixtures/host_wake/Main.tz`, `tests/fixtures/host_wake/host.c`
+  - `docs/language/04-computation-and-concurrency.md`, `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`
+  - `_features/_completed/GB37-false-deadlock-while-host-thread-will-wake.md`

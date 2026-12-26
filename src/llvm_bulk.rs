@@ -3447,8 +3447,26 @@ impl FunctionEmitter<'_, '_> {
                 let value_ty = codegen_identity(&instance.types[0]);
                 let out_ty = &instance.types[1];
                 let cb = callbacks[0].as_ref().unwrap();
+                let shared = instance.builtin == Builtin::AnchorReadShared;
+                let joins = shared && {
+                    let types = self.module.types();
+                    anchor::type_may_wake_wait(out_ty, &types)
+                        || match cb {
+                            CallbackArg::Borrowed(call) => self.module.functions
+                                [call.target.function]
+                                .signature
+                                .parameters[..call.target.bound]
+                                .iter()
+                                .any(|ty| anchor::type_may_wake_wait(ty, &types)),
+                            CallbackArg::Owned { captures, .. } => captures
+                                .iter()
+                                .any(|(ty, _)| anchor::type_may_wake_wait(ty, &types)),
+                            CallbackArg::Closure { .. } => true,
+                        }
+                };
                 self.emit_anchor_read(
-                    instance.builtin == Builtin::AnchorReadShared,
+                    shared,
+                    joins,
                     &value_ty,
                     out_ty,
                     &result_ty,

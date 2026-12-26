@@ -203,7 +203,7 @@ static tzr_g *tzr_current(void) { return tzr_jspi_current != NULL ? tzr_jspi_cur
  * directly otherwise, and keep both imports. */
 static void (*volatile tzr_jspi_report)(void);
 static void (*volatile tzr_jspi_fire_due)(void);
-static void tzr_checkdead(void) {
+static void tzr_look_again(void) {
     void (*report)(void) = tzr_jspi_report;
     if (report != NULL) report();
 }

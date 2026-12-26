@@ -768,6 +768,7 @@ struct tzr_g {
     size_t stack_size;  /* usable bytes above the guard (Windows: fiber reservation) */
     size_t guard_size;  /* guard bytes at `stack` (POSIX); 0 on Windows / pseudo-G */
     uint8_t stack_class;
+    uint8_t on_main;    /* pseudo-G only: 1 on the process main thread on Apple (GB37) */
     _Atomic int status;
     int kind;
     tzr_g *link;        /* run queue, free list */
@@ -1429,8 +1430,17 @@ static void tzr_stopm(tzr_m *m) {
 
 /* ---------------------------------------------------------------- deadlock */
 
-static tzr_g *tzr_pseudo_list; /* every pseudo-G, linked through `link` */
-static tzr_lock tzr_pseudo_lock;
+static tzr_g *tzr_pseudo_list; /* every pseudo-G, linked through `link` (tzr_sched.lock) */
+
+/* Hooks set only by features that let a thread outside the runtime wake a wait (GB37): shared
+ * anchors (when the anchor table is first allocated) and MainThread on Apple (weak variable,
+ * because a library unit compiles tzroutine.c and mainthread-darwin.c as one translation unit).
+ * Both run with tzr_sched.lock held and call `again` once the pending work is gone. */
+static int (*_Atomic tsuzuri_tz_anchor_waits_hook)(void (*again)(void));
+#if defined(__APPLE__)
+extern int pthread_main_np(void);
+__attribute__((weak, visibility("hidden"))) int (*tsuzuri_mainthread_waits_hook)(void (*again)(void));
+#endif
 
 static void tzr_report_deadlock(void) {
     /* tzr_sched.lock held */
@@ -1446,7 +1456,6 @@ static void tzr_report_deadlock(void) {
         }
     }
     tzr_lock_release(&tzr_sched.allgs_lock);
-    tzr_lock_acquire(&tzr_pseudo_lock);
     for (tzr_g *g = tzr_pseudo_list; g; g = g->link) {
         if (atomic_load(&g->status) != TZR_G_WAITING) continue;
         if (strlen(reasons) < 400 && g->wait_reason && !strstr(reasons, g->wait_reason)) {
@@ -1454,7 +1463,6 @@ static void tzr_report_deadlock(void) {
             strcat(reasons, g->wait_reason);
         }
     }
-    tzr_lock_release(&tzr_pseudo_lock);
     char buffer[640];
     int length = snprintf(
         buffer,
@@ -1470,8 +1478,32 @@ static void tzr_report_deadlock(void) {
     }
 }
 
+static void tzr_look_again(void);
+
+#if defined(__APPLE__)
+static int tzr_main_parked(void) {
+    /* tzr_sched.lock held */
+    for (tzr_g *g = tzr_pseudo_list; g; g = g->link) {
+        if (g->on_main && atomic_load(&g->status) == TZR_G_WAITING) return 1;
+    }
+    return 0;
+}
+#endif
+
+static int tzr_outside_may_wake(void) {
+    int (*anchor_hook)(void (*again)(void)) = atomic_load_explicit(&tsuzuri_tz_anchor_waits_hook, memory_order_acquire);
+    if (anchor_hook != NULL && anchor_hook(tzr_look_again)) return 1;
+#if defined(__APPLE__)
+    if (tsuzuri_mainthread_waits_hook != NULL && !tzr_main_parked() &&
+        tsuzuri_mainthread_waits_hook(tzr_look_again)) {
+        return 1;
+    }
+#endif
+    return 0;
+}
+
 /* Called with tzr_sched.lock held whenever an M goes idle or a pseudo-G parks. */
-static void tzr_checkdead(void) {
+static TZR_NOINLINE void tzr_checkdead(void) {
     if (tzr_sched.deadlocked) return;
     /* An M in a blocking call (TZ08) counts as running: its call may return and wake a G. One that
      * sleeps while its locked G waits does not. */
@@ -1483,12 +1515,12 @@ static void tzr_checkdead(void) {
     if (atomic_load(&tzr_sched.ngoroutines) == 0 && tzr_sched.npseudo_parked == 0) return;
     for (int i = 0; i < tzr_sched.nprocs; i++)
         if (!tzr_runq_empty(tzr_sched.allp[i])) return;
+    if (tzr_outside_may_wake()) return;
     tzr_sched.deadlocked = 1;
     tzr_report_deadlock();
     /* Wake every parked pseudo-G with doomed = 1: its operation returns the deadlock status and the
      * generated code traps at that call site. With no pseudo-G parked, trap here. */
     int woke = 0;
-    tzr_lock_acquire(&tzr_pseudo_lock);
     for (tzr_g *g = tzr_pseudo_list; g; g = g->link) {
         if (atomic_load(&g->status) == TZR_G_WAITING) {
             g->doomed = 1;
@@ -1499,11 +1531,18 @@ static void tzr_checkdead(void) {
             woke++;
         }
     }
-    tzr_lock_release(&tzr_pseudo_lock);
     if (!woke) TZR_TRAP();
     /* The woken pseudo-Gs run now; a host that handles the status may wait again, and a later
      * deadlock must be found again. */
     tzr_sched.deadlocked = 0;
+}
+
+/* Re-runs deadlock detection after an external wake source (last timer, shared anchor, MainThread)
+ * drains (R3 allows the lock order). */
+static void tzr_look_again(void) {
+    tzr_mutex_lock(&tzr_sched.lock);
+    tzr_checkdead();
+    tzr_mutex_unlock(&tzr_sched.lock);
 }
 
 /* ---------------------------------------------------------------- preemption requests (TZ10) */
@@ -1944,15 +1983,13 @@ static tzr_once tzr_pseudo_key_once = TZR_ONCE_INIT;
 static void tzr_pseudo_destroy(void *arg) {
     tzr_g *g = arg;
     tzr_tls_pseudo = NULL; /* a later destructor of this thread that calls in gets a fresh pseudo-G */
-    tzr_lock_acquire(&tzr_pseudo_lock);
+    tzr_mutex_lock(&tzr_sched.lock);
     for (tzr_g **link = &tzr_pseudo_list; *link; link = &(*link)->link) {
         if (*link == g) {
             *link = g->link;
             break;
         }
     }
-    tzr_lock_release(&tzr_pseudo_lock);
-    tzr_mutex_lock(&tzr_sched.lock);
     if (!g->outside) {
         tzr_sched.npseudo_running--;
         tzr_checkdead(); /* the last running thread may leave only parked participants */
@@ -2001,15 +2038,16 @@ static tzr_g *tzr_pseudo(void) {
     g = calloc(1, sizeof *g);
     if (g == NULL) tzr_fatal("out of memory");
     g->kind = TZR_KIND_THREAD;
+#if defined(__APPLE__)
+    g->on_main = (uint8_t)(pthread_main_np() != 0);
+#endif
     atomic_store(&g->status, TZR_G_RUNNING);
     g->rand = 0x2545F4914F6CDD1DULL ^ (uint64_t)(uintptr_t)g;
     g->id = atomic_fetch_add(&tzr_sched.next_id, 1) + 1;
     tzr_note_init(&g->note);
-    tzr_lock_acquire(&tzr_pseudo_lock);
+    tzr_mutex_lock(&tzr_sched.lock);
     g->link = tzr_pseudo_list;
     tzr_pseudo_list = g;
-    tzr_lock_release(&tzr_pseudo_lock);
-    tzr_mutex_lock(&tzr_sched.lock);
     tzr_sched.npseudo_running++;
     tzr_mutex_unlock(&tzr_sched.lock);
     tzr_tls_pseudo = g;
@@ -5039,11 +5077,7 @@ static int64_t tzr_deadline(int64_t now, int64_t ns) {
 /* The pending timers fell by n: with none left, the detector looks again, as a G that a timer woke
  * may have run and parked again while it still saw the timer (R3 allows the order of the locks). */
 static void tzr_timers_gone(int64_t n) {
-    if (n > 0 && atomic_fetch_sub(&tzr_sched.ntimers, n) == n) {
-        tzr_mutex_lock(&tzr_sched.lock);
-        tzr_checkdead();
-        tzr_mutex_unlock(&tzr_sched.lock);
-    }
+    if (n > 0 && atomic_fetch_sub(&tzr_sched.ntimers, n) == n) tzr_look_again();
 }
 
 /* Lists t in `scope`, or takes it out of its scope (tzr_timers.lock). */
@@ -7706,7 +7740,7 @@ typedef struct tzr_anchor_slot {
     const void *type;    /* descriptor of T */
     void *box;           /* heap box allocated by generated code */
     void (*drop)(void *);/* drops value in box and frees box */
-    uint32_t readers;
+    _Atomic uint32_t readers;
     uint32_t writer;
     uint32_t next_free;
     uint16_t retired;
@@ -7725,6 +7759,10 @@ static struct {
     uint32_t live;
     uint32_t active;
     uint32_t epoch;
+#if !defined(TZR_SINGLE) && !defined(TZR_JSPI)
+    uint32_t watched;    /* shared slot watched by deadlock detection, or UINT32_MAX */
+    void (*gone)(void);
+#endif
     void (*release)(void *);
 } tzr_anchors;
 
@@ -7739,13 +7777,22 @@ typedef struct {
 } tzr_anchor_detached;
 
 /* Must be called with tzr_anchors.lock held when a DYING slot's borrow & drop have completed. */
-static tzr_anchor_detached tzr_anchor_finish_dying(uint32_t idx) {
+static tzr_anchor_detached tzr_anchor_finish_dying(uint32_t idx, void (**again)(void)) {
     tzr_anchor_detached detached = {NULL, 0, NULL};
     tzr_anchor_slot *slot = tzr_anchor_at(idx);
     slot->state = TZR_ANCHOR_FREE;
     slot->type = NULL;
     slot->drop = NULL;
     slot->owner = 0;
+#if !defined(TZR_SINGLE) && !defined(TZR_JSPI)
+    if (tzr_anchors.watched == idx) {
+        tzr_anchors.watched = UINT32_MAX;
+        if (again != NULL) *again = tzr_anchors.gone;
+        tzr_anchors.gone = NULL;
+    }
+#else
+    (void)again;
+#endif
     if (!slot->retired) {
         slot->next_free = tzr_anchors.free_head;
         tzr_anchors.free_head = idx;
@@ -7764,12 +7811,51 @@ static tzr_anchor_detached tzr_anchor_finish_dying(uint32_t idx) {
     return detached;
 }
 
+#if !defined(TZR_SINGLE) && !defined(TZR_JSPI)
+/* Runs with tzr_sched.lock held just before reporting deadlock: remembers one live or dying shared
+ * slot so only its finish re-runs deadlock detection (GB37). */
+static int tzr_anchor_watch(void (*again)(void)) {
+    tzr_lock_acquire(&tzr_anchors.lock);
+    if (tzr_anchors.watched != UINT32_MAX) {
+        tzr_anchors.gone = again;
+        tzr_lock_release(&tzr_anchors.lock);
+        return 1;
+    }
+    for (uint32_t idx = 0; idx < tzr_anchors.slot_count; idx++) {
+        tzr_anchor_slot *slot = tzr_anchor_at(idx);
+        if (slot->state != TZR_ANCHOR_FREE && slot->owner == 0) {
+            tzr_anchors.watched = idx;
+            tzr_anchors.gone = again;
+            tzr_lock_release(&tzr_anchors.lock);
+            return 1;
+        }
+    }
+    tzr_lock_release(&tzr_anchors.lock);
+    return 0;
+}
+#endif
+
 static void tzr_anchor_free_detached(tzr_anchor_detached d) {
     if (d.release == NULL || d.chunks == NULL) return;
     for (uint32_t i = 0; i < d.count; i++) {
         d.release(d.chunks[i]);
     }
     d.release(d.chunks);
+}
+
+static void tzr_anchor_drop_shared(uint32_t idx, tzr_anchor_slot *slot) {
+    void *box = slot->box;
+    void (*drop)(void *) = slot->drop;
+    if (box != NULL && drop != NULL) drop(box);
+    tzr_lock_acquire(&tzr_anchors.lock);
+    slot->box = NULL;
+    void (*again)(void) = NULL;
+    tzr_anchor_detached detached = tzr_anchor_finish_dying(idx, &again);
+    tzr_lock_release(&tzr_anchors.lock);
+    tzr_anchor_free_detached(detached);
+#if !defined(TZR_SINGLE) && !defined(TZR_JSPI)
+    if (again != NULL) again();
+#endif
 }
 
 /* An anchor of the calling thread (W23), or with `shared` one that every thread reads (M09 Phase 3):
@@ -7787,6 +7873,10 @@ static int64_t tzr_anchor_new(void *box, const void *type, void (*drop)(void *),
         if (tzr_anchors.epoch == 0) {
             tzr_anchors.epoch = 1;
             tzr_anchors.free_head = UINT32_MAX;
+#if !defined(TZR_SINGLE) && !defined(TZR_JSPI)
+            tzr_anchors.watched = UINT32_MAX;
+            atomic_store_explicit(&tsuzuri_tz_anchor_waits_hook, tzr_anchor_watch, memory_order_release);
+#endif
         }
         tzr_anchors.release = release;
         if (tzr_anchors.live >= TZR_ANCHOR_MAX_SLOTS) {
@@ -7833,7 +7923,7 @@ static int64_t tzr_anchor_new(void *box, const void *type, void (*drop)(void *),
             slot->type = type;
             slot->box = box;
             slot->drop = drop;
-            slot->readers = 0;
+            atomic_init(&slot->readers, shared ? 1u : 0u);
             slot->writer = 0;
             slot->detached = 0;
             slot->next_free = UINT32_MAX;
@@ -7884,11 +7974,19 @@ TZR_API int64_t tsuzuri_tz_anchor_create_shared(void *box, const void *type, voi
     return tzr_anchor_new(box, type, drop, alloc, release, 1);
 }
 
+/* GB37: a host thread that takes a value that may wake a wait out of a shared anchor joins the
+ * runtime before the read ends, so releasing the anchor does not leave it uncounted. */
+TZR_API void tsuzuri_tz_anchor_joins(void) {
+#if !defined(TZR_SINGLE)
+    (void)tzr_current();
+#endif
+}
+
 /* Anchor.read_shared: begins a read of a shared anchor on any thread, one that has not joined the
  * runtime too. Status: 0 = ok, 1 = Stale, 2 = WrongType (another value type, or an anchor of one
- * thread). tsuzuri_tz_anchor_end(token, 0) ends the read; the last read of a released anchor drops
- * its value. */
-TZR_API int32_t tsuzuri_tz_anchor_begin_shared(int64_t token, const void *type, void **box) {
+ * thread). tsuzuri_tz_anchor_end_shared(token, slot) ends the read; the last holder of a retired
+ * anchor (the retiring call or the last read) drops its value. */
+TZR_API int32_t tsuzuri_tz_anchor_begin_shared(int64_t token, const void *type, void **box, void **slot_out) {
     if (token <= 0) return 1;
     uint32_t idx1 = (uint32_t)((uint64_t)token & TZR_ANCHOR_IDX_MASK);
     uint32_t gen = (uint32_t)(((uint64_t)token >> 24) & TZR_ANCHOR_IDX_MASK);
@@ -7910,10 +8008,20 @@ TZR_API int32_t tsuzuri_tz_anchor_begin_shared(int64_t token, const void *type, 
         tzr_lock_release(&tzr_anchors.lock);
         return 2;
     }
-    slot->readers++;
+    atomic_fetch_add_explicit(&slot->readers, 1u, memory_order_relaxed);
     *box = slot->box;
+    *slot_out = slot;
     tzr_lock_release(&tzr_anchors.lock);
     return 0;
+}
+
+/* Ends a read started by tsuzuri_tz_anchor_begin_shared without taking the table lock unless this
+ * read was the last holder of a retired anchor (GB37). */
+TZR_API void tsuzuri_tz_anchor_end_shared(int64_t token, void *slot_ptr) {
+    tzr_anchor_slot *slot = (tzr_anchor_slot *)slot_ptr;
+    if (atomic_fetch_sub_explicit(&slot->readers, 1u, memory_order_acq_rel) != 1u) return;
+    uint32_t idx = (uint32_t)((uint64_t)token & TZR_ANCHOR_IDX_MASK) - 1u;
+    tzr_anchor_drop_shared(idx, slot);
 }
 
 /* Status: 0 = ok, 1 = Stale, 2 = WrongType, 3 = WrongThread, 4 = Busy.
@@ -7951,7 +8059,7 @@ TZR_API int32_t tsuzuri_tz_anchor_begin(int64_t token, const void *type, int32_t
         return 2;
     }
     if (exclusive) {
-        if (slot->writer != 0 || slot->readers != 0) {
+        if (slot->writer != 0 || atomic_load_explicit(&slot->readers, memory_order_relaxed) != 0) {
             tzr_lock_release(&tzr_anchors.lock);
             return 4;
         }
@@ -7961,7 +8069,8 @@ TZR_API int32_t tsuzuri_tz_anchor_begin(int64_t token, const void *type, int32_t
             tzr_lock_release(&tzr_anchors.lock);
             return 4;
         }
-        slot->readers++;
+        atomic_store_explicit(&slot->readers, atomic_load_explicit(&slot->readers, memory_order_relaxed) + 1u,
+                              memory_order_relaxed);
     }
     *box = slot->box;
     tzr_lock_release(&tzr_anchors.lock);
@@ -7983,18 +8092,19 @@ TZR_API int32_t tsuzuri_tz_anchor_end(int64_t token, int32_t exclusive) {
         uint64_t pinned_gid = slot->pinned_gid;
         slot->pinned_gid = 0;
         slot->box = NULL;
-        tzr_anchor_detached detached = tzr_anchor_finish_dying(idx);
+        tzr_anchor_detached detached = tzr_anchor_finish_dying(idx, NULL);
         tzr_lock_release(&tzr_anchors.lock);
         tzr_anchor_free_detached(detached);
         tzr_anchor_unpin_current(pinned_gid);
         return 0;
     }
-    slot->readers--;
+    uint32_t left = atomic_load_explicit(&slot->readers, memory_order_relaxed) - 1u;
+    atomic_store_explicit(&slot->readers, left, memory_order_relaxed);
     if (slot->state == TZR_ANCHOR_LIVE) {
         tzr_lock_release(&tzr_anchors.lock);
         return 1;
     }
-    if (slot->readers > 0) {
+    if (left > 0) {
         tzr_lock_release(&tzr_anchors.lock);
         return 0;
     }
@@ -8007,7 +8117,7 @@ TZR_API int32_t tsuzuri_tz_anchor_end(int64_t token, int32_t exclusive) {
     if (box != NULL && drop != NULL) drop(box);
     tzr_anchor_unpin_current(pinned_gid);
     tzr_lock_acquire(&tzr_anchors.lock);
-    tzr_anchor_detached detached = tzr_anchor_finish_dying(idx);
+    tzr_anchor_detached detached = tzr_anchor_finish_dying(idx, NULL);
     tzr_lock_release(&tzr_anchors.lock);
     tzr_anchor_free_detached(detached);
     return 0;
@@ -8047,7 +8157,14 @@ static int32_t tzr_anchor_retire(int64_t token, int by_token) {
     }
     slot->state = TZR_ANCHOR_DYING;
     tzr_anchors.live--;
-    if (slot->readers > 0 || slot->writer != 0) {
+    if (slot->owner == 0) {
+        tzr_lock_release(&tzr_anchors.lock);
+        if (atomic_fetch_sub_explicit(&slot->readers, 1u, memory_order_acq_rel) == 1u) {
+            tzr_anchor_drop_shared(idx, slot);
+        }
+        return 1;
+    }
+    if (atomic_load_explicit(&slot->readers, memory_order_relaxed) > 0 || slot->writer != 0) {
         /* Keep pinned_gid on the DYING slot until tsuzuri_tz_anchor_end finishes dropping box. */
         tzr_lock_release(&tzr_anchors.lock);
         return 1;
@@ -8061,7 +8178,7 @@ static int32_t tzr_anchor_retire(int64_t token, int by_token) {
     if (box != NULL && drop != NULL) drop(box);
     tzr_anchor_unpin_current(pinned_gid);
     tzr_lock_acquire(&tzr_anchors.lock);
-    tzr_anchor_detached detached = tzr_anchor_finish_dying(idx);
+    tzr_anchor_detached detached = tzr_anchor_finish_dying(idx, NULL);
     tzr_lock_release(&tzr_anchors.lock);
     tzr_anchor_free_detached(detached);
     return 1;
