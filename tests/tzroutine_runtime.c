@@ -3801,6 +3801,68 @@ static void test_netpoll_et_keepalive(void) {
     printf("netpoll et keepalive: ok\n");
 }
 
+/* GC22: three Gs hit EAGAIN on one empty socket; one parks, the peer sends 3 bytes in one write,
+ * and the other two wait only after the preceding G has read its byte. Each must receive its byte
+ * before the 5 s deadline (a single `ready` flag would still strand the third G). */
+typedef struct {
+    sock fds[2];
+    int64_t handle;
+    _Atomic int eagain;
+    _Atomic int done;
+    _Atomic int seen;
+} gc22_shared_ctx;
+typedef struct {
+    gc22_shared_ctx *ctx;
+    int turn;
+} gc22_shared_arg;
+static void gc22_shared_reader(void *env) {
+    gc22_shared_arg *arg = env;
+    gc22_shared_ctx *ctx = arg->ctx;
+    char b = 0;
+    CHECK(sock_read(ctx->fds[0], &b) == -1 && sock_would_block());
+    atomic_fetch_add_explicit(&ctx->eagain, 1, memory_order_release);
+    while (atomic_load_explicit(&ctx->done, memory_order_acquire) < arg->turn) tsuzuri_tz_yield();
+    for (;;) {
+        int32_t waited = tzr_netpoll_wait((intptr_t)ctx->fds[0], 0, 5000000000LL, pr26_open_cb, ctx->handle);
+        CHECK(waited == 0);
+        int n = sock_read(ctx->fds[0], &b);
+        if (n == 1) break;
+        CHECK(n == -1 && sock_would_block());
+    }
+    int bit = b - 'a';
+    CHECK(bit >= 0 && bit < 3);
+    atomic_fetch_or_explicit(&ctx->seen, 1 << bit, memory_order_relaxed);
+    atomic_fetch_add_explicit(&ctx->done, 1, memory_order_release);
+}
+static void test_netpoll_shared(void) {
+    for (int round = 0; round < 10; round++) {
+        gc22_shared_ctx ctx = {.handle = 400 + round};
+        gc22_shared_arg args[3] = {{&ctx, 0}, {&ctx, 1}, {&ctx, 2}};
+        nonblocking_pair(ctx.fds);
+        atomic_store_explicit(&pr26_handle_open, 1, memory_order_release);
+        void *scope = tsuzuri_tz_scope_enter();
+        for (int i = 0; i < 3; i++) tsuzuri_tz_go(gc22_shared_reader, &args[i]);
+        while (atomic_load_explicit(&ctx.eagain, memory_order_acquire) < 3
+               || atomic_load_explicit(&tzr_sched.nnetwait, memory_order_acquire) < 1) {
+            tzr_os_yield();
+        }
+#if defined(_WIN32)
+        CHECK(send(ctx.fds[1], "abc", 3, 0) == 3);
+#else
+        CHECK(write(ctx.fds[1], "abc", 3) == 3);
+#endif
+        join(scope);
+        CHECK(atomic_load_explicit(&ctx.done, memory_order_relaxed) == 3);
+        CHECK(atomic_load_explicit(&ctx.seen, memory_order_relaxed) == 0x7);
+        atomic_store_explicit(&pr26_handle_open, 0, memory_order_release);
+        tzr_netpoll_close((intptr_t)ctx.fds[0]);
+        sock_close(ctx.fds[0]);
+        sock_close(ctx.fds[1]);
+    }
+    netpoll_settled();
+    printf("netpoll shared: ok\n");
+}
+
 typedef struct {
     sock fds[2];
     int64_t handle;
@@ -5972,6 +6034,7 @@ int main(int argc, char **argv) {
     RUN("netpoll_close", test_netpoll_close());
     RUN("netpoll_race", test_netpoll_race());
     RUN("netpoll_et_keepalive", test_netpoll_et_keepalive());
+    RUN("netpoll_shared", test_netpoll_shared());
     RUN("netpoll_batch_and_local_timers", test_netpoll_batch_and_local_timers());
     RUN("netpoll_high_concurrency_and_cancel", test_netpoll_high_concurrency_and_cancel());
     RUN("preempt_flag", test_preempt_flag());

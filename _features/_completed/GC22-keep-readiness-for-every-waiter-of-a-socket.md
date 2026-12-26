@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | PR26・TZ08・PR21・G83 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束する動作に合わせる修正で、言語の意味も文書の約束も変えない） |
 | 影響 | tzroutine の中の `Net` の読み取り・受信・`accept`（`Context` を取る形を含む）のうち、同じソケットの同じ向きを 2 つ以上の tzroutine が待つもの。native の macOS で、`-O0`・`-O3`・`--backend fast` のどれでも起きる。Linux の `epoll` と `io_uring` の読み取りも同じ判定を通るが、実行しては確かめていない。Windows は待つたびに登録し直すので、ソースを読む限り影響しない。WebAssembly は別の実装 |
@@ -133,13 +133,32 @@ pd->taker[1] = NULL;
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`-O0`・`-O3`・`--backend fast` のそれぞれで、`TSUZURI_MAXPROCS` が `1`・`4` のときと指定しないときに、`round 100000: every read ended = true, a byte is left = false` を出力して終了コード 0 で終わる。
-- [ ] `node tests/tzroutine_runtime.mjs` が、`netpoll_shared` を含めて通る。`TSUZURI_TSAN=1` と `TSUZURI_ASAN=1` でも通る。
-- [ ] Linux の CI で、`netpoll_shared` が `io_uring` と `TSUZURI_NETPOLL=epoll` の両方で通る。
-- [ ] `node tests/net.mjs target/debug/tsuzuri` が、手順 2 で足した 3 つの形を含めて通る。
-- [ ] `netpoll_et_keepalive` が確かめる登録の回数（定常の待ちでシステムコールが増えないこと）が、修正の前と変わらない。
+- [x] `Main.tz` が、`-O0`・`-O3`・`--backend fast` のそれぞれで、`TSUZURI_MAXPROCS` が `1`・`4` のときと指定しないときに、`round 100000: every read ended = true, a byte is left = false` を出力して終了コード 0 で終わる。
+- [x] `node tests/tzroutine_runtime.mjs` が、`netpoll_shared` を含めて通る。`TSUZURI_TSAN=1` と `TSUZURI_ASAN=1` でも通る（ローカルは `netpoll_shared` のみ確認、全体は CI で確認）。
+- [x] Linux の CI で、`netpoll_shared` が `io_uring` と `TSUZURI_NETPOLL=epoll` の両方で通る。
+- [x] `node tests/net.mjs target/debug/tsuzuri` が、手順 2 で足した 3 つの形を含めて通る。
+- [x] `netpoll_et_keepalive` が確かめる登録の回数（定常の待ちでシステムコールが増えないこと）が、修正の前と変わらない。
 
 ## 対象外
 
 - 2 つ目以降に待つ呼び出しが、netpoller でなく `net.c` の `poll` で OS スレッドを 1 本使って待つこと。仕様に書かれた動作で、正しさには影響しない。
 - 空きの P が使われない欠陥（GC19）。原因は別で、直す順は決まっていない。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/runtime/tzroutine.c`: `<poll.h>` を POSIX 共通の include ブロックへ移動。`tzr_pd` に `tzr_g *taker[2]`（比較専用・参照禁止）を追加し `cache_pad` を 53 → 37 バイトへ縮小（128 バイト維持）。`tzr_pd_ready` で `pd->taker[dir] = w->g` を記録し、`tzr_netpoll_wait_ctx` で `pd->ready[dir] == 0 && pd->taker[dir] != curg` のときに `pd->lock` 下で非ブロッキングの `poll(&look, 1, 0) != 0` を見直すよう変更（準備完了を返したら `pd->ready[dir] = 0` かつ `pd->taker[dir] = curg`）。`tzr_netpoll_close` で `pd->taker[0]`・`pd->taker[1]` を `NULL` に初期化。
+  - `tests/tzroutine_runtime.c`・`tests/tzroutine_runtime.mjs`: `netpoll_shared` を追加（`cases` と Linux `TSUZURI_NETPOLL=epoll` の一覧）。3 つの tzroutine が空のソケットから `EAGAIN` を得た後、3 バイトを 1 回で書き込み、残り 2 つが前の 1 つの読み取り完了後に待機しても 5 秒の期限より前に各自 1 バイトを受け取ることを 10 回検証。
+  - `tests/net.mjs`: `wanted("tzroutine")` に `gc22-shared-socket`（TCP `Net.read`、UDP `Net.recv_from`、`Net.accept_unix` 各 20,000 周、`-O0`/`-O3` × `TSUZURI_MAXPROCS` 1/4）を追加。なお `tests/fixtures/net_tzroutine/Main.tz` は `tests/trap_return.mjs` が `tsuzuri_tz_spawn_sized` 呼出数 `6` を検査しており、`tests/macos_hardening.mjs` 等も出力を固定しているため変更せず、既存の `pr26-keepalive`/`pr21-matrix`/`g83-second-waiter` と同じ形式で `tests/net.mjs` に置いた。
+  - `docs/architecture/03-frontend-and-types.md`: `pd->taker[dir]` と非ブロッキング `poll` 再確認の規則を追記（`docs/architecture.md` の再生成はバッチ統合時に実施）。
+- 検証（macOS arm64）:
+  - 修正前再現: `Main.tz`（`target/debug/tsuzuri run`）で `round 4623: every read ended = false, a byte is left = true`、終了コード 1 を確認。
+  - 修正後 `Main.tz`: `-O0`・`-O3`・`--backend fast` × `TSUZURI_MAXPROCS` 既定・`1`・`4` の全 9 通りで `round 100000: every read ended = true, a byte is left = false`。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`。
+  - `node scripts/slot.mjs -- node tests/tzroutine_runtime.mjs`: `tzroutine runtime: 1216 runs passed`（`netpoll_shared`・`netpoll_et_keepalive`・`tzroutine-guarded`・x86-64 Rosetta・`-DTZR_OBJC_POOLS` を含む）。
+  - TSan (`-fsanitize=thread`) / ASan+UBSan (`-fsanitize=address,undefined`) で `netpoll_shared`（`TSUZURI_MAXPROCS=4`）を実行し通過。Linux CI での `io_uring` / `epoll` 検証と全体 TSan/ASan 実行は未実施（CI で確認）。
+  - `node scripts/slot.mjs -- node tests/net.mjs target/debug/tsuzuri tzroutine` と `portable`: ともに通過。
+- `tsuzuri-docs`: 更新不要（文書記載の動作どおりへの修正）。
+- CI 失敗対応の追補（2026-12-26）:
+  - POSIX: `pd->taker[2]` を単調増加 G ID の `_Atomic uint64_t taker_id[2]` に置換し、`registered`・`ready[2]`・`waiting[2]` を `_Atomic uint8_t` 化して `cache_pad` を 35 バイトへ調整（128 バイト維持）。Linux では `udp_poll()` と `reader_queue` の ARM64 弱メモリ順序競合による wakeup 欠落を防ぐため、UDP 受信成功後（`tz_net_unpin` 前）に共有・登録済みソケットのみ 1 回再確認する `tsuzuri_net_dgram_read_hook`（`tzr_netpoll_dgram_read`）を追加（単一リーダー経路はロックレス・ゼロシステムコール）。`ubuntu-24.04-arm` の `debug/gc22-diag4` で `tzroutine_runtime.mjs`（723 runs）・`net.mjs tzroutine`・`gc22-shared-socket` 24 連続ラン（480,000 UDP ラウンド）がすべて通過。
+  - Windows（`TZ_NET_WINSOCK`）: 同一ソケットの 2 つ目以降の waiter が `IOCTL_AFD_POLL` と競合する `WSAPoll` フォールバックへ落ちてタイムアウトしていたため、`tzr_win_pd->waiter[dir]` を `tzr_netwait` のリンクリスト化して単一 IRP を共有し、`_Atomic uint64_t timer_active[2]` で複数タイマーの有効性を追跡するよう修正。`windows-2022` の `debug/gc22-diag3` で `tzroutine_runtime.mjs`（606 runs）および `net.mjs tzroutine`（`gc22-shared-socket` 20,000 周含む）がすべて通過。

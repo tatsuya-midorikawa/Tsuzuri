@@ -27,7 +27,7 @@ const cases = ["spawn", "tree", "pingpong", "mpmc", "select", "relay", "mutex", 
   "context_expire_boundary",
   "parallel", "scope_run",
   "blocking_handoff", "blocking_reacquire", "blocking_deadlock", "blocking_short_calls", "blocking_callback", "callback_urgent", "locked_thread", "locked_guarantee", "locked_yield", "locked_yielders",
-  "netpoll_pipe", "netpoll_timeout", "netpoll_close", "netpoll_race", "netpoll_et_keepalive", "netpoll_batch_and_local_timers", "netpoll_high_concurrency_and_cancel",
+  "netpoll_pipe", "netpoll_timeout", "netpoll_close", "netpoll_race", "netpoll_et_keepalive", "netpoll_shared", "netpoll_batch_and_local_timers", "netpoll_high_concurrency_and_cancel",
   "dchan_ring", "dchan_waits", "dchan_close", "dchan_lock", "dchan_deadlock",
   "preempt_flag", "preempt_sysmon", "preempt_async", "preempt_async_values", "preempt_async_sve", "preempt_async_runtime",
   "preempt_async_ignored", "preempt_async_forward", "preempt_async_edges", "preempt_idle",
@@ -84,7 +84,7 @@ try {
     }
     if (process.platform === "linux") {
       // PR21 Phase 2: exercise the explicit epoll fallback path on Linux alongside default io_uring.
-      for (const name of ["netpoll_pipe", "netpoll_timeout", "netpoll_close", "netpoll_race", "netpoll_et_keepalive", "netpoll_batch_and_local_timers", "netpoll_high_concurrency_and_cancel"]) {
+      for (const name of ["netpoll_pipe", "netpoll_timeout", "netpoll_close", "netpoll_race", "netpoll_et_keepalive", "netpoll_shared", "netpoll_batch_and_local_timers", "netpoll_high_concurrency_and_cancel"]) {
         execute(binary, [name], { TSUZURI_MAXPROCS: "4", TSUZURI_NETPOLL: "epoll" });
         runs++;
       }

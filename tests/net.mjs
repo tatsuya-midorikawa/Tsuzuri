@@ -1020,6 +1020,118 @@ def main :: unit -> i32 = \\() ->
       }
     }
     console.log("Net tzroutines: forty closes of a stream in the middle of a send_file, a write and a read end all three, with 1 and 4 Ps at -O0 and -O3");
+    // GC22: two tzroutines wait on the same socket and direction (TCP read, UDP recv_from, Unix accept).
+    // Each must observe its own byte/datagram/connection rather than stranding on a consumed edge.
+    const gc22Project = join(root, "gc22-shared-socket");
+    mkdirSync(gc22Project, { recursive: true });
+    writeFileSync(join(gc22Project, "Main.tz"), `def main :: Array<string> -> i32 = \\args ->
+    let rounds = 20000
+    // 1. Two TCP readers reading 1 byte each while peer writes 2 bytes at once.
+    let! bound = Net.bind (Maybe.get (Net.parse_address (ref "127.0.0.1:0")))
+    let listener = Result.get bound
+    let! connected = Net.connect (Net.local_addr listener) Maybe.None
+    let! accepted = Net.accept listener Maybe.None
+    let peer = Result.get connected
+    let stream = Result.get accepted
+    let results: Channel<bool> = Channel.make 2
+    let mut tcp_good = true
+    let mut r = 0
+    while tcp_good && r < rounds do
+        r = r + 1
+        for _k in 0 ..< 2 do
+            let mine = Channel.share results
+            tzroutine {
+                let! byte = Net.read stream 1 (Maybe.Some 3000)
+                Channel.send mine (Result.is_ok (ref byte))
+            }
+        let! _sent = Net.write peer [1ubyte, 2ubyte] Maybe.None
+        for _k in 0 ..< 2 do
+            tcp_good = Maybe.or false (Channel.recv results) && tcp_good
+    let! _cs = Net.close stream
+    let! _cp = Net.close peer
+    let! _cl = Net.close_listener listener
+
+    // 2. Two UDP receivers while peer sends 2 datagrams.
+    let any_udp = Maybe.get (Net.parse_address (ref "127.0.0.1:0"))
+    let! rx_res = Net.bind_udp any_udp
+    let! tx_res = Net.bind_udp any_udp
+    let rx = Result.get rx_res
+    let tx = Result.get tx_res
+    let rx_addr = Net.udp_local_addr rx
+    let mut udp_good = true
+    r = 0
+    while udp_good && r < rounds do
+        r = r + 1
+        for _k in 0 ..< 2 do
+            let mine = Channel.share results
+            tzroutine {
+                let! dgram = Net.recv_from rx 16 (Maybe.Some 3000)
+                Channel.send mine (Result.is_ok (ref dgram))
+            }
+        let! _s1 = Net.send_to tx [1ubyte] rx_addr
+        let! _s2 = Net.send_to tx [2ubyte] rx_addr
+        for _k in 0 ..< 2 do
+            udp_good = Maybe.or false (Channel.recv results) && udp_good
+    let! _crx = Net.close_udp rx
+    let! _ctx = Net.close_udp tx
+
+    // 3. Two accept_unix waiters while two connectors connect concurrently.
+    let! _rm0 = File.rm $"{args[0]}"
+    let! ul_res = Net.bind_unix $"{args[0]}"
+    let ul = Result.get ul_res
+    let mut unix_good = true
+    r = 0
+    while unix_good && r < rounds do
+        r = r + 1
+        let ready_acc: Channel<bool> = Channel.make 2
+        for _k in 0 ..< 2 do
+            let mine = Channel.share ready_acc
+            tzroutine {
+                let! acc = Net.accept_unix ul (Maybe.Some 3000)
+                match acc with
+                | Result.Ok s ->
+                    let! _c = Net.close_unix s
+                    Channel.send mine true
+                | Result.Error _ -> Channel.send mine false
+            }
+        let ready_conn: Channel<bool> = Channel.make 2
+        let done_gate: Channel<unit> = Channel.make 0
+        for _k in 0 ..< 2 do
+            let mine = Channel.share ready_conn
+            let gate = Channel.share done_gate
+            let p = $"{args[0]}"
+            tzroutine {
+                let! conn = Net.connect_unix p (Maybe.Some 3000)
+                match conn with
+                | Result.Ok s ->
+                    let _ = Channel.recv gate
+                    let! _c = Net.close_unix s
+                    Channel.send mine true
+                | Result.Error _ -> Channel.send mine false
+            }
+        for _k in 0 ..< 2 do
+            unix_good = Maybe.or false (Channel.recv ready_acc) && unix_good
+        Channel.close done_gate
+        for _k in 0 ..< 2 do
+            unix_good = Maybe.or false (Channel.recv ready_conn) && unix_good
+    let! _cul = Net.close_unix_listener ul
+    let! _rm1 = File.rm $"{args[0]}"
+    do! IO.puts $"gc22: tcp={tcp_good} udp={udp_good} unix={unix_good}"
+    if tcp_good && udp_good && unix_good then 0 else 1
+`);
+    for (const optimization of optimizations) {
+      const gc22Exe = build(gc22Project, optimization);
+      for (const extraEnv of netpollModes) {
+        for (const procs of ["1", "4"]) {
+          const sock = join(root, `gc22-${optimization === "-O0" ? "0" : "3"}-${procs}.s`);
+          rmSync(sock, { force: true });
+          const outcome = execute(gc22Exe, [sock], { timeout: 180_000, env: { ...process.env, TSUZURI_MAXPROCS: procs, ...extraEnv } });
+          rmSync(sock, { force: true });
+          assert.equal(outcome.stdout.replace(/\r\n/g, "\n"), "gc22: tcp=true udp=true unix=true\n", `gc22 ${optimization} ${procs} ${JSON.stringify(extraEnv)}`);
+        }
+      }
+    }
+    console.log("Net tzroutines: shared TCP read, UDP recv_from, and Unix accept keep readiness for every waiter (20,000 rounds each)");
     if (process.platform === "linux") {
       // Also run net_tzroutine and pr26-keepalive under explicit TSUZURI_NETPOLL=epoll fallback on Linux.
       const tzExe = build(project, "-O3");

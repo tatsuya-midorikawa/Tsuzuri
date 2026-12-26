@@ -212,6 +212,9 @@ __attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_net_wait_c
     intptr_t descriptor, int32_t write, int64_t timeout, int32_t (*open)(int64_t, intptr_t), int64_t handle, void *ctx);
 __attribute__((weak, visibility("hidden"))) int32_t (*_Atomic tsuzuri_net_ctx_status_hook)(void *ctx);
 __attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_net_close_hook)(intptr_t descriptor);
+#if defined(__linux__)
+__attribute__((weak, visibility("hidden"))) void (*_Atomic tsuzuri_net_dgram_read_hook)(intptr_t descriptor);
+#endif
 #endif
 #endif
 
@@ -1152,6 +1155,15 @@ static void tz_net_notify_close(tz_net_fd descriptor) {
     if (closing != NULL) closing((intptr_t)descriptor);
 }
 
+#if defined(__linux__)
+// After a successful UDP receive on Linux, re-check a shared armed descriptor so the kernel's
+// lockless udp_poll() / skb_queue_splice_tail_init() race on ARM64 cannot strand another waiter (GC22).
+static void tz_net_notify_dgram_read(tz_net_fd descriptor) {
+    void (*on_read)(intptr_t) = atomic_load_explicit(&tsuzuri_net_dgram_read_hook, memory_order_acquire);
+    if (on_read != NULL) on_read((intptr_t)descriptor);
+}
+#endif
+
 // Closes a handle that nobody has seen yet: the socket whose addresses could not be delivered.
 static void tz_net_discard(int64_t handle) {
     tz_net_fd descriptor;
@@ -1547,6 +1559,9 @@ static int64_t tz_net_receive_datagram(struct tz_net_buffer *output, tz_net_fd d
         struct tz_net_socket pinned;
         if (!tz_net_pin(handle, 0, &pinned)) return tz_net_bad_handle();
         int64_t count = tz_net_receive_from(pinned.descriptor, packet + TZ_NET_RECORD, capacity, &source, &truncated);
+#if defined(__linux__)
+        if (count >= 0) tz_net_notify_dgram_read(pinned.descriptor);
+#endif
         tz_net_unpin(&pinned);
         if (count >= 0) {
             if (truncated) return tz_net_error(TZ_NET_E_MSGSIZE);
