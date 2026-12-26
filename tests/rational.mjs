@@ -717,6 +717,224 @@ try {
     }
   }
 
+  // 7. GD71: Rational.approximate with integer part > max_den, and 0r +/- INT_MIN overflow
+  {
+    const gd71ApproxDir = join(dir, "gd71-approx");
+    mkdirSync(gd71ApproxDir);
+    writeFileSync(
+      join(gd71ApproxDir, "Main.tz"),
+      [
+        "def main :: unit -> i32 = \\() ->",
+        "    do! IO.puts $\"{Rational.approximate 8 12.4r}\"",
+        "    do! IO.puts $\"{Rational.approximate 8 33.36r}\"",
+        "    do! IO.puts $\"{Rational.approximate 8 (-12r)}\"",
+        "    do! IO.puts $\"{Rational.approximate 8 7.36r}\"",
+        "    0",
+        "",
+      ].join("\n"),
+    );
+    for (const extra of [["-O0"], ["-O3"], ["-O0", "--backend", "fast"]]) {
+      const res = run(bin, ["run", gd71ApproxDir, "--no-cache", ...extra]);
+      assert.equal(res.status, 0, `gd71-approx ${extra.join(" ")}:\n${res.stderr}`);
+      assert.equal(res.stdout, "62/5\n267/8\n-12\n59/8\n", `gd71-approx ${extra.join(" ")}`);
+    }
+
+    for (const op of ["-=", "+="]) {
+      const gd71TrapDir = join(dir, op === "-=" ? "gd71-sub-min" : "gd71-add-min");
+      mkdirSync(gd71TrapDir);
+      writeFileSync(
+        join(gd71TrapDir, "Main.tz"),
+        [
+          "def main :: unit -> i32 = \\() ->",
+          "    let low = -9223372036854775808i64",
+          "    let mut total = 0r",
+          `    total ${op} low`,
+          "    do! IO.puts $\"{total}\"",
+          "    0",
+          "",
+        ].join("\n"),
+      );
+      for (const extra of [["-O0"], ["-O3"], ["-O0", "--backend", "fast"]]) {
+        const res = run(bin, ["run", gd71TrapDir, "--no-cache", ...extra]);
+        assert.notEqual(res.status, 0, `gd71 ${op} ${extra.join(" ")} must trap`);
+        assert.equal(res.stdout, "", `gd71 ${op} ${extra.join(" ")} must print nothing before trap`);
+        assert.match(res.stderr, /trap: rational overflow at .*Main\.tz:4:11/);
+      }
+    }
+
+    const gd71OracleDir = join(dir, "gd71-oracle");
+    mkdirSync(gd71OracleDir);
+    const gd71OracleSrc = join(gd71OracleDir, "Main.tz");
+    const scalarFracs = [[0n, 1n], [1n, 1n], [-1n, 1n], [1n, 3n], [M64, 1n], [-M64, 1n]];
+    const I64_MIN = -(1n << 63n);
+    const I64_MAX = (1n << 63n) - 1n;
+    const scalarInts64 = [0n, 1n, -1n, I64_MIN, I64_MAX];
+    const I128_MIN = -(1n << 127n);
+    const I128_MAX = (1n << 127n) - 1n;
+    const scalarInts128 = [0n, 1n, -1n, I128_MIN, I128_MAX];
+    const gd71OracleLib = [
+        "def mk128 :: i64 -> i64 -> i128",
+        "fn mk128 lo hi = ((hi as i128) <<< 64) ||| ((lo as i64u) as i128)",
+        "def lo128 :: i128 -> i64",
+        "fn lo128 v = ((v as i128u) as i64u) as i64",
+        "def hi128 :: i128 -> i64",
+        "fn hi128 v = (((v as i128u) >>> 64) as i64u) as i64",
+        "export def sc64_num :: i64 -> i64 -> i64 -> i32 -> i64",
+        "fn sc64_num n d k mode =",
+        "    let q = Rational.make n d",
+        "    let res = match mode with",
+        "        | 0i32 -> try @checked (q + k) with | e is Exception.OverflowException -> e",
+        "        | 1i32 -> try @checked (k + q) with | e is Exception.OverflowException -> e",
+        "        | 2i32 -> try @checked (q - k) with | e is Exception.OverflowException -> e",
+        "        | _ -> try @checked (k - q) with | e is Exception.OverflowException -> e",
+        "    match res with | Ok v -> Rational.num v | Error _ -> 0i64",
+        "export def sc64_den :: i64 -> i64 -> i64 -> i32 -> i64",
+        "fn sc64_den n d k mode =",
+        "    let q = Rational.make n d",
+        "    let res = match mode with",
+        "        | 0i32 -> try @checked (q + k) with | e is Exception.OverflowException -> e",
+        "        | 1i32 -> try @checked (k + q) with | e is Exception.OverflowException -> e",
+        "        | 2i32 -> try @checked (q - k) with | e is Exception.OverflowException -> e",
+        "        | _ -> try @checked (k - q) with | e is Exception.OverflowException -> e",
+        "    match res with | Ok v -> Rational.den v | Error _ -> 0i64",
+        "export def sc128_part :: i64 -> i64 -> i64 -> i64 -> i64 -> i64 -> i32 -> i32 -> i64",
+        "fn sc128_part nlo nhi dlo dhi klo khi mode part =",
+        "    let q: r128 = Rational.make (mk128 nlo nhi) (mk128 dlo dhi)",
+        "    let k = mk128 klo khi",
+        "    let res = match mode with",
+        "        | 0i32 -> try @checked (q + k) with | e is Exception.OverflowException -> e",
+        "        | 1i32 -> try @checked (k + q) with | e is Exception.OverflowException -> e",
+        "        | 2i32 -> try @checked (q - k) with | e is Exception.OverflowException -> e",
+        "        | _ -> try @checked (k - q) with | e is Exception.OverflowException -> e",
+        "    match res with",
+        "    | Ok v ->",
+        "        let rn = Rational.num v",
+        "        let rd = Rational.den v",
+        "        if part == 0i32 then lo128 rn elif part == 1i32 then hi128 rn elif part == 2i32 then lo128 rd else hi128 rd",
+        "    | Error _ -> 0i64",
+    ];
+    const gd71OracleWasmSrc = join(gd71OracleDir, "WasmLib.tz");
+    writeFileSync(gd71OracleWasmSrc, [...gd71OracleLib, ""].join("\n"));
+    const gd71OracleNativeDir = join(dir, "gd71-oracle-native");
+    mkdirSync(gd71OracleNativeDir);
+    writeFileSync(
+      join(gd71OracleNativeDir, "Main.tz"),
+      [
+        ...gd71OracleLib,
+        "def main :: unit -> i32 = \\() ->",
+        `    let q64s = [${scalarFracs.map(([n, d]) => `(${n}i64, ${d}i64)`).join(", ")}]`,
+        `    let k64s = [${scalarInts64.map((k) => `${k}i64`).join(", ")}]`,
+        "    for i in 0 ..< q64s.length do",
+        "        let (n, d) = q64s[i]",
+        "        for j in 0 ..< k64s.length do",
+        "            let k = k64s[j]",
+        "            for m in 0 ..= 3 do",
+        "                do! IO.puts $\"S64 {sc64_num n d k (m as i32)}:{sc64_den n d k (m as i32)}\"",
+        `    let q128s = [${[[0n, 1n], [1n, 1n], [-1n, 1n], [1n, 3n], [M128, 1n], [-M128, 1n]].map(([n, d]) => { const [nl, nh] = splitI128(n); const [dl, dh] = splitI128(d); return `(${nl}i64, ${nh}i64, ${dl}i64, ${dh}i64)`; }).join(", ")}]`,
+        `    let k128s = [${scalarInts128.map((k) => { const [kl, kh] = splitI128(k); return `(${kl}i64, ${kh}i64)`; }).join(", ")}]`,
+        "    for i in 0 ..< q128s.length do",
+        "        let (nl, nh, dl, dh) = q128s[i]",
+        "        for j in 0 ..< k128s.length do",
+        "            let (kl, kh) = k128s[j]",
+        "            for m in 0 ..= 3 do",
+        "                let p0 = sc128_part nl nh dl dh kl kh (m as i32) 0i32",
+        "                let p1 = sc128_part nl nh dl dh kl kh (m as i32) 1i32",
+        "                let p2 = sc128_part nl nh dl dh kl kh (m as i32) 2i32",
+        "                let p3 = sc128_part nl nh dl dh kl kh (m as i32) 3i32",
+        "                do! IO.puts $\"S128 {p0}:{p1}:{p2}:{p3}\"",
+        "    0i32",
+        "",
+      ].join("\n"),
+    );
+    const scalarFracs128 = [[0n, 1n], [1n, 1n], [-1n, 1n], [1n, 3n], [M128, 1n], [-M128, 1n]];
+    function scalarRef(n, d, k, mode, bits) {
+      if (mode === 0) return ratOpRef(n, d, k, 1n, "add", bits);
+      if (mode === 1) return ratOpRef(k, 1n, n, d, "add", bits);
+      if (mode === 2) return ratOpRef(n, d, k, 1n, "sub", bits);
+      return ratOpRef(k, 1n, n, d, "sub", bits);
+    }
+    for (const extra of [["-O0"], ["-O3"], ["-O0", "--backend", "fast"]]) {
+      const res = run(bin, ["run", gd71OracleNativeDir, "--no-cache", ...extra]);
+      assert.equal(res.status, 0, `gd71-oracle native ${extra.join(" ")}:\n${res.stderr}`);
+      const lines = res.stdout.trim().split(/\r?\n/);
+      let row = 0;
+      for (const [n, d] of scalarFracs) {
+        for (const k of scalarInts64) {
+          for (let m = 0; m < 4; m++) {
+            const ref = scalarRef(n, d, k, m, 64n);
+            const [gn, gd] = lines[row++].slice(4).split(":").map(BigInt);
+            if (ref.overflow) assert.equal(gd, 0n, `S64 ${extra.join(" ")} (${n}/${d}, ${k}, m=${m})`);
+            else {
+              assert.equal(gn, ref.num, `S64 num ${extra.join(" ")} (${n}/${d}, ${k}, m=${m})`);
+              assert.equal(gd, ref.den, `S64 den ${extra.join(" ")} (${n}/${d}, ${k}, m=${m})`);
+            }
+          }
+        }
+      }
+      for (const [n, d] of scalarFracs128) {
+        for (const k of scalarInts128) {
+          for (let m = 0; m < 4; m++) {
+            const ref = scalarRef(n, d, k, m, 128n);
+            const [p0, p1, p2, p3] = lines[row++].slice(5).split(":").map(BigInt);
+            if (ref.overflow) assert.equal(joinI128(p2, p3), 0n, `S128 ${extra.join(" ")} (${n}/${d}, ${k}, m=${m})`);
+            else {
+              assert.equal(joinI128(p0, p1), ref.num, `S128 num ${extra.join(" ")} (${n}/${d}, ${k}, m=${m})`);
+              assert.equal(joinI128(p2, p3), ref.den, `S128 den ${extra.join(" ")} (${n}/${d}, ${k}, m=${m})`);
+            }
+          }
+        }
+      }
+      assert.equal(row, lines.length);
+    }
+    for (const target of wasmTargets) {
+      for (const opt of [0, 3]) {
+        const wasmPath = join(dir, `gd71-oracle-${target}-O${opt}.wasm`);
+        const b = run(bin, ["build", gd71OracleWasmSrc, "--no-cache", "--target", target, `-O${opt}`, "-o", wasmPath]);
+        assert.equal(b.status, 0, `gd71-oracle ${target}-O${opt}:\n${b.stderr}`);
+        const mod = new WebAssembly.Module(readFileSync(wasmPath));
+        assert.equal(WebAssembly.Module.imports(mod).length, 0);
+        const ex = new WebAssembly.Instance(mod).exports;
+        for (const [n, d] of scalarFracs) {
+          for (const k of scalarInts64) {
+            for (let m = 0; m < 4; m++) {
+              const ref = scalarRef(n, d, k, m, 64n);
+              const gn = ex.tz_sc64_num(n, d, k, m);
+              const gd = ex.tz_sc64_den(n, d, k, m);
+              if (ref.overflow) assert.equal(gd, 0n, `wasm S64 ${target}-O${opt} (${n}/${d}, ${k}, m=${m})`);
+              else {
+                assert.equal(gn, ref.num);
+                assert.equal(gd, ref.den);
+              }
+            }
+          }
+        }
+        for (const [n, d] of scalarFracs128) {
+          const [nl, nh] = splitI128(n);
+          const [dl, dh] = splitI128(d);
+          for (const k of scalarInts128) {
+            const [kl, kh] = splitI128(k);
+            for (let m = 0; m < 4; m++) {
+              const ref = scalarRef(n, d, k, m, 128n);
+              const gn = joinI128(
+                ex.tz_sc128_part(nl, nh, dl, dh, kl, kh, m, 0),
+                ex.tz_sc128_part(nl, nh, dl, dh, kl, kh, m, 1),
+              );
+              const gd = joinI128(
+                ex.tz_sc128_part(nl, nh, dl, dh, kl, kh, m, 2),
+                ex.tz_sc128_part(nl, nh, dl, dh, kl, kh, m, 3),
+              );
+              if (ref.overflow) assert.equal(gd, 0n, `wasm S128 ${target}-O${opt} (${n}/${d}, ${k}, m=${m})`);
+              else {
+                assert.equal(gn, ref.num);
+                assert.equal(gd, ref.den);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   const r64Vectors = fractions.length * fractions.length * 5 + unreduced64Chains.length * 4;
   const r128Vectors = fractions128.length * fractions128.length * 4 + unreduced128Chains.length * 4;
   console.log(`rational: zero-alloc, fixture, traps, fast-backend, and ${r64Vectors} r64 + ${r128Vectors} r128 BigInt oracle vectors passed on native/${wasmTargets.join("/")} at -O0 and -O3`);
