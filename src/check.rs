@@ -174,6 +174,15 @@ impl RegionSlots {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum MarkerClass {
+    Copy,
+    Send,
+    Sync,
+}
+
+type MarkerPredicate<'a> = dyn Fn(MarkerClass, &Type) -> bool + 'a;
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Type {
     Error,
@@ -801,7 +810,19 @@ impl Type {
     }
 
     pub fn is_copy(&self, types: &TypeContext<'_>) -> bool {
-        types.remembered(self, recursive::TypeFact::IsCopy, || {
+        self.is_copy_with(types, None)
+    }
+
+    pub(crate) fn is_copy_assuming(
+        &self,
+        types: &TypeContext<'_>,
+        assumed: &MarkerPredicate<'_>,
+    ) -> bool {
+        self.is_copy_with(types, Some(assumed))
+    }
+
+    fn is_copy_with(&self, types: &TypeContext<'_>, assumed: Option<&MarkerPredicate<'_>>) -> bool {
+        let check = || {
             if types.recursive(self) || self.is_noncopy_record(types) {
                 return false;
             }
@@ -822,26 +843,31 @@ impl Type {
                 )
                 // Sharing is explicit (`Rc.share`), never an implicit copy (C10).
                 | Self::Shared(..)
-                | Self::Reference(_, true)
-                | Self::Partial(_)
-                | Self::Application(..)
-                | Self::Variable(_)
-                | Self::Infer(_) => false,
-                Self::Record(id, args) => {
-                    types.record_fields_all(*id, args, |ty| ty.is_copy(types))
-                }
-                Self::Union(id, args) => {
-                    types.union_payloads_all(*id, args, |ty| ty.is_copy(types))
-                }
+                | Self::Reference(_, true) => false,
                 // A dyn value owns its data; only a vtable with a clone slot copies it (A14).
                 Self::Dyn(dyn_type) => dyn_type.copy,
-                Self::Array(element) | Self::List(element) | Self::FixedArray(element, _) => {
-                    element.is_copy(types)
+                _ if assumed.is_some_and(|pred| pred(MarkerClass::Copy, self)) => true,
+                Self::Partial(_) | Self::Application(..) | Self::Variable(_) | Self::Infer(_) => {
+                    false
                 }
-                Self::Tuple(elements) => elements.iter().all(|ty| ty.is_copy(types)),
+                Self::Record(id, args) => {
+                    types.record_fields_all(*id, args, |ty| ty.is_copy_with(types, assumed))
+                }
+                Self::Union(id, args) => {
+                    types.union_payloads_all(*id, args, |ty| ty.is_copy_with(types, assumed))
+                }
+                Self::Array(element) | Self::List(element) | Self::FixedArray(element, _) => {
+                    element.is_copy_with(types, assumed)
+                }
+                Self::Tuple(elements) => elements.iter().all(|ty| ty.is_copy_with(types, assumed)),
                 _ => true,
             }
-        })
+        };
+        if assumed.is_none() {
+            types.remembered(self, recursive::TypeFact::IsCopy, check)
+        } else {
+            check()
+        }
     }
 
     pub fn needs_drop(&self, types: &TypeContext<'_>) -> bool {
@@ -1414,16 +1440,45 @@ impl Type {
     }
 
     pub(crate) fn can_send(&self, types: &TypeContext<'_>) -> bool {
-        types.remembered(self, recursive::TypeFact::CanSend, || {
+        self.can_send_with(types, None)
+    }
+
+    pub(crate) fn can_send_assuming(
+        &self,
+        types: &TypeContext<'_>,
+        assumed: &MarkerPredicate<'_>,
+    ) -> bool {
+        self.can_send_with(types, Some(assumed))
+    }
+
+    fn can_send_with(
+        &self,
+        types: &TypeContext<'_>,
+        assumed: Option<&MarkerPredicate<'_>>,
+    ) -> bool {
+        let check = || {
             if types.recursive(self) {
-                return types.stored_all(self, |ty| {
-                    !ty.is_unresolved()
-                        && !ty.is_unsend_record(types)
-                        && !matches!(ty, Type::Reference(..))
-                        && !matches!(ty, Type::Handle(_, kind) if kind.thread_bound())
-                        && !matches!(ty, Type::Dyn(dyn_type) if !dyn_type.send || dyn_type.borrowed)
-                        && !matches!(ty, Type::Shared(value, kind) if !kind.atomic() || !value.can_sync(types))
-                });
+                let assumed_send =
+                    |ty: &Type| assumed.is_some_and(|pred| pred(MarkerClass::Send, ty));
+                return types.stored_all_closed(
+                    self,
+                    |ty| {
+                        if ty.is_unsend_record(types)
+                            || matches!(ty, Type::Reference(..))
+                            || matches!(ty, Type::Handle(_, kind) if kind.thread_bound())
+                            || matches!(ty, Type::Dyn(dyn_type) if !dyn_type.send || dyn_type.borrowed)
+                            || matches!(ty, Type::Shared(_, kind) if !kind.atomic())
+                        {
+                            return false;
+                        }
+                        if assumed_send(ty) {
+                            return true;
+                        }
+                        !ty.is_unresolved()
+                            && !matches!(ty, Type::Shared(value, _) if !value.can_sync_with(types, assumed))
+                    },
+                    assumed_send,
+                );
             }
             match self {
                 // A type variable has no known value yet, nor has a constructor variable applied to
@@ -1432,11 +1487,7 @@ impl Type {
                 // is); `true` would discharge it where the function is written and let an `Rc` through
                 // a wrapper of `DataChannel.bounded`, `Mutex.create` or `Parallel.init`. Every kind of type
                 // is named here and below, so that a new one has to be judged.
-                Self::Variable(_)
-                | Self::Infer(_)
-                | Self::Partial(_)
-                | Self::Application(..)
-                | Self::Reference(..)
+                Self::Reference(..)
                 | Self::Handle(
                     _,
                     HandleKind::Local
@@ -1450,21 +1501,30 @@ impl Type {
                 // Sync: every owner reads the value through a shared borrow, and the last one drops it
                 // (C10, F10).
                 Self::Shared(value, kind) => {
-                    kind.atomic() && value.can_send(types) && value.can_sync(types)
+                    kind.atomic()
+                        && (assumed.is_some_and(|pred| pred(MarkerClass::Send, self))
+                            || (value.can_send_with(types, assumed)
+                                && value.can_sync_with(types, assumed)))
+                }
+                Self::Record(..) if self.is_unsend_record(types) => false,
+                _ if assumed.is_some_and(|pred| pred(MarkerClass::Send, self)) => true,
+                Self::Variable(_) | Self::Infer(_) | Self::Partial(_) | Self::Application(..) => {
+                    false
                 }
                 Self::Array(element)
                 | Self::List(element)
                 | Self::Vec(element)
-                | Self::FixedArray(element, _) => element.can_send(types),
-                Self::Tuple(elements) => elements.iter().all(|ty| ty.can_send(types)),
+                | Self::FixedArray(element, _) => element.can_send_with(types, assumed),
+                Self::Tuple(elements) => elements.iter().all(|ty| ty.can_send_with(types, assumed)),
                 Self::Record(id, args) => {
-                    !self.is_unsend_record(types)
-                        && types.record_fields_all(*id, args, |ty| ty.can_send(types))
+                    types.record_fields_all(*id, args, |ty| ty.can_send_with(types, assumed))
                         && self
                             .objc_weak_target(types)
-                            .is_none_or(|target| target.can_send(types))
+                            .is_none_or(|target| target.can_send_with(types, assumed))
                 }
-                Self::Union(id, args) => types.union_payloads_all(*id, args, |ty| ty.can_send(types)),
+                Self::Union(id, args) => {
+                    types.union_payloads_all(*id, args, |ty| ty.can_send_with(types, assumed))
+                }
                 // Plain data, a tzroutine body (its result was judged where it was made) and a function
                 // value, whose environment is checked by ownership, not by its call signature.
                 Self::Error
@@ -1487,7 +1547,12 @@ impl Type {
                 | Self::FnPtr(_)
                 | Self::Function(..) => true,
             }
-        })
+        };
+        if assumed.is_none() {
+            types.remembered(self, recursive::TypeFact::CanSend, check)
+        } else {
+            check()
+        }
     }
 
     /// Whether a value of this type stores a value of a recursive type, which may hold a shared
@@ -1579,16 +1644,39 @@ impl Type {
     /// rarely thread-safe), a dyn value that is not Copy (it may hide one), a tzroutine body, an exclusive
     /// reference, an `Owned.Function`, a lazy sequence and the GPU handles.
     pub(crate) fn can_sync(&self, types: &TypeContext<'_>) -> bool {
-        !types.reaches_closed(self, |ty| !ty.sync_here(types), |ty| ty.is_mutex(types))
+        self.can_sync_with(types, None)
     }
 
-    fn sync_here(&self, types: &TypeContext<'_>) -> bool {
+    pub(crate) fn can_sync_assuming(
+        &self,
+        types: &TypeContext<'_>,
+        assumed: &MarkerPredicate<'_>,
+    ) -> bool {
+        self.can_sync_with(types, Some(assumed))
+    }
+
+    fn can_sync_with(
+        &self,
+        types: &TypeContext<'_>,
+        assumed: Option<&MarkerPredicate<'_>>,
+    ) -> bool {
+        !types.reaches_closed(
+            self,
+            |ty| !ty.sync_here_with(types, assumed),
+            |ty| ty.is_mutex(types) || assumed.is_some_and(|pred| pred(MarkerClass::Sync, ty)),
+        )
+    }
+
+    fn sync_here_with(
+        &self,
+        types: &TypeContext<'_>,
+        assumed: Option<&MarkerPredicate<'_>>,
+    ) -> bool {
         match self {
             // A type variable has no known value yet, nor has a constructor variable applied to
             // arguments (`'f<i64>`). `false` keeps `Sync<'a>` as a constraint on a generic
             // function, which is checked again for every type that it is used at. Every kind of
             // type is named here, so that a new one has to be judged.
-            Self::Variable(_) | Self::Infer(_) | Self::Partial(_) | Self::Application(..) => false,
             Self::Reference(_, true)
             | Self::Once(_)
             | Self::Handle(
@@ -1600,14 +1688,17 @@ impl Type {
                 | HandleKind::ObjcMain
                 | HandleKind::Interface,
             ) => false,
-            Self::Handle(_, HandleKind::Copy | HandleKind::ObjcSync) => true,
-            Self::Reference(_, false) => true,
             // A Copy dyn value holds plain data; any other may hide a host handle.
             Self::Dyn(dyn_type) => dyn_type.copy && !dyn_type.borrowed,
             Self::Shared(_, kind) => kind.atomic(),
-            Self::Record(..) => !self.is_unsync_record(types),
+            Self::Record(..) if self.is_unsync_record(types) => false,
+            _ if assumed.is_some_and(|pred| pred(MarkerClass::Sync, self)) => true,
+            Self::Variable(_) | Self::Infer(_) | Self::Partial(_) | Self::Application(..) => false,
+            Self::Handle(_, HandleKind::Copy | HandleKind::ObjcSync)
+            | Self::Reference(_, false)
+            | Self::Record(..)
             // Plain data, and the types whose parts the walk of `can_sync` judges in turn.
-            Self::Error
+            | Self::Error
             | Self::Integer(..)
             | Self::Binary(_)
             | Self::Decimal(_)

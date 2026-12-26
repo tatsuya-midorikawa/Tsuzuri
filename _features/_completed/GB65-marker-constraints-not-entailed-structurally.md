@@ -7,10 +7,10 @@
 | 優先度 | P2（`Copy<'a>` を要求する std の関数を、ジェネリックなインスタンスのメソッドから呼ぶだけで起きる。多くは制約を書き足せば避けられるが、避けられない形もある。コンパイル時に拒否されるので、誤った結果にはならない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A06・F10 |
-| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（ジェネリクスの特殊化を Lean 4 のモデルと比べる途中で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文脈の制約から必ず成り立つ制約を認める修正で、受理するプログラムが増えるだけである） |
 | 影響 | 組み込みのマーカークラス `Copy`・`Send`・`Sync` を、型変数を含む型（レコード・タプル・配列・リスト・共用体）に要求する、インスタンスのスーパークラス、インスタンスのメソッド、演算子のインスタンス、デフォルトメソッド、関数へ伝わる制約。最適化レベルとターゲットによらない |
@@ -122,15 +122,32 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A が `1. 10; 2. 20; `、B が `2`、`depth` のプログラムが `3` を表示する（`tsuzuri run` の既定と `-O0`）。
-- [ ] B の `Span<'p>` を `('p * 'p)` に替えたもの（値は `(3, 9)`）と、`Copy` を 2 つとも `Send` に、または `Sync` に替えたものが受理される。
-- [ ] `instance Copy<'p> => …` のメソッドから `PriorityQueue.grow_mut` を呼ぶインスタンスが受理される。
-- [ ] スーパークラスが `Send` の `Token` で、`record Hold<'p> { v: Arc<'p> }` のインスタンスが、文脈 `(Send<'p>, Sync<'p>)` では受理され、`Send<'p>` だけでは `E1027` のままである。`v: Rc<'p>` は、どちらの文脈でも `E1027` のままである。
-- [ ] スーパークラスが `Send` の `Token` で、文脈が `Send<'p>` のとき、再帰する共用体 `Leaf | Node of 'p * Tree<'p>` のインスタンスが受理される。
-- [ ] スーパークラスが `Copy` の `Token` で、文脈が `Copy<'p>` のとき、次の型のインスタンスが `E1027` のままである: `Vec<'p>` を持つレコード、`Drop` を実装した `record Hold<'p> { v: 'p }`、`Leaf | Node of 'p * Tree<'p>` の再帰する共用体、`Copy<'q>` のない `record Hold<'p, 'q> { v: 'p, w: 'q }`。文脈のない `instance Token.Token<Span<'p>>` も `E1027` のままである。
-- [ ] `cargo nextest run --locked --test suite_types` と `cargo nextest run --locked -E 'test(small_vec)'` が通る。
+- [x] A が `1. 10; 2. 20; `、B が `2`、`depth` のプログラムが `3` を表示する（`tsuzuri run` の既定と `-O0`）。
+- [x] B の `Span<'p>` を `('p * 'p)` に替えたもの（値は `(3, 9)`）と、`Copy` を 2 つとも `Send` に、または `Sync` に替えたものが受理される。
+- [x] `instance Copy<'p> => …` のメソッドから `PriorityQueue.grow_mut` を呼ぶインスタンスが受理される。
+- [x] スーパークラスが `Send` の `Token` で、`record Hold<'p> { v: Arc<'p> }` のインスタンスが、文脈 `(Send<'p>, Sync<'p>)` では受理され、`Send<'p>` だけでは `E1027` のままである。`v: Rc<'p>` は、どちらの文脈でも `E1027` のままである。
+- [x] スーパークラスが `Send` の `Token` で、文脈が `Send<'p>` のとき、再帰する共用体 `Leaf | Node of 'p * Tree<'p>` のインスタンスが受理される。
+- [x] スーパークラスが `Copy` の `Token` で、文脈が `Copy<'p>` のとき、次の型のインスタンスが `E1027` のままである: `Vec<'p>` を持つレコード、`Drop` を実装した `record Hold<'p> { v: 'p }`、`Leaf | Node of 'p * Tree<'p>` の再帰する共用体、`Copy<'q>` のない `record Hold<'p, 'q> { v: 'p, w: 'q }`。文脈のない `instance Token.Token<Span<'p>>` も `E1027` のままである。
+- [x] `cargo nextest run --locked --test suite_types` と `cargo nextest run --locked -E 'test(small_vec)'` が通る。
 
 ## 対象外
 
 - 自分自身を、型引数をラップした型で直接呼ぶ再帰（`E1017`）。制約がなくても拒否する、仕様に書かれた制限である。
 - `E1027` のメッセージに、足りない制約の型を示すこと。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/check.rs`: `MarkerClass`（`Copy`・`Send`・`Sync`）と `MarkerPredicate<'a>` を追加し、`is_copy`・`can_send`・`can_sync` を仮定つきの `is_copy_assuming`・`can_send_assuming`・`can_sync_assuming` と共有する `*_with` ヘルパーに整理した（仮定なしの場合は従来どおり `types.remembered` を利用し、仮定ありの場合はメモ化をバイパス）。クラスごとに仮定を区別し、非 `Copy`（`Drop`・`Vec`・再帰型・`Seq` など）・非 `Send`（`Anchor`・参照・`Rc`・スレッド束縛ハンドルなど）・非 `Sync`（`Rc`・排他参照・非 `Copy` の `dyn` など）は仮定があっても拒否する。再帰型の `can_send_with` は `stored_all_closed` で仮定を伝播し、`Arc` の `Send` には `Send` と `Sync` の両方を要求する。
+  - `src/polymorph/classes.rs`: `Classes::marker_class` を追加し、`Classes::entails` で等しい制約が見つからないときに限り、`Copy`・`Send`・`Sync` の要求を正規化済みの文脈仮定から構造的に判定するようにした。
+  - `src/polymorph/specializer.rs`: 制約伝播の固定点ループで、既存の制約から `entails` が含意する `Copy`・`Send`・`Sync` 制約の重複追加を抑止した。
+  - `docs/language/01-overview-and-declarations.md`: スーパークラスの説明に `Copy`・`Send`・`Sync` の構造的含意判定の記述を追加した（`docs/language.md` の再生成はバッチ統合時に実施）。
+  - `tests/polymorphism.rs`: `gb65_marker_constraints_entailed_structurally` を追加（A、B の `Span<'p>`／`('p * 'p)`／`Send`／`Sync`、演算子インスタンス、デフォルトメソッド、`PriorityQueue.grow_mut`、`depth`/`deeper`、`Arc`/`Rc`/再帰 `Tree`、非 `Copy` と制約欠落の `E1027`）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過（警告 0 件）
+  - `suite_types`: 既存 `640 passed` + 修正後の `polymorphism::gb65_marker_constraints_entailed_structurally` `1 passed`（計 641 件通過）
+  - `suite_stdlib -E 'test(small_vec)'`: `9 passed, 390 skipped`
+  - `target/debug/tsuzuri run`（既定・`-O0`）: A（`1. 10; 2. 20; `）、B・B-tuple（`2`）、`depth`（`3`）すべて一致。
+- `tsuzuri-docs` 同期対象: `docs/types/type-classes.md`（スーパークラスの節に `Copy`・`Send`・`Sync` の構造的含意判定を追記）。
+- 変更ファイル: `src/check.rs`, `src/polymorph/classes.rs`, `src/polymorph/specializer.rs`, `docs/language/01-overview-and-declarations.md`, `tests/polymorphism.rs`, `_features/_completed/GB65-marker-constraints-not-entailed-structurally.md`。
