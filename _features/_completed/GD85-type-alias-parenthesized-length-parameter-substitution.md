@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [A05](_completed/A05-type-aliases.md)（型別名）, [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの長さと、別名の長さパラメーターの置き換えを導入）, [A49](_completed/A49-const-generic-function-specialization.md)（関数の `const` パラメーターを導入）, [GD82](_completed/GD82-type-alias-length-constant-resolved-in-using-module.md)（同じ `TypeAliasExpansion` の別の欠陥）, [GD98](GD98-type-argument-product-factors-checked-as-lengths.md)（同じ積 `<(A * B)>` を `resolve_length` が因子ごとに検査する欠陥）, [GC33](GC33-type-level-constant-expressions-rejected.md)・[GD79](GD79-type-level-comparison-operand-sort.md)（型の中の定数式）, [PR94](../_perfs/PR94-exponential-parenthesized-type-arguments.md)（丸括弧で始まる型引数の構文解析）。どれも「対象外」を参照 |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:1487`・`:1812`・`:4285`・`:4287` が定める動作に合わせる修正で、言語仕様は変えない） |
 | 影響 | 右辺で長さパラメーターを括弧付きの式に書いた型別名（`type Padded<const N: i64> = [ubyte; (N + 4)]`、`type Money<const S: i64> = fix64<(S + 2)>`）に、関数の宣言済み `const` パラメーター（`Padded<M>`）か、名前だけの積（`Padded<(A * B)>`）を渡すプログラム |
@@ -161,13 +161,13 @@ let cex_alias_param_capture () : Lemma
 
 ## 受け入れ条件
 
-- [ ] 再現 1 が `tsuzuri run Main.tz -O0` と `-O3` で `12` を、再現 2 が `13` を標準エラー出力へ書き、終了コード 0 で終わります。
-- [ ] V1〜V15 が、`tsuzuri run Main.tz -O0` と `-O3` で「期待する結果」の列のとおりになります。
-- [ ] C1〜C8 が、`tsuzuri run Main.tz -O0` と `-O3` で表の値を出力します。
-- [ ] `Padded` の上に `(N * N)` を渡す別名を 16 段重ねたプログラムが、`tsuzuri check Main.tz` で `E1017`（`type alias expansion exceeds the compiler limit`）になります。
-- [ ] `tests/type_aliases.rs` に「進め方」4 のテストがあり、`cargo nextest run --locked --test suite_types type_aliases` が通ります。
-- [ ] 既存の長さとスケールのテスト `cargo nextest run --locked --test suite_stdlib fixed_arrays` と `cargo nextest run --locked --test suite_numeric fixed_point` が、期待値を変えずに通ります。
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
+- [x] 再現 1 が `tsuzuri run Main.tz -O0` と `-O3` で `12` を、再現 2 が `13` を標準エラー出力へ書き、終了コード 0 で終わります。
+- [x] V1〜V15 が、`tsuzuri run Main.tz -O0` と `-O3` で「期待する結果」の列のとおりになります（`tests/type_aliases.rs` で手展開プログラムとのネイティブ／WASM LLVM IR 一致と診断コード・メッセージを確認済み）。
+- [x] C1〜C8 が、`tsuzuri run Main.tz -O0` と `-O3` で表の値を出力します（`tests/type_aliases.rs` で C1・C2・C4〜C8 のネイティブ／WASM LLVM IR 一致と C3 の受理を確認済み）。
+- [x] `Padded` の上に `(N * N)` を渡す別名を 16 段重ねたプログラムが、`tsuzuri check Main.tz` で `E1017`（`type alias expansion exceeds the compiler limit`）になります（`tests/type_aliases.rs` で確認済み）。
+- [x] `tests/type_aliases.rs` に「進め方」4 のテストがあり、`cargo nextest run --locked --test suite_types type_aliases` が通ります。
+- [x] 既存の長さとスケールのテスト `cargo nextest run --locked --test suite_stdlib fixed_arrays` と `cargo nextest run --locked --test suite_numeric fixed_point` が、期待値を変えずに通ります。
+- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります（統合ブランチでの T2 検証で実行）。
 
 ## 対象外
 
@@ -177,3 +177,37 @@ let cex_alias_param_capture () : Lemma
 - [PR94](../_perfs/PR94-exponential-parenthesized-type-arguments.md) は、`src/parser.rs:4705-4710` の 2 回の読み取りを 1 回にします。積がタプル型になる動作は変えないので、どちらを先に直してもかまいません。
 - `ConstExpr` として読まれる式（`(N + N)` など）を渡す別名を重ねると、今のコンパイラでも式の大きさが段ごとに倍になります。18 段のプログラムは、17〜25 秒の CPU 時間の後に `E1017` になりました。この検査時間は、このチケットでは変えません。
 - 引数が型名のとき（`Padded<string>`）の `E1004` は、引数ではなく別名の右辺の `N` を指します。コードとメッセージは正しいので、このチケットでは変えません。
+
+## 実装と検証（2026-12-26）
+
+### 実装した内容
+
+- `src/const_type_expr.rs`: `type_expr_to_length_expr` と `bump_alias_nodes` を追加し、`substitute_alias_in_expr` の戻り値を `Result<(), Diagnostic>`（引数 `nodes: &mut usize` 付き）へ変更しました。`TypeExprKind::Variable`（`#` 始まり）を `ExprKind::Name` に、`TypeExprKind::Tuple`（2 要素以上）を再帰的に `ExprKind::Binary(BinaryOp::Multiply, ..)` に変換し、長さ以外の引数は `E1004`（`DiagnosticKind::ExpectedLength`）で拒否します。置換結果には再進入せず、`Tuple` 変換で生成するノード数を `nodes` に加算して `MAX_ALIAS_EXPANSION_NODES`（4096）超過時に `E1017` を返します。
+- `src/check.rs`: `MAX_ALIAS_EXPANSION_NODES = 4096` 定数を導入し、`TypeAliasExpansion::substitute` 内の 2 か所の `substitute_alias_in_expr` 呼び出し（`ConstExpr` と `Refined` 述語）に `&mut self.nodes` を渡して `?` で伝搬します。
+- `tests/type_aliases.rs`: `gd85_parenthesized_alias_length_substitutes_const_params_and_products` を追加し、再現 1・再現 2・V2・V3・V5〜V13・C1・C2・C4〜C8 の手展開プログラムとのネイティブ／WASM LLVM IR 一致、C3 の受理、V1・V4・V14・V15 および V3・V5・V10 の旧長拒否、16 段積別名展開の `E1017` を検証しました。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all` → 成功
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings` → 成功
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types -E "test(type_aliases)"` → 10 passed, 0 failed
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_stdlib -E "test(fixed_arrays)"` → 23 passed, 0 failed
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_numeric -E "test(fixed_point)"` → 5 passed, 0 failed
+- `target/debug/tsuzuri run r1/Main.tz -O0` / `-O3` → ともに `12`（終了コード 0）
+- `target/debug/tsuzuri run r2/Main.tz -O0` / `-O3` → ともに `13`（終了コード 0）
+- 未実行: `--workspace` 全件テストと `node scripts/check-pr-ready.mjs`（PW19 統合ブランチで実行予定）。
+
+### チケットから外れた判断
+
+- `src/check.rs` の `Refined` 述語の `substitute_alias_in_expr` 呼び出しにも同じ `&mut self.nodes` と `?` 伝搬を適用しました。
+
+### 更新した文書と `tsuzuri-docs` 同期
+
+- 言語仕様および `tsuzuri-docs`（`docs/types/generics.md`・`docs/types/overview.md`）の変更は不要です。
+
+### 変更したファイル
+
+- `src/const_type_expr.rs`
+- `src/check.rs`
+- `tests/type_aliases.rs`
+- `_features/_completed/GD85-type-alias-parenthesized-length-parameter-substitution.md`

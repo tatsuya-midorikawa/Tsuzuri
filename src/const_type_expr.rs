@@ -1326,67 +1326,139 @@ pub(crate) fn fixed_scalar_stride(element: &Type) -> Option<usize> {
     })
 }
 
+fn bump_alias_nodes(nodes: &mut usize, span: Span) -> Result<(), Diagnostic> {
+    *nodes += 1;
+    if *nodes > MAX_ALIAS_EXPANSION_NODES {
+        return Err(Diagnostic::of(
+            DiagnosticKind::TypeAliasExpansionLimit,
+            "type alias expansion exceeds the compiler limit; simplify the aliases",
+            span,
+        ));
+    }
+    Ok(())
+}
+
+fn type_expr_to_length_expr(
+    arg: &TypeExpr,
+    expr_span: Span,
+    provenance: Provenance,
+    nodes: &mut usize,
+    count_leaf: bool,
+) -> Result<Expr, Diagnostic> {
+    match &arg.kind {
+        TypeExprKind::Length(n) => {
+            if count_leaf {
+                bump_alias_nodes(nodes, arg.span)?;
+            }
+            Ok(Expr {
+                kind: ExprKind::Integer(*n as u128, None),
+                span: expr_span,
+                depth: 0,
+            })
+        }
+        TypeExprKind::Named(target) => {
+            if count_leaf {
+                bump_alias_nodes(nodes, arg.span)?;
+            }
+            Ok(Expr {
+                kind: ExprKind::Name(Ident {
+                    text: target.clone(),
+                    span: expr_span,
+                    provenance,
+                }),
+                span: expr_span,
+                depth: 0,
+            })
+        }
+        TypeExprKind::Variable(name) if name.starts_with('#') => {
+            if count_leaf {
+                bump_alias_nodes(nodes, arg.span)?;
+            }
+            Ok(Expr {
+                kind: ExprKind::Name(Ident {
+                    text: name.clone(),
+                    span: arg.span,
+                    provenance,
+                }),
+                span: arg.span,
+                depth: 0,
+            })
+        }
+        TypeExprKind::ConstExpr(inner) => {
+            if count_leaf {
+                bump_alias_nodes(nodes, arg.span)?;
+            }
+            Ok((**inner).clone())
+        }
+        TypeExprKind::Tuple(factors) if factors.len() >= 2 => {
+            let mut acc =
+                type_expr_to_length_expr(&factors[0], factors[0].span, provenance, nodes, true)?;
+            for factor in &factors[1..] {
+                let rhs = type_expr_to_length_expr(factor, factor.span, provenance, nodes, true)?;
+                bump_alias_nodes(nodes, arg.span)?;
+                let depth = acc.depth.max(rhs.depth) + 1;
+                acc = Expr {
+                    kind: ExprKind::Binary(BinaryOp::Multiply, Box::new(acc), Box::new(rhs)),
+                    span: arg.span,
+                    depth,
+                };
+            }
+            Ok(acc)
+        }
+        _ => Err(Diagnostic::of(
+            DiagnosticKind::ExpectedLength,
+            "expected a length, such as '3', an 'i64' constant, '(N + 1)', or a length parameter 'N'",
+            arg.span,
+        )),
+    }
+}
+
 /// Substitutes type-alias length parameters (`#N -> TypeExpr`) inside a parenthesized `ConstExpr`.
 pub(crate) fn substitute_alias_in_expr(
     expr: &mut Expr,
     substitutions: &BTreeMap<String, TypeExpr>,
-) {
+    nodes: &mut usize,
+) -> Result<(), Diagnostic> {
     if let ExprKind::Name(ident) = &expr.kind
         && let Some(arg) = substitutions
             .get(&format!("#{}", ident.text))
             .or_else(|| substitutions.get(&format!("#?{}", ident.text)))
     {
-        match &arg.kind {
-            TypeExprKind::Length(n) => {
-                expr.kind = ExprKind::Integer(*n as u128, None);
-                return;
-            }
-            TypeExprKind::Named(target) => {
-                expr.kind = ExprKind::Name(Ident {
-                    text: target.clone(),
-                    span: expr.span,
-                    provenance: ident.provenance,
-                });
-                return;
-            }
-            TypeExprKind::ConstExpr(inner) => {
-                *expr = (**inner).clone();
-                return;
-            }
-            _ => {}
-        }
+        *expr = type_expr_to_length_expr(arg, expr.span, ident.provenance, nodes, false)?;
+        return Ok(());
     }
     match &mut expr.kind {
         ExprKind::Unary(_, inner)
         | ExprKind::Cast(inner, _)
         | ExprKind::Field(inner, _)
         | ExprKind::Dereference(inner, _) => {
-            substitute_alias_in_expr(inner, substitutions);
+            substitute_alias_in_expr(inner, substitutions, nodes)?;
         }
         ExprKind::Binary(_, left, right) => {
-            substitute_alias_in_expr(left, substitutions);
-            substitute_alias_in_expr(right, substitutions);
+            substitute_alias_in_expr(left, substitutions, nodes)?;
+            substitute_alias_in_expr(right, substitutions, nodes)?;
         }
         ExprKind::If {
             condition,
             then_branch,
             else_branch,
         } => {
-            substitute_alias_in_expr(condition, substitutions);
-            substitute_alias_in_expr(then_branch, substitutions);
-            substitute_alias_in_expr(else_branch, substitutions);
+            substitute_alias_in_expr(condition, substitutions, nodes)?;
+            substitute_alias_in_expr(then_branch, substitutions, nodes)?;
+            substitute_alias_in_expr(else_branch, substitutions, nodes)?;
         }
         ExprKind::Call(callee, args) => {
-            substitute_alias_in_expr(callee, substitutions);
+            substitute_alias_in_expr(callee, substitutions, nodes)?;
             for arg in args {
-                substitute_alias_in_expr(arg, substitutions);
+                substitute_alias_in_expr(arg, substitutions, nodes)?;
             }
         }
         ExprKind::Block { bindings, result } if bindings.is_empty() => {
-            substitute_alias_in_expr(result, substitutions);
+            substitute_alias_in_expr(result, substitutions, nodes)?;
         }
         _ => {}
     }
+    Ok(())
 }
 
 /// Visits every `const` referenced inside `expr` in `module`, calling `on_const(id)`.

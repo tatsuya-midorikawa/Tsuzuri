@@ -338,6 +338,307 @@ fn generic_aliases_substitute_types_without_capturing_names() {
 }
 
 #[test]
+fn gd85_parenthesized_alias_length_substitutes_const_params_and_products() {
+    use tsuzuri::{analyze_current, analyze_modules_current};
+    let assert_same_ir = |alias_src: &str, direct_src: &str| {
+        let a = analyze_current(alias_src)
+            .unwrap_or_else(|e| panic!("alias {}: {}\n{alias_src}", e.code, e.message));
+        let b = analyze_current(direct_src)
+            .unwrap_or_else(|e| panic!("direct {}: {}\n{direct_src}", e.code, e.message));
+        for wasm in [false, true] {
+            assert_eq!(
+                llvm::emit_target(&a, llvm::Entry::Console, wasm).unwrap(),
+                llvm::emit_target(&b, llvm::Entry::Console, wasm).unwrap(),
+                "wasm={wasm}\n{alias_src}"
+            );
+        }
+    };
+    let assert_same_mod_ir = |alias_mods: &[(&str, &str)], direct_mods: &[(&str, &str)]| {
+        let a = analyze_modules_current(alias_mods)
+            .unwrap_or_else(|e| panic!("alias {}: {}", e.code, e.message));
+        let b = analyze_modules_current(direct_mods)
+            .unwrap_or_else(|e| panic!("direct {}: {}", e.code, e.message));
+        for wasm in [false, true] {
+            assert_eq!(
+                llvm::emit_target(&a, llvm::Entry::Console, wasm).unwrap(),
+                llvm::emit_target(&b, llvm::Entry::Console, wasm).unwrap(),
+                "wasm={wasm}"
+            );
+        }
+    };
+    let assert_err = |src: &str, code: &str, needle: &str| {
+        let err = analyze_current(src).expect_err(src);
+        assert_eq!(err.code, code, "{src}\n{}", err.message);
+        assert!(err.message.contains(needle), "{src}\n{}", err.message);
+    };
+    let padded = "type Padded<const N: i64> = [ubyte; (N + 4)]\n";
+
+    // Repro 1.
+    assert_same_ir(
+        &format!(
+            "{padded}def f<const M: i64> :: Padded<M> -> i64\nfn f x = x.length\nlet a12: [ubyte; 12] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<8> a12)\n"
+        ),
+        &format!(
+            "{padded}def f<const M: i64> :: [ubyte; (M + 4)] -> i64\nfn f x = x.length\nlet a12: [ubyte; 12] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<8> a12)\n"
+        ),
+    );
+    // Repro 2.
+    assert_same_ir(
+        &format!(
+            "{padded}type Square<const N: i64> = Padded<(N * N)>\nlet x: Square<3> = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+        ),
+        &format!(
+            "{padded}type Square<const N: i64> = [ubyte; (N * N + 4)]\nlet x: Square<3> = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+        ),
+    );
+    // V2, V3, V6, V7, V8, V9, V10, V11, V12, V13.
+    for (alias_body, direct_body) in [
+        // V2
+        (
+            format!(
+                "{padded}def f<const M: i64, const N: i64> :: Padded<M> -> i64\nfn f x = x.length\nlet a12: [ubyte; 12] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<8, 1> a12)\n"
+            ),
+            format!(
+                "{padded}def f<const M: i64, const N: i64> :: [ubyte; (M + 4)] -> i64\nfn f x = x.length\nlet a12: [ubyte; 12] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<8, 1> a12)\n"
+            ),
+        ),
+        // V3
+        (
+            format!(
+                "{padded}type Cells<const R: i64, const C: i64> = [ubyte; (R * 10 + C)]\ndef f<const R: i64, const C: i64> :: Cells<C, R> -> i64\nfn f x = x.length\nDebug.print (f::<1, 2> (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+            format!(
+                "{padded}type Cells<const R: i64, const C: i64> = [ubyte; (R * 10 + C)]\ndef f<const R: i64, const C: i64> :: [ubyte; (C * 10 + R)] -> i64\nfn f x = x.length\nDebug.print (f::<1, 2> (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+        ),
+        // V6
+        (
+            format!(
+                "{padded}def f<const M: i64> :: unit -> i64\nfn f _ = {{ let x: Padded<M> = FixedArray.init (\\i -> i as ubyte); x.length }}\nDebug.print (f::<8> ())\n"
+            ),
+            format!(
+                "{padded}def f<const M: i64> :: unit -> i64\nfn f _ = {{ let x: [ubyte; (M + 4)] = FixedArray.init (\\i -> i as ubyte); x.length }}\nDebug.print (f::<8> ())\n"
+            ),
+        ),
+        // V7
+        (
+            format!(
+                "{padded}type Outer<const K: i64> = Padded<K>\ndef f<const M: i64> :: unit -> Outer<M>\nfn f _ = FixedArray.init (\\i -> i as ubyte)\nlet x: [ubyte; 12] = f::<8> ()\nDebug.print x.length\n"
+            ),
+            format!(
+                "{padded}type Outer<const K: i64> = [ubyte; (K + 4)]\ndef f<const M: i64> :: unit -> Outer<M>\nfn f _ = FixedArray.init (\\i -> i as ubyte)\nlet x: [ubyte; 12] = f::<8> ()\nDebug.print x.length\n"
+            ),
+        ),
+        // V8
+        (
+            format!(
+                "{padded}type Money<const S: i64> = fix64<(S + 2)>\ndef f<const M: i64> :: Money<M> -> Money<M>\nfn f x = x\nlet price: fix64<4> = 1.25\nDebug.print (f::<2> price)\n"
+            ),
+            format!(
+                "{padded}type Money<const S: i64> = fix64<(S + 2)>\ndef f<const M: i64> :: fix64<(M + 2)> -> fix64<(M + 2)>\nfn f x = x\nlet price: fix64<4> = 1.25\nDebug.print (f::<2> price)\n"
+            ),
+        ),
+        // V9
+        (
+            format!(
+                "{padded}const A: i64 = 2\nconst B: i64 = 3\nlet x: Padded<(A * B)> = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+            ),
+            format!(
+                "{padded}const A: i64 = 2\nconst B: i64 = 3\nlet x: [ubyte; (A * B + 4)] = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+            ),
+        ),
+        // V10
+        (
+            format!(
+                "{padded}def f :: [ubyte; N] -> [ubyte; K] -> Padded<(N * K)> -> i64\nfn f _ _ x = x.length\nlet a2: [ubyte; 2] = [0, 0]\nlet a4: [ubyte; 4] = [0, 0, 0, 0]\nDebug.print (f a2 a4 (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+            format!(
+                "{padded}def f :: [ubyte; N] -> [ubyte; K] -> [ubyte; (N * K + 4)] -> i64\nfn f _ _ x = x.length\nlet a2: [ubyte; 2] = [0, 0]\nlet a4: [ubyte; 4] = [0, 0, 0, 0]\nDebug.print (f a2 a4 (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+        ),
+        // V11
+        (
+            format!(
+                "{padded}def f<const M: i64, const K: i64> :: Padded<(M * K)> -> i64\nfn f x = x.length\nlet a12: [ubyte; 12] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<2, 4> a12)\n"
+            ),
+            format!(
+                "{padded}def f<const M: i64, const K: i64> :: [ubyte; (M * K + 4)] -> i64\nfn f x = x.length\nlet a12: [ubyte; 12] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<2, 4> a12)\n"
+            ),
+        ),
+        // V12
+        (
+            format!(
+                "{padded}type Area<const W: i64, const H: i64> = Padded<(W * H)>\nlet x: Area<2, 4> = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+            ),
+            format!(
+                "{padded}type Area<const W: i64, const H: i64> = [ubyte; (W * H + 4)]\nlet x: Area<2, 4> = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+            ),
+        ),
+        // V13
+        (
+            format!(
+                "{padded}record Page<const W: i64, const H: i64> {{ cells: Padded<(W * H)> }}\nlet x: Page<2, 4> = Page {{ cells: FixedArray.init (\\i -> i as ubyte) }}\nDebug.print x.cells.length\n"
+            ),
+            format!(
+                "{padded}record Page<const W: i64, const H: i64> {{ cells: [ubyte; (W * H + 4)] }}\nlet x: Page<2, 4> = Page {{ cells: FixedArray.init (\\i -> i as ubyte) }}\nDebug.print x.cells.length\n"
+            ),
+        ),
+        // C1, C2, C4, C5, C6, C7, C8
+        (
+            format!(
+                "{padded}type Plain<const N: i64> = [ubyte; N]\ndef f<const M: i64> :: Plain<M> -> i64\nfn f x = x.length\nDebug.print (f::<12> (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+            format!(
+                "{padded}type Plain<const N: i64> = [ubyte; N]\ndef f<const M: i64> :: [ubyte; M] -> i64\nfn f x = x.length\nDebug.print (f::<12> (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+        ),
+        (
+            format!(
+                "{padded}def f<const M: i64> :: Padded<(M + 0)> -> i64\nfn f x = x.length\nDebug.print (f::<8> (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+            format!(
+                "{padded}def f<const M: i64> :: [ubyte; (M + 0 + 4)] -> i64\nfn f x = x.length\nDebug.print (f::<8> (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+        ),
+        (
+            format!(
+                "{padded}def f<const N: i64> :: Padded<(N * 2)> -> i64\nfn f x = x.length\nDebug.print (f::<4> (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+            format!(
+                "{padded}def f<const N: i64> :: [ubyte; (N * 2 + 4)] -> i64\nfn f x = x.length\nDebug.print (f::<4> (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+        ),
+        (
+            format!(
+                "{padded}type Cells<const R: i64, const C: i64> = [ubyte; (R * 10 + C)]\ndef f :: [ubyte; R] -> [ubyte; C] -> Cells<C, R> -> i64\nfn f _ _ x = x.length\nlet a1: [ubyte; 1] = [0]\nlet a2: [ubyte; 2] = [0, 0]\nDebug.print (f a1 a2 (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+            format!(
+                "{padded}type Cells<const R: i64, const C: i64> = [ubyte; (R * 10 + C)]\ndef f :: [ubyte; R] -> [ubyte; C] -> [ubyte; (C * 10 + R)] -> i64\nfn f _ _ x = x.length\nlet a1: [ubyte; 1] = [0]\nlet a2: [ubyte; 2] = [0, 0]\nDebug.print (f a1 a2 (FixedArray.init (\\i -> i as ubyte)))\n"
+            ),
+        ),
+        (
+            format!(
+                "{padded}const A: i64 = 2\nconst B: i64 = 3\nlet x: Padded<(A * (B + 1))> = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+            ),
+            format!(
+                "{padded}const A: i64 = 2\nconst B: i64 = 3\nlet x: [ubyte; (A * (B + 1) + 4)] = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+            ),
+        ),
+        (
+            format!(
+                "{padded}const A: i64 = 2\nconst B: i64 = 3\ntype Plain<const N: i64> = [ubyte; N]\nlet x: Plain<(A * (B * A))> = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+            ),
+            format!(
+                "{padded}const A: i64 = 2\nconst B: i64 = 3\ntype Plain<const N: i64> = [ubyte; N]\nlet x: [ubyte; (A * (B * A))] = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+            ),
+        ),
+        (
+            format!(
+                "{padded}const NEG2: i64 = 0 - 2\nconst NEG3: i64 = 0 - 3\nlet x: Padded<(NEG2 * NEG3 + 0)> = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+            ),
+            format!(
+                "{padded}const NEG2: i64 = 0 - 2\nconst NEG3: i64 = 0 - 3\nlet x: [ubyte; (NEG2 * NEG3 + 0 + 4)] = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n"
+            ),
+        ),
+    ] {
+        assert_same_ir(&alias_body, &direct_body);
+    }
+    // V5.
+    assert_same_mod_ir(
+        &[
+            ("Lib.tz", padded),
+            (
+                "Main.tz",
+                "const N: i64 = 1\ndef f<const M: i64> :: Lib.Padded<M> -> i64\nfn f x = x.length\nDebug.print (f::<8> (FixedArray.init (\\i -> i as ubyte)))\n",
+            ),
+        ],
+        &[
+            ("Lib.tz", padded),
+            (
+                "Main.tz",
+                "const N: i64 = 1\ndef f<const M: i64> :: [ubyte; (M + 4)] -> i64\nfn f x = x.length\nDebug.print (f::<8> (FixedArray.init (\\i -> i as ubyte)))\n",
+            ),
+        ],
+    );
+    // C3.
+    analyze_current(&format!(
+        "{padded}record Wrap<const N: i64> {{ cells: [ubyte; (N + 4)] }}\ndef f<const M: i64> :: Wrap<M> -> i64\nfn f w = w.cells.length\nDebug.print (f::<8> (Wrap {{ cells: FixedArray.init (\\i -> i as ubyte) }}))\n"
+    ))
+    .unwrap();
+    // V1, V4, V14, V15.
+    assert_err(
+        &format!(
+            "{padded}def f<const M: i64, const N: i64> :: Padded<M> -> i64\nfn f x = x.length\nlet a5: [ubyte; 5] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<8, 1> a5)\n"
+        ),
+        "E1003",
+        "expected [i8u; 12], found [i8u; 5]",
+    );
+    assert_err(
+        &format!(
+            "{padded}type Same<const N: i64> = [ubyte; (N)]\ndef f<const M: i64> :: Same<M> -> i64\nfn f x = x.length\nlet a5: [ubyte; 5] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<8> a5)\n"
+        ),
+        "E1003",
+        "expected [i8u; 8], found [i8u; 5]",
+    );
+    assert_err(
+        &format!(
+            "{padded}def f<const N: i64> :: Padded<[i64]> -> i64\nfn f x = x.length\nDebug.print (f::<8> (FixedArray.init (\\i -> i as ubyte)))\n"
+        ),
+        "E1004",
+        "expected a length, such as '3'",
+    );
+    assert_err(
+        &format!(
+            "{padded}def f<const B: bool> :: Padded<B> -> i64\nfn f x = x.length\nlet a12: [ubyte; 12] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<true> a12)\n"
+        ),
+        "E1005",
+        "const parameter 'B' has type 'bool', expected 'i64'",
+    );
+    // Reject old wrong lengths for V3, V5, V10.
+    assert_err(
+        &format!(
+            "{padded}type Cells<const R: i64, const C: i64> = [ubyte; (R * 10 + C)]\ndef f<const R: i64, const C: i64> :: Cells<C, R> -> i64\nfn f x = x.length\nlet a12: [ubyte; 12] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<1, 2> a12)\n"
+        ),
+        "E1003",
+        "expected [i8u; 21], found [i8u; 12]",
+    );
+    let v5_err = analyze_modules_current(&[
+        ("Lib.tz", padded),
+        (
+            "Main.tz",
+            "const N: i64 = 1\ndef f<const M: i64> :: Lib.Padded<M> -> i64\nfn f x = x.length\nlet a5: [ubyte; 5] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f::<8> a5)\n",
+        ),
+    ])
+    .expect_err("V5 wrong length must fail");
+    assert_eq!(v5_err.code, "E1003", "{}", v5_err.message);
+    assert!(
+        v5_err
+            .message
+            .contains("expected [i8u; 12], found [i8u; 5]"),
+        "{}",
+        v5_err.message
+    );
+    assert_err(
+        &format!(
+            "{padded}def f :: [ubyte; N] -> [ubyte; K] -> Padded<(N * K)> -> i64\nfn f _ _ x = x.length\nlet a2: [ubyte; 2] = [0, 0]\nlet a4: [ubyte; 4] = [0, 0, 0, 0]\nlet a6: [ubyte; 6] = FixedArray.init (\\i -> i as ubyte)\nDebug.print (f a2 a4 a6)\n"
+        ),
+        "E1003",
+        "expected [i8u; 12], found [i8u; 6]",
+    );
+    // Product node counting prevents exponential expansion.
+    let mut growth = format!("{padded}type A1<const N: i64> = Padded<(N * N)>\n");
+    for i in 2..=16 {
+        growth.push_str(&format!("type A{i}<const N: i64> = A{}<(N * N)>\n", i - 1));
+    }
+    growth.push_str("let x: A16<2> = FixedArray.init (\\i -> i as ubyte)\nDebug.print x.length\n");
+    assert_err(
+        &growth,
+        "E1017",
+        "type alias expansion exceeds the compiler limit",
+    );
+}
+
+#[test]
 fn rejects_invalid_alias_parameters_and_bounds_expansion() {
     for source in [
         "type Bad = 'a",
