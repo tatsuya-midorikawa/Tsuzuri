@@ -1160,6 +1160,7 @@ pub(super) struct Classes {
     /// C19: built-in 2-argument value-iterator instances (`Iterator<Self, Item>`),
     /// keyed uniquely by `Self`.
     iterator_instances: Vec<IteratorInstanceTemplate>,
+    iterator_heads: BTreeMap<Option<HeadKey>, Vec<usize>>,
     /// NC19: unified arithmetic operator table (`Add`..`Pow` and `Neg`), holding both multi-type
     /// operator extension instances (`Extension`) and non-intrinsic 1-argument instances (`SameType`).
     operator_instances: Vec<OperatorInstanceTemplate>,
@@ -1421,6 +1422,85 @@ fn head_constructor(ty: &Type) -> Option<HeadKey> {
         Type::FixedPoint(bits, _) => (17, usize::from(*bits)),
         Type::Rational(bits) => (18, usize::from(*bits)),
         _ => return None,
+    })
+}
+
+/// Outermost constructor key for instance overlap checking (`Classes::instances`,
+/// `register_iterator_instance`). Extends `head_constructor` with types that `Inference::unify`
+/// only unifies with the same kind or a variable/application, without changing lookup or literal
+/// inference indices that use `head_constructor`.
+fn overlap_head(ty: &Type) -> Option<HeadKey> {
+    if let Some(key) = head_constructor(ty) {
+        return Some(key);
+    }
+    Some(match ty {
+        Type::Dyn(_) => (19, 0),
+        Type::Function(_, _) => (20, 0),
+        Type::FixedArray(_, _) => (21, 0),
+        Type::Handle(_, _) => (22, 0),
+        Type::Shared(_, kind) => (
+            23,
+            match kind {
+                SharedKind::Rc => 0,
+                SharedKind::RcWeak => 1,
+                SharedKind::Arc => 2,
+                SharedKind::ArcWeak => 3,
+            },
+        ),
+        Type::Reference(_, mutable) => (24, usize::from(*mutable)),
+        Type::Simd(simd) => {
+            let width = match simd.width {
+                128 => 0,
+                256 => 1,
+                _ => 2,
+            };
+            let bits = match simd.bits {
+                8 => 0,
+                16 => 1,
+                32 => 2,
+                64 => 3,
+                _ => 4,
+            };
+            let kind = match simd.kind {
+                crate::simd::SimdKind::Signed => 0,
+                crate::simd::SimdKind::Unsigned => 1,
+                crate::simd::SimdKind::Float => 2,
+                crate::simd::SimdKind::Mask => 3,
+            };
+            (25, (width << 5) | (bits << 2) | kind)
+        }
+        Type::Partial(partial) => match partial.constructor {
+            Constructor::Record(id, _) => (26, id),
+            Constructor::Union(id, _) => (27, id),
+            Constructor::Array => (28, 0),
+            Constructor::List => (29, 0),
+            Constructor::Vec => (30, 0),
+        },
+        Type::Variable(_)
+        | Type::Infer(_)
+        | Type::Application(_, _)
+        | Type::Error
+        | Type::Length(_)
+        | Type::ArrayView(_) => return None,
+        Type::Integer(_, _)
+        | Type::Binary(_)
+        | Type::Decimal(_)
+        | Type::Bool
+        | Type::Unit
+        | Type::Char
+        | Type::Utf8Char
+        | Type::String
+        | Type::Utf8String
+        | Type::Record(_, _)
+        | Type::Union(_, _)
+        | Type::Array(_)
+        | Type::List(_)
+        | Type::Vec(_)
+        | Type::Tuple(_)
+        | Type::Once(_)
+        | Type::FnPtr(_)
+        | Type::FixedPoint(_, _)
+        | Type::Rational(_) => unreachable!("handled by head_constructor"),
     })
 }
 

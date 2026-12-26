@@ -7,10 +7,10 @@
 | 優先度 | P2（`Iter`・`Map`・`Set` を使うプログラムでは、自作のイテレーターが 17 個で拒否される。診断は `std/Vec.tz` を指すので、利用者は原因を見つけられない。上限に届かない大きさでは起きない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | D08・C19・A14・NC19・PB08 |
-| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと照合するプログラムの列挙で B を見つけ、別の担当が最初から再現した。A は、その担当が B を確かめる途中で見つけ、起草のときに再現し直した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様に書かれた数え方に合わせる修正で、上限の 1024 は変えない） |
 | 影響 | 利用者のインスタンスが多いプログラム。型検査の誤りなので、最適化レベルとターゲットによらない |
@@ -116,14 +116,30 @@ std/Vec.tz:18:10: error[E1017]: instance overlap checking exceeds 1024 pairs
 
 ## 受け入れ条件
 
-- [ ] スクリプトが作るすべてのプログラムを、`tsuzuri check` が受理する。`iter-43` と `dyn-251` は `tsuzuri run` で実行でき、`dyn-251` は `P0 { v: 22 }` と出力する。
-- [ ] `iterators("iter-300", 300)`・`dyns("dyn-1000", 1000)`・`kinds("kind-200", 200)`（今はどれも `E1017`）を、`tsuzuri check` が受理する。
-- [ ] 今と同じように、`Tags.Tag<Rc<'a>>` と `Tags.Tag<Rc<i64>>`、`Tags.Tag<'a>` と `Tags.Tag<(i64 -> i64)>`、同じレコードの 2 つの `Iterator` は、どれも `E1016` になる。
-- [ ] `tests/json.rs` の今のテストのとおり、同じ構築子の 47 個のヘッド（`Box<S0>`〜`Box<S46>`）は `E1017` になる。
-- [ ] `cargo nextest run --locked --test suite_stdlib json::` と `cargo nextest run --locked --test suite_types operator_extension:: dyn_dispatch:: higher_kinds::` が通る。
+- [x] スクリプトが作るすべてのプログラムを、`tsuzuri check` が受理する。`iter-43` と `dyn-251` は `tsuzuri run` で実行でき、`dyn-251` は `P0 { v: 22 }` と出力する。
+- [x] `iterators("iter-300", 300)`・`dyns("dyn-1000", 1000)`・`kinds("kind-200", 200)`（今はどれも `E1017`）を、`tsuzuri check` が受理する。
+- [x] 今と同じように、`Tags.Tag<Rc<'a>>` と `Tags.Tag<Rc<i64>>`、`Tags.Tag<'a>` と `Tags.Tag<(i64 -> i64)>`、同じレコードの 2 つの `Iterator` は、どれも `E1016` になる。
+- [x] `tests/json.rs` の今のテストのとおり、同じ構築子の 47 個のヘッド（`Box<S0>`〜`Box<S46>`）は `E1017` になる。
+- [x] `cargo nextest run --locked --test suite_stdlib json::` と `cargo nextest run --locked --test suite_types operator_extension:: dyn_dispatch:: higher_kinds::` が通る。
 
 ## 対象外
 
 - 上限の 1024 を変えること。
 - 同じ構築子のヘッド（`Rc<R0>` と `Rc<R1>` など）を引数の型まで見て分けること。仕様は、最外の型構築子が異なる組だけを除くと書いている。
 - 演算子の拡張インスタンスと複合代入のクラスの検査（`check_operator_table_overlap`、`register_assign_instance`）。すでに鍵で候補を絞っている。`Rc` や SIMD のヘッドは絞られないが、上の形では使われない。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/polymorph.rs`: 重複検査専用の鍵関数 `overlap_head` を追加し、`head_constructor` が返す鍵に加えて `Dyn`・`Function`・`FixedArray`・`Handle`・`Shared`（`SharedKind` 別）・`Reference`（可変性別）・`Simd`（`width`・`bits`・`kind` 別）・`Partial`（値の型の構築子とは別番号）に鍵を割り当てた（`Variable`・`Infer`・`Application`・`Error`・`Length`・`ArrayView` のみ `None`）。`Classes` に `iterator_heads: BTreeMap<Option<HeadKey>, Vec<usize>>` を追加した。
+  - `src/polymorph/classes.rs`: `Classes::instances` の `heads` を `overlap_head` で索引し、`lookup` は従来どおり `head_constructor` を使うよう分離した。`register_iterator_instance` では `self_ty` の `overlap_head` で引く `iterator_heads` により重複検査の候補を絞るようにした。
+  - `tests/json.rs`: `overlap_budget_counts_only_unifiable_heads` に `Iterator`（300 個と標準ライブラリ併用 17 個）、`dyn`（1000 個）、`Rc`・`Arc`・関数・固定長配列・`ref`・`Maybe` の各 27 組、高階種 `Kind`（200 個）、および `Rc<'a>`/`Rc<i64>`・`'a`/`(i64 -> i64)`・同一レコードの `Iterator` が `E1016` のままである検証を追加した。
+  - `docs/architecture/03-frontend-and-types.md`: 重複検査の鍵（`overlap_head`）とインスタンス探索索引の鍵（`head_constructor`）、および `iterator_heads` の記述を更新した（集約ファイル `docs/architecture.md` の再生成はバッチ統合時に実施）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過（警告 0 件）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_stdlib -E 'test(json::)'`: `23 passed, 376 skipped`
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types -E 'test(operator_extension::) | test(dyn_dispatch::) | test(higher_kinds::)'`: `41 passed, 599 skipped`
+  - 再現スクリプトの全 18 ケース（`iter-42/43/300`、`iter-std-16/17`、`dyn-250/251/1000`、`rc-26/27`、`kind-45/46/200`、`arc/function/fixed/ref/maybe-27`）を `target/debug/tsuzuri check` で確認（すべて終了コード 0）、`iter-43`（終了コード 0、出力空）と `dyn-251`（終了コード 0、出力 `P0 { v: 22 }`）を `tsuzuri run` で確認済み。
+- `tsuzuri-docs` 同期対象: なし（上限 1024 や言語仕様は不変）。
+- 変更ファイル: `src/polymorph.rs`, `src/polymorph/classes.rs`, `tests/json.rs`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GB47-instance-overlap-budget-counts-disjoint-heads.md`。

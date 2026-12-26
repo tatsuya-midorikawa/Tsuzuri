@@ -362,6 +362,107 @@ fn overlap_budget_counts_only_unifiable_heads() {
         .unwrap();
     }
     analyze_modules(&[("Main.tz", &plain), ("Shows.tt", classes)]).unwrap();
+
+    // GB47: Iterator instances index `self_ty` by `overlap_head` instead of counting every pair.
+    let mut iters = String::new();
+    for index in 0..300 {
+        writeln!(
+            iters,
+            "record C{index} {{ n: i64 }}\ninstance Iterator<C{index}, i64> {{ fn next _c = None }}"
+        )
+        .unwrap();
+    }
+    iters.push_str("def main :: unit -> i32 = \\() ->\n    for _x in (C0 { n: 3 }) do ()\n    0\n");
+    accepts(&iters);
+    let mut iter_std = String::new();
+    for index in 0..17 {
+        writeln!(
+            iter_std,
+            "record C{index} {{ n: i64 }}\ninstance Iterator<C{index}, i64> {{ fn next _c = None }}"
+        )
+        .unwrap();
+    }
+    iter_std.push_str(
+        "def main :: unit -> i32 = \\() ->\n    let m: Map<i64, i64> = Map.empty()\n    let s: Set<i64> = Set.empty()\n    do! IO.puts (Map.len (ref m) + Set.len (ref s) + (Iter.range 0 4 |> Iter.fold (\\a x -> a + x) 0))\n    for _x in (C0 { n: 3 }) do ()\n    0\n",
+    );
+    accepts(&iter_std);
+
+    // GB47: `dyn`, `Rc`, `Arc`, function, fixed array, `ref`, and partial constructor heads do
+    // not collide with disjoint record heads or with each other.
+    let mut dyns = String::new();
+    for index in 0..1000 {
+        writeln!(dyns, "record P{index} {{ v: i64 }} deriving (Display)").unwrap();
+    }
+    for (k, ty) in [
+        "Display",
+        "(Display, Send)",
+        "(Display, Copy)",
+        "(Display, Copy, Send)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        writeln!(
+            dyns,
+            "def show{k} :: ref (dyn {ty}) -> string = \\x -> Display.display x"
+        )
+        .unwrap();
+    }
+    dyns.push_str(
+        "def main :: unit -> i32 = \\() ->\n    let p: dyn Display = Dyn.of (P0 { v: 22 })\n    do! IO.puts (show0 (ref p))\n    0\n",
+    );
+    accepts(&dyns);
+
+    let tags = "class Tag<'a> { def tag :: ref 'a -> i64 }\n";
+    for wrapped in [
+        "Rc<T>",
+        "Arc<T>",
+        "(T -> i64)",
+        "[T; 3]",
+        "ref T",
+        "Maybe<T>",
+    ] {
+        let mut src = String::new();
+        for index in 0..27 {
+            let w = wrapped.replace('T', &format!("R{index}"));
+            writeln!(
+                src,
+                "record R{index} {{ v: i64 }}\ninstance Tags.Tag<R{index}> {{ fn tag _x = {index} }}\ninstance Tags.Tag<{w}> {{ fn tag _x = {index} }}"
+            )
+            .unwrap();
+        }
+        src.push_str(
+            "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Tags.Tag.tag (ref (R1 { v: 1 })))\n    0\n",
+        );
+        analyze_modules(&[("Main.tz", &src), ("Tags.tt", tags)]).unwrap();
+    }
+
+    let kind_sig = "class Kind<'f: * -> *> { def tag :: ref 'f<i64> -> i64 }\n";
+    let mut kinds = String::new();
+    for index in 0..200 {
+        writeln!(
+            kinds,
+            "record H{index}<'a> {{ v: 'a }}\ninstance Tags.Kind<H{index}> {{ fn tag _x = {index} }}"
+        )
+        .unwrap();
+    }
+    kinds.push_str(
+        "def main :: unit -> i32 = \\() ->\n    do! IO.puts (Tags.Kind.tag (ref (H1 { v: 1i64 })))\n    0\n",
+    );
+    analyze_modules(&[("Main.tz", &kinds), ("Tags.tt", kind_sig)]).unwrap();
+
+    // GB47: overlapping instances with the newly keyed heads still report E1016.
+    let rc_overlap = "instance Tags.Tag<Rc<'a>> { fn tag _x = 0 }\ninstance Tags.Tag<Rc<i64>> { fn tag _x = 1 }\n";
+    let error = analyze_modules(&[("Main.tz", rc_overlap), ("Tags.tt", tags)]).unwrap_err();
+    assert_eq!(error.code, "E1016", "{}", error.message);
+
+    let fn_overlap = "instance Tags.Tag<'a> { fn tag _x = 0 }\ninstance Tags.Tag<(i64 -> i64)> { fn tag _x = 1 }\n";
+    let error = analyze_modules(&[("Main.tz", fn_overlap), ("Tags.tt", tags)]).unwrap_err();
+    assert_eq!(error.code, "E1016", "{}", error.message);
+
+    let iter_overlap = "record Dup { n: i64 }\ninstance Iterator<Dup, i64> { fn next _c = None }\ninstance Iterator<Dup, string> { fn next _c = None }\n";
+    let message = rejects(iter_overlap, "E1016");
+    assert!(message.contains("Iterator"), "{message}");
 }
 
 #[test]
