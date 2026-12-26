@@ -592,7 +592,8 @@ impl<'a> Parser<'a> {
     }
 
     /// A copy of the parser for a read that is dropped afterwards (`own_type_ahead`,
-    /// `annotation_end`): the position and every flag that steers the grammar, but none of the
+    /// `annotation_end`, `contract_clauses`): the position and every flag that steers the grammar,
+    /// but none of the
     /// records that only grow as the source is parsed (`noncanonical`, `dyn_types`,
     /// `active_patterns`, `site_contracts`, the pending statement). Reading a type consults none
     /// of them, and the probe's additions to them are dropped with it. A clone copied them, so a
@@ -5426,6 +5427,15 @@ impl Parser<'_> {
     }
 
     pub(super) fn brace_is_whole_body(&self) -> bool {
+        let header_indent = if self.position > 0 {
+            self.line_indent(self.tokens[self.position - 1].span)
+        } else {
+            0
+        };
+        self.brace_is_whole_body_from(header_indent)
+    }
+
+    pub(super) fn brace_is_whole_body_from(&self, header_indent: usize) -> bool {
         if !self.at(&TokenKind::LeftBrace) {
             return false;
         }
@@ -5433,7 +5443,7 @@ impl Parser<'_> {
             return true;
         }
         let brace_col = self.column(self.current().span);
-        if self.position > 0 && brace_col <= self.line_indent(self.tokens[self.position - 1].span) {
+        if self.position > 0 && brace_col <= header_indent {
             return true;
         }
         let mut depth = 0usize;

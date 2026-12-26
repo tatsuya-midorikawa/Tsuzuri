@@ -403,6 +403,11 @@ impl Parser<'_> {
 
     fn body_expression_inner(&mut self, lambda: bool) -> Result<Expr, Diagnostic> {
         let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
+        let header_indent = if self.position > 0 {
+            self.line_indent(self.tokens[self.position - 1].span)
+        } else {
+            0
+        };
         let result = (|| {
             // A21: a nested lambda (`\a -> \b ->`) passes the site on to the innermost body.
             if self.contract_site == Some(self.position) && !self.at(&TokenKind::Backslash) {
@@ -412,12 +417,7 @@ impl Parser<'_> {
                 }
             }
             let inline = !self.newline_before_current();
-            let header_indent = if self.position > 0 {
-                self.line_indent(self.tokens[self.position - 1].span)
-            } else {
-                0
-            };
-            if self.at(&TokenKind::LeftBrace) && self.brace_is_whole_body() {
+            if self.at(&TokenKind::LeftBrace) && self.brace_is_whole_body_from(header_indent) {
                 let body = if lambda {
                     self.expression_inner(0, true, true)
                 } else {
@@ -940,9 +940,23 @@ impl Parser<'_> {
             }
             clauses.push(self.contract_clause()?);
         }
-        if self.at(&TokenKind::LeftBrace)
-            || (self.newline_before_current() && self.column(self.current().span) > column)
-        {
+        if self.at(&TokenKind::LeftBrace) {
+            if !self.newline_before_current() || self.column(self.current().span) != column {
+                return Err(self.contract_misplaced(self.current().span));
+            }
+            if let Ok(expr) = self.probe().block()
+                && !matches!(expr.kind, ExprKind::RecordUpdate { .. })
+            {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::ContractMisplaced,
+                    "contract lines cannot be written before a '{ }' block body",
+                    self.current().span,
+                )
+                .with_help(
+                    "remove the braces and write the statements as indented lines, or put the block in parentheses",
+                ));
+            }
+        } else if self.newline_before_current() && self.column(self.current().span) > column {
             return Err(self.contract_misplaced(self.current().span));
         }
         if !self.newline_before_current() || self.column(self.current().span) < column {
