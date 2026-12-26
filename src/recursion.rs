@@ -199,11 +199,16 @@ fn check_graph(
         if component.len() > 1 || graph[root].contains(&root) {
             for id in component {
                 if requires_rec(id) {
+                    let subject = crate::check::effects::display_name(functions, id);
+                    let what = if let Some(rest) = subject.strip_prefix("the ") {
+                        format!("recursive {rest}")
+                    } else {
+                        format!("recursive function {subject}")
+                    };
                     return Err(Diagnostic::of(
                         DiagnosticKind::MissingRecMarker,
                         format!(
-                            "recursive function '{}' requires 'rec' on its declaration and definition (or 'and' in a recursive group)",
-                            functions[id].qualified_name()
+                            "{what} requires 'rec' on its declaration and definition (or 'and' in a recursive group)"
                         ),
                         functions[id].span,
                     ));

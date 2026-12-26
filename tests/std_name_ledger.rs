@@ -481,6 +481,13 @@ const LEDGER: &[Entry] = &[
     },
     Entry {
         file: "src/effects.rs",
+        function: "display_name",
+        kinds: "K2 K3",
+        names: &[],
+        class: Class::Kept(REPORT),
+    },
+    Entry {
+        file: "src/effects.rs",
         function: "expr_disjoint_with_env",
         kinds: "K5",
         names: &["ObjC.Block", "ObjC.Weak"],
@@ -1119,13 +1126,6 @@ const LEDGER: &[Entry] = &[
         kinds: "K3",
         names: &[],
         class: Class::Kept(RULE),
-    },
-    Entry {
-        file: "src/pure_rules.rs",
-        function: "shown",
-        kinds: "K3",
-        names: &[],
-        class: Class::Kept(REPORT),
     },
     Entry {
         file: "src/pure_rules.rs",

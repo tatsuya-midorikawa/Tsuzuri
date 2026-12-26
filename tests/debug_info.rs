@@ -838,3 +838,38 @@ fn answer input =
         "nested wildcard Maybe must not hardcode sentinel 2"
     );
 }
+
+#[test]
+fn gd44_tuple_assign_debug_locations_do_not_point_to_line_one() {
+    use tsuzuri::{analyze_with_edition, llvm, syntax::Edition, trap::TrapSource};
+    let source = "\
+def main :: unit -> i32 = \\() ->
+    let mut a = [1i64, 2i64]
+    let mut b = [3i64, 4i64]
+    (a, b) = (b, a)
+    do! IO.puts $\"{a[0]} {b[0]}\"
+    0
+";
+    let module = analyze_with_edition(source, Edition::E2028).unwrap();
+    let sources = [TrapSource {
+        path: "Main.tz",
+        text: source,
+    }];
+    for wasm in [false, true] {
+        let options = llvm::EmitOptions {
+            entry: llvm::Entry::Console,
+            wasm,
+            debug_output: false,
+            runtime_objects: false,
+            wasm_simd128: false,
+            allocator: llvm::Allocator::System,
+            f16: llvm::F16Path::Soft,
+        };
+        let emitted = llvm::emit_with_debug_info(&module, options, &sources, false, false).unwrap();
+        assert!(
+            !emitted.ir.contains("!DILocation(line: 1, column: 1,"),
+            "wasm={wasm}: unexpected line 1 col 1 DILocation in:\n{}",
+            emitted.ir
+        );
+    }
+}

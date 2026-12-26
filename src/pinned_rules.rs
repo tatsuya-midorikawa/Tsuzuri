@@ -1097,13 +1097,13 @@ impl<'a> Checker<'a> {
         }
         let help = if chain.len() == 1 {
             format!(
-                "uses '{handle}' directly in '{}'",
+                "uses '{handle}' directly in {}",
                 effects::shown(self.module, chain[0].0)
             )
         } else {
             let path = chain
                 .iter()
-                .map(|(id, _)| format!("'{}'", effects::shown(self.module, *id)))
+                .map(|(id, _)| effects::shown(self.module, *id))
                 .collect::<Vec<_>>()
                 .join(" -> ");
             format!("reaches '{handle}' via {path}")
@@ -1112,7 +1112,7 @@ impl<'a> Checker<'a> {
         for pair in chain.windows(2).take(crate::diagnostic::MAX_RELATED - 1) {
             diagnostic = diagnostic.related(
                 RelatedRole::ViaCall,
-                format!("calls '{}'", effects::shown(self.module, pair[1].0)),
+                format!("calls {}", effects::shown(self.module, pair[1].0)),
                 pair[0].1,
             );
         }
