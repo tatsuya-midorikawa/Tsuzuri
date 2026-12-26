@@ -3157,6 +3157,12 @@ fn collect_while_let_mutations(
                 mutated.insert(root);
             }
         }
+        // `whole_view` and `ref mut xs[a..b]` borrow the place exclusively (C08, GD89).
+        TypedExprKind::Slice { value, .. } if expr.ty.is_view() => {
+            if let Some(root) = root_local_of_place(value) {
+                mutated.insert(root);
+            }
+        }
         TypedExprKind::BorrowOperand(target) => {
             if let Some(root) = root_local_of_place(target) {
                 borrow_operands.push((root, expr.ty.clone()));
