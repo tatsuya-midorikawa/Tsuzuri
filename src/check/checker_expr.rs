@@ -123,6 +123,8 @@ impl<'a> Checker<'a> {
             families: Vec::new(),
             coverage: Vec::new(),
             shadowing_warnings: Vec::new(),
+            shorthand_fields: Vec::new(),
+            shorthand_value_fields: Vec::new(),
             contract_warnings: Vec::new(),
             range_warnings: Vec::new(),
             borrowed: BTreeSet::new(),
@@ -11261,6 +11263,8 @@ impl<'a> Checker<'a> {
             families_len: self.families.len(),
             coverage_len: self.coverage.len(),
             shadowing_warnings_len: self.shadowing_warnings.len(),
+            shorthand_fields_len: self.shorthand_fields.len(),
+            shorthand_value_fields_len: self.shorthand_value_fields.len(),
             contract_warnings_len: self.contract_warnings.len(),
             range_warnings_len: self.range_warnings.len(),
             poisoned: self.poisoned,
@@ -11339,6 +11343,9 @@ impl<'a> Checker<'a> {
         self.coverage.truncate(mark.coverage_len);
         self.shadowing_warnings
             .truncate(mark.shadowing_warnings_len);
+        self.shorthand_fields.truncate(mark.shorthand_fields_len);
+        self.shorthand_value_fields
+            .truncate(mark.shorthand_value_fields_len);
         self.contract_warnings.truncate(mark.contract_warnings_len);
         self.range_warnings.truncate(mark.range_warnings_len);
         self.poisoned = mark.poisoned;
@@ -12827,6 +12834,10 @@ impl<'a> Checker<'a> {
                     )
                 })?;
             self.note_name(&field.name, NameTarget::Field(id, index, field.shorthand));
+            if field.shorthand {
+                self.shorthand_value_fields
+                    .push((field.name.span.source, field.name.span.start));
+            }
             values.push((
                 index,
                 self.expression(&field.value, Some(&field_types[index]))?,
@@ -13520,6 +13531,10 @@ impl<'a> Checker<'a> {
                     )
                 })?;
             self.note_name(&field.name, NameTarget::Field(id, index, field.shorthand));
+            if field.shorthand {
+                self.shorthand_value_fields
+                    .push((field.name.span.source, field.name.span.start));
+            }
             values.push((
                 index,
                 self.expression(&field.value, Some(&field_types[index]))?,
@@ -16113,18 +16128,44 @@ impl<'a> Checker<'a> {
     }
 
     fn renamed_builtin_diagnostic(&self, name: &Ident, replacement: &str) -> Diagnostic {
-        Diagnostic::of(
+        let shadowed = self.local(replacement).is_some()
+            || self.type_parameters.iter().any(|parameter| {
+                parameter.strip_prefix("#?") == Some(replacement)
+                    || parameter.strip_prefix('#') == Some(replacement)
+            })
+            || self
+                .active_result
+                .as_ref()
+                .is_some_and(|active| active.cases.contains_key(replacement))
+            || self
+                .names
+                .local_function(self.module, replacement)
+                .is_some();
+        let diagnostic = Diagnostic::of(
             DiagnosticKind::RenamedBuiltin,
             format!("'{}' is now '{replacement}'", name.text),
             name.span,
-        )
-        .with_help(RENAMED_BUILTIN_HELP)
-        .fix(
-            format!("write '{replacement}'"),
+        );
+        if shadowed {
+            return diagnostic.with_help(format!(
+                "'{replacement}' is shadowed by a local binding or const parameter here; rename '{replacement}' first, then replace '{}' with '{replacement}'",
+                name.text
+            ));
+        }
+        let text = if self
+            .shorthand_value_fields
+            .contains(&(name.span.source, name.span.start))
+        {
+            format!("{}: {replacement}", name.text)
+        } else {
+            replacement.to_owned()
+        };
+        diagnostic.with_help(RENAMED_BUILTIN_HELP).fix(
+            format!("write '{text}'"),
             crate::diagnostic::Applicability::Certain,
             vec![crate::diagnostic::Edit {
                 span: name.span,
-                text: replacement.to_owned(),
+                text,
             }],
         )
     }

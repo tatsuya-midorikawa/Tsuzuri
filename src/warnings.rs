@@ -25,6 +25,7 @@ pub(super) fn function_names(names: &Names) -> BTreeSet<&str> {
 pub(super) fn unused_locals(
     function: &CheckedFunction,
     function_names: &BTreeSet<&str>,
+    shorthand_fields: &BTreeSet<(Option<usize>, usize)>,
 ) -> Vec<Diagnostic> {
     if function.origin.module != ModuleOrigin::User {
         return Vec::new();
@@ -84,12 +85,17 @@ pub(super) fn unused_locals(
             {
                 return diagnostic;
             }
+            let text = if shorthand_fields.contains(&(local.span.source, local.span.start)) {
+                format!("{}: {prefixed}", local.name)
+            } else {
+                prefixed
+            };
             diagnostic.fix(
                 format!("Prefix '{}' with '_'", local.name),
                 Applicability::Certain,
                 vec![Edit {
                     span: local.span,
-                    text: prefixed,
+                    text,
                 }],
             )
         })

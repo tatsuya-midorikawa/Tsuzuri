@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G24・C15・KS06・E19 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（修正案を適用したプログラムを、もう一度検査して実行する調査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（G24 の D2「`certain` は意味を保つ契約で、違反は出す側の欠陥」に合わせる） |
 | 影響 | `tsuzuri fix`、`check --json` の `fixes`、LSP のクイックフィックス。A は `W1001`、B は `E1040`（`renamed_builtin`） |
@@ -85,12 +85,12 @@ A と B は別の関数なので、コミットを分けられます。
 
 ## 受け入れ条件
 
-- [ ] A の `tsuzuri fix Main.tz` が 2 つの修正を適用し、4 行目が `let { x, y: _y } = p`、8 行目が `let _unrelated = 1` になる。結果は警告なしで `4` を出力する。
-- [ ] 引数・`match` のアーム・`for` の省略記法でも、`y` が `y: _y` になり、`E2008` にならない。`{ x, y: b }` は、今と同じく `y: _b` になる。
-- [ ] B のプログラムと、表の 1〜3 行目の形で、`E1040` に修正案が付かず、`tsuzuri fix` がその行を変えない。
-- [ ] 表の 4〜5 行目の形で `E2008` にならない。4 行目では、`let str = to_string n` と、ほかの関数の `to_string` は `str` に直り、`str` が見える場所の `to_string` だけが `E1040` のまま残る。
-- [ ] 新しい名前のローカル変数が見えない場所では、4 つの名前の `certain` の修正案が今と同じように付く（`let text = to_string 5` の後に `let str = 1` がある形を含む）。
-- [ ] `cargo nextest run --locked --test suite_frontend fix::` が通る。
+- [x] A の `tsuzuri fix Main.tz` が 2 つの修正を適用し、4 行目が `let { x, y: _y } = p`、8 行目が `let _unrelated = 1` になる。結果は警告なしで `4` を出力する。
+- [x] 引数・`match` のアーム・`for` の省略記法でも、`y` が `y: _y` になり、`E2008` にならない。`{ x, y: b }` は、今と同じく `y: _b` になる。
+- [x] B のプログラムと、表の 1〜3 行目の形で、`E1040` に修正案が付かず、`tsuzuri fix` がその行を変えない。
+- [x] 表の 4〜5 行目の形で `E2008` にならない。4 行目では、`let str = to_string n` と、ほかの関数の `to_string` は `str` に直り、`str` が見える場所の `to_string` だけが `E1040` のまま残る。
+- [x] 新しい名前のローカル変数が見えない場所では、4 つの名前の `certain` の修正案が今と同じように付く（`let text = to_string 5` の後に `let str = 1` がある形を含む）。
+- [x] `cargo nextest run --locked --test suite_frontend fix::` が通る。
 
 ## 対象外
 
@@ -133,8 +133,22 @@ def main :: unit -> i32 = \() ->
 
 ### 追加する受け入れ条件
 
-- [ ] 上の `Main.tz` で、`tsuzuri fix Main.tz` が 2 つの修正を適用し、5 行目が `let format = Printer { to_string: str }`、4 行目が `let _unrelated = 1` になる。結果は警告なしで `5` を出力する。
-- [ ] `{ base with to_string }` が `{ base with to_string: str }` になる。
-- [ ] `record Convert { to_int: f64 -> i64, to_float: i64 -> f64, clone_string: ref string -> string }` の `Convert { to_int, to_float, clone_string }` が `Convert { to_int: int, to_float: flt, clone_string: strdup }` になる。
-- [ ] ローカルの `str` が見える場所の `Printer { to_string }` には修正案が付かず、`tsuzuri fix` がその行を変えない。
-- [ ] ローカルの `let to_string = \(n: i64) -> $"<{n}>"` がある `Printer { to_string }` と `{ base with to_string }` は、今と同じく `E1040` にならず、ローカルの関数を使う。
+- [x] 上の `Main.tz` で、`tsuzuri fix Main.tz` が 2 つの修正を適用し、5 行目が `let format = Printer { to_string: str }`、4 行目が `let _unrelated = 1` になる。結果は警告なしで `5` を出力する。
+- [x] `{ base with to_string }` が `{ base with to_string: str }` になる。
+- [x] `record Convert { to_int: f64 -> i64, to_float: i64 -> f64, clone_string: ref string -> string }` の `Convert { to_int, to_float, clone_string }` が `Convert { to_int: int, to_float: flt, clone_string: strdup }` になる。
+- [x] ローカルの `str` が見える場所の `Printer { to_string }` には修正案が付かず、`tsuzuri fix` がその行を変えない。
+- [x] ローカルの `let to_string = \(n: i64) -> $"<{n}>"` がある `Printer { to_string }` と `{ base with to_string }` は、今と同じく `E1040` にならず、ローカルの関数を使う。
+
+## 実装と検証（2026-12-26）
+
+- A: `Checker::shorthand_fields`（`CheckerWatermark` で rollback）を追加し、`src/control.rs` のレコードパターン検査で `field.shorthand` の `(source, start)` を記録して `warnings::unused_locals` に渡すようにした。省略記法フィールドの `W1001` 修正案は `y: _y` を出力する。
+- B: `src/check/checker_expr.rs` の `renamed_builtin_diagnostic` で、新名が `self.local(replacement)` または定数の型引数（`#replacement` / `#?replacement`）に解決する場合は修正案を付けず、先の改名を案内する `help` を返すようにした。
+- B の続き（2026-12-24 追記）: `Checker::shorthand_value_fields` を追加し、レコード構築・更新で `field.shorthand` の `(source, start)` を値の検査前に記録、`renamed_builtin_diagnostic` でシャドーされていない省略記法の編集を `old: new`（タイトル `write 'old: new'`）にするようにした。
+- 文書: `src/explain/codes/E1040.md`（1,378 文字、修正案 3 件）と `docs/language/07-diagnostics.md` を更新（`docs/language.md` の再生成と `tsuzuri-docs` の `docs/compiler/diagnostics.md` 同期は統合時に実施）。
+- 回帰テスト: `tests/fix.rs`（`gc39_shorthand_field_and_shadowed_renamed_builtin_fixes`）。
+- 検証結果:
+  - `cargo fmt --all -- --check` 通過
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings` 通過
+  - `suite_frontend` (`fix::`): 26 passed（既存 25 + 新規 1）
+  - `suite_frontend` (`explain::`): 17 passed
+- 変更ファイル: `src/warnings.rs`, `src/control.rs`, `src/check.rs`, `src/check/checker_expr.rs`, `src/explain/codes/E1040.md`, `docs/language/07-diagnostics.md`, `tests/fix.rs`, `_features/_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md`。

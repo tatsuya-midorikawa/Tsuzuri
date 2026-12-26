@@ -10739,7 +10739,13 @@ impl<'a> BodyCheckContext<'a> {
             let coverage = checker.check_coverage()?;
             if function.origin.module == ModuleOrigin::User {
                 function_warnings.extend(coverage);
-                function_warnings.extend(warnings::unused_locals(&function, function_names));
+                let shorthand_fields: BTreeSet<(Option<usize>, usize)> =
+                    checker.shorthand_fields.iter().copied().collect();
+                function_warnings.extend(warnings::unused_locals(
+                    &function,
+                    function_names,
+                    &shorthand_fields,
+                ));
                 function_warnings.extend(warnings::unreachable_statements(&function));
                 function_warnings.append(&mut checker.shadowing_warnings);
                 function_warnings.append(&mut checker.contract_warnings);
@@ -13848,6 +13854,8 @@ struct CheckerWatermark {
     families_len: usize,
     coverage_len: usize,
     shadowing_warnings_len: usize,
+    shorthand_fields_len: usize,
+    shorthand_value_fields_len: usize,
     contract_warnings_len: usize,
     range_warnings_len: usize,
     poisoned: bool,
@@ -13980,6 +13988,10 @@ struct Checker<'a> {
     /// them; `check_coverage` inspects them once inference has finished.
     coverage: Vec<exhaustiveness::MatchCoverage>,
     shadowing_warnings: Vec<Diagnostic>,
+    /// GC39: starts of shorthand record pattern field bindings (`{ y }` -> `y: _y`).
+    shorthand_fields: Vec<(Option<usize>, usize)>,
+    /// GC39: starts of shorthand record literal/update fields (`{ to_string }` -> `to_string: str`).
+    shorthand_value_fields: Vec<(Option<usize>, usize)>,
     /// A21: `W1009` for the contract lines of the function being checked.
     contract_warnings: Vec<Diagnostic>,
     /// NC17: `W1014` (`negative_literal_range_bound`, `negative_literal_index`) in the function body.
