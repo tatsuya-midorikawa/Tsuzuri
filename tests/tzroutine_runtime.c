@@ -5766,6 +5766,60 @@ static void test_inject_locked(void) {
     printf("inject locked: ok\n");
 }
 
+/* ---------------------------------------------------------------- GC20: refresh P's running record on exitsyscall fast path */
+
+static _Atomic int gc20_g1_in;
+static _Atomic int gc20_g2_in;
+static _Atomic int gc20_g1_out;
+static _Atomic int gc20_fillers;
+
+static void gc20_filler(void *env) {
+    (void)env;
+    atomic_fetch_add(&gc20_fillers, 1);
+    while (!atomic_load(&gc20_g1_out)) tzr_os_yield();
+}
+
+static void gc20_g2(void *env) {
+    (void)env;
+    tsuzuri_tz_blocking_enter();
+    atomic_store(&gc20_g2_in, 1);
+    while (!atomic_load(&gc20_g1_out)) tzr_os_yield();
+    tsuzuri_tz_blocking_exit();
+}
+
+static void gc20_g1(void *env) {
+    (void)env;
+    while (atomic_load(&gc20_fillers) < tzr_sched.nprocs - 1) tzr_os_yield();
+    tsuzuri_tz_go(gc20_g2, NULL);
+    tsuzuri_tz_blocking_enter();
+    atomic_store(&gc20_g1_in, 1);
+    /* Spin without sleeping so G1 re-acquires the P while G2 is still in its blocking call. */
+    while (!atomic_load(&gc20_g2_in)) {
+    }
+    tsuzuri_tz_blocking_exit();
+    tzr_m *m = tzr_this_m();
+    tzr_g *g = m->curg;
+    uintptr_t lo = g->stack ? (uintptr_t)g->stack + g->guard_size : 0;
+    CHECK(atomic_load_explicit(&m->p->runm, memory_order_relaxed) == m);
+    CHECK(atomic_load_explicit(&m->p->run_lo, memory_order_relaxed) == lo);
+    atomic_store(&gc20_g1_out, 1);
+}
+
+static void test_blocking_record(void) {
+    tzr_start();
+    for (int round = 0; round < 200; round++) {
+        atomic_store(&gc20_g1_in, 0);
+        atomic_store(&gc20_g2_in, 0);
+        atomic_store(&gc20_g1_out, 0);
+        atomic_store(&gc20_fillers, 0);
+        void *scope = tsuzuri_tz_scope_enter();
+        for (int i = 0; i < tzr_sched.nprocs - 1; i++) tsuzuri_tz_go(gc20_filler, NULL);
+        tsuzuri_tz_go(gc20_g1, NULL);
+        tsuzuri_tz_boundary_leave(scope);
+    }
+    printf("blocking record: ok\n");
+}
+
 static void anchor_pin_worker(void *env) {
     (void)env;
     int64_t tok = anchor_new_i64(314);
@@ -5947,6 +6001,7 @@ int main(int argc, char **argv) {
     RUN("blocking_handoff_ring", test_blocking_handoff_ring());
     RUN("yield_wakes", test_yield_wakes());
     RUN("inject_locked", test_inject_locked());
+    RUN("blocking_record", test_blocking_record());
     RUN("long_sleep", test_long_sleep()); /* last: its sleeper never ends */
     printf("all passed\n");
     return 0;

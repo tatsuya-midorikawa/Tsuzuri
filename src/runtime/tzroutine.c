@@ -2897,6 +2897,8 @@ static void tzr_exitsyscall_for(tzr_m *m, int callback) {
         if (callback) atomic_fetch_add_explicit(&tzr_cb_stats.fast, 1, memory_order_relaxed);
 #endif
         m->p = p;
+        /* The SYSCALL may have been another M's after sysmon took p (ABA): refresh runm/run_lo/run_hi (GC20). */
+        if (atomic_load_explicit(&p->runm, memory_order_relaxed) != m) tzr_p_running(p, m, m->curg);
         return;
     }
     /* sysmon took it. The caller reads the call's error number after this (net.c, an extern's C). */

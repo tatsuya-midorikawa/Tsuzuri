@@ -244,22 +244,50 @@ fn values _ =
         plain_chains = plain_chains + chain (3000000 * round)
     $"values: {Atomic.load (Arc.get (ref fibs))} {Atomic.load (Arc.get (ref sums))} {Atomic.load (Arc.get (ref chains))} plain: {plain_fibs} {plain_sums} {plain_chains}"
 
-// The case is told by the length of its name: busy (4), tight (5), values (6), inlined (7),
-// dyn_spin (8), drop_spin (9), scope_spin (10), closure_spin (12).
-def run :: i64 -> string
-fn run length =
-    if length == 4 then busy ()
-    elif length == 5 then tight ()
-    elif length == 6 then values ()
-    elif length == 7 then inlined ()
-    elif length == 8 then dyn_spin ()
-    elif length == 9 then drop_spin ()
-    elif length == 10 then scope_spin ()
-    elif length == 12 then closure_spin ()
-    else "usage: busy|values|tight|inlined|dyn_spin|drop_spin|scope_spin|closure_spin"
+// GC20: after returning from a blocking call (File.read_all) via the ABA fast path of
+// tzr_exitsyscall_for, a tight loop must still be preempted by SIGURG.
+def after_call_work :: ref Atomic<bool> -> unit = \stop ->
+    while not (Atomic.load stop) do
+        ()
+
+def after_call :: unit -> string
+fn after_call _ =
+    let! made = File.write_all "gc20.bin" (Array.create 100000 7ubyte)
+    let stop = Arc.new (Atomic.create false)
+    let done = Arc.new (Atomic.create 0i64)
+    let count = 30 * Routine.max_procs ()
+    for _k in 0 ..< count do
+        let mine = Arc.share (ref stop)
+        let my_done = Arc.share (ref done)
+        tzroutine {
+            let! _input = File.read_all "gc20.bin"
+            after_call_work (Arc.get (ref mine))
+            let _n = Atomic.fetch_add (Arc.get (ref my_done)) 1i64
+        }
+    tzroutine {
+        Time.sleep (200 * Time.millisecond())
+        Atomic.store (Arc.get (ref stop)) true
+    }
+    while Atomic.load (Arc.get (ref done)) < count do
+        Routine.yield ()
+    if Result.is_ok (ref made) then "after_call: ok" else "after_call: err"
+
+// The case is told by its name (falling back to length for the original TZ10 cases).
+def run :: ref string -> string
+fn run name =
+    if name == "after_call" then after_call ()
+    elif name.length == 4 then busy ()
+    elif name.length == 5 then tight ()
+    elif name.length == 6 then values ()
+    elif name.length == 7 then inlined ()
+    elif name.length == 8 then dyn_spin ()
+    elif name.length == 9 then drop_spin ()
+    elif name.length == 10 then scope_spin ()
+    elif name.length == 12 then closure_spin ()
+    else "usage: busy|values|tight|inlined|dyn_spin|drop_spin|scope_spin|closure_spin|after_call"
 
 def main :: Array<string> -> i32
 fn main args =
-    let text = if args.length < 1 then "usage: busy|values|tight|inlined|dyn_spin|drop_spin|scope_spin|closure_spin" else run args[args.length - 1].length
+    let text = if args.length < 1 then "usage: busy|values|tight|inlined|dyn_spin|drop_spin|scope_spin|closure_spin|after_call" else run (ref args[args.length - 1])
     do! IO.puts text
     0
