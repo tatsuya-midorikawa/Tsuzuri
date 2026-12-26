@@ -280,5 +280,5 @@ let cex_assigned_index_twice : unit =
 - 一括代入が代入しないローカル変数を添字にした 2 つのターゲットの間で、別のターゲットの添字の式がその変数へ代入する形（`(xs[i], ys[{ i = 2; 0 }], xs[i]) = (10, 5, 20)`）。2 つの `xs[i]` は別の要素ですが、今は `E1014` になります。この拒否は今の動作で、この修正では変えません。
 - 開始位置が定数でないスライスと、開始位置が 0 以外でキーが変数のスライス。「進め方」2 のとおり `DynamicIndex` として扱い、受理のままにします。
 - 所有権検査側が配列の全要素を 1 つの場所 `ELEMENT` として扱う設計の変更。
-- `let mut` レコードのフィールドへの複合代入が `E1014`・`E1012` で拒否される問題（[GA81](GA81-compound-assignment-to-let-mut-record-field.md)）。
+- `let mut` レコードのフィールドへの複合代入が `E1014`・`E1012` で拒否される問題（[GA81](_completed/GA81-compound-assignment-to-let-mut-record-field.md)）。
 - キャプチャした `let mut` への書き込みの `E1014` に付く note の文言（[GA86](GA86-e1014-note-for-captured-let-mut.md)）。

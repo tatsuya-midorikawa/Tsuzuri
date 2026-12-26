@@ -7,9 +7,9 @@
 | 優先度 | P2（`Array.iter` を包むだけの関数や `List.fold` という普通のコードが拒否される。誤ったコードは受理しない。別の書き方で回避できる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A52・GA29・GA46・GA47・PR52・GA74・GA86 |
-| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 親 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（A は Lean 4 のモデルと実際の検査を比べる途中で見つけ、別の担当が最初から再現して確かめた。B はその確認中に見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（A52 が決めた条件を満たすコールバックを受理する修正で、受理していたプログラムの意味は変わらない） |

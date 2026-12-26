@@ -7,9 +7,9 @@
 | 優先度 | P2（A と B は、同じプログラムの `Drop` の順が最適化レベルで変わる。C〜E は P3。どれも値は 1 回だけ解放され、解放した値を読まない） |
 | 規模 | L |
 | 依存 | – |
-| 後続 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | GA30・PR27・PR70・PM04・PM18・B07・A25・GA83・GA70 |
-| 親 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 親 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと実行結果の比較、乱数で作ったプログラム、仕様の文の実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。起票のときは、修正を試していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（コールバックの特殊化を 1 つも減らさずに、利用者のコードを実行する解放の順だけを仕様に合わせる）・D2（再帰共用体の仕様に、実際の順を書く）・D3（途中で抜けたリテラルの要素を、1 つのループで後ろから解放する）・D4 と D5（仕様を実装に合わせる） |

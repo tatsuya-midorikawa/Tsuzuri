@@ -7,9 +7,9 @@
 | 優先度 | P2（属性を付けた正しい関数が拒否されるが、生成されるコードは正しく、仮引数の `own` を外す書き換えで回避できる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 関連 | [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 4 で関数値の入れ物の転送をループにし、`borrows_forwarded_carrier` を `src/copies.rs` へ接続した）, [A15](A15-copy-cost-visibility.md)（`copies::sites` と `W1006`）, [A20](A20-effect-summary-and-checked-attributes.md)（`@no_alloc`・`@no_copy` と `E1031`）, [GA58](GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md)（同じ `sites_of` で、実際の複製が一覧から漏れた件）, [PR77](../../_perfs/PR77-pipeline-last-use-copies.md)・[GD05](../GD05-simplify-inlined-lambda-copies.md)（`sites_of` が使う「最後の使用」と「1 回だけ使う変数」の判定を変える。`tail_borrowed` の条件は変えないので、このチケットの誤った項目は残る。どの順に直してもよい）, [GB27](../GB27-tail-jump-forwarded-parameter-drop-order.md)（同じ `emit_self_tail_jump` の、64 バイトを超える仮引数の解放の順） |
-| 親 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 関連 | [PR69](../../_perfs/_completed/PR69-self-tail-loop-normalization-before-analyses.md)（Phase 4 で関数値の入れ物の転送をループにし、`borrows_forwarded_carrier` を `src/copies.rs` へ接続した）, [A15](A15-copy-cost-visibility.md)（`copies::sites` と `W1006`）, [A20](A20-effect-summary-and-checked-attributes.md)（`@no_alloc`・`@no_copy` と `E1031`）, [GA58](GA58-when-guard-lambda-capture-copy-missing-from-copy-inventory.md)（同じ `sites_of` で、実際の複製が一覧から漏れた件）, [PR77](../../_perfs/_completed/PR77-pipeline-last-use-copies.md)・[GD05](GD05-simplify-inlined-lambda-copies.md)（`sites_of` が使う「最後の使用」と「1 回だけ使う変数」の判定を変える。`tail_borrowed` の条件は変えないので、このチケットの誤った項目は残る。どの順に直してもよい）, [GB27](../GB27-tail-jump-forwarded-parameter-drop-order.md)（同じ `emit_self_tail_jump` の、64 バイトを超える仮引数の解放の順） |
+| 親 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:6452`・`:6862` と `docs/architecture.md:886` のとおりに複製の一覧を作る修正で、言語仕様と診断コードは変えない） |
@@ -197,7 +197,7 @@ let _ = assert_norm (copy_free [cex_w] = true /\ accepts [cex_w] = false)
 
 - `return` を付けた自己呼び出しの扱い。`docs/language.md:6458` が「明示的な `return f x` は従来どおり通常の呼び出しです。」と定めているので、そこでの複製は本当の複製です。
 - 呼び出すだけの関数値の読み取り（`def g :: own (i64 -> i64) -> i64 = \f -> f 1 + f 2` の 1 つ目の `f`）が、知識グラフの `copy_sites` に `environment` として出ること。自己末尾呼び出しと関係なく出ていて、`E1031` と `W1006` には出ません。
-- 生成コードに実際にある、なくせる複製は扱いません。`|>` の左辺で最後の使用が複製になる件は [PR77](../_perfs/PR77-pipeline-last-use-copies.md)、後ろにループがあると 1 回だけの使用が複製になる件は [GD05](GD05-simplify-inlined-lambda-copies.md)、`while let head :: tail` のループで残りのリストが複製される件は [PR95](../_perfs/PR95-list-tail-consumed-in-loops-copies-the-rest.md) で扱います。
+- 生成コードに実際にある、なくせる複製は扱いません。`|>` の左辺で最後の使用が複製になる件は [PR77](../../_perfs/_completed/PR77-pipeline-last-use-copies.md)、後ろにループがあると 1 回だけの使用が複製になる件は [GD05](GD05-simplify-inlined-lambda-copies.md)、`while let head :: tail` のループで残りのリストが複製される件は [PR95](../../_perfs/_completed/PR95-list-tail-consumed-in-loops-copies-the-rest.md) で扱います。
 - 効果の検査が、実行されない `Drop` を数えて `E1031` を出す件は [GC36](GC36-effect-check-counts-drops-that-never-run.md) で扱います。複製の一覧とは別の判定です。
 - どの呼び出しがループになるかは変えません。簡約器が末尾呼び出しの種類を変える件は [GB34](_completed/GB34-simplifier-keeps-tail-call-kinds.md) で扱います。
 - `&&`・`||` の右辺の自己末尾呼び出しの解放の計画は、[PR74](../../_perfs/PR74-drop-plan-short-circuit-self-tail.md) で扱います。

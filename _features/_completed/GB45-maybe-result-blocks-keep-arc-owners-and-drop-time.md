@@ -7,9 +7,9 @@
 | 優先度 | P2（メモリ安全性には影響せず、どの経路でも同じ結果になる。違いが見えるのは、`Arc.strong_count`・`Arc.try_unwrap` の結果を使うプログラムと、`Drop` の本体が動く時点だけである） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | PM29・PR65・PR66・PM09 |
-| 親 | [PW18](../../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 親 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。展開をやめる案の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を書き直した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`Maybe { }`・`Result { }` の継続を呼び出し側の制御フローとして実行する今の動作を残し、所有者の数と解放の時点を仕様に定める。`return!` の再帰は、深さによらないスタックのままである |

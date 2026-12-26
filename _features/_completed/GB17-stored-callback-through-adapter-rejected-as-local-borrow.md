@@ -7,9 +7,9 @@
 | 優先度 | P2（コールバックを登録する関数をレコードや型注釈付きの変数に入れるだけで拒否され、診断は利用者のコードにない「the lambda」を原因に挙げる。登録する関数の引数を `own` にすれば避けられる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A31・GA29 |
-| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 親 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（借用検査に小さいプログラムを与えて仕様と比べる調査で見つけ、別の担当が最初から再現して原因を突き止めた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が受理する呼び出しを受理する修正で、言語の意味も文書の約束も変えない） |

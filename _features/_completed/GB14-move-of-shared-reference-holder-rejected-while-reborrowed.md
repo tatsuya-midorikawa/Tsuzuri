@@ -7,9 +7,9 @@
 | 優先度 | P2（参照を集める `Vec` や、文字列への参照を持つパーサーの状態を関数に渡す普通のコードが拒否される。誤ったコードは受理しない。順番を変えるなどの回避策がある） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A28・A13・G86・C12 |
-| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 親 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が禁止していない move を受理する修正で、言語の意味も文書の約束も変えない） |

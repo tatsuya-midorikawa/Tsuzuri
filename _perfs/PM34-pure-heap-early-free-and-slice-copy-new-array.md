@@ -8,7 +8,7 @@
 | 規模 | M |
 | 依存 | – |
 | 後続 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
-| 関連 | [PR13](_completed/PR13-zero-init-array-calloc-and-memset.md)・[PR62](_completed/PR62-static-drop-plan-for-moved-values.md)・[GB91](../_features/GB91-drop-order-spec-and-implementation-mismatches.md)・[PR74](PR74-drop-plan-short-circuit-self-tail.md)・[PR85](PR85-drop-code-inlined-per-site.md) |
+| 関連 | [PR13](_completed/PR13-zero-init-array-calloc-and-memset.md)・[PR62](_completed/PR62-static-drop-plan-for-moved-values.md)・[GB91](../_features/_completed/GB91-drop-order-spec-and-implementation-mismatches.md)・[PR74](PR74-drop-plan-short-circuit-self-tail.md)・[PR85](PR85-drop-code-inlined-per-site.md) |
 | 親 | [PW29](PW29-wave29-blood-benchmark-performance-and-incremental-check.md) |
 | 状態 | todo |
 | 起票 | 2026-12-25（Blood `v0.0.22` 横断ベンチマーク比較・HEAD `15d56e32` / `2026.12.22+stable.1` / Apple M1 Max / `generic` 計測と `src/` 監査から起票） |
@@ -38,7 +38,7 @@
 ## 進め方
 
 1. **純粋ヒープバッファの最終使用直後 `@tz.free`（`src/llvm_drop_plan.rs`）**:
-   - 対象を「利用者 `Drop`・`Rc`/`Arc`・外部ハンドル（ObjC/COM/`File` 等）・関数値を含まない `Array` / `Vec` / `String` / `Utf8String` の静的ローカル」に厳格に限定する（[GB91](../_features/GB91-drop-order-spec-and-implementation-mismatches.md) の `Drop` 順と無関係）。
+   - 対象を「利用者 `Drop`・`Rc`/`Arc`・外部ハンドル（ObjC/COM/`File` 等）・関数値を含まない `Array` / `Vec` / `String` / `Utf8String` の静的ローカル」に厳格に限定する（[GB91](../_features/_completed/GB91-drop-order-spec-and-implementation-mismatches.md) の `Drop` 順と無関係）。
    - 同一ブロック内の後続に確保が存在し、かつ残りの読み取りおよび推移的借用がゼロになった地点で `@tz.free` を発行し、`DropPlan` 上で移動済み（スコープ末尾の解放を省略）にマークする。
    - `Alloc.since` の `used.frees` 期待値と WASM `--wasm-max-memory` トラップ位置を保つため、`--allocator counting` および `wasm_limited_heap` では無効化する。
 2. **恒等添字複写 `NewArray` の `@llvm.memcpy` 化（`src/llvm/emitter_expr.rs:3791`）**:

@@ -7,9 +7,9 @@
 | 優先度 | P2（A は、直す文が分からず、ファイルを分けると別のファイルを指す。`-g` のビルドでは、タプル代入のたびにデバッガーが 1 行目に戻る。B だけなら P3 で、位置と拒否の理由は正しい） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 後続 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A19・A20・A21・A31・B14・G16 |
-| 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
+| 親 | [PW18](../../_perfs/_completed/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（A は Lean 4 の借用検査のモデルとコンパイラの判定を比べて、B は効果の属性の診断を読んで見つけた。どちらの診断も別の担当が再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（A は仕様のとおりの位置にする修正、B は仕様が決めていない表示名の修正。受理する範囲と、`-g` を付けない生成コードは変わらない） |
