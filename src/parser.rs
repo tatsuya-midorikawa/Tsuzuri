@@ -5826,6 +5826,23 @@ impl Parser<'_> {
         self.make(ExprKind::Computation(builder, Box::new(body)), span, depth)
     }
 
+    /// Whether the token after the keyword at `index` is the `!` of `return!`, `yield!`, `do!` or
+    /// `match!`, and not a prefix `!` of the operand (GD94).
+    fn keyword_bang(&self, index: usize) -> bool {
+        let (Some(keyword), Some(bang)) = (self.tokens.get(index), self.tokens.get(index + 1))
+        else {
+            return false;
+        };
+        bang.kind == TokenKind::Bang
+            && (bang.span.start == keyword.span.end
+                // `tsuzuri fmt` wrote `match! e` as `match ! e` before GD94.
+                || (keyword.kind == TokenKind::Match
+                    && self
+                        .tokens
+                        .get(index + 2)
+                        .is_some_and(|next| next.span.start > bang.span.end)))
+    }
+
     fn implicit_computation_ahead(&self, indent: Option<usize>) -> bool {
         let mut depth = 0usize;
         let mut statement = true;
@@ -5861,15 +5878,9 @@ impl Parser<'_> {
                 }
                 if statement {
                     if matches!(token.kind, TokenKind::Do | TokenKind::Yield)
-                        || (token.kind == TokenKind::Return
-                            && self
-                                .tokens
-                                .get(self.position + offset + 1)
-                                .is_some_and(|next| {
-                                    next.kind == TokenKind::Bang
-                                        && next.span.start == token.span.end
-                                }))
-                        || ((matches!(token.kind, TokenKind::Let | TokenKind::Match)
+                        || (matches!(token.kind, TokenKind::Return | TokenKind::Match)
+                            && self.keyword_bang(self.position + offset))
+                        || ((token.kind == TokenKind::Let
                             || self.use_binding_at(self.position + offset))
                             && self
                                 .tokens
@@ -6242,27 +6253,28 @@ impl Parser<'_> {
         if self.continues_group_statement() {
             return self.recursive_statement(start, after_rec);
         }
-        if self.at(&TokenKind::Match)
-            && self
-                .tokens
-                .get(self.position + 1)
-                .is_some_and(|token| token.kind == TokenKind::Bang)
-        {
+        if self.at(&TokenKind::Match) && self.keyword_bang(self.position) {
             return self.computation_match();
         }
         let mut do_keyword = false;
         let kind = if self.eat(&TokenKind::Let) {
             self.computation_binding(start)?
-        } else if self.eat(&TokenKind::Do) {
-            if self.eat(&TokenKind::Bang) {
+        } else if self.at(&TokenKind::Do) {
+            let bang = self.keyword_bang(self.position);
+            self.take();
+            if bang {
+                self.take();
                 self.do_statement()?
             } else {
                 do_keyword = true;
                 ComputationStatementKind::Expression(self.expression_inner(0, true, true)?)
             }
         } else if self.at(&TokenKind::Return) || self.at(&TokenKind::Yield) {
+            let from = self.keyword_bang(self.position);
             let returns = self.take().kind == TokenKind::Return;
-            let from = self.eat(&TokenKind::Bang);
+            if from {
+                self.take();
+            }
             let operation = match (returns, from) {
                 (true, false) => "Return",
                 (true, true) => "ReturnFrom",

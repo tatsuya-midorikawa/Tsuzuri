@@ -1098,9 +1098,21 @@ fn b11_formats_early_return_idempotently() {
             "def guard_check :: bool -> i64 -> bool = \\flag n ->\n    if n < 0 then\n        return !flag\n    flag\n",
             "def finish_early :: bool -> unit = \\stop ->\n    if stop then\n        return\n    ()\n",
             "def in_comp :: Maybe<i64> -> Maybe<i64> = \\m ->\n    Maybe {\n        return! m\n    }\n",
+            "def is_odd :: i64 -> bool = \\n ->\n    let even = n % 2 == 0\n    return !even\n",
+            "def pick :: bool -> i64 = \\ok ->\n    match !ok with\n    | true -> 1\n    | false -> 2\n",
+            "def in_builder :: bool -> Maybe<bool> = \\flag ->\n    Maybe {\n        yield !flag\n        do !flag |> ignore\n        return !flag\n    }\n",
+            "def match_bang :: Maybe<bool> -> Maybe<i64> = \\m ->\n    Maybe {\n        match! m with\n        | true -> return 1\n        | false -> return 2\n    }\n",
         ] {
             assert_eq!(formatted_in(source, edition), source, "{edition:?}");
         }
+        assert_eq!(
+            formatted_in(
+                "def f :: Maybe<bool> -> Maybe<i64> = \\m ->\n    Maybe {\n        match ! m with\n        | true -> return 1\n        | false -> return 2\n    }\n",
+                edition,
+            ),
+            "def f :: Maybe<bool> -> Maybe<i64> = \\m ->\n    Maybe {\n        match! m with\n        | true -> return 1\n        | false -> return 2\n    }\n",
+            "{edition:?}"
+        );
     }
 }
 
@@ -1446,4 +1458,48 @@ def check :: Wrap -> Maybe<Wrap> -> i64 -> i64 -> i64 = \\w mw lo value ->
         ast_fingerprint(parser::parse(source).unwrap()),
         ast_fingerprint(parser::parse(&first.formatted).unwrap()),
     );
+}
+
+#[test]
+fn gd94_spaced_bang_matches_parenthesized_ast() {
+    for (spaced, grouped) in [
+        (
+            "def f :: i64 -> bool = \\n ->\n    let even = n % 2 == 0\n    return !even\n",
+            "def f :: i64 -> bool = \\n ->\n    let even = n % 2 == 0\n    return (!even)\n",
+        ),
+        (
+            "def f :: bool -> i64 = \\ok ->\n    match !ok with\n    | true -> 1\n    | false -> 2\n",
+            "def f :: bool -> i64 = \\ok ->\n    match (!ok) with\n    | true -> 1\n    | false -> 2\n",
+        ),
+        (
+            "def f :: bool -> Maybe<bool> = \\ok -> Maybe {\n    let! _ = Some 1\n    return !ok\n}\n",
+            "def f :: bool -> Maybe<bool> = \\ok -> Maybe {\n    let! _ = Some 1\n    return (!ok)\n}\n",
+        ),
+        (
+            "def f :: bool -> IO<unit> = \\ok -> IO {\n    do !ok |> ignore\n    return ()\n}\n",
+            "def f :: bool -> IO<unit> = \\ok -> IO {\n    do (!ok) |> ignore\n    return ()\n}\n",
+        ),
+        (
+            "def f :: bool -> Flow<bool> = \\flag -> Flow {\n    yield !flag\n}\n",
+            "def f :: bool -> Flow<bool> = \\flag -> Flow {\n    yield (!flag)\n}\n",
+        ),
+        (
+            "def f :: bool -> bool = \\even ->\n    return /* c */ !even\n",
+            "def f :: bool -> bool = \\even ->\n    return (!even)\n",
+        ),
+        (
+            "def f :: bool -> Maybe<bool> = \\even -> Maybe {\n    let! _ = Some 1\n    return\n        !even\n}\n",
+            "def f :: bool -> Maybe<bool> = \\even -> Maybe {\n    let! _ = Some 1\n    return (!even)\n}\n",
+        ),
+        (
+            "let f = \\(n: i64) ->\n    let even = n % 2 == 0\n    return !even\n",
+            "let f = \\(n: i64) ->\n    let even = n % 2 == 0\n    return (!even)\n",
+        ),
+    ] {
+        assert_eq!(
+            ast_fingerprint(parser::parse(spaced).unwrap()),
+            ast_fingerprint(parser::parse(grouped).unwrap()),
+            "{spaced}"
+        );
+    }
 }

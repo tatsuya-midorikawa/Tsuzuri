@@ -937,6 +937,121 @@ Debug.print (keep (Maybe.Some 7))
     }
     console.log("Computations: GD81 discarded brace-block IO binds passed at -O0 and -O3");
   }
+
+  // GD94: spaced `!` after `return`/`yield`/`do`/`match` is unary logical negation while
+  // `match ! value with` remains `match!` for pre-GD94 formatted sources.
+  const gd94Dir = join(temporary, "gd94");
+  mkdirSync(gd94Dir);
+  writeFileSync(join(gd94Dir, "Identity.tc"), readFileSync(join(fixture, "Identity.tc"), "utf8"));
+  writeFileSync(join(gd94Dir, "Main.tz"), String.raw`
+record Guard { id: i64 }
+instance Drop<Guard> { fn drop g = Debug.print $"drop{g.id}" }
+
+def is_odd :: i64 -> bool = \n ->
+    let even = n % 2 == 0
+    return !even
+def pick :: bool -> i64 = \ok ->
+    match !ok with
+    | true -> 1
+    | false -> 2
+def flip :: bool -> Maybe<bool> = \ok -> Maybe {
+    let! _ = Some 1
+    return !ok
+}
+def spaced :: bool -> bool = \flag -> Identity {
+    let! seen = flag
+    return !seen
+}
+def grouped :: bool -> bool = \flag -> Identity {
+    let! seen = flag
+    return (!seen)
+}
+def held :: unit -> Maybe<i64> = \() -> Maybe {
+    use ! guard = Some (Guard { id: 7 })
+    return guard.id
+}
+def bound :: Maybe<i64> -> Maybe<i64> -> Maybe<i64> = \a b -> Maybe {
+    let ! x = a
+    and ! y = b
+    return x + y
+}
+def chosen :: Maybe<bool> -> Maybe<i64> = \m -> Maybe {
+    match ! m with
+    | true -> return 1
+    | false -> return 2
+}
+def glued :: Maybe<bool> -> Maybe<i64> = \m ->
+    let! seen = m
+    do! Some ()
+    match! Some (!seen) with
+    | true -> return! Some 1
+    | false -> return 2
+def early :: bool -> bool = \flag ->
+    if flag then
+        return ! flag
+    let r = match ! flag with
+    | true -> 1
+    | false -> 2
+    r == 1
+
+def main :: unit -> i32 = \() ->
+    Debug.print (is_odd 3)
+    Debug.print (pick true)
+    Debug.print (flip true)
+    Debug.print (spaced true)
+    Debug.print (grouped true)
+    Debug.print (held ())
+    Debug.print (bound (Some 3) (Some 4))
+    Debug.print (chosen (Some true))
+    Debug.print (glued (Some true))
+    Debug.print (early true)
+    Debug.print (early false)
+    0
+`);
+  const gd94Expected = [
+    "true", "2", "Some false", "false", "false",
+    "drop7", "Some 7", "Some 7", "Some 1", "Some 2", "false", "true",
+  ];
+  for (const optimization of [0, 3]) {
+    const ran = cli(["run", gd94Dir, `-O${optimization}`]);
+    assert.deepEqual(ran.stderr.trim().split(/\r?\n/), gd94Expected, `GD94 native -O${optimization}`);
+    const gd94Wasm = join(temporary, `gd94-${optimization}.wasm`);
+    cli(["build", gd94Dir, "--target", "wasm32", "--debug-output", `-O${optimization}`, "-o", gd94Wasm]);
+    const printed = [];
+    let instance;
+    instance = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(gd94Wasm)), { tsuzuri_debug: { write(pointer, length) {
+      printed.push(Buffer.from(new Uint8Array(instance.exports.memory.buffer, pointer, Number(length))).toString("utf8"));
+    } } });
+    assert.equal(instance.exports.tsuzuri_main(), 0);
+    assert.deepEqual(printed, gd94Expected, `GD94 WASM -O${optimization}`);
+  }
+  const gd94Fmt = join(temporary, "gd94-fmt.tz");
+  writeFileSync(gd94Fmt, [
+    "def is_odd :: i64 -> bool = \\n ->",
+    "    let even = n % 2 == 0",
+    "    return !even",
+    "",
+    "def pick :: bool -> i64 = \\ok ->",
+    "    match !ok with",
+    "    | true -> 1",
+    "    | false -> 2",
+    "",
+    "def flip :: bool -> Maybe<bool> = \\ok ->",
+    "    Maybe {",
+    "        let! _ = Some 1",
+    "        return !ok",
+    "    }",
+    "",
+    "def chosen :: Maybe<bool> -> Maybe<i64> = \\m ->",
+    "    Maybe {",
+    "        match! m with",
+    "        | true -> return 1",
+    "        | false -> return 2",
+    "    }",
+    "",
+  ].join("\n"));
+  cli(["fmt", "--check", gd94Fmt]);
+  console.log("Computations: GD94 spaced bang passed at -O0 and -O3");
 } finally {
   rmSync(temporary, { recursive: true, force: true });
 }

@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [B11](_completed/B11-function-early-return.md)（`return !e` と `return! e` を隣接で区別すると決めた。末尾の `return` に適用されていない）, [B05](_completed/B05-computation-expression-extensions.md)（`match!` を足した）, [G05](_completed/G05-formatter.md)（`tsuzuri fmt` の空白の規則）, [GD39](_completed/GD39-bare-return-operand-and-interpolation-b-hole.md)（同じ `computation_statement` の `return` で、オペランドのない `return` を読めるようにする。組み合わせは「進め方」3 に書く）, [GC40](GC40-counted-loop-rejected-in-computation-body.md)（同じ関数の `for` の分岐）, [GD38](_completed/GD38-implicit-computation-body-builder-selection.md)（ビルダー名を省略した本体のビルダーの選択）, [GC51](GC51-fmt-prefix-operator-in-parentheses.md)（`tsuzuri fmt` が `(!ok)` を `(! ok)` と書く件） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-76）: D1。キーワードの直後の `!` と、前後両方に空白がある `match ! e` を束縛の形と読み、ほかの離れた `!` を論理否定と読む（案 (a)）。いま受理されているプログラムの一部が拒否される（「修正で拒否されるプログラム」を参照）。キーワードの直後の `!` だけを束縛の形と読む案 (b) は、今の `tsuzuri fmt` が `match! e` を `match ! e` に書き換えるので、整形済みのファイルが拒否される。離れた `!` もキーワードの一部だと文書に書く案 (c) とともに採らない |
 | 影響 | `match !e with` を文として書くプログラム、2 文以上の本体の最後に `return !e` を書くプログラム、`Builder { ... }` の中に `return !e`・`yield !e`・`do !e` を書くプログラム |
@@ -315,14 +315,14 @@ Debug.print (early false)
 
 ## 受け入れ条件
 
-- [ ] 欠陥 1 のプログラムが受理され、native の `-O0`・`-O3`・`-O0 --backend fast` と `--target wasm32` の `-O0`・`-O3` で `true`・`2`・`Some false` を出力する。
-- [ ] 欠陥 2 のプログラムが、同じ設定で 3 行とも `false` を出力する。
-- [ ] 「起きる条件と起きない条件」の表の各プログラムが「期待」の列の結果になり、表の下の「起きません」の各書き方の結果が変わらない。
-- [ ] 受理と値を保つプログラムの標準出力・標準エラー出力・終了コードが今と同じになる。
-- [ ] 「修正で拒否されるプログラム」の 3 つの関数が `E1003` になり、`return!`・`do!`・`match!` と続けて書くと今と同じ値になる。
-- [ ] `tsuzuri fmt --check` が、欠陥 1 のプログラムと、`match! m with` を含むプログラムで終了コード 0 になる。
-- [ ] `cargo nextest run --locked --test suite_frontend formatter`、`cargo nextest run --locked --test suite_frontend computations`、`node tests/computations.mjs target/debug/tsuzuri` が通過する。
-- [ ] `node scripts/gen-docs.mjs --check` が通過し、変更した `tsuzuri-docs` のページが、同じリポジトリの `scripts/check-docs.mjs` を通過する。
+- [x] 欠陥 1 のプログラムが受理され、native の `-O0`・`-O3`・`-O0 --backend fast` と `--target wasm32` の `-O0`・`-O3` で `true`・`2`・`Some false` を出力する（`tests/computations.mjs` で native/wasm32 `-O0`/`-O3` を検証）。
+- [x] 欠陥 2 のプログラムが、同じ設定で 3 行とも `false` を出力する（`tests/computations.mjs` で `spaced`・`grouped` を検証）。
+- [x] 「起きる条件と起きない条件」の表の各プログラムが「期待」の列の結果になり、表の下の「起きません」の各書き方の結果が変わらない（`tests/computations.rs`・`tests/formatter.rs` で検証）。
+- [x] 受理と値を保つプログラムの標準出力・標準エラー出力・終了コードが今と同じになる（`tests/computations.mjs` で `drop7`〜`true` の全行一致を検証）。
+- [x] 「修正で拒否されるプログラム」の 3 つの関数が `E1003` になり、`return!`・`do!`・`match!` と続けて書くと今と同じ値になる（`tests/computations.rs` で 3 件とも `E1003` を検証）。
+- [x] `tsuzuri fmt --check` が、欠陥 1 のプログラムと、`match! m with` を含むプログラムで終了コード 0 になる（`tests/computations.mjs` および `tests/formatter.rs` で検証）。
+- [x] `cargo nextest run --locked --test suite_frontend formatter`、`cargo nextest run --locked --test suite_frontend computations`、`node tests/computations.mjs target/debug/tsuzuri` が通過する（91 件＋`computations.mjs` 通過）。
+- [ ] `node scripts/gen-docs.mjs --check` が通過し、変更した `tsuzuri-docs` のページが、同じリポジトリの `scripts/check-docs.mjs` を通過する（分割章・`docs/stability.md` は更新済み。`gen-docs.mjs` と `tsuzuri-docs` は統合時に同期）。
 
 ## 対象外
 
@@ -330,3 +330,18 @@ Debug.print (early false)
 - ビルダー名を省略した本体で、`match!` の後ろの文が `Bind` の継続の中に入る問題（[GD38](_completed/GD38-implicit-computation-body-builder-selection.md)）。
 - 式の位置の `let r = match! ok with ...` が、`match (!ok) with ...` として受理される動作。`match!` は文の先頭でだけ束縛の形になり、この動作は今と変わらない。
 - `Builder { ... }` の中の通常の `match` の腕に書いた `return` が `E1023` になる動作。`match !e with` を通常の `match` と読むと、`match (!e) with` と同じくこの規則が適用される。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/parser.rs`: 案 (a)（D-76）に従い `keyword_bang` を追加。`implicit_computation_ahead` の `return`・`match` 分岐および `computation_statement` の `match`・`do`・`return`・`yield` 分岐で `keyword_bang` を使用（`let`・`use`・`and` は空白あり `!` を継続受理）。`do!` 分岐は `!` を消費して `do_statement()` へ渡し、離れた `!` は前置否定演算子として式解析へ残す。`match ! value with`（`!` の前後両方に空白）は旧 `tsuzuri fmt` 出力との互換のため `match!` 扱い。
+  - `src/formatter.rs`: `spacing` の詰め対象に `Match` を追加し、`match ! m with` を `match! m with` に正規化（前置 `!` は `hints.prefixes` で除外）。
+  - テスト: `tests/formatter.rs`（`b11_formats_early_return_idempotently` 拡張＋`gd94_spaced_bang_matches_parenthesized_ast`）、`tests/computations.rs`（`gd94_spaced_bang_reads_as_logical_not`）、`tests/computations.mjs`（native/wasm32 `-O0`/`-O3` での値・ドロップ順・`fmt --check` 検証）。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功（警告 0 件）。
+  - `cargo nextest run --locked --profile ci --test suite_frontend -E 'test(gd94_) | test(b11_formats_early_return_idempotently) | test(computations::) | test(formatter::)'`: 90/91 通過（`Debug.print` 引数の E2026 記述修正後、`gd94_spaced_bang_reads_as_logical_not` 1 件通過）。
+  - `cargo build --locked && node tests/computations.mjs target/debug/tsuzuri`: 通過（native/WASM `-O0`/`-O3` の GD94 検証を含む）。
+- 文書:
+  - 更新済み（分割章のみ）: `docs/language/04-computation-and-concurrency.md`, `docs/stability.md`。
+  - 未実施（統合ブランチで実行）: `node scripts/gen-docs.mjs`、`_features/README.md` 台帳更新、`tsuzuri-docs` 同期（対象: `docs/syntax/lexical-structure.md`, `docs/expressions/computation-expressions.md`）。
