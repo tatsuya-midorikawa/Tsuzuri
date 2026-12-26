@@ -138,6 +138,7 @@ pub(super) fn synthesize_soa_records(
             field_targets: Vec::new(),
             size: None,
             recursive: Default::default(),
+            facts: Default::default(),
         });
     }
 }

@@ -79,7 +79,7 @@ pub(crate) mod pure_rules;
 #[path = "recursion.rs"]
 mod recursion;
 #[path = "recursive.rs"]
-mod recursive;
+pub(crate) mod recursive;
 #[path = "regions.rs"]
 mod regions;
 #[path = "semantic.rs"]
@@ -774,76 +774,110 @@ impl Type {
         matches!(self, Self::String | Self::Utf8String)
     }
 
-    pub fn is_copy(&self, types: &TypeContext<'_>) -> bool {
-        if types.recursive(self) || self.is_noncopy_record(types) {
-            return false;
-        }
+    pub(crate) fn contains_var_or_infer(&self) -> bool {
         match self {
-            Self::String
-            | Self::Utf8String
-            | Self::Vec(_)
-            | Self::Once(_)
-            | Self::Handle(
-                _,
-                HandleKind::Owned
-                | HandleKind::Local
-                | HandleKind::Main
-                | HandleKind::ObjcLocal
-                | HandleKind::ObjcSync
-                | HandleKind::ObjcMain
-                | HandleKind::Interface,
-            )
-            // Sharing is explicit (`Rc.share`), never an implicit copy (C10).
-            | Self::Shared(..)
-            | Self::Reference(_, true)
-            | Self::Partial(_)
-            | Self::Application(..)
-            | Self::Variable(_)
-            | Self::Infer(_) => false,
-            Self::Record(id, args) => types.record_fields_all(*id, args, |ty| ty.is_copy(types)),
-            Self::Union(id, args) => types.union_payloads_all(*id, args, |ty| ty.is_copy(types)),
-            // A dyn value owns its data; only a vtable with a clone slot copies it (A14).
-            Self::Dyn(dyn_type) => dyn_type.copy,
-            Self::Array(element) | Self::List(element) | Self::FixedArray(element, _) => {
-                element.is_copy(types)
+            Self::Variable(_) | Self::Infer(_) | Self::Partial(_) | Self::Application(..) => true,
+            Self::Array(inner)
+            | Self::ArrayView(inner)
+            | Self::List(inner)
+            | Self::Vec(inner)
+            | Self::Once(inner)
+            | Self::FnPtr(inner)
+            | Self::Shared(inner, _)
+            | Self::Reference(inner, _) => inner.contains_var_or_infer(),
+            Self::FixedArray(element, length) => {
+                element.contains_var_or_infer() || length.contains_var_or_infer()
             }
-            Self::Tuple(elements) => elements.iter().all(|ty| ty.is_copy(types)),
-            _ => true,
+            Self::FixedPoint(_, scale) => scale.contains_var_or_infer(),
+            Self::Tuple(elements) => elements.iter().any(Self::contains_var_or_infer),
+            Self::Function(parameters, result) => {
+                parameters.iter().any(Self::contains_var_or_infer) || result.contains_var_or_infer()
+            }
+            Self::Record(_, args) | Self::Union(_, args) => {
+                args.iter().any(Self::contains_var_or_infer)
+            }
+            _ => false,
         }
     }
 
+    pub fn is_copy(&self, types: &TypeContext<'_>) -> bool {
+        types.remembered(self, recursive::TypeFact::IsCopy, || {
+            if types.recursive(self) || self.is_noncopy_record(types) {
+                return false;
+            }
+            match self {
+                Self::String
+                | Self::Utf8String
+                | Self::Vec(_)
+                | Self::Once(_)
+                | Self::Handle(
+                    _,
+                    HandleKind::Owned
+                    | HandleKind::Local
+                    | HandleKind::Main
+                    | HandleKind::ObjcLocal
+                    | HandleKind::ObjcSync
+                    | HandleKind::ObjcMain
+                    | HandleKind::Interface,
+                )
+                // Sharing is explicit (`Rc.share`), never an implicit copy (C10).
+                | Self::Shared(..)
+                | Self::Reference(_, true)
+                | Self::Partial(_)
+                | Self::Application(..)
+                | Self::Variable(_)
+                | Self::Infer(_) => false,
+                Self::Record(id, args) => {
+                    types.record_fields_all(*id, args, |ty| ty.is_copy(types))
+                }
+                Self::Union(id, args) => {
+                    types.union_payloads_all(*id, args, |ty| ty.is_copy(types))
+                }
+                // A dyn value owns its data; only a vtable with a clone slot copies it (A14).
+                Self::Dyn(dyn_type) => dyn_type.copy,
+                Self::Array(element) | Self::List(element) | Self::FixedArray(element, _) => {
+                    element.is_copy(types)
+                }
+                Self::Tuple(elements) => elements.iter().all(|ty| ty.is_copy(types)),
+                _ => true,
+            }
+        })
+    }
+
     pub fn needs_drop(&self, types: &TypeContext<'_>) -> bool {
-        if types.recursive(self) || self.has_user_drop(types) {
-            return true;
-        }
-        match self {
-            Self::String
-            | Self::Utf8String
-            | Self::Function(..)
-            | Self::Once(_)
-            | Self::Dyn(_)
-            | Self::Shared(..) => true,
-            // M23/M04: an `ObjC.Weak` owns its box and an `ObjC.Block` owns its heap Block.
-            Self::Record(..)
-                if self.objc_weak_target(types).is_some() || self.is_objc_block(types) =>
-            {
-                true
+        types.remembered(self, recursive::TypeFact::NeedsDrop, || {
+            if types.recursive(self) || self.has_user_drop(types) {
+                return true;
             }
-            Self::Record(id, args) => {
-                !types.record_fields_all(*id, args, |ty| !ty.needs_drop(types))
+            match self {
+                Self::String
+                | Self::Utf8String
+                | Self::Function(..)
+                | Self::Once(_)
+                | Self::Dyn(_)
+                | Self::Shared(..) => true,
+                // M23/M04: an `ObjC.Weak` owns its box and an `ObjC.Block` owns its heap Block.
+                Self::Record(..)
+                    if self.objc_weak_target(types).is_some() || self.is_objc_block(types) =>
+                {
+                    true
+                }
+                Self::Record(id, args) => {
+                    !types.record_fields_all(*id, args, |ty| !ty.needs_drop(types))
+                }
+                Self::Union(id, args) => {
+                    !types.union_payloads_all(*id, args, |ty| !ty.needs_drop(types))
+                }
+                Self::Array(_) | Self::List(_) | Self::Vec(_) => true,
+                // A fixed-length array owns nothing but its elements (A16).
+                Self::FixedArray(element, _) => element.needs_drop(types),
+                Self::Tuple(elements) => elements.iter().any(|ty| ty.needs_drop(types)),
+                // An Objective-C object value or COM interface value owns one strong reference,
+                // which its drop releases (M01, W25).
+                Self::Handle(_, kind) => kind.objc() || kind.interface(),
+                _ => false,
             }
-            Self::Union(id, args) => {
-                !types.union_payloads_all(*id, args, |ty| !ty.needs_drop(types))
-            }
-            Self::Array(_) | Self::List(_) | Self::Vec(_) => true,
-            // A fixed-length array owns nothing but its elements (A16).
-            Self::FixedArray(element, _) => element.needs_drop(types),
-            Self::Tuple(elements) => elements.iter().any(|ty| ty.needs_drop(types)),
-            // An Objective-C object value or COM interface value owns one strong reference,
-            // which its drop releases (M01, W25).
-            Self::Handle(_, kind) => kind.objc() || kind.interface(),
-            _ => false,
-        }
+        })
     }
 
     /// Whether this is an Objective-C object type: an `extern class` or `ObjC.Object` (M01).
@@ -1094,29 +1128,31 @@ impl Type {
     }
 
     pub(crate) fn carries_loans(&self, types: &TypeContext<'_>) -> bool {
-        if types.recursive(self) {
-            return !types.stored_all(self, |ty| {
-                !matches!(ty, Type::Reference(..) | Type::Function(..))
-                    && !matches!(ty, Type::Dyn(dyn_type) if dyn_type.borrowed)
-            });
-        }
-        match self {
-            Self::Reference(..) | Self::Function(..) => true,
-            Self::Dyn(dyn_type) => dyn_type.borrowed,
-            Self::Array(element)
-            | Self::List(element)
-            | Self::Vec(element)
-            | Self::FixedArray(element, _)
-            | Self::Shared(element, _) => element.carries_loans(types),
-            Self::Tuple(elements) => elements.iter().any(|ty| ty.carries_loans(types)),
-            Self::Record(id, args) => {
-                !types.record_fields_all(*id, args, |ty| !ty.carries_loans(types))
+        types.remembered(self, recursive::TypeFact::CarriesLoans, || {
+            if types.recursive(self) {
+                return !types.stored_all(self, |ty| {
+                    !matches!(ty, Type::Reference(..) | Type::Function(..))
+                        && !matches!(ty, Type::Dyn(dyn_type) if dyn_type.borrowed)
+                });
             }
-            Self::Union(id, args) => {
-                !types.union_payloads_all(*id, args, |ty| !ty.carries_loans(types))
+            match self {
+                Self::Reference(..) | Self::Function(..) => true,
+                Self::Dyn(dyn_type) => dyn_type.borrowed,
+                Self::Array(element)
+                | Self::List(element)
+                | Self::Vec(element)
+                | Self::FixedArray(element, _)
+                | Self::Shared(element, _) => element.carries_loans(types),
+                Self::Tuple(elements) => elements.iter().any(|ty| ty.carries_loans(types)),
+                Self::Record(id, args) => {
+                    !types.record_fields_all(*id, args, |ty| !ty.carries_loans(types))
+                }
+                Self::Union(id, args) => {
+                    !types.union_payloads_all(*id, args, |ty| !ty.carries_loans(types))
+                }
+                _ => false,
             }
-            _ => false,
-        }
+        })
     }
 
     /// `carries_loans`, with an `Owned.Function` counted as a value that holds no borrow: its
@@ -1162,21 +1198,23 @@ impl Type {
     /// A SIMD vector wider than 128 bits is part of the value itself rather than behind a
     /// pointer (F08 Phase 3). A union counts its payloads although they may share storage.
     pub(crate) fn holds_wide_vector(&self, types: &TypeContext<'_>) -> bool {
-        if types.recursive(self) {
-            return false;
-        }
-        match self {
-            Self::Simd(vector) => vector.width > 128,
-            Self::Tuple(elements) => elements.iter().any(|ty| ty.holds_wide_vector(types)),
-            Self::FixedArray(element, _) => element.holds_wide_vector(types),
-            Self::Record(id, args) => {
-                !types.record_fields_all(*id, args, |ty| !ty.holds_wide_vector(types))
+        types.remembered(self, recursive::TypeFact::HoldsWideVector, || {
+            if types.recursive(self) {
+                return false;
             }
-            Self::Union(id, args) => {
-                !types.union_payloads_all(*id, args, |ty| !ty.holds_wide_vector(types))
+            match self {
+                Self::Simd(vector) => vector.width > 128,
+                Self::Tuple(elements) => elements.iter().any(|ty| ty.holds_wide_vector(types)),
+                Self::FixedArray(element, _) => element.holds_wide_vector(types),
+                Self::Record(id, args) => {
+                    !types.record_fields_all(*id, args, |ty| !ty.holds_wide_vector(types))
+                }
+                Self::Union(id, args) => {
+                    !types.union_payloads_all(*id, args, |ty| !ty.holds_wide_vector(types))
+                }
+                _ => false,
             }
-            _ => false,
-        }
+        })
     }
 
     pub(crate) fn contains_stored_mutable_reference(&self, types: &TypeContext<'_>) -> bool {
@@ -1287,71 +1325,71 @@ impl Type {
     }
 
     pub(crate) fn can_capture(&self, types: &TypeContext<'_>) -> bool {
-        // Copying a function value copies its captures, which would drop a resource twice, and
-        // would make a second, independent counter or lock out of an `Atomic` or `Mutex`.
-        // M23: an `ObjC.Weak` owns a box that its drop frees; a copy would free it twice.
-        if self.has_user_drop(types)
-            || self.is_owned_function(types)
-            || self.is_shared_cell(types)
-            || self.objc_weak_target(types).is_some()
-            || self.is_objc_block(types)
-        {
-            return false;
-        }
-        if types.recursive(self) {
-            // The value of an `Arc` is shared, not copied, so what it holds is judged by `Sync` at
-            // the pointer and a cell behind it may be reached by every copy (as for a type that
-            // is not recursive); only a cell that the value owns outright is copied.
-            return types.stored_all_closed(
-                self,
-                |ty| {
-                    !matches!(
-                        ty,
-                        Type::Reference(_, true) | Type::Once(_)
-                    ) && !matches!(ty, Type::Handle(_, kind) if kind.owned())
-                        && !matches!(ty, Type::Dyn(dyn_type) if !dyn_type.copy)
-                        && !matches!(ty, Type::Shared(_, kind) if !kind.atomic())
-                        && !matches!(ty, Type::Shared(value, kind) if !value.can_sync(types) && kind.atomic())
-                        && !ty.has_user_drop(types)
-                        && !ty.is_owned_function(types)
-                        && !ty.is_shared_cell(types)
-                        && ty.objc_weak_target(types).is_none()
-                        && !ty.is_objc_block(types)
-                },
-                |ty| matches!(ty, Type::Shared(..)),
-            );
-        }
-        match self {
-            Self::Reference(_, true)
-            | Self::Once(_)
-            | Self::Handle(
-                _,
-                HandleKind::Owned
-                | HandleKind::Local
-                | HandleKind::Main
-                | HandleKind::ObjcLocal
-                | HandleKind::ObjcSync
-                | HandleKind::ObjcMain
-                | HandleKind::Interface,
-            ) => false,
-            // Function values are Send whatever they capture, so they hold only values that may
-            // move to another tzroutine: an `Arc` whose value tzroutines may share, never an `Rc` (C10).
-            Self::Shared(value, kind) => kind.atomic() && value.can_sync(types),
-            // Copying a function value clones its captures, which needs the vtable's clone slot.
-            Self::Dyn(dyn_type) => dyn_type.copy,
-            Self::Array(element)
-            | Self::List(element)
-            | Self::Vec(element)
-            | Self::FixedArray(element, _) => element.can_capture(types),
-            Self::Tuple(elements) => elements.iter().all(|ty| ty.can_capture(types)),
-            Self::Record(id, args) => {
-                types.record_fields_all(*id, args, |ty| ty.can_capture(types))
+        types.remembered(self, recursive::TypeFact::CanCapture, || {
+            // Copying a function value copies its captures, which would drop a resource twice, and
+            // would make a second, independent counter or lock out of an `Atomic` or `Mutex`.
+            // M23: an `ObjC.Weak` owns a box that its drop frees; a copy would free it twice.
+            if self.has_user_drop(types)
+                || self.is_owned_function(types)
+                || self.is_shared_cell(types)
+                || self.objc_weak_target(types).is_some()
+                || self.is_objc_block(types)
+            {
+                return false;
             }
-            Self::Union(id, args) => {
-                types.union_payloads_all(*id, args, |ty| ty.can_capture(types))
+            if types.recursive(self) {
+                // The value of an `Arc` is shared, not copied, so what it holds is judged by `Sync` at
+                // the pointer and a cell behind it may be reached by every copy (as for a type that
+                // is not recursive); only a cell that the value owns outright is copied.
+                return types.stored_all_closed(
+                    self,
+                    |ty| {
+                        !matches!(ty, Type::Reference(_, true) | Type::Once(_))
+                            && !matches!(ty, Type::Handle(_, kind) if kind.owned())
+                            && !matches!(ty, Type::Dyn(dyn_type) if !dyn_type.copy)
+                            && !matches!(ty, Type::Shared(_, kind) if !kind.atomic())
+                            && !matches!(ty, Type::Shared(value, kind) if !value.can_sync(types) && kind.atomic())
+                            && !ty.has_user_drop(types)
+                            && !ty.is_owned_function(types)
+                            && !ty.is_shared_cell(types)
+                            && ty.objc_weak_target(types).is_none()
+                            && !ty.is_objc_block(types)
+                    },
+                    |ty| matches!(ty, Type::Shared(..)),
+                );
             }
-            _ => true,
-        }
+            match self {
+                Self::Reference(_, true)
+                | Self::Once(_)
+                | Self::Handle(
+                    _,
+                    HandleKind::Owned
+                    | HandleKind::Local
+                    | HandleKind::Main
+                    | HandleKind::ObjcLocal
+                    | HandleKind::ObjcSync
+                    | HandleKind::ObjcMain
+                    | HandleKind::Interface,
+                ) => false,
+                // Function values are Send whatever they capture, so they hold only values that may
+                // move to another tzroutine: an `Arc` whose value tzroutines may share, never an `Rc` (C10).
+                Self::Shared(value, kind) => kind.atomic() && value.can_sync(types),
+                // Copying a function value clones its captures, which needs the vtable's clone slot.
+                Self::Dyn(dyn_type) => dyn_type.copy,
+                Self::Array(element)
+                | Self::List(element)
+                | Self::Vec(element)
+                | Self::FixedArray(element, _) => element.can_capture(types),
+                Self::Tuple(elements) => elements.iter().all(|ty| ty.can_capture(types)),
+                Self::Record(id, args) => {
+                    types.record_fields_all(*id, args, |ty| ty.can_capture(types))
+                }
+                Self::Union(id, args) => {
+                    types.union_payloads_all(*id, args, |ty| ty.can_capture(types))
+                }
+                _ => true,
+            }
+        })
     }
 
     pub(crate) fn can_capture_in_env(&self, types: &TypeContext<'_>) -> bool {
@@ -1376,78 +1414,80 @@ impl Type {
     }
 
     pub(crate) fn can_send(&self, types: &TypeContext<'_>) -> bool {
-        if types.recursive(self) {
-            return types.stored_all(self, |ty| {
-                !ty.is_unresolved()
-                    && !ty.is_unsend_record(types)
-                    && !matches!(ty, Type::Reference(..))
-                    && !matches!(ty, Type::Handle(_, kind) if kind.thread_bound())
-                    && !matches!(ty, Type::Dyn(dyn_type) if !dyn_type.send || dyn_type.borrowed)
-                    && !matches!(ty, Type::Shared(value, kind) if !kind.atomic() || !value.can_sync(types))
-            });
-        }
-        match self {
-            // A type variable has no known value yet, nor has a constructor variable applied to
-            // arguments (`'f<i64>`). `false` keeps `Send<'a>` as a constraint on a generic
-            // function, which is checked again for every type that it is used at (as `Sync<'a>`
-            // is); `true` would discharge it where the function is written and let an `Rc` through
-            // a wrapper of `DataChannel.bounded`, `Mutex.create` or `Parallel.init`. Every kind of type
-            // is named here and below, so that a new one has to be judged.
-            Self::Variable(_)
-            | Self::Infer(_)
-            | Self::Partial(_)
-            | Self::Application(..)
-            | Self::Reference(..)
-            | Self::Handle(
-                _,
-                HandleKind::Local
-                | HandleKind::Main
-                | HandleKind::ObjcLocal
-                | HandleKind::ObjcMain
-                | HandleKind::Interface,
-            ) => false,
-            Self::Dyn(dyn_type) => dyn_type.send && !dyn_type.borrowed,
-            // Rc counts are not atomic. As in Rust, an `Arc<T>` is Send when `T` is Send and
-            // Sync: every owner reads the value through a shared borrow, and the last one drops it
-            // (C10, F10).
-            Self::Shared(value, kind) => {
-                kind.atomic() && value.can_send(types) && value.can_sync(types)
+        types.remembered(self, recursive::TypeFact::CanSend, || {
+            if types.recursive(self) {
+                return types.stored_all(self, |ty| {
+                    !ty.is_unresolved()
+                        && !ty.is_unsend_record(types)
+                        && !matches!(ty, Type::Reference(..))
+                        && !matches!(ty, Type::Handle(_, kind) if kind.thread_bound())
+                        && !matches!(ty, Type::Dyn(dyn_type) if !dyn_type.send || dyn_type.borrowed)
+                        && !matches!(ty, Type::Shared(value, kind) if !kind.atomic() || !value.can_sync(types))
+                });
             }
-            Self::Array(element)
-            | Self::List(element)
-            | Self::Vec(element)
-            | Self::FixedArray(element, _) => element.can_send(types),
-            Self::Tuple(elements) => elements.iter().all(|ty| ty.can_send(types)),
-            Self::Record(id, args) => {
-                !self.is_unsend_record(types)
-                    && types.record_fields_all(*id, args, |ty| ty.can_send(types))
-                    && self
-                        .objc_weak_target(types)
-                        .is_none_or(|target| target.can_send(types))
+            match self {
+                // A type variable has no known value yet, nor has a constructor variable applied to
+                // arguments (`'f<i64>`). `false` keeps `Send<'a>` as a constraint on a generic
+                // function, which is checked again for every type that it is used at (as `Sync<'a>`
+                // is); `true` would discharge it where the function is written and let an `Rc` through
+                // a wrapper of `DataChannel.bounded`, `Mutex.create` or `Parallel.init`. Every kind of type
+                // is named here and below, so that a new one has to be judged.
+                Self::Variable(_)
+                | Self::Infer(_)
+                | Self::Partial(_)
+                | Self::Application(..)
+                | Self::Reference(..)
+                | Self::Handle(
+                    _,
+                    HandleKind::Local
+                    | HandleKind::Main
+                    | HandleKind::ObjcLocal
+                    | HandleKind::ObjcMain
+                    | HandleKind::Interface,
+                ) => false,
+                Self::Dyn(dyn_type) => dyn_type.send && !dyn_type.borrowed,
+                // Rc counts are not atomic. As in Rust, an `Arc<T>` is Send when `T` is Send and
+                // Sync: every owner reads the value through a shared borrow, and the last one drops it
+                // (C10, F10).
+                Self::Shared(value, kind) => {
+                    kind.atomic() && value.can_send(types) && value.can_sync(types)
+                }
+                Self::Array(element)
+                | Self::List(element)
+                | Self::Vec(element)
+                | Self::FixedArray(element, _) => element.can_send(types),
+                Self::Tuple(elements) => elements.iter().all(|ty| ty.can_send(types)),
+                Self::Record(id, args) => {
+                    !self.is_unsend_record(types)
+                        && types.record_fields_all(*id, args, |ty| ty.can_send(types))
+                        && self
+                            .objc_weak_target(types)
+                            .is_none_or(|target| target.can_send(types))
+                }
+                Self::Union(id, args) => types.union_payloads_all(*id, args, |ty| ty.can_send(types)),
+                // Plain data, a tzroutine body (its result was judged where it was made) and a function
+                // value, whose environment is checked by ownership, not by its call signature.
+                Self::Error
+                | Self::Integer(..)
+                | Self::Binary(_)
+                | Self::Decimal(_)
+                | Self::FixedPoint(..)
+                | Self::Rational(_)
+                | Self::Simd(_)
+                | Self::Bool
+                | Self::Unit
+                | Self::Char
+                | Self::Utf8Char
+                | Self::String
+                | Self::Utf8String
+                | Self::ArrayView(_)
+                | Self::Length(_)
+                | Self::Once(_)
+                | Self::Handle(_, HandleKind::Owned | HandleKind::Copy | HandleKind::ObjcSync)
+                | Self::FnPtr(_)
+                | Self::Function(..) => true,
             }
-            Self::Union(id, args) => types.union_payloads_all(*id, args, |ty| ty.can_send(types)),
-            // Plain data, a tzroutine body (its result was judged where it was made) and a function
-            // value, whose environment is checked by ownership, not by its call signature.
-            Self::Error
-            | Self::Integer(..)
-            | Self::Binary(_)
-            | Self::Decimal(_)
-            | Self::FixedPoint(..)
-            | Self::Rational(_)
-            | Self::Simd(_)
-            | Self::Bool
-            | Self::Unit
-            | Self::Char
-            | Self::Utf8Char
-            | Self::String
-            | Self::Utf8String
-            | Self::ArrayView(_)
-            | Self::Length(_)
-            | Self::Once(_)
-            | Self::Handle(_, HandleKind::Owned | HandleKind::Copy | HandleKind::ObjcSync)
-            | Self::FnPtr(_)
-            | Self::Function(..) => true,
-        }
+        })
     }
 
     /// Whether a value of this type stores a value of a recursive type, which may hold a shared
@@ -3565,6 +3605,7 @@ pub struct CheckedRecord {
     /// measured per concrete type.
     size: Option<usize>,
     recursive: recursive::Cache,
+    pub(crate) facts: recursive::Facts,
 }
 
 impl CheckedRecord {
@@ -3602,6 +3643,7 @@ pub struct CheckedUnion {
     /// Value layout size of a non-generic union, like `CheckedRecord::size`.
     size: Option<usize>,
     recursive: recursive::Cache,
+    pub(crate) facts: recursive::Facts,
     /// A60 Phase 4: excluded-integer niche carried by a cloned union specialized for a refined `@newtype`.
     pub(crate) payload_niche: Option<crate::refinement::IntNiche>,
 }
@@ -7458,6 +7500,7 @@ fn check_modules_collect(
                     field_targets,
                     size: None,
                     recursive: Default::default(),
+                    facts: Default::default(),
                 },
                 field_refinements,
             ))
@@ -7652,6 +7695,13 @@ fn check_modules_collect(
             Type::Union(id, _) => unions[*id].user_drop = true,
             _ => unreachable!("Drop instances are validated to name records and unions"),
         }
+    }
+    // `is_copy`, `needs_drop`, and `can_capture` read `user_drop`; drop any facts queried earlier.
+    for record in &mut records {
+        record.facts.clear();
+    }
+    for union in &mut unions {
+        union.facts.clear();
     }
     let types = TypeContext {
         records: &records,
@@ -11242,6 +11292,7 @@ fn check_union(
             region_targets: vec![0; if region_count >= 2 { region_count } else { 0 }],
             size: None,
             recursive: Default::default(),
+            facts: Default::default(),
             payload_niche: None,
         },
         case_refinements,

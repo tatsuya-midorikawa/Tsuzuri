@@ -1,5 +1,96 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum TypeFact {
+    IsCopy = 0,
+    NeedsDrop = 2,
+    CarriesLoans = 4,
+    HoldsWideVector = 6,
+    CanCapture = 8,
+    CanSend = 10,
+    Owned = 12,
+}
+
+fn decode_fact(bits: u16, fact: TypeFact) -> Option<bool> {
+    match (bits >> (fact as u8)) & 0b11 {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+fn encode_fact(fact: TypeFact, value: bool) -> u16 {
+    (if value { 2u16 } else { 1u16 }) << (fact as u8)
+}
+
+/// Memo of pure type predicates (`TypeFact`) for one record or union declaration, keyed by type
+/// arguments (with a lock-free slot for non-generic declarations). Each fact depends only on the
+/// finalized declarations, so threads may share entries; the lock is never held while computing.
+#[derive(Default)]
+pub(crate) struct Facts {
+    plain: std::sync::atomic::AtomicU16,
+    instances: std::sync::Mutex<BTreeMap<Box<[Type]>, u16>>,
+}
+
+impl Facts {
+    fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<Box<[Type]>, u16>> {
+        self.instances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn get(&self, arguments: &[Type], fact: TypeFact) -> Option<bool> {
+        if arguments.is_empty() {
+            return decode_fact(self.plain.load(std::sync::atomic::Ordering::Relaxed), fact);
+        }
+        self.entries()
+            .get(arguments)
+            .and_then(|bits| decode_fact(*bits, fact))
+    }
+
+    fn insert(&self, arguments: &[Type], fact: TypeFact, value: bool) {
+        let bits = encode_fact(fact, value);
+        if arguments.is_empty() {
+            self.plain
+                .fetch_or(bits, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        let mut entries = self.entries();
+        if let Some(slot) = entries.get_mut(arguments) {
+            *slot |= bits;
+        } else {
+            entries.insert(arguments.into(), bits);
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        *self.plain.get_mut() = 0;
+        self.instances
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+}
+
+impl Clone for Facts {
+    fn clone(&self) -> Self {
+        Self {
+            plain: std::sync::atomic::AtomicU16::new(
+                self.plain.load(std::sync::atomic::Ordering::Relaxed),
+            ),
+            instances: std::sync::Mutex::new(self.entries().clone()),
+        }
+    }
+}
+
+/// Omits cached entries so checked-module `Debug` dumps stay independent of query order (PB04).
+impl std::fmt::Debug for Facts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Facts")
+    }
+}
+
 /// The memo of `TypeContext::recursive_checked` for one declaration, by the arguments of its
 /// instances. The result for an instance depends only on the instance and the declarations,
 /// never on which queries came first, so threads may share it (PB04). The lock is held only to
@@ -302,6 +393,25 @@ pub(super) fn analyze(
 }
 
 impl TypeContext<'_> {
+    pub(crate) fn remembered(
+        &self,
+        ty: &Type,
+        fact: TypeFact,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        let (facts, arguments) = match ty {
+            Type::Record(id, arguments) => (&self.records[*id].facts, arguments),
+            Type::Union(id, arguments) => (&self.unions[*id].facts, arguments),
+            _ => return compute(),
+        };
+        if let Some(value) = facts.get(arguments, fact) {
+            return value;
+        }
+        let value = compute();
+        facts.insert(arguments, fact, value);
+        value
+    }
+
     pub(crate) fn recursive(&self, ty: &Type) -> bool {
         self.recursive_checked(ty, Span::default()).unwrap_or(true)
     }
@@ -704,5 +814,60 @@ mod tests {
                 "memo after thread round {round}"
             );
         }
+    }
+
+    #[test]
+    fn type_facts_memoize_deep_dags_and_respect_user_drop() {
+        let mut source = String::from("record P0 { name: string }\n");
+        for i in 1..=40 {
+            source.push_str(&format!(
+                "record P{i} {{ a: Vec<P{}>, b: Vec<P{}> }}\n",
+                i - 1,
+                i - 1
+            ));
+        }
+        source.push_str("def size :: ref P40 -> i64 = \\p -> p.a.length + p.b.length\n");
+        let module = crate::analyze(&source).unwrap();
+        let types = module.types();
+        let p40 = module.functions[0].parameters[0].ty.clone();
+        let Type::Reference(p40, false) = p40 else {
+            panic!("expected ref P40");
+        };
+        let p40 = *p40;
+        let Type::Record(p40_id, _) = p40 else {
+            panic!("expected P40 record");
+        };
+        let before_debug = format!("{:?}", module.records[p40_id]);
+        assert!(!p40.is_copy(&types));
+        assert!(p40.needs_drop(&types));
+        assert!(!p40.carries_loans(&types));
+        assert!(!p40.holds_wide_vector(&types));
+        assert!(p40.can_capture(&types));
+        assert!(p40.can_send(&types));
+        assert!(crate::ownership::owned(&p40, &module));
+        assert_eq!(format!("{:?}", module.records[p40_id]), before_debug);
+
+        let drop_source = "record Holder { h: Handle, n: i64 }\n\
+            record Handle { id: i64 }\n\
+            instance Drop<Handle> {\n\
+                fn drop h = ()\n\
+            }\n\
+            def take :: own Holder -> i64 = \\h -> h.n\n";
+        let drop_module = crate::analyze(drop_source).unwrap();
+        let drop_types = drop_module.types();
+        let holder = drop_module.functions[0].parameters[0].ty.clone();
+        assert!(!holder.is_copy(&drop_types));
+        assert!(holder.needs_drop(&drop_types));
+        assert!(!holder.can_capture(&drop_types));
+
+        let plain_source = "record Holder { h: Handle, n: i64 }\n\
+            record Handle { id: i64 }\n\
+            def take :: own Holder -> i64 = \\h -> h.n\n";
+        let plain_module = crate::analyze(plain_source).unwrap();
+        let plain_types = plain_module.types();
+        let plain_holder = plain_module.functions[0].parameters[0].ty.clone();
+        assert!(plain_holder.is_copy(&plain_types));
+        assert!(!plain_holder.needs_drop(&plain_types));
+        assert!(plain_holder.can_capture(&plain_types));
     }
 }

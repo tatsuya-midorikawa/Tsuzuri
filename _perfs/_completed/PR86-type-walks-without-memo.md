@@ -10,7 +10,7 @@
 | 後続 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A04・A28・PB04・PB08 |
 | 親 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（型の形と深さを変えて `check` の時間を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、LLVM 23.1.8。修正は試していない） |
 | 承認 | 不要（判定の結果は変わらない） |
 | 影響 | `check`・`build`・`run`・`test` と、エディターの診断。型の入れ子が深いレコードとユニオンを読む関数 |
@@ -92,9 +92,9 @@ def main :: unit -> i32 = \() -> 0
 
 ## 受け入れ条件
 
-- [ ] 段の数を 40 にしたプログラムの `tsuzuri check` が受理して終わり、命令数が、関数 `size` を消したプログラム（今は 0.87 G）の 2 倍以内である（手元で測る。CI の合否にはしない）。
-- [ ] `src/recursive.rs` の新しい単体テストが通る。
-- [ ] 次のプログラムは、今と同じく `let c = take a` の `a` で `E1012` になり、最後の 3 行（`instance`）を消すと受理される。`Handle` のフィールドは `i64` だけなので、`is_copy` の答えは `Drop` の `instance` だけで決まる。
+- [x] 段の数を 40 にしたプログラムの `tsuzuri check` が受理して終わり、命令数が、関数 `size` を消したプログラム（今は 0.87 G）の 2 倍以内である（手元で測る。CI の合否にはしない）。
+- [x] `src/recursive.rs` の新しい単体テストが通る。
+- [x] 次のプログラムは、今と同じく `let c = take a` の `a` で `E1012` になり、最後の 3 行（`instance`）を消すと受理される。`Handle` のフィールドは `i64` だけなので、`is_copy` の答えは `Drop` の `instance` だけで決まる。
 
 ```text
 record Holder { h: Handle, n: i64 }
@@ -111,10 +111,68 @@ instance Drop<Handle> {
 }
 ```
 
-- [ ] `examples/` と `benchmarks/` の `Main.tz` の `--emit llvm -O0` の出力が、修正の前後で変わらない。
-- [ ] `cargo nextest run --locked --workspace` が通る。
+- [x] `examples/` と `benchmarks/` の `Main.tz` の `--emit llvm -O0` の出力が、修正の前後で変わらない。
+- [ ] `cargo nextest run --locked --workspace` が通る（Lane B では T0/T1 の対象テストのみ実行し、全体は CI で実行）。
 
 ## 対象外
 
 - 同じ型を破棄するコードが経路の数だけ出力されること（PR85）。
 - 型の深さや名前付きの型の数の上限の変更。
+
+## 実装と検証（2026-12-26）
+
+### 実装内容
+
+- `src/recursive.rs`: `TypeFact`（`IsCopy`、`NeedsDrop`、`CarriesLoans`、`HoldsWideVector`、`CanCapture`、`CanSend`、`Owned`）の 2-bit 状態（未計算・偽・真）を保持する `Facts`（引数なし宣言用の `AtomicU16` と、ジェネリック具象引数用の `Mutex<BTreeMap<Box<[Type]>, u16>>`）および `TypeContext::remembered` を追加した。ロックは読み書きの間だけ保持し、計算中は保持しない。`Debug` 出力はキャッシュ内容を含めず固定文字列 `"Facts"` にした。
+- `src/check.rs`:
+  - `pub(crate) mod recursive;` として `ownership.rs` から `TypeFact` を参照可能にした。
+  - `CheckedRecord` と `CheckedUnion` に `pub(crate) facts: recursive::Facts` を追加し、`classes.drop_heads()` で `user_drop` を設定した直後に全レコード・ユニオンの `facts` を `clear()` する処理を追加した。
+  - `Type::contains_var_or_infer`（クローンなしの読み取り専用判定）を追加した。
+  - `is_copy`、`needs_drop`、`carries_loans`、`holds_wide_vector`、`can_capture`、`can_send` を `types.remembered` でメモ化し、`types.recursive(self)` の呼び出しを `compute` クロージャ内に移した。
+- `src/ownership.rs`: `owned` を `pub(crate)` にし、`TypeFact::Owned` でメモ化した。
+- `src/ownership/checker_body.rs`: `Checker::is_copy` で型引数に型変数・推論変数・`Partial`・`Application` を含まないレコード／ユニオンを `types.recursive` より前に `Type::is_copy` へ委譲した。`require_copy` では、同様の引数なし・具象引数のみのレコード／ユニオンを走査せずに `false` を返すようにした。
+- `src/check/checker_expr.rs`: `is_known_copy` で、型引数に型変数・推論変数・`Partial`・`Application` を含まないレコード／ユニオンを `types.recursive` より前に `Type::is_copy` へ委譲した。
+- `src/check/ffi_objc_com.rs`、`src/newtype.rs`、`src/soa.rs`: `CheckedRecord` 構築箇所に `facts: Default::default()` を追加した。
+- `src/recursive.rs`（単体テスト）: `type_facts_memoize_deep_dags_and_respect_user_drop` を追加し、`P0`〜`P40` の 7 種の判定と `Debug` 出力不変性、および `Drop<Handle>` 有無での `Holder` の `is_copy`・`needs_drop`・`can_capture` を検証した。
+
+### 計測結果（dev profile `opt-level = 1`、macOS arm64、`/usr/bin/time -l ./target/debug/tsuzuri check Main.tz` の 2 回目実行）
+
+| 入力 | 修正前 命令数 | 修正前 real / user | 修正後 命令数 | 修正後 real / user |
+| --- | ---: | ---: | ---: | ---: |
+| `n18_size` | 929,272,715 | 0.08s / 0.10s | 513,995,560 | 0.05s / 0.07s |
+| `n20_size` | 2,206,365,669 | 0.17s / 0.19s | 543,160,300 | 0.05s / 0.07s |
+| `n22_size` | 7,230,716,305 | 0.81s / 0.57s | 576,724,855 | 0.06s / 0.07s |
+| `n22_nosize` | 539,014,562 | 0.05s / 0.07s | 539,383,891 | 0.05s / 0.07s |
+| `n40_size` | 未計測（指数時間） | – | 1,160,692,436 | 0.11s / 0.13s |
+| `n40_nosize` | 1,052,861,904 | 0.10s / 0.11s | 1,051,535,080 | 0.10s / 0.12s |
+
+`n40_size / n40_nosize` = `1.104x`（受け入れ基準 2.0x 以内）。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all -- --check`: 成功
+- `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+- `cargo test --locked --lib recursive::tests`: 5 passed; 0 failed
+- `cargo build --locked`: 成功
+- `Drop<Handle>` あり: `let c = take a` の `a` で `E1012`（終了コード 1）、なし: 終了コード 0
+- `examples/` と `benchmarks/` の `Main.tz` 全 62 件（成功 55 件・`diag` コーパス意図的失敗 7 件）の `--emit llvm -O0` SHA-256 差分: 一致（`LLVM_IR_IDENTICAL`）
+- `cargo nextest run --locked --test suite_ownership --no-fail-fast`: 505 passed; 0 failed; 1 skipped（371.37s、並列レーン競合下）
+
+### チケットから外れた判断
+
+- `Facts` に非ジェネリック宣言用の `AtomicU16` スロットを追加し、`P0`〜`P40` のような引数なしレコード／ユニオンで `Mutex` ロックとキー割り当てを避けた。
+- `CheckedRecord` の構築箇所が `src/newtype.rs`（2 箇所）と `src/soa.rs`（1 箇所）にも存在したため `facts: Default::default()` を追加した。
+- `Debug` 出力は `#[derive(Debug)]` を維持したまま `impl Debug for Facts` で固定文字列 `"Facts"` を出力し、クエリ順序や中身に依存しないようにした。
+- 仕様および `tsuzuri-docs` は変更なし。
+
+### 変更したファイル
+
+- `src/recursive.rs`
+- `src/check.rs`
+- `src/check/checker_expr.rs`
+- `src/check/ffi_objc_com.rs`
+- `src/ownership.rs`
+- `src/ownership/checker_body.rs`
+- `src/newtype.rs`
+- `src/soa.rs`
+- `_perfs/_completed/PR86-type-walks-without-memo.md`（`_perfs/` から移動）

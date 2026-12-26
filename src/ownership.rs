@@ -1866,28 +1866,38 @@ pub(crate) fn events_abstract(
 }
 
 // Unknown results retain their input loans. Only proven closed snapshots can end a curried stage's loans.
-fn owned(ty: &Type, module: &CheckedModule) -> bool {
-    if module.types().recursive(ty) {
-        return !ty.carries_loans(&module.types());
-    }
-    match ty {
-        Type::Variable(_) | Type::Infer(_) | Type::Reference(..) | Type::Function(..) => false,
-        // `dyn C {r}` holds the borrows that it was built from (A14 Phase 2).
-        Type::Dyn(dyn_type) => !dyn_type.borrowed,
-        Type::Array(element)
-        | Type::List(element)
-        | Type::Vec(element)
-        | Type::FixedArray(element, _)
-        | Type::Shared(element, _) => owned(element, module),
-        Type::Tuple(elements) => elements.iter().all(|ty| owned(ty, module)),
-        Type::Record(id, arguments) => module
-            .types()
-            .record_fields_all(*id, arguments, |ty| owned(ty, module)),
-        Type::Union(id, arguments) => module
-            .types()
-            .union_payloads_all(*id, arguments, |ty| owned(ty, module)),
-        _ => true,
-    }
+pub(crate) fn owned(ty: &Type, module: &CheckedModule) -> bool {
+    module
+        .types()
+        .remembered(ty, crate::check::recursive::TypeFact::Owned, || {
+            if module.types().recursive(ty) {
+                return !ty.carries_loans(&module.types());
+            }
+            match ty {
+                Type::Variable(_) | Type::Infer(_) | Type::Reference(..) | Type::Function(..) => {
+                    false
+                }
+                // `dyn C {r}` holds the borrows that it was built from (A14 Phase 2).
+                Type::Dyn(dyn_type) => !dyn_type.borrowed,
+                Type::Array(element)
+                | Type::List(element)
+                | Type::Vec(element)
+                | Type::FixedArray(element, _)
+                | Type::Shared(element, _) => owned(element, module),
+                Type::Tuple(elements) => elements.iter().all(|ty| owned(ty, module)),
+                Type::Record(id, arguments) => {
+                    module
+                        .types()
+                        .record_fields_all(*id, arguments, |ty| owned(ty, module))
+                }
+                Type::Union(id, arguments) => {
+                    module
+                        .types()
+                        .union_payloads_all(*id, arguments, |ty| owned(ty, module))
+                }
+                _ => true,
+            }
+        })
 }
 fn closed(
     expression: &TypedExpr,
