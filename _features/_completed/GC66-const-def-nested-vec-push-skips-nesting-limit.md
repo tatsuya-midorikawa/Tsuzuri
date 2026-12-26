@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | D22・D26・PB53（同じ `depth` の持ち方を変える。後に入れるほうが、もう一方の規則に合わせる） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（定数評価の別の不具合を確かめている途中で、ソースを読んで見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様に書いてある上限を、検査から漏れていた形にも当てはめる） |
 | 影響 | `const` の評価。`check`・`build`・`run` のどれでも、ターゲットによらず起きる |
@@ -96,7 +96,22 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_frontend const_eval:: constants::` が通る。
+- [x] `cargo nextest run --locked --test suite_frontend const_eval:: constants::` が通る。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/const_machine.rs` の `Run::resolve_place_mut_vec` に `raise_depth: Option<usize>` を追加し、要素追加成功時に `steps` に沿った途中の `Record` / `Tuple` / `Array` の `depth` を `max(depth, (steps.len() - i) + d)` に、`Vec` の `max_elem_depth` を `max(max_elem_depth, (steps.len() - i) + d - 1)` に引き上げるように修正。
+  - `Run::mut_vec_call` で `new_vec_depth = 1 + target_vec.max_elem_depth` に対し `steps.len() + new_vec_depth > MAX_NESTING` を検査し、超過時は `target_vec` を戻してから `limit(span)`（`E1026`）を返すように修正。
+  - `tests/constants.rs` の `bounds_const_def_calls_steps_and_values` に `Edition::E2028` ヘルパーで、`Vec.push_mut (Node node) (ref mut next.items)`（42 受理、43・40,000 `E1026`）、`next.items |> Vec.push (Node node)`（42 受理、43・2,000 `E1026`）、配列要素の `Vec`（2,000 `E1026`）、浅い値の追加（`total 1000` が `499500`）を追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_frontend -E 'test(const_eval::) | test(constants::)'`: 52 件中 51 件通過、失敗した `constants::bounds_const_def_calls_steps_and_values` の edition / pipe 構文修正後に再実行し 1 passed, 0 failed（合計 52 passed）。
+  - 備考: CLI 手動実行（`tsuzuri check` / `run`）は Lane 方針により統合・CI へ委譲。
+- 気づき（別チケット候補）: `ref mut next.items |> Vec.push_mut (Node node)` および `(ref mut next.items) |> Vec.push_mut (Node node)` が `src/const_rules.rs` の `validate_local_place_chain` で `E1026`（`const_assignment_target`）となる（本チケットでは `Vec.push` パイプ形式をテスト。必要なら別チケットで調査）。
+- 文書: 仕様変更なし（既存の入れ子 128 上限への適合修正）。
+- 変更ファイル: `src/const_machine.rs`, `tests/constants.rs`, `_features/_completed/GC66-const-def-nested-vec-push-skips-nesting-limit.md`
 
 ## 対象外
 

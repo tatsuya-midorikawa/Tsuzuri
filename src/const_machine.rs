@@ -2933,8 +2933,13 @@ impl<'a> Run<'a, '_> {
             else {
                 return Err(unsupported(span));
             };
-            let target_ref =
-                Self::resolve_place_mut_vec(local, &steps, &mut indices.clone().into_iter(), span)?;
+            let target_ref = Self::resolve_place_mut_vec(
+                local,
+                &steps,
+                &mut indices.clone().into_iter(),
+                None,
+                span,
+            )?;
             std::mem::replace(
                 target_ref,
                 ConstVec {
@@ -2971,6 +2976,8 @@ impl<'a> Run<'a, '_> {
             }
             _ => Err(unsupported(span)),
         };
+        let new_vec_depth = 1 + target_vec.max_elem_depth;
+        let depth_limit_exceeded = result.is_ok() && steps.len() + new_vec_depth > MAX_NESTING;
         // Always restore the vector before propagating any error.
         if let Some(local) = self
             .frames
@@ -2978,12 +2985,20 @@ impl<'a> Run<'a, '_> {
             .expect("the root frame stays")
             .locals
             .get_mut(&root)
-            && let Ok(target_ref) =
-                Self::resolve_place_mut_vec(local, &steps, &mut indices.into_iter(), span)
+            && let Ok(target_ref) = Self::resolve_place_mut_vec(
+                local,
+                &steps,
+                &mut indices.into_iter(),
+                (result.is_ok() && !depth_limit_exceeded).then_some(new_vec_depth),
+                span,
+            )
         {
             *target_ref = target_vec;
         }
         result?;
+        if depth_limit_exceeded {
+            return Err(limit(span));
+        }
         self.unit(expression);
         Ok(())
     }
@@ -2992,18 +3007,27 @@ impl<'a> Run<'a, '_> {
         mut current: &'v mut EvalValue,
         steps: &[Step<'a>],
         indices: &mut std::vec::IntoIter<EvalValue>,
+        raise_depth: Option<usize>,
         span: Span,
     ) -> Result<&'v mut ConstVec, Diagnostic> {
-        for step in steps {
+        let step_count = steps.len();
+        for (i, step) in steps.iter().enumerate() {
+            let raised = raise_depth.map(|d| (step_count - i).saturating_add(d));
             match (step, current) {
-                (Step::Field(index), EvalValue::Record { fields, .. }) => {
+                (Step::Field(index), EvalValue::Record { fields, depth }) => {
+                    if let Some(min_depth) = raised {
+                        *depth = (*depth).max(min_depth);
+                    }
                     let Some((_, field)) = fields.iter_mut().find(|(field, _)| field == index)
                     else {
                         return Err(unsupported(span));
                     };
                     current = field;
                 }
-                (Step::Field(index), EvalValue::Tuple { items, .. }) => {
+                (Step::Field(index), EvalValue::Tuple { items, depth }) => {
+                    if let Some(min_depth) = raised {
+                        *depth = (*depth).max(min_depth);
+                    }
                     let Some(item) = items.get_mut(*index) else {
                         return Err(unsupported(span));
                     };
@@ -3011,8 +3035,11 @@ impl<'a> Run<'a, '_> {
                 }
                 (
                     Step::Index(index_expr),
-                    EvalValue::Array { items, .. } | EvalValue::Tuple { items, .. },
+                    EvalValue::Array { items, depth } | EvalValue::Tuple { items, depth },
                 ) => {
+                    if let Some(min_depth) = raised {
+                        *depth = (*depth).max(min_depth);
+                    }
                     let Some(index) = indices.next().and_then(|v| v.as_expr().and_then(integer))
                     else {
                         return Err(unsupported(span));
@@ -3025,6 +3052,9 @@ impl<'a> Run<'a, '_> {
                     current = item;
                 }
                 (Step::Index(index_expr), EvalValue::Vec(cv)) => {
+                    if let Some(min_depth) = raised {
+                        cv.max_elem_depth = cv.max_elem_depth.max(min_depth.saturating_sub(1));
+                    }
                     let Some(index) = indices.next().and_then(|v| v.as_expr().and_then(integer))
                     else {
                         return Err(unsupported(span));
