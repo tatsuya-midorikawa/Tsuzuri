@@ -1685,6 +1685,7 @@ fn add_items(
         noncanonical: _,
         aliases,
         declaration_starts: _,
+        aligned_statements: _,
     } = program;
     let mut add = |item: Item| {
         items.entry((item.name.clone(), item.kind)).or_insert(item);

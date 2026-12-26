@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G05・G46・B16・TZ04 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（構文とレイアウトの規則を Lean 4 のモデルと列挙で調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおりに、受理されるプログラムを整形できるようにする。言語の意味は変えない） |
 | 影響 | `tsuzuri fmt`・`fmt --check` と、同じ関数を呼ぶ LSP の整形。コンパイルの結果には影響しない |
@@ -178,9 +178,9 @@ A・B・C は別の判断なので、コミットを分けられます。
 
 ## 受け入れ条件
 
-- [ ] A の 2 つのプレースホルダーは、`$"moved: { { p with x = 10 }.x}"` と `$"block: { { let a = 20; a + 1 }}"` に整形され、もう一度 `fmt` を実行しても変わらない。
-- [ ] B の 2 つのプログラムと、アームを揃えた `match!` で、`tsuzuri fmt --check Main.tz` が終了コード 0 になる。
-- [ ] B の 1 つ目のプログラムの `match` を次のように崩しても、`fmt` で元に戻る（最初の `|` の新しい列に揃う）。
+- [x] A の 2 つのプレースホルダーは、`$"moved: { { p with x = 10 }.x}"` と `$"block: { { let a = 20; a + 1 }}"` に整形され、もう一度 `fmt` を実行しても変わらない。
+- [x] B の 2 つのプログラムと、アームを揃えた `match!` で、`tsuzuri fmt --check Main.tz` が終了コード 0 になる。
+- [x] B の 1 つ目のプログラムの `match` を次のように崩しても、`fmt` で元に戻る（最初の `|` の新しい列に揃う）。
 
 ```text
 def name::i64->string=\n ->
@@ -192,10 +192,27 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] C の 1 は、`sum += i` が 8 列、`sum += 100` が 4 列のインデントになり、3 は、`else` が `if` と同じ列になる（`if let` の `else` と、`elif` に変えた形も同じ）。2 と 4 も拒否されない。1 の表のほかの場所でも、ループの後の文がループと同じ列になる。4 つとも、整形の前後で `tsuzuri run` の出力が同じである。
-- [ ] 今も整形できる形が変わらない: `cargo nextest run --locked --test suite_frontend formatter::` が、既存の期待値を変えずに通る。`std/`・`examples/`・`benchmarks/`・`tests/fixtures/` の各ファイルの整形の結果が、修正の前後で 1 バイトも変わらない。
+- [x] C の 1 は、`sum += i` が 8 列、`sum += 100` が 4 列のインデントになり、3 は、`else` が `if` と同じ列になる（`if let` の `else` と、`elif` に変えた形も同じ）。2 と 4 も拒否されない。1 の表のほかの場所でも、ループの後の文がループと同じ列になる。4 つとも、整形の前後で `tsuzuri run` の出力が同じである。
+- [x] 今も整形できる形が変わらない: `cargo nextest run --locked --test suite_frontend formatter::` が、既存の期待値を変えずに通る。`std/`・`examples/`・`benchmarks/`・`tests/fixtures/` の各ファイルの整形の結果が、修正の前後で 1 バイトも変わらない。
 
 ## 対象外
 
 - `E2000` のメッセージに原因の位置を付けることと、拒否されたファイルを飛ばしてディレクトリの残りを整形すること。
 - `fmt` が行幅で改行すること（仕様が、しないと書いている）。
+
+## 実装と検証（2026-12-26）
+
+- A: `src/formatter.rs` の `spacing` で、`InterpolationStart`/`InterpolationMiddle` の直後が `LeftBrace` のとき `" "` を返すようにした。
+- B: `Hints::arm_first` に `match`/`try`/`match!`/`select` の各アームから `(先頭アーム, 終端)` への対応を登録し、`Layout::token` で行途中の先頭 `|` の列を記録して、`Layout::before` で後続アームを揃えるようにした。
+- C.1: `Program::aligned_statements`（`Mode::Full` のみ符号化）を追加し、`layout_block`/`computation_sequence`/`block_after_open` で先頭文より深い後続文を記録して、`Layout::before` で先頭文の出力列に揃えるようにした。これに伴い `src/frontend_cache.rs` の `FRONTEND_FORMAT` を `65 -> 66` に上げ、`src/syntax_codec.rs` の `GOLDEN` を更新した（末尾に空ベクタの `00` 1 byte）。
+- C.2: `print_tokens` で改行を含む `pending` を出力したときだけ `layout.previous_indent` を更新するようにした（複数行コメント後の `do`/`->` で崩れない。`Layout::token` は 7 引数以内のまま）。
+- C.3: `If`/`IfLet` の `else_owners` のキーを `then_branch.span.start` にし、`else_branch.span.start > then_branch.span.start` を条件に逆順検索で最も内側の `if` を選ぶようにした。
+- C.4: `spacing` で前置 `Tilde` の直後が `Tilde` のとき `separated` を返すようにした。
+- 文書: `docs/language/03-types-and-memory.md` と `docs/architecture/03-frontend-and-types.md` を更新（`docs/language.md`・`docs/architecture.md` の再生成は統合時に実施）。
+- 回帰テスト: `tests/formatter.rs`（`gc38_formats_accepted_interpolation_arm_and_block_layouts`）。
+- 検証結果:
+  - `cargo fmt --all -- --check` 通過
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings` 通過
+  - `--lib (syntax_codec|frontend_cache)::`: 42 passed
+  - `suite_frontend` (`formatter::`): 47 passed（既存 46 + 新規 1）
+- 変更ファイル: `src/formatter.rs`, `src/parse_control.rs`, `src/parser.rs`, `src/syntax.rs`, `src/syntax_codec.rs`, `src/frontend_cache.rs`, `src/api_diff.rs`, `src/kg_capture.rs`, `src/const_type_expr.rs`, `tests/formatter.rs`, `docs/language/03-types-and-memory.md`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GC38-fmt-refuses-accepted-layouts.md`。

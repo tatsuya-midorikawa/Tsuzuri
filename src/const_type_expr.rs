@@ -2855,6 +2855,7 @@ fn evaluate_deferred_via_subcheck(
                 dyn_types: Vec::new(),
                 uses_anonymous_unions: m.program.uses_anonymous_unions,
                 declaration_starts: Vec::new(),
+                aligned_statements: Vec::new(),
             })
         })
         .collect();

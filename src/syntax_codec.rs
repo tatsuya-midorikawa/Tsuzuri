@@ -633,6 +633,7 @@ impl Wire for Program {
             noncanonical,
             aliases,
             declaration_starts,
+            aligned_statements,
         } = self;
         source_kind.put(out)?;
         namespace.put(out)?;
@@ -676,6 +677,7 @@ impl Wire for Program {
         // Positions, like spans: only in `Mode::Full` (the REPL splits inputs with them, G13).
         if out.full() {
             declaration_starts.put(out)?;
+            aligned_statements.put(out)?;
             noncanonical.put(out)?;
         }
         Ok(())
@@ -718,6 +720,7 @@ impl Wire for Program {
             cfg_attributes: Vec::get(input)?,
             aliases: Vec::get(input)?,
             declaration_starts: Vec::get(input)?,
+            aligned_statements: Vec::get(input)?,
             noncanonical: Vec::get(input)?,
         })
     }
@@ -4613,6 +4616,6 @@ def f :: Wrap -> i64 -> i64 = \\w n ->
         "0000000003693634323501000e000a01783e3f01003e3f0101000100424301013e4301020000000001",
         "01664a4d010e050f0a01665051010050510101010001005253010150530102000200575801015058",
         "010345580100011c000f0a01665a5b01005a5b0101010002005c5d01015a5d01025a5d0103000000",
-        "00000000000000000000000300224500",
+        "0000000000000000000000030022450000",
     );
 }

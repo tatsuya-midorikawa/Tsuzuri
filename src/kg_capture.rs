@@ -601,6 +601,7 @@ fn declare_module(
         noncanonical: _,
         aliases: _,
         declaration_starts: _,
+        aligned_statements: _,
     } = input.program;
     let key = input.name;
     let names = builder.input.names;
