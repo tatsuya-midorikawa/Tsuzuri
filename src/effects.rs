@@ -1430,6 +1430,7 @@ struct State<'a> {
     copy_sites: Vec<Vec<&'a CopySite>>,
     drops: BTreeMap<Type, Vec<usize>>,
     open: BTreeMap<Type, bool>,
+    calls_itself: BTreeMap<Type, bool>,
     nodes: usize,
     limits: Limits,
 }
@@ -1443,6 +1444,17 @@ impl State<'_> {
         let open = open_type(ty, &self.module.types());
         self.open.insert(ty.clone(), open);
         open
+    }
+
+    /// Whether a value of callable type `ty` can reach a call to its own type through an odd
+    /// number of parameter positions (GC84, cached).
+    fn calls_itself(&mut self, ty: &Type) -> bool {
+        if let Some(&self_calling) = self.calls_itself.get(ty) {
+            return self_calling;
+        }
+        let self_calling = calls_itself_type(ty, self.module);
+        self.calls_itself.insert(ty.clone(), self_calling);
+        self_calling
     }
 
     fn computes(&self, effect: Effect) -> bool {
@@ -1615,6 +1627,95 @@ fn open_type(ty: &Type, types: &TypeContext<'_>) -> bool {
     })
 }
 
+/// Collects the canonical callable types reachable directly from `root` without stepping inside
+/// function parameters or results (GC84).
+fn collect_callables(root: &Type, module: &CheckedModule, out: &mut Vec<Type>) {
+    let types = module.types();
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![root.clone()];
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        if let Some(callable) = crate::llvm::concurrency::canonical_callable_type(&current, module)
+        {
+            out.push(callable);
+            continue;
+        }
+        match &current {
+            Type::Reference(inner, _)
+            | Type::Array(inner)
+            | Type::List(inner)
+            | Type::Vec(inner)
+            | Type::FixedArray(inner, _)
+            | Type::ArrayView(inner)
+            | Type::Shared(inner, _) => pending.push(inner.as_ref().clone()),
+            Type::Tuple(elements) => pending.extend(elements.iter().cloned()),
+            Type::Record(id, arguments) if arguments.is_empty() => {
+                pending.extend(module.records[*id].fields.iter().map(|(_, ty)| ty.clone()));
+            }
+            Type::Record(id, arguments) => {
+                pending.extend(types.record_fields(*id, arguments));
+            }
+            Type::Union(id, arguments) if arguments.is_empty() => {
+                pending.extend(
+                    module.unions[*id]
+                        .cases
+                        .iter()
+                        .filter_map(|(_, ty)| ty.clone()),
+                );
+            }
+            Type::Union(id, arguments) => {
+                pending.extend(types.union_payloads(*id, arguments).into_iter().flatten());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether calling a value of type `ty` can return to a call of the same canonical callable type
+/// after traversing an odd number of parameter positions (GC84 / D-75).
+fn calls_itself_type(ty: &Type, module: &CheckedModule) -> bool {
+    let Some(root) = crate::llvm::concurrency::canonical_callable_type(ty, module) else {
+        return false;
+    };
+    let mut seen: BTreeSet<(Type, bool)> = BTreeSet::new();
+    let mut pending: Vec<(Type, bool)> = vec![(root.clone(), false)];
+    seen.insert((root.clone(), false));
+    let mut nested = Vec::new();
+    while let Some((current, odd)) = pending.pop() {
+        let (parameters, result) = match &current {
+            Type::Function(parameters, result) => (parameters.as_slice(), result.as_ref()),
+            Type::Once(result) => (&[][..], result.as_ref()),
+            _ => continue,
+        };
+        for parameter in parameters {
+            nested.clear();
+            collect_callables(parameter, module, &mut nested);
+            let next_odd = !odd;
+            for next in nested.drain(..) {
+                if next_odd && next == root {
+                    return true;
+                }
+                if seen.insert((next.clone(), next_odd)) {
+                    pending.push((next, next_odd));
+                }
+            }
+        }
+        nested.clear();
+        collect_callables(result, module, &mut nested);
+        for next in nested.drain(..) {
+            if odd && next == root {
+                return true;
+            }
+            if seen.insert((next.clone(), odd)) {
+                pending.push((next, odd));
+            }
+        }
+    }
+    false
+}
+
 /// Whether `read_host_record` can emit a `TrapKind::NullHandle` guard when loading `ty` (`llvm_abi`).
 fn host_record_read_can_trap(ty: &Type, types: &TypeContext<'_>) -> bool {
     match ty {
@@ -1768,8 +1869,13 @@ impl<'s, 'a> Scan<'s, 'a> {
                     {
                         self.unknown(VALUE_CALL, span, "value-call");
                     }
+                    if self.state.calls_itself(&callee.ty) {
+                        self.source(Effect::Diverge, span, "self-calling-value");
+                    }
                 }
             }
+        } else if arguments.iter().any(|arg| self.state.calls_itself(&arg.ty)) {
+            self.source(Effect::Diverge, span, "self-calling-value");
         }
         let mut values: Vec<&'a TypedExpr> = callee.into_iter().collect();
         values.extend(arguments.iter().copied());
@@ -2400,6 +2506,12 @@ impl<'s, 'a> Scan<'s, 'a> {
                     _ => {}
                 }
                 if *operator == BinaryOp::Pipe {
+                    if crate::kg::sites::called_builtin(self.state.module, right)
+                        == Some(Builtin::ArcNewCyclic)
+                        && self.state.is_open(&expression.ty)
+                    {
+                        self.source(Effect::Diverge, span, "self-calling-value");
+                    }
                     if crate::ranges::vec_capacity_call(self.state.module, right, 1)
                         == Some(Builtin::VecWithCapacity)
                         && self
@@ -2536,6 +2648,11 @@ impl<'s, 'a> Scan<'s, 'a> {
                 // as the emitter writes it without its check; the call does nothing else. PR15: nor
                 // can a `Bytes` word load or store.
                 let module = self.state.module;
+                if crate::kg::sites::called_builtin(module, callee) == Some(Builtin::ArcNewCyclic)
+                    && self.state.is_open(&expression.ty)
+                {
+                    self.source(Effect::Diverge, span, "self-calling-value");
+                }
                 // GB90: a `Vec.with_cap`, `Vec.reserve`, or `Vec.reserve_mut` call whose capacity
                 // argument is proven non-negative cannot trap on a negative capacity; keep `alloc`
                 // (and partial-application `alloc` when partially applied).
@@ -3438,6 +3555,7 @@ fn summarize_roots(
         copy_sites,
         drops: BTreeMap::new(),
         open: BTreeMap::new(),
+        calls_itself: BTreeMap::new(),
         nodes: 0,
         limits,
     };
@@ -4063,6 +4181,10 @@ fn phrase(effect: Effect, code: &str) -> (&'static str, &'static str) {
         (Effect::Diverge, "cycle") => (
             "is recursive",
             "'@terminates' accepts only non-recursive functions; use a loop over a range",
+        ),
+        (Effect::Diverge, "self-calling-value") => (
+            "calls a function value that can call itself",
+            "remove the recursion through function values, or remove the attribute",
         ),
         (Effect::Diverge, _) => (
             "waits for an event outside the program",
@@ -4789,6 +4911,7 @@ pub(crate) fn impurities(
         copy_sites: vec![Vec::new(); count],
         drops: BTreeMap::new(),
         open: BTreeMap::new(),
+        calls_itself: BTreeMap::new(),
         nodes: 0,
         limits: Limits::default(),
     };

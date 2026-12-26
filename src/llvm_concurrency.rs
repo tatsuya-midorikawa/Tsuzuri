@@ -365,7 +365,7 @@ fn normalize_callable_inner(ty: &Type) -> Type {
 
 /// Extracts the canonical callable signature key of `ty`, unwrapping references, `FnPtr`,
 /// `Owned.Function<A, B>`, and `ObjC.Block<F>`.
-fn canonical_callable_type(ty: &Type, module: &CheckedModule) -> Option<Type> {
+pub(crate) fn canonical_callable_type(ty: &Type, module: &CheckedModule) -> Option<Type> {
     let mut current = ty;
     let mut depth = 0;
     while depth < MAX_TYPE_DEPTH {

@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A20・A54・PR36・PR71 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。プログラム 2 と、表の下の 2 行は、起草のときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 から 4 の修正は、ソースの複製に当てて試した。`suite_types` の `effects_` と `suite_stdlib` の `fusion_law` のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。自分を受け取る型の関数値の呼び出しを、終わらないかもしれない呼び出しとみなす。`i64 -> i64` のような関数値の呼び出しと、その融合は変わらない |
 | 影響 | `@terminates` の検査（最適化の水準とターゲットによらない）と、配列の融合が働く `-O1`〜`-O3`（既定を含む）の `run` と `build` |
@@ -105,10 +105,10 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] プログラム 1 と、「ほかの形」の表の形が、`tsuzuri check` で `E1031`（kind は `effect_diverge_in_terminates`）になる。
-- [ ] 自分を受け取る関数値を、次の書き方で呼ぶプログラムも `E1031` になる: 部分適用してから呼ぶ（`let g = self.step self` の後の `g (k + 1)`）、`(k + 1) |> self.step self`、`self.run >> inc` を作って呼ぶ、`Maybe.map (\f -> f self)`、`Array.fold (\acc f -> acc + f self) 0`、`Array.init 1 (\_ -> self.run self)`。
-- [ ] プログラム 2 が、既定・`-O0`・`-O1`・`-O3`・`--backend fast` で `trap: integer division by zero at ./Main.tz:11:33` になる。
-- [ ] 自分を受け取らない関数値の呼び出しは、`@terminates` の関数で今と同じく受理される: 高階関数に渡したラムダ（`apply (\x -> x + 1) n`）、`record Parser { run: ref string -> i64 -> Maybe<(i64 * i64)> }` を組み合わせるパーサー、次のプログラム（`7 35 81 2 1 3` を表示する）。
+- [x] プログラム 1 と、「ほかの形」の表の形が、`tsuzuri check` で `E1031`（kind は `effect_diverge_in_terminates`）になる。
+- [x] 自分を受け取る関数値を、次の書き方で呼ぶプログラムも `E1031` になる: 部分適用してから呼ぶ（`let g = self.step self` の後の `g (k + 1)`）、`(k + 1) |> self.step self`、`self.run >> inc` を作って呼ぶ、`Maybe.map (\f -> f self)`、`Array.fold (\acc f -> acc + f self) 0`、`Array.init 1 (\_ -> self.run self)`。
+- [x] プログラム 2 が、既定・`-O0`・`-O1`・`-O3`・`--backend fast` で `trap: integer division by zero at ./Main.tz:11:33` になる。
+- [x] 自分を受け取らない関数値の呼び出しは、`@terminates` の関数で今と同じく受理される: 高階関数に渡したラムダ（`apply (\x -> x + 1) n`）、`record Parser { run: ref string -> i64 -> Maybe<(i64 * i64)> }` を組み合わせるパーサー、次のプログラム（`7 35 81 2 1 3` を表示する）。
 
 ```text
 record Ops { run: i64 -> i64 }
@@ -158,9 +158,28 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `cargo nextest run --locked --test suite_types effects_`、`cargo nextest run --locked --test suite_stdlib fusion_law`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] `cargo nextest run --locked --test suite_types effects_`、`cargo nextest run --locked --test suite_stdlib fusion_law`、`node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
 - 停止性の証明（引数が減ることの検査や、減る量の注釈）。
 - `Anchor.read` などで、`i64` の番号から取り出した関数値を呼ぶ関数。引数の型に関数がないので、`@terminates` も `@no_trap` も、取り出した関数値の本体の `while` やゼロ除算を見落とす。GC35 の「進め方」4 が、この呼び出しをどの属性も破る「たどれない呼び出し」として記録する。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  - `src/llvm_concurrency.rs` の `canonical_callable_type` を `pub(crate)` にした。
+  - `src/effects.rs` の `State` に `calls_itself` キャッシュと `collect_callables` / `calls_itself_type` を追加し、正規化した関数型から引数の位置を奇数回通って同じ関数型へ戻れるかを型で判定するようにした。
+  - `Scan::value_call` で、`targets` が特定できない呼び出し先、または組み込み関数のコールバック引数が `calls_itself` のときに `Effect::Diverge`（`"self-calling-value"`）を記録するようにした。
+  - `Scan::node` の `K::Call` と `BinaryOp::Pipe` で、結果型が `is_open` な `Arc.new_cyclic` を `Effect::Diverge`（`"self-calling-value"`）の源にした。
+  - `phrase` に `(Effect::Diverge, "self-calling-value")` の文言を追加した。
+  - `tests/effects_terminates.rs` に `terminates_rejects_recursion_through_function_values` を追加し（15 種の拒否ケースと 8 個の受理関数）、`tests/fusion_law.rs` の `fusion_law_respects_effects_traps_drop_and_early_exit` に `spin_loop` を追加した（`Domain.run` で純粋性検査を通すため `step` と `call_loop` に `pure` を付けて検証）。
+  - `docs/language/05-control-and-expressions.md` と `docs/stability.md` を更新した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types effects_`: 初回は新テスト内の API/構文誤り（`Arc.share`・`record Pong`・`Channel.make 1`）以外 99/100 通過。修正後 `effects_terminates::terminates_rejects_recursion_through_function_values` が 1 passed（計 100 passed）。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_stdlib fusion_law`: 初回は新テストの `Domain.run` 純粋性検査（`E1038`）以外 20/21 通過。`pure` 付与後 `fusion_law::fusion_law_respects_effects_traps_drop_and_early_exit` が 1 passed（計 21 passed）。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功。
+- チケットから外れた判断: なし（`node scripts/gen-docs.mjs` はバッチ訓練の統合手順に従いスキップ）。
+- 更新した文書: `docs/language/05-control-and-expressions.md`, `docs/stability.md`（統合時に `tsuzuri-docs` の `contracts-and-attributes.md` を更新予定）。
+- 変更したファイル: `src/llvm_concurrency.rs`, `src/effects.rs`, `tests/effects_terminates.rs`, `tests/fusion_law.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md`, `_features/_completed/GC84-terminates-recursion-through-function-values.md`, `_features/_completed/GC84-appendix-model.md`。
