@@ -3956,8 +3956,8 @@ const suites = {
         for (const name of ["narrow_copy", "kept_part"]) {
           assert.equal((body(name).match(/@tz\.alloc/g) ?? []).length, 1, name);
         }
-        // Beside a binding that moves another part of the matched value, too (Copilot review round 1, verification).
-        assert.equal((body("beside_label").match(/@tz\.alloc/g) ?? []).length, 1, "beside_label");
+        // PR95: per-arm handoff moves the narrowed array beside a moved sibling binding with zero allocations.
+        assert.doesNotMatch(body("beside_label"), /@tz\.alloc/, "beside_label");
         // A widening beside a member with a type variable moves the array in the instances that make it an i64 and a
         // string (Copilot review round 2).
         const instances = ir.split("\n\n").filter((block) => block.startsWith("define ") && /@tz\.fn\.Main\.widen_open\.\$mono\.\d+\(/.test(block.split("\n")[0]));

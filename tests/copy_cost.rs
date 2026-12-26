@@ -504,3 +504,34 @@ Debug.print (k (ops_of 1) 0 5)\n";
     let at = source.find("consume ops n").unwrap() + "consume ".len();
     assert_eq!(warnings[0].span.start, at);
 }
+
+#[test]
+fn pr95_while_let_moves_tail_and_borrowed_nested_match_warns() {
+    let loop_source = "\
+def by_loop :: own [|i64|] -> i64 = \\list ->
+    let mut todo = list
+    let mut total = 0
+    while let head :: tail = todo do
+        total += head
+        todo = tail
+    total
+Debug.print (by_loop (new [|i64|] (4, \\i -> i)))
+";
+    assert_warnings(loop_source, &[]);
+
+    let second_source = "\
+def second :: ref Maybe<string * [i64]> -> [i64] = \\value ->
+    match value with
+    | Maybe.Some pair ->
+        match pair with
+        | (_, numbers) -> numbers
+    | Maybe.None -> []
+let v = Maybe.Some (\"a\", [1, 2])
+Debug.print ((second (ref v)).length + (second (ref v)).length)
+";
+    let warnings = assert_warnings(second_source, &[("numbers", ARRAY)]);
+    assert_eq!(
+        warnings[0].span.start,
+        second_source.find("(_, numbers)").unwrap() + 4
+    );
+}

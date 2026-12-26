@@ -358,8 +358,8 @@ fn guard_falls_through_keeps_the_local_live() {
 
 #[test]
 fn an_explicit_guard_read_cannot_move_the_aliased_subject() {
-    // Arm 1's guard consumes `m`, so `m` is not stable for arm 1 (`m` and `xs` copy: 2 allocs);
-    // arm 2 does not consume `m` and reads `xs` in place (PR56: 0 allocs).
+    // Arm 1's guard consumes `m` (copied once because `opaque` marks it non-last); once the guard
+    // finishes, arm 1 moves `xs` out of `m` (PR95: 1 alloc total). Arm 2 reads `xs` in place (PR56).
     allocations(
         r"def accepts :: Maybe<[i64]> -> bool = \m ->
     match m with | Maybe.Some xs -> xs[0] >= 0 | Maybe.None -> false
@@ -369,9 +369,9 @@ def f :: Maybe<[i64]> -> i64 = \m ->
     | Maybe.Some xs -> xs[1]
     | Maybe.None -> 0",
         "f",
-        2,
+        1,
     );
-    // When arm 2 also consumes `xs`, all 3 copies remain.
+    // When arm 2 also consumes `xs`, only the guard's copy of `m` remains (PR95: 1 alloc total).
     allocations(
         r"def accepts :: Maybe<[i64]> -> bool = \m ->
     match m with | Maybe.Some xs -> xs[0] >= 0 | Maybe.None -> false
@@ -381,7 +381,7 @@ def f :: Maybe<[i64]> -> i64 = \m ->
     | Maybe.Some xs -> (Array.__set 0 7 xs)[1]
     | Maybe.None -> 0",
         "f",
-        3,
+        1,
     );
 }
 
@@ -1066,4 +1066,51 @@ def f :: own [i64] -> [i64] = \xs ->
     )
     .expect_err("make_reader returns a closure whose loan cannot be proved scoped");
     assert_eq!(partial_error.code, "E1031", "{}", partial_error.message);
+}
+
+#[test]
+fn pr95_match_bindings_move_without_extra_copies() {
+    let source = r"
+def make_pair :: i64 -> (i64 * [i64]) = \i -> (i, [i])
+def make_some :: i64 -> Maybe<[i64]> = \i -> Maybe.Some [i]
+def size_part :: ([i64] | string) -> i64 = \part ->
+    match part with
+    | :? [i64] as xs -> xs.length
+    | :? string as s -> s.length
+
+def pair_loop :: i64 -> [i64] = \n ->
+    let mut kept: [i64] = []
+    for i in 0 ..< n do
+        let (_, a) = make_pair i
+        kept = a
+    kept
+
+def some_loop :: i64 -> [i64] = \n ->
+    let mut kept: [i64] = []
+    for i in 0 ..< n do
+        match make_some i with
+        | Maybe.Some a -> kept = a
+        | Maybe.None -> ()
+    kept
+
+def nested_maybe_pair :: own Maybe<string * [i64]> -> [i64] = \value ->
+    match value with
+    | Maybe.Some pair ->
+        match pair with
+        | (_, numbers) -> numbers
+    | Maybe.None -> []
+
+def narrowed_union :: own ([i64] | string | i64) -> i64 = \value ->
+    match value with
+    | :? ([i64] | string) as part -> size_part part
+    | :? i64 as k -> k
+";
+    for (name, expected) in [
+        ("pair_loop", 0),
+        ("some_loop", 0),
+        ("nested_maybe_pair", 0),
+        ("narrowed_union", 0),
+    ] {
+        allocations(source, name, expected);
+    }
 }

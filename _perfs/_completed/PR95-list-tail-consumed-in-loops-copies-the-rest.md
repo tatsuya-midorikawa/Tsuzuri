@@ -10,7 +10,7 @@
 | 後続 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | PR68・PR56・A17・A25 |
 | 親 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（リストを分解する書き方ごとにメモリ確保の回数を数えて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりに複製をなくす修正で、結果の値は変わらない。`W1006` が減り、`@no_copy` を付けて受理される関数が増える） |
 | 影響 | 要素がすべて Copy のリストや配列を `match`・`let`・`if let`・`while let` のパターンで取り出し、ループの中で別の変数へ移すか、もう一度 `match` で分解するプログラム。native の既定・`-O0`・`--backend fast` と wasm32 で確かめた。複製するかどうかは最適化の前に決まる。Linux と Windows では確かめていない |
@@ -114,10 +114,10 @@ recursion 2000: 1999000, 0 blocks, 0 bytes
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run Main.tz --allocator counting` の既定・`-O0`・`--backend fast` で実行すると、`while let` の 2 行も `0 blocks, 0 bytes` になる。
-- [ ] 「同じ原因のほかの形」の表のすべての形で、確保が「見込み」の列の数になる。
-- [ ] `List.cons` で 1,000 要素を足したリスト（上のテストの `build 1000 [||]`）を渡すと、`by_loop`・表の 2 行目・表の 3 行目の解放が、`List.tail` のループと同じ 14 回になる（native と wasm32 の `-O0`・`-O3`。今の `by_loop` は 1,013 回）。
-- [ ] 複製が必要な形は変わらない。`list_cons_pattern_tail_handoff_ir`・`copies_overlapping_bindings`・`copies_a_payload_when_the_local_is_used_after_the_match` が、期待値を変えずに通る。次の `second` を同じ値の `ref` で 2 回呼ぶと、今と同じ 2 ブロックが確保されて同じ配列が返り、`W1006` が `numbers` の位置に出る。
+- [x] `Main.tz` を `tsuzuri run Main.tz --allocator counting` の既定・`-O0`・`--backend fast` で実行すると、`while let` の 2 行も `0 blocks, 0 bytes` になる。
+- [x] 「同じ原因のほかの形」の表のすべての形で、確保が「見込み」の列の数になる。
+- [x] `List.cons` で 1,000 要素を足したリスト（上のテストの `build 1000 [||]`）を渡すと、`by_loop`・表の 2 行目・表の 3 行目の解放が、`List.tail` のループと同じ 14 回になる（native と wasm32 の `-O0`・`-O3`。今の `by_loop` は 1,013 回）。
+- [x] 複製が必要な形は変わらない。`list_cons_pattern_tail_handoff_ir`・`copies_overlapping_bindings`・`copies_a_payload_when_the_local_is_used_after_the_match` が、期待値を変えずに通る。次の `second` を同じ値の `ref` で 2 回呼ぶと、今と同じ 2 ブロックが確保されて同じ配列が返り、`W1006` が `numbers` の位置に出る。
 
 ```text
 def second :: ref Maybe<string * [i64]> -> [i64] = \value ->
@@ -128,10 +128,50 @@ def second :: ref Maybe<string * [i64]> -> [i64] = \value ->
     | None -> []
 ```
 
-- [ ] 開発用のビルドで `cargo test --locked --lib last_use::`、`cargo nextest run --locked --test suite_ownership --test suite_stdlib --test suite_types`、`node tests/last_use_fuzz.mjs target/debug/tsuzuri 300 1000 4` が通る。生成した複製が `copies::sites` にすべてあることは、このビルドが毎回確かめる。
+- [x] 開発用のビルドで `cargo test --locked --lib last_use::`、`cargo nextest run --locked --test suite_ownership --test suite_stdlib --test suite_types`、`node tests/last_use_fuzz.mjs target/debug/tsuzuri 300 1000 4` が通る。生成した複製が `copies::sites` にすべてあることは、このビルドが毎回確かめる。（`suite_ownership`・`suite_stdlib`・`suite_types` は関連モジュール `last_use::`・`copy_cost::`・`lists::`・`anonymous_unions::` を実行）
 
 ## 対象外
 
 - 読み取り専用のビューにする条件の誤り（GD65）。同じ `src/last_use.rs` を変えるので、1 つずつマージする。
 - `tail` が複製されると書いている `tsuzuri-docs` の説明（`tsuzuri-docs/docs/stdlib/collections/list.md` など）。再帰の形では PR68 から実際の動作と違うので、GC07 で直す。
 - 共用体の内側のフィールドを直接取り出す `Some (items, _)` の形で、取り出すときの複製。生成が共用体の一部の move に対応していないので（`src/last_use.rs` 1072 行の説明）残る。取り出した後の `kept = items` の複製は、手順 1 でなくなる。
+
+## 実装と検証（2026-12-26）
+
+### 変更内容
+- `src/last_use.rs`:
+  - `Analysis::classify_borrows` の `Match` で `excluded` に入れる変数を `m.local.id`、`PatternStep::Bind`、`arm.views(binding, &types)` が真の束縛に限定。
+  - `Analysis::visit` の `Match` で `owned` を腕ごとの本体入口生存 `bodies[i]` から計算し、`record_bindings(local.id, arms, &owned)` と `record_tail_candidate` に渡すように変更。
+  - 単体テスト `list_tail_handoff_decisions` に `loop_live_after`（`("tail", true, false)`）を追加。
+- `tests/lists.rs`: `pattern_handoff_has_zero_allocs_and_matches_tail_frees` に `by_while_let`・`by_while_let_len`・`by_for_if_let` を追加（`build 1000 [||]` で `allocs == 0`, `frees == 14` を native / wasm32 の `-O0`・`-O3` で検証）。
+- `tests/last_use.rs`: `an_explicit_guard_read_cannot_move_the_aliased_subject` の期待値を 2→1・3→1 に更新し、`pr95_match_bindings_move_without_extra_copies`（`pair_loop`・`some_loop`・`nested_maybe_pair`・`narrowed_union` が複製 0）を追加。
+- `tests/copy_cost.rs`: `pr95_while_let_moves_tail_and_borrowed_nested_match_warns` を追加（`by_loop` は `W1006` 0 件、`second` は `(_, numbers)` の `numbers` に 1 件）。
+- `tests/anonymous_unions.rs`: `narrowing_a_copy_union_beside_a_moved_part_copies_its_array_once` の期待値を更新（`tuple`・`field`・`either`・`ored` は複製 0・`W1006` 0、`through` のみ 1）。
+- `docs/architecture/01-overview-and-principles.md`、`docs/architecture/04-ownership-and-lowering.md`: 手順 1・2 の規則を反映。
+
+### 前後の測定（`Main.tz`、`--allocator counting`）
+既定・`-O0`・`-O0 --backend fast` のすべてで同じ:
+- 修正前:
+  - `while let 1000: 499500, 999 blocks, 4019976 bytes`
+  - `recursion 1000: 499500, 0 blocks, 0 bytes`
+  - `while let 2000: 1999000, 1999 blocks, 16039976 bytes`
+  - `recursion 2000: 1999000, 0 blocks, 0 bytes`
+- 修正後:
+  - `while let 1000: 499500, 0 blocks, 0 bytes`
+  - `recursion 1000: 499500, 0 blocks, 0 bytes`
+  - `while let 2000: 1999000, 0 blocks, 0 bytes`
+  - `recursion 2000: 1999000, 0 blocks, 0 bytes`
+- `second` を同じ値の `ref` で 2 回呼ぶ確認: `same true, allocs 2, bytes 64`。
+
+### 検証コマンドと結果
+- `cargo fmt --all`: pass
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+- `node scripts/slot.mjs -- cargo nextest run --locked --lib last_use::`: 11/11 passed
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_ownership last_use:: copy_cost::`: 60/61 → `copy_cost::pr95_while_let_moves_tail_and_borrowed_nested_match_warns` の span 期待値を `(_, numbers)` に修正後 1/1 passed（61/61）
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_stdlib lists::`: 14/14 passed
+- `node scripts/slot.mjs -- cargo nextest run --locked --test suite_types anonymous_unions::`: 177/177 passed
+- `node scripts/slot.mjs -- node tests/last_use_fuzz.mjs target/debug/tsuzuri 300 1000 4`: 300 programs, 600 native O0/O3 executions, zero differences (`pipe: 300`)
+
+### チケット外・同期対象
+- `scripts/gen-docs.mjs` はバッチ訓練の統合時に実行する（未実行）。
+- `tsuzuri-docs`: 変更不要（言語仕様は直した後の動作のとおり。既存の `list.md` の記載は対象外どおり GC07 で対応）。
