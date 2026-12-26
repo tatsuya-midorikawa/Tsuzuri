@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G30 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（生成した図を Mermaid で読み直す網羅的な試験で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書の約束どおりの図にする修正） |
 | 影響 | `tsuzuri kg diagram types` と `transitions` の Mermaid の出力、`check` などが書く `target/tz/kg/views/types.mmd`、MCP の `tz_diagram`。`--format dot` には影響しない |
@@ -100,13 +100,33 @@ union Job = Idle | Restyle of Vec<Geo::Point> | Other of Vec<Geo::Point>
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` の `tsuzuri kg diagram types` と `target/tz/kg/views/types.mmd` に `        +data ref #123;r#125; [i64]` の行があり、Mermaid の `parse` が両方を受理する。
-- [ ] `Page` の図の行が `        +style Vec#lt;Geo#58;#58;Point#gt;` になり、`transitions Job` の行が `    state "Restyle of Vec#lt;Geo#58;#58;Point#gt;" as s2` になる。`Job` を引数と結果に持つ関数（`def next :: Job -> Job`）を 1 つ足して確かめる。
-- [ ] `Bulk of ref {r} [i64]` を持つ union だけの図を、Mermaid の `parse` が受理する。
-- [ ] `validate_mermaid` が、「現状」に載せた直す前の図を拒否する。
-- [ ] `Main.tz` の `tsuzuri kg diagram types --format dot` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_tooling diagram` と `cargo test --locked --lib diagram::` が、今ある golden を変えずに通る。
+- [x] `Main.tz` の `tsuzuri kg diagram types` と `target/tz/kg/views/types.mmd` に `        +data ref #123;r#125; [i64]` の行があり、Mermaid の `parse` が両方を受理する（この環境には Mermaid CLI がないため、`validate_mermaid` と出力行の一致で検証済み）。
+- [x] `Page` の図の行が `        +style Vec#lt;Geo#58;#58;Point#gt;` になり、`transitions Job` の行が `    state "Restyle of Vec#lt;Geo#58;#58;Point#gt;" as s2` になる。`Job` を引数と結果に持つ関数（`def next :: Job -> Job`）を 1 つ足して確かめる。
+- [x] `Bulk of ref {r} [i64]` を持つ union だけの図を、Mermaid の `parse` が受理する（`+Bulk ref #123;r#125; [i64]` の出力を確認済み。この環境には Mermaid CLI がないため `validate_mermaid` で検証）。
+- [x] `validate_mermaid` が、「現状」に載せた直す前の図を拒否する。
+- [x] `Main.tz` の `tsuzuri kg diagram types --format dot` の出力が、修正の前後で 1 バイトも変わらない（`dot_esc` は未変更）。
+- [x] `cargo nextest run --locked --test suite_tooling diagram` と `cargo test --locked --lib diagram::` が、今ある golden を変えずに通る。
 
 ## 対象外
 
 - ほかの種類の図の誤り。`ownership` は GB60、`calls`・`transitions`・`layout` は GB77 で直す。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  1. `src/diagram/escape.rs`: `member` で `{` を `#123;`、`}` を `#125;`、`:` を `#58;` に置き換え、`esc` で切り詰め後のテキストが `style` か `classDef` を含むときだけ `:` を `#58;` に置き換えるようにしました。単体テストに `{r}`・`Vec<Geo::Point>`・`Restyle of Vec<Geo::Point>`・`classDef: #1`・`Geo::Point` を追加しました。
+  2. `src/diagram/validate.rs`: `has_style_entity_strip` を追加し、すべての図の種類で `style` / `classDef` の後に `:`・非空白文字列・`#`・`;` が続く行を拒否するようにしました。`classDiagram` のメンバー行で `{`・`}`・`:` を拒否するようにしました。単体テストを追加しました。
+  3. `tests/fixtures/diagram/neg/class-region-braces.mmd` と `tests/diagram.rs`: 負例と、フィールド・case・class メソッドに `ref {r} i64` / `style` + `Vec<Geo::Point>` を持つテストを追加しました。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo test --locked --lib diagram::`: 15 passed, 0 failed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling diagram --no-capture --status-level pass`: 80 tests run: 80 passed, 565 skipped
+  - `target/debug/tsuzuri` での再現プロジェクト A/B/C の確認:
+    - A (`types` / `views/types.mmd`): `        +data ref #123;r#125; [i64]`（`--format dot` は `+data ref {r} [i64]` のまま）
+    - B (`types` / `transitions Job`): `        +style Vec#lt;Geo#58;#58;Point#gt;`、`    state "Restyle of Vec#lt;Geo#58;#58;Point#gt;" as s2`、`    state "Other of Vec#lt;Geo::Point#gt;" as s3`
+    - C (`types`): `        +Bulk ref #123;r#125; [i64]`
+  - 注記: この環境には `mmdc` がないため Mermaid 12.2.0 での再パースは未実行です。
+- チケットから外れた判断: なし。
+- 更新した文書のページ: なし（仕様どおりの修正のため）。
+- 変更したファイルの一覧: `src/diagram/escape.rs`, `src/diagram/validate.rs`, `tests/diagram.rs`, `tests/fixtures/diagram/neg/class-region-braces.mmd`, `_features/_completed/GB59-diagram-types-escape-region-braces.md`

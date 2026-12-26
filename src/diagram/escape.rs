@@ -25,10 +25,14 @@ pub fn cut(text: &str, limit: usize) -> String {
     out
 }
 
-/// A Mermaid label: cut, then the seven characters that break the syntax as entity codes.
+/// A Mermaid label: cut, then the seven characters that break the syntax as entity codes. When
+/// the cut text contains `style` or `classDef`, `:` also becomes `#58;` so Mermaid's preprocessor
+/// regex (`style.*:\S*#.*;`) does not strip the `;` from a later entity code.
 pub fn esc(text: &str, limit: usize) -> String {
+    let line = cut(text, limit);
+    let escape_colon = line.contains("style") || line.contains("classDef");
     let mut out = String::new();
-    for character in cut(text, limit).chars() {
+    for character in line.chars() {
         match character {
             '#' => out.push_str("#35;"),
             '"' => out.push_str("#quot;"),
@@ -37,6 +41,7 @@ pub fn esc(text: &str, limit: usize) -> String {
             '&' => out.push_str("#amp;"),
             '`' => out.push_str("#96;"),
             '\\' => out.push_str("#92;"),
+            ':' if escape_colon => out.push_str("#58;"),
             other => out.push(other),
         }
     }
@@ -49,9 +54,15 @@ pub fn transition(text: &str, limit: usize) -> String {
     esc(text, limit).replace(':', "#58;")
 }
 
-/// The text of a class diagram member: a bare parenthesis makes Mermaid read a field as a method.
+/// The text of a class diagram member: bare parentheses make Mermaid read a field as a method,
+/// bare braces close or open a class block, and `:` can trigger Mermaid's `style` preprocessor.
 pub fn member(text: &str, limit: usize) -> String {
-    esc(text, limit).replace('(', "#40;").replace(')', "#41;")
+    esc(text, limit)
+        .replace('(', "#40;")
+        .replace(')', "#41;")
+        .replace('{', "#123;")
+        .replace('}', "#125;")
+        .replace(':', "#58;")
 }
 
 /// `text` as a Markdown code span on one line: control characters become spaces, the fence is one
@@ -118,6 +129,18 @@ mod tests {
     #[test]
     fn member_escapes_parentheses() {
         assert_eq!(member("f(x) <y>", 60), "f#40;x#41; #lt;y#gt;");
+        assert_eq!(member("ref {r} [i64]", 60), "ref #123;r#125; [i64]");
+        assert_eq!(member("Vec<Geo::Point>", 60), "Vec#lt;Geo#58;#58;Point#gt;");
+    }
+
+    #[test]
+    fn esc_escapes_colons_only_with_style_or_classdef() {
+        assert_eq!(
+            esc("Restyle of Vec<Geo::Point>", 60),
+            "Restyle of Vec#lt;Geo#58;#58;Point#gt;"
+        );
+        assert_eq!(esc("classDef: #1", 60), "classDef#58; #35;1");
+        assert_eq!(esc("Geo::Point", 60), "Geo::Point");
     }
 
     #[test]

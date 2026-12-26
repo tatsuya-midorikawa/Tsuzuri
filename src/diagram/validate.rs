@@ -54,6 +54,29 @@ fn is_id(text: &str) -> bool {
             })
 }
 
+/// Whether a line matches Mermaid's `style.*:\S*#.*;` (or `classDef`) preprocessor pattern,
+/// which strips the last `;` and breaks entity codes on that line.
+fn has_style_entity_strip(line: &str) -> bool {
+    for keyword in ["style", "classDef"] {
+        let Some(start) = line.find(keyword) else {
+            continue;
+        };
+        let after_keyword = &line[start + keyword.len()..];
+        for (colon, _) in after_keyword.match_indices(':') {
+            let after_colon = &after_keyword[colon + 1..];
+            let non_ws_end = after_colon
+                .find(char::is_whitespace)
+                .unwrap_or(after_colon.len());
+            if let Some(hash) = after_colon[..non_ws_end].find('#')
+                && after_colon[hash + 1..].contains(';')
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// What is wrong with a label: a raw special character, or a `#` that starts no entity code.
 fn bad_label(label: &str) -> Option<&'static str> {
     if label
@@ -238,6 +261,14 @@ pub fn validate_mermaid(text: &str) -> Result<(), Vec<String>> {
     let lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
     let header = lines[0];
     let body = &lines[1..];
+    for (index, line) in body.iter().enumerate() {
+        if has_style_entity_strip(line) {
+            check.errors.push(format!(
+                "line {}: raw ':' after style or classDef before an entity code",
+                index + 2
+            ));
+        }
+    }
     let mut edges = 0;
     let mut styles: Vec<(usize, usize)> = Vec::new();
     match header {
@@ -328,6 +359,13 @@ pub fn validate_mermaid(text: &str) -> Result<(), Vec<String>> {
                 {
                 } else if let Some(member) = line.strip_prefix("        +").filter(|_| open) {
                     check.label(number, &member.replace(['(', ')'], ""));
+                    for bad in ['{', '}', ':'] {
+                        if member.contains(bad) {
+                            check
+                                .errors
+                                .push(format!("line {number}: raw '{bad}' in a class member"));
+                        }
+                    }
                 } else if *line == "    }" && open {
                     open = false;
                 } else if let Some((src, dst, label)) = line.strip_prefix("    ").and_then(relation)
@@ -462,6 +500,23 @@ mod tests {
         assert_eq!(
             validate_mermaid(text).unwrap_err(),
             ["line 4: raw ':' in a transition label"]
+        );
+    }
+
+    #[test]
+    fn validator_rejects_style_colon_before_entity() {
+        let text = "stateDiagram-v2\n    direction LR\n    state \"Restyle of Vec#lt;Geo::Point#gt;\" as s1\n";
+        assert_eq!(
+            validate_mermaid(text).unwrap_err(),
+            ["line 3: raw ':' after style or classDef before an entity code"]
+        );
+        let text = "classDiagram\n    direction LR\n    class n1[\"Page\"] {\n        <<record>>\n        +style Vec#lt;Geo::Point#gt;\n    }\n";
+        assert_eq!(
+            validate_mermaid(text).unwrap_err(),
+            [
+                "line 5: raw ':' after style or classDef before an entity code",
+                "line 5: raw ':' in a class member"
+            ]
         );
     }
 
