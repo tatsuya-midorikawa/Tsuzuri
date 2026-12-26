@@ -1313,3 +1313,40 @@ fn gpu_kernels_accept_wildcard_and_unconditional_scalar_pattern_parameters() {
         .unwrap_err();
     assert_eq!(strict_err.code, "E1018");
 }
+
+#[test]
+fn gb19_pure_def_callbacks_keep_gpu_kernels_and_reject_unknown_values() {
+    let pure_device = DEVICE_PROGRAM
+        .replace("def mix :: i32 -> i32", "pure def mix :: i32 -> i32")
+        .replace("def poly :: f32 -> f32", "pure def poly :: f32 -> f32");
+    let plain_mod = analyze(DEVICE_PROGRAM).unwrap();
+    let pure_mod = analyze(&pure_device).unwrap();
+    assert_eq!(pure_mod.gpu.kernels, plain_mod.gpu.kernels);
+
+    let all_ops = analyze(
+        "pure def i_un :: i32 -> i32 = \\x -> x * 2 + 1\n\
+         pure def i_to_f :: i32 -> f32 = \\i -> (i as f32) + 1.0f32\n\
+         pure def f_un :: f32 -> f32 = \\x -> x + 1.0f32\n\
+         pure def i_bin :: i32 -> i32 -> i32 = \\a b -> a + b\n\
+         pure def f_bin :: f32 -> f32 -> f32 = \\a b -> a + b\n\
+         let dev = Result.get (Gpu.request Gpu.WebGpu)\n\
+         let a = Gpu.init (ref dev) 4 i_un\n\
+         let b = Gpu.map (ref dev) i_un (Gpu.init (ref dev) 4 i_un)\n\
+         let c = Gpu.map2 (ref dev) i_bin (ref a) (ref b)\n\
+         let r1 = Gpu.reduce (ref dev) 0 i_bin (ref c)\n\
+         let fa = Gpu.init_relaxed (ref dev) 4 i_to_f\n\
+         let fb = Gpu.map_relaxed (ref dev) f_un (Gpu.init_relaxed (ref dev) 4 i_to_f)\n\
+         let fc = Gpu.map2_relaxed (ref dev) f_bin (ref fa) (ref fb)\n\
+         let r2 = Gpu.reduce_relaxed (ref dev) 0.0f32 f_bin (ref fc)\n\
+         let _ = r2\n\
+         r1\n",
+    )
+    .unwrap();
+    assert_eq!(all_ops.gpu.kernels.len(), 7);
+
+    let unknown = analyze(
+        "def bad :: ref Gpu.Device -> pure (i32 -> i32) -> i32 = \\dev f ->\n    (Gpu.to_array (Gpu.init dev 5 f))[0]\n0\n",
+    )
+    .unwrap_err();
+    assert_eq!(unknown.code, "E1018", "{}", unknown.message);
+}

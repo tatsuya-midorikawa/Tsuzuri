@@ -1523,7 +1523,7 @@ impl<'a> FusionCtx<'a> {
     }
 
     fn instantiate_index_fn(&mut self, init_fn: &TypedExpr) -> Option<IndexFnBody> {
-        match &init_fn.kind {
+        match &init_fn.peel_callable_cast().kind {
             TypedExprKind::Closure(fn_id, captures) => {
                 if !self.can_expand_fn(*fn_id) {
                     return None;

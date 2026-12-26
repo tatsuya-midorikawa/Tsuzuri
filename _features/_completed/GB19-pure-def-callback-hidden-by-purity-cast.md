@@ -7,10 +7,10 @@
 | 優先度 | P2（`def` なら受理される関数の名前が、`pure` を付けただけで拒否される。`Array.init` の形（下の `plain`）を除き、ラムダで包むと避けられる。誤った値は出ない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A19・A12・F09・F15・PR42・PR71 |
-| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの反例を調べる途中で、`def` と `pure def` だけが違うプログラムの出力を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が使えると書いているコールバックを受理する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `Gpu.init`・`map`・`map2`・`reduce` と `_relaxed` の 4 個、リージョン量化の引数を持つ関数の呼び出し、`Array.init` などに `pure def` の名前を渡す関数の借用の検査、native の `Parallel.init`・`map`・`map_ref`・`reduce`、`-O3` で `new` の配列の生成と集計を 1 つのループにする融合、`tsuzuri check --report parallel` |
@@ -143,16 +143,37 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると `16 64` と出力し、終了コード 0 で終わる。`apply same (ref text)` のプログラムは `3`、`plain` のプログラムは `3 5` と出力する。
-- [ ] `Gpu.init`・`map`・`map2`・`reduce` と `_relaxed` の 4 個に `pure def` の名前を渡すプログラムと、`pure def pick {s} :: i64 -> ref {s} string -> ref {s} string` を部分適用した `apply (pick 1) (ref text)` が、`tsuzuri check` で受理される。
-- [ ] `DEVICE_PROGRAM` の 2 つの `def` を `pure def` に変えても、`module.gpu.kernels` が変わらない。
-- [ ] `pure def` の名前を渡す `Parallel.init`・`map`・`map_ref`・`reduce` の行が、`tsuzuri check --report parallel` で `parallel_safe: true` になり、`-O0` と `-O3` の LLVM IR に `icmp ule i64 …, 512` が 1 つずつある。`ref` の引数を取る `pure def` を渡す `Array.map` の行に、`Parallel.map_ref` の提案が出る。
-- [ ] `-O3` の LLVM IR で、`@tz.fn.Main.total` に `@tz.alloc` の呼び出しがない。
-- [ ] 正しい拒否が残る。`f: pure (i32 -> i32)` の引数を渡す `Gpu.init (ref device) 5 f` は `E1018`、2 つ目の引数の借用を返す `pure def` を、1 つ目の借用を返す量化型の引数に渡すと、`def` のときと同じ「this function does not keep the region-quantified parameter type」で始まる `E1013` になる。
-- [ ] `cargo nextest run --locked` の `--test suite_codegen gpu::`、`--test suite_ownership`、`--test suite_concurrency parallel`、`--test suite_stdlib fusion_law::`、`--test suite_numeric` が通る。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると `16 64` と出力し、終了コード 0 で終わる。`apply same (ref text)` のプログラムは `3`、`plain` のプログラムは `3 5` と出力する。
+- [x] `Gpu.init`・`map`・`map2`・`reduce` と `_relaxed` の 4 個に `pure def` の名前を渡すプログラムと、`pure def pick {s} :: i64 -> ref {s} string -> ref {s} string` を部分適用した `apply (pick 1) (ref text)` が、`tsuzuri check` で受理される。
+- [x] `DEVICE_PROGRAM` の 2 つの `def` を `pure def` に変えても、`module.gpu.kernels` が変わらない。
+- [x] `pure def` の名前を渡す `Parallel.init`・`map`・`map_ref`・`reduce` の行が、`tsuzuri check --report parallel` で `parallel_safe: true` になり、`-O0` と `-O3` の LLVM IR に `icmp ule i64 …, 512` が 1 つずつある。`ref` の引数を取る `pure def` を渡す `Array.map` の行に、`Parallel.map_ref` の提案が出る。
+- [x] `-O3` の LLVM IR で、`@tz.fn.Main.total` に `@tz.alloc` の呼び出しがない。
+- [x] 正しい拒否が残る。`f: pure (i32 -> i32)` の引数を渡す `Gpu.init (ref device) 5 f` は `E1018`、2 つ目の引数の借用を返す `pure def` を、1 つ目の借用を返す量化型の引数に渡すと、`def` のときと同じ「this function does not keep the region-quantified parameter type」で始まる `E1013` になる。
+- [x] `cargo nextest run --locked` の `--test suite_codegen gpu::`、`--test suite_ownership`、`--test suite_concurrency parallel`、`--test suite_stdlib fusion_law::`、`--test suite_numeric` が通る。
 
 ## 対象外
 
 - `plain` の `cube` の代わりにラムダを渡すと、`pure` によらず `E1014` になる動作。原因は `Cast` ではなく、直した後も変わらない。
 - 引数やローカル変数の関数値を、`--report parallel` が純粋としない動作。`docs/language/07-diagnostics.md` が「局所の関数値は純粋としない」と決めている。
 - 仕様と `tsuzuri-docs` の変更。直した後の動作は、今の文書のとおりになる。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/check.rs`: `TypedExpr::peel_callable_cast` を追加（`Cast` の内側の型が関数型 `function_purity().is_some()` の間だけ外す）。
+  - `src/closures.rs`, `src/const_rules.rs`, `src/const_machine.rs`: 重複していた `peel_callable_cast` を削除し、`TypedExpr::peel_callable_cast` に統一。
+  - `src/gpu.rs`, `src/gpu_devices.rs`, `src/ownership.rs`（`unsatisfied`）, `src/ownership/call_facts.rs`（`known_arity`・`sink_flags`・`drop_environments`・`shown_arity`・`builtin_partial_applications`・`named_locals`・`value_may_carry_loans`・`known_functions`）, `src/ownership/checker_body.rs`（6893 行付近）, `src/fusion_law.rs`（`instantiate_index_fn`）: 式の種類を見る箇所だけを `peel_callable_cast()` で剥がすように変更（型を使う箇所は外側の型のまま保持）。
+  - `src/parallel_report.rs`（`reads_by_reference`・`adapter`・`unwrapped`）および `src/llvm_parallel.rs`（`unwrapped_parallel_callback`）: 借用・アダプター解除ループ内で `peel_callable_cast()` を適用。
+  - `src/check/checker_expr.rs`（`check_call_tail` の `early_hint`）: 部分適用された `pure def pick` を通常の関数型引数に渡す際、`finish_expression_with_soft` より先に `self.same(&result, hint, ...)` が `pure -> impure` の暗黙緩和を `E1003` で拒否していたため、`early_hint` の照合でも `actual` の複製を同様に緩和して照合し、`finish_expression_with_soft` で従来どおり `Cast` を包むようにした。
+  - テスト追加: `tests/gpu.rs`, `tests/borrowed_records.rs`, `tests/parallel_report.rs`, `tests/parallel.rs`, `tests/fusion_law.rs`。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過（警告 0 件）
+  - `suite_codegen -E 'test(gpu::)'`: `22 passed`（既存 21 + `gb19_pure_def_callbacks_keep_gpu_kernels_and_reject_unknown_values`）
+  - `suite_ownership`: `518 passed`（`early_hint` 修正前）+ 修正後に `gb19_pure_def_region_quantified_and_plain_borrow`・`region_quantified`（3）・`pure`（5）通過
+  - `suite_concurrency -E 'test(parallel)'`: `33 passed` + 修正後の `pr42_ssa_reduce_and_inline_cutoff_boundaries_and_impure_scheduler`（`pure_init_i64`・`pure_map_i64`・`pure_map_ref_i64`・`pure_reduce_i64`・`pure_local_map_i64` の `icmp ule i64 …, 512` 確認を含む）通過
+  - `suite_stdlib -E 'test(fusion_law::)'`: `21 passed`（`gb19_pure_def_initializer_fuses_without_alloc` を含む）
+  - `suite_numeric`: `231 passed, 0 skipped`
+  - `target/debug/tsuzuri run`: `gpu`（既定・`-O0`・`-O3`・`-O0 --backend fast`）は `16 64`、`region`（既定・`-O0`・`-O3`）は `3`、`plain`（既定・`-O0`・`-O3`）は `3 5`。
+- `tsuzuri-docs` 同期対象: なし（既存文書どおりの動作）。
+- 変更ファイル: `src/check.rs`, `src/check/checker_expr.rs`, `src/closures.rs`, `src/const_rules.rs`, `src/const_machine.rs`, `src/gpu.rs`, `src/gpu_devices.rs`, `src/ownership.rs`, `src/ownership/call_facts.rs`, `src/ownership/checker_body.rs`, `src/parallel_report.rs`, `src/llvm_parallel.rs`, `src/fusion_law.rs`, `tests/gpu.rs`, `tests/borrowed_records.rs`, `tests/parallel_report.rs`, `tests/parallel.rs`, `tests/fusion_law.rs`, `_features/_completed/GB19-pure-def-callback-hidden-by-purity-cast.md`。

@@ -179,7 +179,7 @@ pub(crate) fn validate_calls(module: &CheckedModule) -> Result<(), Diagnostic> {
                         (1, 1)
                     };
                     let callback = &arguments[cb_idx];
-                    let target = match &callback.kind {
+                    let target = match &callback.peel_callable_cast().kind {
                         TypedExprKind::Function(FunctionRef::User(id)) => *id,
                         TypedExprKind::Closure(id, captures) if captures.is_empty() => *id,
                         _ => {

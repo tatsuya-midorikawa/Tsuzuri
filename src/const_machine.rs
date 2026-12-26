@@ -689,7 +689,7 @@ impl<'a> Run<'a, '_> {
             }
             K::Binary(BinaryOp::Pipe, left, right) => {
                 if let K::Function(FunctionRef::Builtin(instance)) =
-                    &rules::peel_callable_cast(right).kind
+                    &right.peel_callable_cast().kind
                     && instance.builtin == Builtin::FixedArrayInit
                 {
                     return self.start_fixed_array_init(expression, left);
@@ -1778,7 +1778,7 @@ impl<'a> Run<'a, '_> {
         }
         self.tasks.push(Task::Fill {
             expression,
-            initializer: rules::peel_callable_cast(initializer),
+            initializer: initializer.peel_callable_cast(),
             next: 0,
             length,
             base: self.stack.len(),
@@ -1808,7 +1808,7 @@ impl<'a> Run<'a, '_> {
         }
         self.tasks.push(Task::Fill {
             expression,
-            initializer: rules::peel_callable_cast(initializer),
+            initializer: initializer.peel_callable_cast(),
             next: 0,
             length,
             base: self.stack.len(),

@@ -376,3 +376,42 @@ fn run _unit =
         r#"{"schema":"tz-report-parallel/1","suggestions":1,"sites":5,"truncated":0}"#
     );
 }
+
+#[test]
+fn gb19_pure_def_callbacks_report_pure_and_map_ref_suggestion() {
+    let source = r#"pure def inc :: i64 -> i64 = \x -> x + 1
+pure def add :: i64 -> i64 -> i64 = \a b -> a + b
+pure def len_of :: ref string -> i64 = \s -> s.length
+pure def rows :: ref [i64] -> i64 = \xs -> xs.length
+
+def run :: unit -> i64 = \() ->
+    let xs = new [i64](8193, \i -> i)
+    let words = new [string](8193, \_ -> "hi")
+    let mat = new [[i64]](8193, \_ -> [1, 2])
+    let a = Parallel.init 8193 inc
+    let b = Parallel.map inc (ref xs)
+    let c = Parallel.map_ref len_of (ref words)
+    let d = Parallel.reduce 0 add (ref xs)
+    let e = Array.map rows (ref mat)
+    a.length + b.length + c.length + d + e.length
+"#;
+    let directory = project("gb19_parallel_report", &[("Main.tz".into(), source.into())]);
+    let text = report(&directory, false);
+    assert!(
+        text.contains("Parallel.init callback is pure (parallel_safe: true)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Parallel.map callback is pure (parallel_safe: true)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Parallel.map_ref callback is pure (parallel_safe: true)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Parallel.reduce callback is pure (parallel_safe: true)"),
+        "{text}"
+    );
+    assert!(text.contains("Array.map can be Parallel.map_ref"), "{text}");
+}

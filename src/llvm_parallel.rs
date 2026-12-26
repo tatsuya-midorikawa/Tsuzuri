@@ -66,14 +66,13 @@ fn unwrapped_parallel_callback<'a>(
     mut callback: &'a TypedExpr,
 ) -> &'a TypedExpr {
     loop {
-        if let TypedExprKind::Borrow(inner, _) | TypedExprKind::BorrowOperand(inner) =
-            &callback.kind
-        {
+        let next = callback.peel_callable_cast();
+        if let TypedExprKind::Borrow(inner, _) | TypedExprKind::BorrowOperand(inner) = &next.kind {
             callback = inner;
-        } else if let Some(inner) = adapted_parallel_callback(module, callback) {
+        } else if let Some(inner) = adapted_parallel_callback(module, next) {
             callback = inner;
         } else {
-            return callback;
+            return next;
         }
     }
 }

@@ -364,7 +364,7 @@ fn device_call(expression: &TypedExpr, instances: &BTreeMap<usize, DeviceOp>) ->
     let op = *instances.get(id)?;
     let relaxed = marked(arguments.last()?)?;
     let callback_of = |idx: usize| -> Option<usize> {
-        match &arguments.get(idx)?.kind {
+        match &arguments.get(idx)?.peel_callable_cast().kind {
             TypedExprKind::Function(FunctionRef::User(callback)) => Some(*callback),
             TypedExprKind::Closure(callback, captures) if captures.is_empty() => Some(*callback),
             _ => None,

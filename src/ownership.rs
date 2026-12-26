@@ -3061,7 +3061,7 @@ impl<'a> Checker<'a, '_> {
     ) -> Option<&'static str> {
         const UNSUPPORTED: &str = "pass a named function with matching named regions, a lambda, or a parameter with the same region-quantified type here";
         let module = self.module;
-        let satisfied = match &argument.kind {
+        let satisfied = match &argument.peel_callable_cast().kind {
             E::Local(id) => {
                 let Some(own) = self.callbacks.get(id) else {
                     return Some(UNSUPPORTED);
@@ -3071,7 +3071,7 @@ impl<'a> Checker<'a, '_> {
             E::Function(crate::check::FunctionRef::User(id)) | E::GenericFunction(id, _) => {
                 named_satisfies(&module.functions[*id], callback, 0)
             }
-            E::Call(target, bound) => match target.kind {
+            E::Call(target, bound) => match target.peel_callable_cast().kind {
                 E::Function(crate::check::FunctionRef::User(id)) | E::GenericFunction(id, _)
                     if bound.len() < module.functions[id].parameters.len() =>
                 {

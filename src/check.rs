@@ -4362,6 +4362,18 @@ impl TypedExpr {
         }
     }
 
+    /// Strips outer `Cast` wrappers that only widen a callable's purity (`pure fn` -> `fn`),
+    /// leaving numeric `as` casts untouched.
+    pub(crate) fn peel_callable_cast(&self) -> &Self {
+        let mut expression = self;
+        while let TypedExprKind::Cast(inner) = &expression.kind
+            && inner.ty.function_purity().is_some()
+        {
+            expression = inner;
+        }
+        expression
+    }
+
     /// Whether this expression is a constant index expression (literals, negated numeric literals,
     /// and tuples/arrays thereof; A38).
     pub(crate) fn is_index_const(&self) -> bool {
