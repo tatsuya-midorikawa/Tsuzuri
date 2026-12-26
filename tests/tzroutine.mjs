@@ -759,6 +759,106 @@ test "last byte" =
     }
   }
 
+  // GB09: stack bounds account for LLVM inlining of large-frame callees (direct, @inline(never)
+  // intermediate callers, and IO.map closures) across -O0 and -O3 while keeping @inline(never)
+  // leaves sized.
+  const gb09Digest = `def digest :: i64 -> i64 = \\seed ->
+    let mut table: [i64; 8192] = FixedArray.init (\\i -> i * seed % 1009)
+    let mut at = seed % 8192
+    for _ in 0 ..< 3000 do
+        table[at] = table[at] + 1
+        at = (at * 7 + table[at]) % 8192
+    table[at]
+`;
+  const gb09Main = project(`${gb09Digest}
+def third :: i64 -> i64 = \\seed ->
+    let key = digest (seed + 3)
+    if key % 2 == 0 then digest (key / 2 + 1) else key
+
+def second :: i64 -> i64 = \\seed ->
+    let key = digest (seed + 2)
+    if key % 2 == 0 then third (key / 2) + 2 else third (3 * key + 1) + 1
+
+def first :: i64 -> i64 = \\seed ->
+    let key = digest (seed + 1)
+    if key % 2 == 0 then second (key / 2) + 2 else second (3 * key + 1) + 1
+
+def main :: unit -> i32 = \\() ->
+    let done: Channel<i64> = Channel.make 1
+    let out = Channel.share (ref done)
+    tzroutine { Channel.send (ref out) (first 1 + first 2) }
+    do! IO.puts (Maybe.or 0 (Channel.recv (ref done)))
+    0
+`);
+  for (const flags of [["-O0"], ["-O1"], ["-O2"], ["-O3"], ["-O0", "--backend", "fast"]]) {
+    assert.equal(lines(cli(["run", gb09Main, ...flags]).stdout), "758\n", `GB09 main ${flags.join(" ")}`);
+    runs++;
+  }
+  const gb09OuterInner = project(`${gb09Digest}
+@inline(never)
+def inner :: i64 -> i64 = \\seed -> digest (seed + 2)
+
+@inline(never)
+def outer :: i64 -> i64 = \\seed -> inner (digest (seed + 1)) + 1
+
+def main :: unit -> i32 = \\() ->
+    let done: Channel<i64> = Channel.make 1
+    let out = Channel.share (ref done)
+    tzroutine { Channel.send (ref out) (outer 1) }
+    do! IO.puts (Maybe.or 0 (Channel.recv (ref done)))
+    0
+`);
+  for (const optimization of ["-O0", "-O3"]) {
+    assert.equal(lines(cli(["run", gb09OuterInner, optimization]).stdout), "399\n", `GB09 outer/inner ${optimization}`);
+    runs++;
+  }
+  const gb09IoMap = project(`${gb09Digest}
+@inline(never)
+def inner :: i64 -> i64 = \\seed ->
+    let! key = IO.map (\\z -> digest (seed + z)) (IO.pure 2)
+    key + 1
+
+@inline(never)
+def outer :: i64 -> i64 = \\seed ->
+    let! key = IO.map (\\z -> digest (seed + z)) (IO.pure 1)
+    inner key + 1
+
+def main :: unit -> i32 = \\() ->
+    let done: Channel<i64> = Channel.make 1
+    let out = Channel.share (ref done)
+    tzroutine { Channel.send (ref out) (outer 1) }
+    do! IO.puts (Maybe.or 0 (Channel.recv (ref done)))
+    0
+`);
+  for (const optimization of ["-O0", "-O3"]) {
+    assert.equal(lines(cli(["run", gb09IoMap, optimization]).stdout), "400\n", `GB09 IO.map ${optimization}`);
+    runs++;
+  }
+  const gb09NoInline = project(`@inline(never)\n${gb09Digest}
+def third :: i64 -> i64 = \\seed ->
+    let key = digest (seed + 3)
+    if key % 2 == 0 then digest (key / 2 + 1) else key
+
+def second :: i64 -> i64 = \\seed ->
+    let key = digest (seed + 2)
+    if key % 2 == 0 then third (key / 2) + 2 else third (3 * key + 1) + 1
+
+def first :: i64 -> i64 = \\seed ->
+    let key = digest (seed + 1)
+    if key % 2 == 0 then second (key / 2) + 2 else second (3 * key + 1) + 1
+
+def main :: unit -> i32 = \\() ->
+    let done: Channel<i64> = Channel.make 1
+    let out = Channel.share (ref done)
+    tzroutine { Channel.send (ref out) (first 1 + first 2) }
+    do! IO.puts (Maybe.or 0 (Channel.recv (ref done)))
+    0
+`);
+  const gb09NoInlineLl = join(temporary, "gb09-noinline.ll");
+  cli(["build", gb09NoInline, "-O0", "--emit", "llvm", "-o", gb09NoInlineLl]);
+  assert.match(readFileSync(gb09NoInlineLl, "utf8"), /call void @tsuzuri_tz_spawn_sized\(/);
+  runs++;
+
   // TZ06: a tzroutine may switch away inside Mutex.with_lock: the lock is the G's (TZ02 trapped).
   const locked = project(`let lock = Mutex.create 0i64
 tzroutine { () }
