@@ -2145,8 +2145,19 @@ impl Checker<'_> {
     /// active recognizers and bindings. An unqualified case of another module
     /// that meets a recognizer of this module is ambiguous.
     fn pattern_case(&self, name: &Ident) -> Result<Option<(usize, usize, bool)>, Diagnostic> {
-        let Some(case) = self.names.case_path(self.module, &name.text, name.span)? else {
-            return Ok(None);
+        let case = match self.names.case_path(self.module, &name.text, name.span) {
+            Ok(Some(case)) => case,
+            Ok(None) => return Ok(None),
+            Err(error)
+                if !name.text.contains(['.', ':'])
+                    && error.kind == Some(DiagnosticKind::PrivateNameAccess.id()) =>
+            {
+                return match self.active_recognizer(name)? {
+                    Some(_) => Ok(None),
+                    None => Err(error),
+                };
+            }
+            Err(error) => return Err(error),
         };
         if !name.text.contains(['.', ':'])
             && case.info.module != self.module
