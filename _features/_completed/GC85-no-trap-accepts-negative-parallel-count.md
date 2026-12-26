@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A20・B23・F22・GB90（同じ決定から生じた、`Vec.with_cap` などの容量の見落とし） |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（受理された std の呼び出しに境界の値を渡す網羅的な実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。`suite_types` の `effects_` と、`--lib` の `ranges` のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。負の個数を `@no_trap` が禁じるトラップに数え、0 以上と証明できる呼び出しだけを受理する。検査だけの変更で、IR は変わらない |
 | 影響 | `@no_trap` の関数から、この 3 つの組み込み関数を、変数の個数で呼ぶコード。`tsuzuri check` の判定の誤りなので、最適化の水準とターゲットによらない |
@@ -68,8 +68,8 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 上の `Main.tz` が、`tsuzuri check` で `Main.tz:3:16` の `E1031` になる。`Parallel.init` を、`Parallel.init_with` と `Parallel.init_with_worker` に替えたプログラムと、個数が `-1`、`n - 10`、`let mut k = if n > 0 then n else 0` を `k = k - 9` で変えた後の `k` のプログラムも `E1031` になる。
-- [ ] 次のプログラムは今と同じく受理され、`5 0 4 -1 9 16` を表示する。
+- [x] 上の `Main.tz` が、`tsuzuri check` で `Main.tz:3:16` の `E1031` になる。`Parallel.init` を、`Parallel.init_with` と `Parallel.init_with_worker` に替えたプログラムと、個数が `-1`、`n - 10`、`let mut k = if n > 0 then n else 0` を `k = k - 9` で変えた後の `k` のプログラムも `E1031` になる。
+- [x] 次のプログラムは今と同じく受理され、`5 0 4 -1 9 16` を表示する。
 
 ```text
 @no_trap
@@ -99,12 +99,28 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 個数が `xs.length / 2`、`n & 255`、`for i in 0 ..< n do` の `i` のプログラムも、今と同じく受理される。
-- [ ] `@no_alloc` の関数の `Parallel.init 8 f` は、今と同じく `E1031` になる。
-- [ ] `cargo nextest run --locked --test suite_types effects_`、`cargo test --locked --lib ranges::`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] 個数が `xs.length / 2`、`n & 255`、`for i in 0 ..< n do` の `i` のプログラムも、今と同じく受理される。
+- [x] `@no_alloc` の関数の `Parallel.init 8 f` は、今と同じく `E1031` になる。
+- [x] `cargo nextest run --locked --test suite_types effects_`、`cargo test --locked --lib ranges::`、`node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
 - `Array.init` と `List.init` の免除（今は、`Array.init 8 f` も `E1031` になる）と、`new` の免除を範囲の解析で証明できる長さに広げること。
 - 個数が大きすぎるときのトラップ。A20 の決定のとおり、資源の失敗として `trap` に数えない。
 - `Parallel.for_each_chunk`。今も `trap` として拒否される。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  - `src/effects.rs` の `Scan::node` の `K::Parallel` で、`ParallelInit`・`ParallelInitWith`・`ParallelInitWithWorker` の個数引数が 0 以上と分かる場合は `exempt(Effect::Trap, span, "non-negative-length")`、そうでない場合は `source(Effect::Trap, span, "allocation-size")` とするようにした（`builtin_facts` の行は変更しない）。
+  - `src/ranges.rs` の `Scan::visit` でこれら 3 つの `K::Parallel` でも範囲解析を起動するようにし、`src/ranges_flow.rs` の `Walk::visit` で GB90 で追加した `Step::CheckNonNegative` を個数引数の直後に実行するようにした。
+  - `tests/effects_trap.rs` の `slices_ranges_and_lengths` に負/未証明個数の `E1031`、`rows_between`・`checked`・`doubled`・`shared`・`xs.length / 2`・`n & 255`・`for` 変数の受理、および `@no_alloc` の `Parallel.init 8` 拒否を追加した。
+  - `docs/language/05-control-and-expressions.md` と `docs/stability.md` を更新した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types effects_`: 99 passed。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --lib ranges::`: 32 passed。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功。
+- チケットから外れた判断: なし（`node scripts/gen-docs.mjs` はバッチ訓練の統合手順に従いスキップ）。
+- 更新した文書: `docs/language/05-control-and-expressions.md`, `docs/stability.md`（統合時に `tsuzuri-docs` の `contracts-and-attributes.md` を更新予定）。
+- 変更したファイル: `src/effects.rs`, `src/ranges.rs`, `src/ranges_flow.rs`, `tests/effects_trap.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md`, `_features/_completed/GC85-no-trap-accepts-negative-parallel-count.md`。

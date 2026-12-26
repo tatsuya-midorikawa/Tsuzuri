@@ -1779,6 +1779,12 @@ impl Scan {
             TypedExprKind::Slice { start, end, .. } if start.is_some() || end.is_some() => {
                 self.indexes = true;
             }
+            TypedExprKind::Parallel(
+                Builtin::ParallelInit | Builtin::ParallelInitWith | Builtin::ParallelInitWithWorker,
+                _,
+            ) => {
+                self.indexes = true;
+            }
             TypedExprKind::Block { bindings, .. } => {
                 for (local, value) in bindings {
                     self.declare_local(local);
