@@ -2668,6 +2668,8 @@ private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64
                 else new ['a](m * n, \i -> src[i] / scale)
             let mut v_mat = new ['a](n * n, \idx -> if idx / n == idx % n then one else zero)
             let max_sweeps = 64
+            let noise = (m + 8) as 'a
+            let tiny = Math.nextafter zero one
             let mut sweep = 0
             let mut converged = scale == zero || n <= 1
             while sweep < max_sweeps && !converged do
@@ -2684,8 +2686,9 @@ private def svd_tall_2d_core :: Elementary<'a> => own bool -> own i64 -> own i64
                             alpha = alpha + wp * wp
                             beta = beta + wq * wq
                             gamma = gamma + wp * wq
-                        if alpha > zero && beta > zero && Math.abs gamma > eps * Math.sqrt alpha * Math.sqrt beta then
-                            rotated = true
+                        let unit = eps * Math.sqrt alpha * Math.sqrt beta
+                        if alpha > zero && beta > zero && Math.abs gamma > unit then
+                            if Math.abs gamma > noise * (unit + tiny) then rotated = true
                             let zeta = (beta - alpha) / (two * gamma)
                             let sgn_z = if zeta >= zero then one else zero - one
                             let t = sgn_z / (Math.abs zeta + Math.hypot one zeta)
