@@ -106,6 +106,7 @@ impl<'a> Checker<'a> {
             compound_element_helps: Vec::new(),
             chained_window_helps: Vec::new(),
             explicit_rvalue_borrows: Vec::new(),
+            arena_bracket_writes: Vec::new(),
             scoped_exclusive_lambdas: Vec::new(),
             exclusive_capture_borrows: Vec::new(),
             scoped_callback_lambda: false,
@@ -3446,6 +3447,9 @@ impl<'a> Checker<'a> {
                 .into_iter()
                 .collect(),
             explicit_rvalue_borrows: std::mem::take(&mut self.explicit_rvalue_borrows)
+                .into_iter()
+                .collect(),
+            arena_bracket_writes: std::mem::take(&mut self.arena_bracket_writes)
                 .into_iter()
                 .collect(),
             scoped_exclusive_lambdas: std::mem::take(&mut self.scoped_exclusive_lambdas)
@@ -7283,8 +7287,13 @@ impl<'a> Checker<'a> {
                         Self::require_mutable_reference(&value)?;
                         // `Arena.at_mut key (ref mut base)` takes its key first and has no guard
                         // of an index method, so a base that stays in place (`deref r`,
-                        // `r.nodes`) is pinned too when the key redirects it (G86).
+                        // `r.nodes`) is pinned too when the key redirects it (G86); bracket writes
+                        // also record their call span for a shared guard on the base (GD88).
                         let pinned = !key_first && Self::key_redirects_place(&key, &value);
+                        if !key_first && !key.is_index_const() {
+                            self.arena_bracket_writes
+                                .push((span.source, span.start, span.end));
+                        }
                         let hoisted = if pinned
                             || (!key_first
                                 && !key.is_index_const()
@@ -11117,6 +11126,7 @@ impl<'a> Checker<'a> {
             compound_element_helps_len: self.compound_element_helps.len(),
             chained_window_helps_len: self.chained_window_helps.len(),
             explicit_rvalue_borrows_len: self.explicit_rvalue_borrows.len(),
+            arena_bracket_writes_len: self.arena_bracket_writes.len(),
             scoped_exclusive_lambdas_len: self.scoped_exclusive_lambdas.len(),
             exclusive_capture_borrows_len: self.exclusive_capture_borrows.len(),
             scoped_callback_lambda: self.scoped_callback_lambda,
@@ -11190,6 +11200,8 @@ impl<'a> Checker<'a> {
             .truncate(mark.chained_window_helps_len);
         self.explicit_rvalue_borrows
             .truncate(mark.explicit_rvalue_borrows_len);
+        self.arena_bracket_writes
+            .truncate(mark.arena_bracket_writes_len);
         self.scoped_exclusive_lambdas
             .truncate(mark.scoped_exclusive_lambdas_len);
         self.exclusive_capture_borrows

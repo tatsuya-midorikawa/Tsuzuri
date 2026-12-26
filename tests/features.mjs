@@ -1833,6 +1833,8 @@ const suites = {
       // places=(10+121)+(20+100)+(120+1)=372, safe=22+4+6+2=34, maps=5+6+2=13, and the trace 12345678 (key before container,
       // right side before key; the skipped container never adds its 9).
       ["arena_postfix_at_lookup", [], 40n + 20n + 7n + 3n + 13n + 5n + 30n + 20n + 33n + 372n + 34n + 13n + 12345678n * 10000n],
+      // GD88: v1..v10 = 11, 13, 14, 15, 6, 16, 23, 4, 31, 0.
+      ["arena_gd88_accepted", [], 11131415616234310n],
       // A57: walked=30, ended=7, lookup=20, parsed=12, rejected=9, skipped=5, once=6, middle=7, last=-7, squared=49, nested=16,
       // inner_left=4, lent_length=5, lent_label=5, borrowed_argument=4, moved=40, and the trace 123 (a None value evaluates
       // nothing to its right; the left side of a stage is evaluated once, before the stage).

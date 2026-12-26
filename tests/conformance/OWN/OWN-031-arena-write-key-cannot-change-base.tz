@@ -1,0 +1,7 @@
+record Node { value: i64 }
+
+let mut g: Arena<Node> = Arena.empty()
+g[Arena.insert (Node { value: 7 }) (ref mut g)].value = 5
+
+// rule: OWN-031
+// expect: check-error E1014 line=4 kind=borrow_conflict

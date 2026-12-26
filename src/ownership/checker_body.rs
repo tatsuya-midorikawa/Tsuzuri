@@ -10894,6 +10894,32 @@ impl<'a, 'run> Checker<'a, 'run> {
                         &during,
                         compound_call_meta.as_ref(),
                     )?
+                } else if index == 0
+                    && let [_, base_arg] = arguments.as_slice()
+                    && let E::Borrow(base, true) = &base_arg.kind
+                    && self
+                        .module
+                        .compound_assigns
+                        .arena_bracket_writes
+                        .contains(&(
+                            expression.span.source,
+                            expression.span.start,
+                            expression.span.end,
+                        ))
+                    && known.is_some()
+                {
+                    let places = self.place(base, &during)?;
+                    let mut guard = Value::default();
+                    for (place, via) in &places {
+                        self.access(place, via, Use::Borrow, base_arg.span)?;
+                        guard.loans.insert(self.loan(
+                            place.clone(),
+                            false,
+                            via.clone(),
+                            base_arg.span,
+                        ));
+                    }
+                    Some(guard)
                 } else {
                     None
                 };
