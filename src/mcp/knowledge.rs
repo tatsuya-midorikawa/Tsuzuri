@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 
 use super::backend::{ProjectBackend, ToolError, ToolOutput, ToolRequest};
-use super::path::{Wanted, resolve_path, scrub};
+use super::path::{Wanted, load_error, resolve_path, scrub};
 use crate::kg::manifest::Freshness;
 use crate::kg::query::{self, BriefTarget, Options, QueryError};
 use crate::kg::store::{KgData, KgView, StdSource};
@@ -52,8 +52,8 @@ pub(crate) fn view(backend: &ProjectBackend) -> Result<Arc<KgView>, ToolError> {
 /// The project's graph (as `view`) and the project as it was loaded for it.
 fn opened(backend: &ProjectBackend) -> Result<(Arc<KgView>, crate::driver::Project), ToolError> {
     let root = &backend.root;
-    let project = crate::driver::Project::load_for_tests(root)
-        .map_err(|error| ToolError(scrub(&error.diagnostic.message, root)))?;
+    let project =
+        crate::driver::Project::load_for_tests(root).map_err(|error| load_error(root, &error))?;
     let hash = crate::kg::input::hex(&crate::kg::input::source_hash(&project));
     backend.note_inputs(hash.clone());
     if let Ok(cached) = backend.knowledge.lock()

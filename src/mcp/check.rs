@@ -1,10 +1,10 @@
 //! `tz_check` (G29 "`tz_check`") and `tz_fix_plan`: the compiler's diagnostics and fix plan, with
-//! the paths relative to the project root and the root's absolute path scrubbed from every text.
+//! the paths relative to the project root and the root's absolute path scrubbed from prose fields.
 
 use serde_json::{Map, Value, json};
 
 use super::backend::{ProjectBackend, ToolError, ToolOutput, ToolRequest};
-use super::path::{Wanted, relative_text, resolve_path, scrub};
+use super::path::{Wanted, load_error, relative_text, resolve_path, scrub, scrub_load};
 use crate::check::ModuleOrigin;
 use crate::diagnostic::{Diagnostic, DiagnosticSet, Severity};
 use crate::driver::{Project, SourceFile};
@@ -27,14 +27,26 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// Scrubs the root out of every string of a JSON value.
-fn scrub_value(value: &mut Value, root: &std::path::Path) {
-    match value {
-        Value::String(text) => *text = scrub(text, root),
-        Value::Array(items) => items.iter_mut().for_each(|item| scrub_value(item, root)),
-        Value::Object(object) => object.values_mut().for_each(|item| scrub_value(item, root)),
-        _ => {}
+/// Scrubs the root out of a diagnostic's prose fields before rendering so paths, source lines,
+/// and edit replacement text stay untouched.
+fn scrub_diagnostic(diagnostic: &Diagnostic, root: &std::path::Path, parents: bool) -> Diagnostic {
+    let mut copy = diagnostic.clone();
+    let clean = |text: &str| {
+        if parents {
+            scrub_load(text, root)
+        } else {
+            scrub(text, root)
+        }
+    };
+    copy.message = clean(&copy.message);
+    copy.help = copy.help.as_deref().map(clean);
+    for related in &mut copy.related {
+        related.message = clean(&related.message);
     }
+    for fix in &mut copy.fixes {
+        fix.title = clean(&fix.title);
+    }
+    copy
 }
 
 pub(crate) fn run(
@@ -61,23 +73,16 @@ pub(crate) fn run(
         Err(error) => {
             let shown = relative_text(root, &error.path);
             let located = error.located_text();
-            let mut diagnostic: Value = serde_json::from_str(&error.diagnostic.json_with(
-                error.diagnostic.severity.as_str(),
+            let scrubbed = scrub_diagnostic(&error.diagnostic, root, true);
+            let diagnostic: Value = serde_json::from_str(&scrubbed.json_with(
+                scrubbed.severity.as_str(),
                 &shown,
                 &located,
                 &|_| None,
             ))
             .unwrap_or(Value::Null);
-            scrub_value(&mut diagnostic, root);
-            let text = scrub(
-                &error.diagnostic.render_with(
-                    error.diagnostic.severity.as_str(),
-                    &shown,
-                    &located,
-                    &|_| None,
-                ),
-                root,
-            );
+            let text =
+                scrubbed.render_with(scrubbed.severity.as_str(), &shown, &located, &|_| None);
             return Ok(ToolOutput {
                 text: format!("{text}\n\nFAILED: 1 error, 0 warnings in 0 files"),
                 structured: json!({
@@ -128,15 +133,12 @@ pub(crate) fn run(
     for diagnostic in &diagnostics {
         let source = project.source_for(diagnostic);
         let shown = shown_path(root, source);
-        let severity = diagnostic.severity.as_str();
-        rendered.push(scrub(
-            &diagnostic.render_with(severity, &shown, &source.text, &lookup),
-            root,
-        ));
-        let mut value: Value =
-            serde_json::from_str(&diagnostic.json_with(severity, &shown, &source.text, &lookup))
+        let scrubbed = scrub_diagnostic(diagnostic, root, false);
+        let severity = scrubbed.severity.as_str();
+        rendered.push(scrubbed.render_with(severity, &shown, &source.text, &lookup));
+        let value: Value =
+            serde_json::from_str(&scrubbed.json_with(severity, &shown, &source.text, &lookup))
                 .unwrap_or(Value::Null);
-        scrub_value(&mut value, root);
         json.push(value);
     }
     let errors = diagnostics
@@ -201,8 +203,7 @@ pub(crate) fn fix_plan(
         _ => Threshold::Certain,
     };
     let input = resolve_path(root, path, Wanted::Source)?;
-    let mut project =
-        Project::load(&input).map_err(|error| ToolError(scrub(&error.diagnostic.message, root)))?;
+    let mut project = Project::load(&input).map_err(|error| load_error(root, &error))?;
     backend.note_project(&project);
     let scope = if input.is_dir() {
         Scope::Project
@@ -221,7 +222,7 @@ pub(crate) fn fix_plan(
         &mut crate::fix::analyze_project,
         &|| false,
     )
-    .map_err(|error| ToolError(scrub(&error.diagnostic.message, root)))?;
+    .map_err(|error| load_error(root, &error))?;
     // The analysis is done: the plan's paths are relative to the root, as `tz_check`'s are (a
     // project at `path` below the root names its files from its own directory).
     let mut rebased: std::collections::BTreeMap<String, String> = Default::default();
@@ -247,22 +248,20 @@ pub(crate) fn fix_plan(
         let Ok(mut row) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        // The paths and messages are scrubbed; a file's diff and an edit's text are source bytes.
+        // Only prose messages are scrubbed; paths, diffs, and edit text stay as they are.
         if let Some(object) = row.as_object_mut() {
-            for (key, value) in object.iter_mut() {
-                if key != "diff" && key != "edits" {
-                    scrub_value(value, root);
+            for key in ["title", "reason"] {
+                if let Some(Value::String(text)) = object.get_mut(key) {
+                    *text = scrub(text, root);
                 }
             }
         }
         if let Some(edits) = row.get_mut("edits").and_then(Value::as_array_mut) {
             for edit in edits {
-                if let Some(path) = edit["path"].as_str() {
-                    let path = rebased
-                        .get(path)
-                        .cloned()
-                        .unwrap_or_else(|| scrub(path, root));
-                    edit["path"] = Value::String(path);
+                if let Some(path) = edit["path"].as_str()
+                    && let Some(shown) = rebased.get(path)
+                {
+                    edit["path"] = Value::String(shown.clone());
                 }
             }
         }
