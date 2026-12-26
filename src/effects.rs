@@ -2811,6 +2811,24 @@ impl<'s, 'a> Scan<'s, 'a> {
                 self.source(Effect::Alloc, span, "parallel");
                 if facts.trap {
                     self.source_why(Effect::Trap, span, builtin_why(*builtin));
+                } else if matches!(
+                    builtin,
+                    Builtin::ParallelInit
+                        | Builtin::ParallelInitWith
+                        | Builtin::ParallelInitWithWorker
+                ) && let Some(count) = arguments.first()
+                {
+                    let non_negative = matches!(count.kind, K::Length(_) | K::StringLength(_))
+                        || matches!(count.kind, K::Int(value) if value < 1 << 63)
+                        || self.facts.as_mut().is_some_and(|f| {
+                            f.capacity_non_negative(count)
+                                || f.non_negative_expr(self.state.module, count)
+                        });
+                    if non_negative {
+                        self.exempt(Effect::Trap, span, "non-negative-length");
+                    } else {
+                        self.source(Effect::Trap, span, "allocation-size");
+                    }
                 }
                 if facts.diverge {
                     self.source(Effect::Diverge, span, "blocking");

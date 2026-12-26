@@ -386,6 +386,64 @@ fn slices_ranges_and_lengths() {
         "def f :: i64 -> i64 = \\n -> (new [i64](n, \\i -> i)).length",
         "may be negative or zero",
     );
+    trap(
+        "def rows_between :: i64 -> i64 -> i64 = \\first last ->\n    let rows = Parallel.init (last - first) (\\row -> row + first)\n    rows.length",
+        "may be negative or zero",
+    );
+    trap(
+        "def f :: i64 -> i64 = \\n -> (Parallel.init_with (n - 10) (ref 0i64) (\\b i -> i + b)).length",
+        "may be negative or zero",
+    );
+    trap(
+        "def f :: i64 -> i64 = \\n -> (Parallel.init_with_worker (n - 10) (ref 0i64) (\\() -> 0i64) (\\b _worker i -> i + b)).length",
+        "may be negative or zero",
+    );
+    trap(
+        "def f :: unit -> i64 = \\() -> (Parallel.init (-1) (\\i -> i)).length",
+        "may be negative or zero",
+    );
+    trap(
+        "def f :: i64 -> i64 = \\n ->\n    let mut k = if n > 0 then n else 0\n    k = k - 9\n    (Parallel.init k (\\i -> i)).length",
+        "may be negative or zero",
+    );
+    no_trap(
+        r#"def rows_between :: i64 -> i64 -> i64 = \first last ->
+    let count = last - first
+    let rows = Parallel.init (if count > 0 then count else 0) (\row -> row + first)
+    rows.length"#,
+    );
+    no_trap(
+        r#"def checked :: i64 -> i64 = \n ->
+    if n >= 0 then (Parallel.init n (\i -> i)).length else -1"#,
+    );
+    no_trap(
+        r#"def doubled :: ref [i64] -> i64 = \xs ->
+    let ys = Parallel.init xs.length (\i -> i * 2)
+    let zs = Parallel.map (\y -> y + 1) (ref ys)
+    Parallel.reduce 0 (\a b -> a + b) (ref zs)"#,
+    );
+    no_trap(
+        r#"def shared :: i64 -> i64 = \base ->
+    let xs = Parallel.init_with 8 (ref base) (\b i -> i + b)
+    let ys = Parallel.init_with_worker 8 (ref base) (\() -> 0i64) (\b _worker i -> i + b)
+    xs.length + ys.length"#,
+    );
+    no_trap(
+        r#"def proven_counts :: ref [i64] -> i64 -> i64 = \xs n ->
+    let a = Parallel.init (xs.length / 2) (\i -> i)
+    let b = Parallel.init (n & 255) (\i -> i)
+    let mut sum = a.length + b.length
+    for i in 0 ..< n do
+        let c = Parallel.init i (\j -> j)
+        sum = sum + c.length
+    sum"#,
+    );
+    let alloc_err = tsuzuri::analyze_current(
+        "@no_alloc\ndef f :: unit -> i64 = \\() -> (Parallel.init 8 (\\i -> i)).length\ndef main :: unit -> i32 = \\() -> 0\n",
+    )
+    .unwrap_err();
+    assert_eq!(alloc_err.code, "E1031", "{}", alloc_err.message);
+    assert_eq!(alloc_err.kind, Some("effect_alloc_in_no_alloc"));
 }
 
 #[test]

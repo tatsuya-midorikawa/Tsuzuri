@@ -1148,6 +1148,16 @@ impl<'a> Walk<'a, '_> {
                 }
                 stack.extend(expression.children().into_iter().rev().map(Step::Visit));
             }
+            TypedExprKind::Parallel(
+                Builtin::ParallelInit | Builtin::ParallelInitWith | Builtin::ParallelInitWithWorker,
+                arguments,
+            ) if !arguments.is_empty() => {
+                for argument in arguments[1..].iter().rev() {
+                    stack.push(Step::Visit(argument));
+                }
+                stack.push(Step::CheckNonNegative(&arguments[0]));
+                stack.push(Step::Visit(&arguments[0]));
+            }
             // A lambda's body is a function of its own, with facts of its own.
             TypedExprKind::Lambda(..) => {}
             TypedExprKind::Local(id)
