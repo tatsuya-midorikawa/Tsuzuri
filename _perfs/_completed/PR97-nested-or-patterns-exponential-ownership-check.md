@@ -10,7 +10,7 @@
 | 後続 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A25・A26・A42・B11 |
 | 親 | [PW18](PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（コンパイル時間を測って見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（言語の意味も、受理するプログラムの規則も変えない。誤って拒否していたプログラムを受理する） |
 | 影響 | `check`・`build`・`run`・`test` と、エディターの診断。変数を束縛する候補が 2 つ以上あるアームの本体に、同じ形のアームがある関数。`let … else` の後の文は、すべてそのアームの本体になる |
@@ -93,9 +93,9 @@ Main.tz:10:48: error[E1017]: too many return exit paths; split the function body
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムが、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で `28` を出力する。
-- [ ] 手順 3 の 20 行と 20 段のテストが通る（`cargo nextest run --locked --test suite_frontend pattern_matching::`）。時間の上限は書かない。
-- [ ] 次のプログラムが、今と同じく `1 1 1` と `5 5 7 5` を出力する（借用の番号を置き換えず、「合わせない候補」も合わせると、3 つの関数がどれも `E1014` になる）。
+- [x] 再現プログラムが、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で `28` を出力する。
+- [x] 手順 3 の 20 行と 20 段のテストが通る（`cargo nextest run --locked --test suite_frontend pattern_matching::`）。時間の上限は書かない。
+- [x] 次のプログラムが、今と同じく `1 1 1` と `5 5 7 5` を出力する（借用の番号を置き換えず、「合わせない候補」も合わせると、3 つの関数がどれも `E1014` になる）。
 
 ```text
 union Tree = Leaf of i64 | One of Tree | Left of (Tree * Tree) | Right of (Tree * Tree)
@@ -140,7 +140,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 上の `Tree`・`set` と `def eat :: own Tree -> i64 = \t -> 1` に次の関数を 1 つずつ足すと、今と同じく、`alias` は `deref x = Leaf 7` で `E1014`、`twice` は 2 つ目の `eat x` の `x` で `E1012`、`after` は `eat t` の `t` で `E1012` になる。
+- [x] 上の `Tree`・`set` と `def eat :: own Tree -> i64 = \t -> 1` に次の関数を 1 つずつ足すと、今と同じく、`alias` は `deref x = Leaf 7` で `E1014`、`twice` は 2 つ目の `eat x` の `x` で `E1012`、`after` は `eat t` の `t` で `E1012` になる。
 
 ```text
 def alias :: ref mut Tree -> i64 = \t ->
@@ -161,11 +161,70 @@ def after :: own Tree -> i64 = \t ->
     n + eat t
 ```
 
-- [ ] 上の `Tree` に、`let Left (t1, _) | Right (_, t1) = t0 else return 0` の形の行を `t0` から `t12` まで 12 行続けた関数 `depth :: ref mut Tree -> i64` を足すと、今と同じく受理され、`check` の命令数が、同じ種類のビルドの修正前の 1.5 倍以内である（開発用ビルドでは、修正前が 9.1 G、手順 5 の修正が 9.9 G。場所が違う候補も合わせると、50 倍以上になる）。
-- [ ] `cargo nextest run --locked --test suite_ownership` と `cargo nextest run --locked --test suite_types anonymous_unions::` が通る。
+- [x] 上の `Tree` に、`let Left (t1, _) | Right (_, t1) = t0 else return 0` の形の行を `t0` から `t12` まで 12 行続けた関数 `depth :: ref mut Tree -> i64` を足すと、今と同じく受理され、`check` の命令数が、同じ種類のビルドの修正前の 1.5 倍以内である（開発用ビルドでは、修正前が 9.1 G、手順 5 の修正が 9.9 G。場所が違う候補も合わせると、50 倍以上になる）。
+- [x] `cargo nextest run --locked --test suite_ownership` と `cargo nextest run --locked --test suite_types anonymous_unions::` が通る（結果を下に追記）。
 
 ## 対象外
 
 - 「合わせない候補」の入れ子の時間。`ref mut` の対象の `| Left (x, _) | Right (_, x)` と、`when` の中の入れ子で束縛の場所が違う形は、今と同じく 1 段ごとに候補の数の倍になり、`depth` を 13 行にすると今と同じ `E1017` になる。`ref mut` の束縛を、ビューのように変数自身が始まりの場所として扱えば合わせられる【推定】が、借用をアームの外へ返す規則も変わるので、ここでは扱わない。
 - 種類の違う共用体の型を深く入れ子にした関数で、型の走査が経路の数だけ増えること（PR86）。
 - `if` の両方のブランチが同じ場所を排他に借用した後の書き込み（`let x = if c then ref mut xs[0] else ref mut xs[0]` の後の `deref x = 5`）が `E1014` になること。受理する規則を増やす変更なので、ここでは扱わない。
+
+## 実装と検証（2026-12-26）
+
+### 実装内容
+
+- `src/ownership_control.rs`:
+  - `eval_match` のアーム候補ループを 2 つに分割した。1 つ目はパターンテストと（`arm.guard.is_some()` のときのみ）ガード用束縛を実行し、ガード前に `aliases` の場所および `ref mut` 用共有借用の場所が一致する候補を `alt_loan_remap`・`remap_state`・`merge_alt_state` で統合する。ガード評価後に束縛を除去し、`failed` 状態と単一の `post_guard` 状態へ統合する。2 つ目は `post_guard` 状態から本体用束縛・`subject_value.clear_loans()`・`retain_live_loans` を実行し、`ref mut` 対象束縛（A42）が作った排他借用が `(place, mutable, parents, view)` で置き換えられる候補を統合してから本体を検査する。
+  - `merge_alt_state` では束縛の値に `join`（`regions` 保持と `closed_result` の論理積）を使い、片方の候補にだけある一時変数を残し、`aliases` は `(変数, 場所)` ごとに `via` の和集合を取る。`pointing` エントリも `MergedAlt` ごとに退避・復元・統合する。
+  - 不要になった `Checked`・`same_bindings`・`same_projection` を削除した。
+- `src/ownership.rs`: 不要になった `State::same` を削除した。
+- `tests/pattern_matching.rs`: `pr97_nested_or_patterns_merge_states_and_preserve_ref_mut_semantics` を追加し、20 行の `read20`・`cont20`、20 段の `try20`（`@checked (n + 1i64)`）・`when20`、および `same`・`inside`・`swapped` を native と WASM で検証した。
+- `tests/ownership.rs`: `pr97_unmerged_or_patterns_still_reject_alias_and_moves` を追加し、`alias`（`E1014`）・`twice`（`E1012`）・`after`（`E1012`）の拒否を検証した。
+- `tests/loop_growth.rs`: ガードなしアームでガード専用 `alias_source` を省いた結果、`keeping_interpreter(20, 4, 4)` の反復借用数が `[180, 716, 720, 724, 728]` → `[140, 516, 520, 524, 528]` に減った（20 個の `Op{j}` の 2 要素 × 場所数）ため期待値を更新した。
+- `docs/architecture/03-frontend-and-types.md`: `same_bindings` の段落を手順 1 の合流規則へ更新した（`node scripts/gen-docs.mjs` はバッチトレイン統合時に実行するため未実行）。
+
+### 計測結果（dev profile `opt-level = 1`、macOS arm64、`/usr/bin/time -l ./target/debug/tsuzuri check Main.tz` の 2 回目実行）
+
+| 入力 | 修正前 命令数 | 修正前 real / user | 修正後 命令数 | 修正後 real / user |
+| --- | ---: | ---: | ---: | ---: |
+| `read_3` | 464,055,079 | 0.02s / 0.03s | 435,120,572 | 0.04s / 0.06s |
+| `read_4` | 579,315,081 | 0.02s / 0.04s | 435,895,265 | 0.04s / 0.06s |
+| `read_5` | 1,140,920,344 | 0.05s / 0.07s | 442,751,076 | 0.04s / 0.05s |
+| `read_6` | 3,771,519,207 | 0.21s / 0.22s | 447,033,120 | 0.04s / 0.05s |
+| `read_7` | 6,264,110,389 (`E1017`) | 0.35s / 0.36s | 452,585,433 (rc=0) | 0.03s / 0.05s |
+| `read_20` | 未計測（`E1017` / 指数時間） | – | 552,489,890 (rc=0) | 0.04s / 0.07s |
+| `depth_12` | 18,845,615,039 | 1.04s / 1.05s | 20,441,509,124 | 1.73s / 1.55s |
+
+`depth_12` 比 = `1.085x`（受け入れ基準 1.5x 以内）。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all -- --check`: 成功
+- `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+- `cargo test --locked --lib ownership`: 23 passed; 0 failed
+- `cargo test --locked --test suite_frontend -- --exact pattern_matching::pr97_nested_or_patterns_merge_states_and_preserve_ref_mut_semantics`: 1 passed; 0 failed（native + WASM）
+- 既存 `pattern_matching::` 5 件（修正前の初回実行）: 5 passed; 0 failed
+- `cargo build --locked`: 成功
+- `read_7` 実行（既定・`-O0`・`-O3`・`--backend fast`）: すべて `28`
+- `same`/`inside`/`swapped` 実行: `1 1 1` および `5 5 7 5`
+- `alias`: `9:9`（`deref x = Leaf 7`）で `E1014`
+- `twice`: `5:49`（2 つ目の `eat x` の `x`）で `E1012`
+- `after`: `5:13`（`eat t` の `t`）で `E1012`（補足 `4:52`）
+- `cargo nextest run --locked --test suite_ownership --no-fail-fast`: 506 passed; 1 failed（`loop_growth::the_statistic_counts_what_the_stops_count` の `keeping_interpreter` 借用数低下）、1 skipped → 期待値更新後 `cargo test --locked --test suite_ownership -- --exact loop_growth::the_statistic_counts_what_the_stops_count`: 1 passed; 0 failed
+- `cargo nextest run --locked --test suite_types anonymous_unions:: --no-fail-fast`: 177 passed; 0 failed
+
+### チケットから外れた判断
+
+- `docs/architecture.md` の再生成（`node scripts/gen-docs.mjs`）は、バッチトレインの共有ホットスポット制約により統合時に一括実行する。
+- `tsuzuri-docs` は変更なし。
+
+### 変更したファイル
+
+- `src/ownership_control.rs`
+- `src/ownership.rs`
+- `tests/pattern_matching.rs`
+- `tests/ownership.rs`
+- `tests/loop_growth.rs`
+- `docs/architecture/03-frontend-and-types.md`
+- `_perfs/_completed/PR97-nested-or-patterns-exponential-ownership-check.md`（`_perfs/` から移動）

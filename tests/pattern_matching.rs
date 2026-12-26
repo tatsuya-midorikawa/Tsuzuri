@@ -603,3 +603,127 @@ test "pr56 overlapping non-copy as-pattern binding snapshots payload before movi
 "#;
     run_native_and_wasm(runtime_source, 4);
 }
+
+#[test]
+fn pr97_nested_or_patterns_merge_states_and_preserve_ref_mut_semantics() {
+    let mut read_body = String::new();
+    let mut read_vals = Vec::new();
+    let mut read_sum = Vec::new();
+    let mut cont_body = String::new();
+    let mut try_head = String::new();
+    let mut try_tail = String::new();
+    let mut when_head = String::new();
+    let mut when_tail = String::new();
+    let ctors = ['A', 'B', 'C', 'D'];
+    for i in 0..20 {
+        read_body.push_str(&format!(
+            "    let A n{i} | B n{i} | C n{i} | D n{i} = ts[{i}] else return {i}\n"
+        ));
+        cont_body.push_str(&format!(
+            "        let A n{i} | B n{i} | C n{i} | D n{i} = ts[{i}] else continue\n"
+        ));
+        read_vals.push(format!("{} {}", ctors[i % 4], i + 1));
+        read_sum.push(format!("n{i}"));
+        let indent = "    ".repeat(i + 1);
+        let try_indent = "    ".repeat(i + 2);
+        try_head.push_str(&format!(
+            "{try_indent}match ts[{i}] with\n{try_indent}| A n{i} | B n{i} ->\n{try_indent}    let _ = @checked (n{i} + 1i64)\n"
+        ));
+        try_tail = format!("{try_indent}| _ -> 0\n{try_tail}");
+        when_head.push_str(&format!(
+            "{indent}match ts[{i}] with\n{indent}| A n{i} | B n{i} when "
+        ));
+        let (hit, miss) = if i == 0 {
+            ("1", "0")
+        } else {
+            ("true", "false")
+        };
+        if i == 19 {
+            when_head.push_str(&format!("n{i} >= 0 -> {hit}\n"));
+        } else {
+            when_head.push_str("(\n");
+        }
+        if i < 19 {
+            when_tail = format!("{indent}    ) -> {hit}\n{indent}| _ -> {miss}\n{when_tail}");
+        } else {
+            when_tail = format!("{indent}| _ -> {miss}\n{when_tail}");
+        }
+    }
+    let read_vals = read_vals.join(", ");
+    let read_sum = read_sum.join(" + ");
+    let try_sum_indent = "    ".repeat(22);
+    let runtime_source = format!(
+        r#"union Token = A of i64 | B of i64 | C of i64 | D of i64 | End
+union Tree = Leaf of i64 | One of Tree | Left of (Tree * Tree) | Right of (Tree * Tree)
+
+def read20 :: ref [Token] -> i64 = \ts ->
+{read_body}    {read_sum}
+
+def cont20 :: ref [Token] -> i64 = \ts ->
+    let mut acc = 0
+    for _ in 0..0 do
+{cont_body}        acc = {read_sum}
+    acc
+
+def try20 :: ref [Token] -> i64 = \ts ->
+    let outcome =
+        try
+{try_head}{try_sum_indent}{read_sum}
+{try_tail}        with
+        | e is OverflowException -> e
+    match outcome with
+    | Result.Ok v -> v
+    | Result.Error _ -> -1
+
+def when20 :: ref [Token] -> i64 = \ts ->
+{when_head}{when_tail}
+
+def set :: ref mut Tree -> i64 = \t ->
+    deref t = Leaf 5
+    1
+
+def same :: ref mut Tree -> i64 = \t ->
+    match t with
+    | Left (x, _) | Right (x, _) ->
+        deref x = Leaf 7
+        set x
+    | _ -> 0
+
+def inside :: ref mut Tree -> i64 = \t ->
+    match t with
+    | One x | Left (x, _) ->
+        deref x = Leaf 7
+        set x
+    | _ -> 0
+
+def swapped :: ref mut Tree -> i64 = \t ->
+    match t with
+    | Left (x, y) | Right (y, x) ->
+        let z = ref mut (deref x)
+        deref y = Leaf 7
+        set z
+    | _ -> 0
+
+test "pr97 20-deep or-patterns accept and compute" =
+    let ts = [{read_vals}]
+    Test.is_true (read20 (ref ts) == 210)
+    Test.is_true (cont20 (ref ts) == 210)
+    let ab = [A 1, B 2, A 3, B 4, A 5, B 6, A 7, B 8, A 9, B 10, A 11, B 12, A 13, B 14, A 15, B 16, A 17, B 18, A 19, B 20]
+    Test.is_true (try20 (ref ab) == 210)
+    Test.is_true (when20 (ref ab) == 1)
+
+test "pr97 same inside swapped ref mut or-patterns" =
+    let mut a = Left (Leaf 1, Leaf 2)
+    let mut b = One (Leaf 1)
+    let mut c = Right (Leaf 1, Leaf 2)
+    Test.is_true (same (ref mut a) == 1)
+    Test.is_true (inside (ref mut b) == 1)
+    Test.is_true (swapped (ref mut c) == 1)
+    match (a, b, c) with
+    | (Left (Leaf p, _), One (Leaf q), Right (Leaf r, Leaf s)) ->
+        Test.is_true (p == 5 && q == 5 && r == 7 && s == 5)
+    | _ -> Test.is_true false
+"#
+    );
+    run_native_and_wasm(&runtime_source, 2);
+}

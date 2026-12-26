@@ -1736,3 +1736,50 @@ fn gd42_borrow_ends_after_last_use_and_empty_references() {
     let res = analyze_with_edition(ok, Edition::E2027);
     assert!(res.is_ok(), "{ok}: {:?}", res.err());
 }
+
+#[test]
+fn pr97_unmerged_or_patterns_still_reject_alias_and_moves() {
+    let prelude = "union Tree = Leaf of i64 | One of Tree | Left of (Tree * Tree) | Right of (Tree * Tree)\n\
+        def set :: ref mut Tree -> i64 = \\t ->\n\
+            deref t = Leaf 5\n\
+            1\n\
+        def eat :: own Tree -> i64 = \\t -> 1\n";
+    rejects_in(
+        &format!(
+            "{prelude}\
+            def alias :: ref mut Tree -> i64 = \\t ->\n\
+                match t with\n\
+                | Left (x, _) | Right (_, x) ->\n\
+                    let z = ref mut (deref x)\n\
+                    deref x = Leaf 7\n\
+                    set z\n\
+                | _ -> 0\n\
+            def main :: unit -> i32 = \\() -> 0\n"
+        ),
+        Edition::E2028,
+        "E1014",
+    );
+    rejects_in(
+        &format!(
+            "{prelude}\
+            def twice :: own Tree -> i64 = \\t ->\n\
+                match t with\n\
+                | Left (x, _) | Right (_, x) -> eat x + eat x\n\
+                | _ -> 0\n\
+            def main :: unit -> i32 = \\() -> 0\n"
+        ),
+        Edition::E2028,
+        "E1012",
+    );
+    rejects_in(
+        &format!(
+            "{prelude}\
+            def after :: own Tree -> i64 = \\t ->\n\
+                let n = match t with | Left (x, _) | Right (_, x) -> eat x | _ -> 0\n\
+                n + eat t\n\
+            def main :: unit -> i32 = \\() -> 0\n"
+        ),
+        Edition::E2028,
+        "E1012",
+    );
+}

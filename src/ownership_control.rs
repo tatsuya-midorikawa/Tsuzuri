@@ -347,54 +347,139 @@ pub(super) struct ReturnFlow<'a> {
     pub exits: Vec<(State<'a>, Value, Span)>,
 }
 
-/// The bindings of an alternative of a match arm whose guard and body were checked, the state
-/// after its pattern steps, and whether that state was reachable (`eval_match`).
-type Checked<'b, 'a> = (&'b [(Local, TypedExpr)], State<'a>, bool);
-
-/// Whether two alternatives of an arm bind the same locals, in the same order, to the same
-/// places: projections that `same_projection` finds equal.
-fn same_bindings(left: &[(Local, TypedExpr)], right: &[(Local, TypedExpr)]) -> bool {
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(right)
-            .all(|((a, x), (b, y))| a.id == b.id && a.span == b.span && same_projection(x, y))
+struct MergedAlt<'a> {
+    state: State<'a>,
+    reachable: bool,
+    protected: Value,
+    ids: BTreeSet<usize>,
+    temporaries: BTreeSet<usize>,
+    pointing: BTreeMap<usize, BTreeSet<usize>>,
 }
 
-/// Whether two binding projections are the same place, with the same types and spans. Only the
-/// kinds of a place compare equal; any other expression is never the same as another. These are
-/// every kind that a pattern projects (`pattern_alternatives`): the matched local, a field of a
-/// record or a part of a tuple, an element of an array or a list (its index an integer literal),
-/// the tail of a list, the payload of a case and a dereference.
-fn same_projection(left: &TypedExpr, right: &TypedExpr) -> bool {
-    if left.ty != right.ty || left.span != right.span {
-        return false;
+fn remap_set(set: &BTreeSet<usize>, remap: &BTreeMap<usize, usize>) -> BTreeSet<usize> {
+    if remap.is_empty() {
+        return set.clone();
     }
-    match (&left.kind, &right.kind) {
-        (E::Local(a), E::Local(b)) => a == b,
-        (E::Field(a, i), E::Field(b, j)) | (E::ListTail(a, i), E::ListTail(b, j)) => {
-            i == j && same_projection(a, b)
+    set.iter()
+        .map(|id| remap.get(id).copied().unwrap_or(*id))
+        .collect()
+}
+
+fn remap_value(value: &Value, remap: &BTreeMap<usize, usize>) -> Value {
+    if remap.is_empty() {
+        return value.clone();
+    }
+    Value {
+        loans: remap_set(&value.loans, remap),
+        regions: value.regions.as_ref().map(|slots| {
+            slots
+                .iter()
+                .map(|slot| remap_set(slot, remap))
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        }),
+        closed_result: value.closed_result,
+        through: remap_set(&value.through, remap),
+        stored: remap_set(&value.stored, remap),
+        non_direct_share: value.non_direct_share,
+    }
+}
+
+fn remap_state<'a>(state: &State<'a>, remap: &BTreeMap<usize, usize>) -> State<'a> {
+    if remap.is_empty() {
+        return state.clone();
+    }
+    State {
+        locals: state
+            .locals
+            .iter()
+            .map(|(id, (decl, value))| (*id, (*decl, remap_value(value, remap))))
+            .collect(),
+        aliases: state
+            .aliases
+            .iter()
+            .map(|(id, places)| {
+                (
+                    *id,
+                    places
+                        .iter()
+                        .map(|(place, via)| (place.clone(), remap_set(via, remap)))
+                        .collect(),
+                )
+            })
+            .collect(),
+        moved: state.moved.clone(),
+        generic_moves: state.generic_moves.clone(),
+        moved_always: state.moved_always.clone(),
+        kept: remap_set(&state.kept, remap),
+        kept_elsewhere: remap_set(&state.kept_elsewhere, remap),
+        contents_elsewhere: state
+            .contents_elsewhere
+            .iter()
+            .map(|(root, loans)| (*root, remap_set(loans, remap)))
+            .collect(),
+        block_shares: state.block_shares.clone(),
+        cleared: state.cleared.clone(),
+    }
+}
+
+/// Joins `other` (with `remap` already applied) into `target` for match-arm alternatives (PR97):
+/// binding values use `join` (keeping region slots when compatible), temporaries present on only
+/// one alternative stay, and `aliases` unite `via` sets per `(local, place)`.
+fn merge_alt_state<'a>(target: &mut State<'a>, other: &State<'a>) {
+    target
+        .moved_always
+        .retain(|id| other.moved_always.contains(id));
+    target.kept.extend(other.kept.iter().copied());
+    target
+        .kept_elsewhere
+        .extend(other.kept_elsewhere.iter().copied());
+    for (root, loans) in &other.contents_elsewhere {
+        target
+            .contents_elsewhere
+            .entry(*root)
+            .or_default()
+            .extend(loans.iter().copied());
+    }
+    target
+        .block_shares
+        .retain(|id, owners| other.block_shares.get(id) == Some(owners));
+    target.cleared.extend(other.cleared.iter().copied());
+    for (place, span) in &other.moved {
+        target
+            .moved
+            .entry(place.clone())
+            .and_modify(|kept| {
+                if (span.start, span.end) > (kept.start, kept.end) {
+                    *kept = *span;
+                }
+            })
+            .or_insert(*span);
+    }
+    target.generic_moves.extend(other.generic_moves.clone());
+    for (id, (decl, other_value)) in &other.locals {
+        if let Some((_, value)) = target.locals.get_mut(id) {
+            for (slot, other_slot) in value
+                .closed_result
+                .iter_mut()
+                .zip(other_value.closed_result)
+            {
+                *slot &= other_slot;
+            }
+            join(value, other_value.clone());
+        } else {
+            target.locals.insert(*id, (*decl, other_value.clone()));
         }
-        // An element of an array or a list pattern and the head of a cons pattern. Evaluating
-        // the index reads nothing. A computed index is never a pattern's, so it stays unequal.
-        (E::Index(a, i), E::Index(b, j)) => {
-            matches!((&i.kind, &j.kind), (E::Int(m), E::Int(n)) if m == n)
-                && i.ty == j.ty
-                && i.span == j.span
-                && same_projection(a, b)
+    }
+    for (id, other_places) in &other.aliases {
+        let entry = target.aliases.entry(*id).or_default();
+        for (place, other_via) in other_places {
+            if let Some((_, via)) = entry.iter_mut().find(|(kept, _)| kept == place) {
+                via.extend(other_via.iter().copied());
+            } else {
+                entry.push((place.clone(), other_via.clone()));
+            }
         }
-        (
-            E::UnionPayload {
-                value: a,
-                case_id: i,
-            },
-            E::UnionPayload {
-                value: b,
-                case_id: j,
-            },
-        ) => i == j && same_projection(a, b),
-        (E::Dereference(a), E::Dereference(b)) => same_projection(a, b),
-        _ => false,
     }
 }
 
@@ -1125,6 +1210,73 @@ impl<'a> Checker<'a, '_> {
         Ok(Value::default())
     }
 
+    fn alt_loan_remap(
+        &self,
+        target: &State<'a>,
+        cand: &State<'a>,
+        bindings: &[(Local, TypedExpr)],
+        is_guard: bool,
+    ) -> Option<BTreeMap<usize, usize>> {
+        let mut remap = BTreeMap::new();
+        for (local, projection) in bindings {
+            let is_borrow = matches!(projection.kind, E::Borrow(_, true));
+            if is_guard {
+                match (target.aliases.get(&local.id), cand.aliases.get(&local.id)) {
+                    (Some(left), Some(right)) => {
+                        if left.len() != right.len()
+                            || left.iter().zip(right).any(|((a, _), (b, _))| a != b)
+                        {
+                            return None;
+                        }
+                        continue;
+                    }
+                    (None, None) => {}
+                    _ => return None,
+                }
+            }
+            if !is_borrow {
+                continue;
+            }
+            let target_loans = target
+                .locals
+                .get(&local.id)
+                .map(|(_, value)| &value.loans)?;
+            let cand_loans = cand.locals.get(&local.id).map(|(_, value)| &value.loans)?;
+            for &loan_id in cand_loans {
+                let loan = &self.loans[loan_id];
+                let matching = target_loans.iter().copied().find(|&target_id| {
+                    let other = &self.loans[target_id];
+                    other.place == loan.place
+                        && other.mutable == loan.mutable
+                        && other.parents == loan.parents
+                        && other.view == loan.view
+                });
+                if let Some(target_id) = matching {
+                    if loan_id != target_id {
+                        remap.insert(loan_id, target_id);
+                    }
+                } else if is_guard || loan.mutable {
+                    return None;
+                }
+            }
+        }
+        Some(remap)
+    }
+
+    fn take_pointing(&mut self, ids: &BTreeSet<usize>) -> BTreeMap<usize, BTreeSet<usize>> {
+        let mut saved = BTreeMap::new();
+        for id in ids {
+            if let Some(entry) = self.pointing.remove(id) {
+                saved.insert(*id, entry);
+            }
+        }
+        saved
+    }
+
+    fn restore_pointing(&mut self, saved: BTreeMap<usize, BTreeSet<usize>>) {
+        self.pointing.extend(saved);
+    }
+
     fn eval_match(
         &mut self,
         subject: &Local,
@@ -1158,14 +1310,15 @@ impl<'a> Checker<'a, '_> {
             let mut pattern_pending_reachable = pending_reachable;
             let mut failed = pending.clone();
             let mut failed_reachable = pending_reachable;
-            // The last alternative of the arm whose guard and body were checked, with the state
-            // after its steps.
-            let mut checked: Option<Checked<'_, 'a>> = None;
+            let mut post_guard: Option<(State<'a>, bool, BTreeSet<usize>)> = None;
+            let mut guard_states: Vec<MergedAlt<'a>> = Vec::new();
+            // PR97: Loop 1 runs pattern tests and (when guarded) guard bindings, merging
+            // compatible alternatives before evaluating the guard once per equivalence class.
             for alternative in &arm.alternatives {
                 self.state = pattern_pending.clone();
                 self.reachable = pattern_pending_reachable;
                 let protected = self.protect(subject, during)?;
-                self.held.push(protected);
+                self.held.push(protected.clone());
                 let mut temporaries = BTreeSet::new();
                 for step in &alternative.steps {
                     match step {
@@ -1195,28 +1348,10 @@ impl<'a> Checker<'a, '_> {
                         }
                     }
                 }
-                // An alternative that binds the same locals to the same places as the last checked
-                // one, and reaches the state that it reached after its steps, would check the same
-                // guard and body from the same state: every result (the failed and the exit states,
-                // the value, the diagnostics) is one that the checked alternative gave already, up
-                // to the numbers of the loans that it makes. The alternatives of a narrowing (A25)
-                // and those of a pattern that binds nothing (`:? A | :? B`) are such. Checking the
-                // body again for each made nested arms cost the product of their alternatives.
-                if arm.alternatives.len() > 1 {
-                    if let Some((bindings, state, reachable)) = &checked
-                        && *reachable == self.reachable
-                        && same_bindings(bindings, &alternative.bindings)
-                        && state.same(&self.state)
-                    {
-                        self.held.pop();
-                        continue;
-                    }
-                    checked = Some((&alternative.bindings, self.state.clone(), self.reachable));
-                }
-                let mut ids = BTreeSet::new();
-                for (local, projection) in &alternative.bindings {
-                    if let E::Borrow(inner, true) = &projection.kind {
-                        if arm.guard.is_some() {
+                if arm.guard.is_some() {
+                    let mut ids = BTreeSet::new();
+                    for (local, projection) in &alternative.bindings {
+                        if let E::Borrow(inner, true) = &projection.kind {
                             // A42: guard expressions only get shared `ref` access to the payload.
                             let shared = TypedExpr {
                                 kind: E::Borrow(inner.clone(), false),
@@ -1229,29 +1364,119 @@ impl<'a> Checker<'a, '_> {
                                 .locals
                                 .insert(local.id, (self.declarations[&local.id], value));
                             self.note_binding(local.id);
+                        } else {
+                            self.alias_source(local, projection, during)?;
                         }
-                    } else {
-                        self.alias_source(local, projection, during)?;
+                        ids.insert(local.id);
                     }
-                    ids.insert(local.id);
+                    self.held.pop();
+                    let pointing = self.take_pointing(&ids);
+                    let mut merged = false;
+                    for entry in &mut guard_states {
+                        if entry.reachable != self.reachable {
+                            continue;
+                        }
+                        if let Some(remap) = self.alt_loan_remap(
+                            &entry.state,
+                            &self.state,
+                            &alternative.bindings,
+                            true,
+                        ) {
+                            let remapped = remap_state(&self.state, &remap);
+                            merge_alt_state(&mut entry.state, &remapped);
+                            join(&mut entry.protected, protected.clone());
+                            entry.ids.extend(ids.iter().copied());
+                            entry.temporaries.extend(temporaries.iter().copied());
+                            for (id, loans) in &pointing {
+                                entry.pointing.entry(*id).or_default().extend(
+                                    loans.iter().map(|l| remap.get(l).copied().unwrap_or(*l)),
+                                );
+                            }
+                            merged = true;
+                            break;
+                        }
+                    }
+                    if !merged {
+                        guard_states.push(MergedAlt {
+                            state: self.state.clone(),
+                            reachable: self.reachable,
+                            protected,
+                            ids,
+                            temporaries,
+                            pointing,
+                        });
+                    }
+                } else {
+                    self.held.pop();
+                    let success = self.state.clone();
+                    let success_reachable = self.reachable;
+                    self.finish_control_scope(&temporaries, &Value::default(), span)?;
+                    self.merge_reachable(&failed, failed_reachable);
+                    failed = self.state.clone();
+                    failed_reachable = self.reachable;
+                    match &mut post_guard {
+                        None => {
+                            post_guard = Some((success, success_reachable, temporaries));
+                        }
+                        Some((kept, kept_reachable, kept_temps)) => {
+                            if !*kept_reachable && success_reachable {
+                                *kept = success;
+                                *kept_reachable = true;
+                            } else if *kept_reachable && success_reachable {
+                                merge_alt_state(kept, &success);
+                            }
+                            kept_temps.extend(temporaries);
+                        }
+                    }
                 }
-                if let Some(guard) = &arm.guard {
+            }
+            if let Some(guard) = &arm.guard {
+                for entry in guard_states {
+                    self.state = entry.state;
+                    self.reachable = entry.reachable;
+                    self.held.push(entry.protected);
+                    self.restore_pointing(entry.pointing);
                     self.eval_scoped(guard, Use::Consume, during)?;
+                    self.held.pop();
+                    for id in &entry.ids {
+                        self.state.locals.remove(id);
+                        self.state.aliases.remove(id);
+                        self.pointing.remove(id);
+                    }
+                    let success = self.state.clone();
+                    let success_reachable = self.reachable;
+                    self.finish_control_scope(&entry.temporaries, &Value::default(), span)?;
+                    self.merge_reachable(&failed, failed_reachable);
+                    failed = self.state.clone();
+                    failed_reachable = self.reachable;
+                    match &mut post_guard {
+                        None => {
+                            post_guard = Some((success, success_reachable, entry.temporaries));
+                        }
+                        Some((kept, kept_reachable, kept_temps)) => {
+                            if !*kept_reachable && success_reachable {
+                                *kept = success;
+                                *kept_reachable = true;
+                            } else if *kept_reachable && success_reachable {
+                                merge_alt_state(kept, &success);
+                            }
+                            kept_temps.extend(entry.temporaries);
+                        }
+                    }
                 }
-                self.held.pop();
-                for id in &ids {
-                    self.state.locals.remove(id);
-                    self.state.aliases.remove(id);
-                    self.pointing.remove(id);
-                }
-                let success = self.state.clone();
-                let success_reachable = self.reachable;
-                self.finish_control_scope(&temporaries, &Value::default(), span)?;
-                self.merge_reachable(&failed, failed_reachable);
-                failed = self.state.clone();
-                failed_reachable = self.reachable;
-                self.state = success;
-                self.reachable = success_reachable;
+            }
+            let (post_guard_state, post_guard_reachable, post_guard_temps) =
+                post_guard.unwrap_or_else(|| (failed.clone(), failed_reachable, BTreeSet::new()));
+            let mut body_states: Vec<MergedAlt<'a>> = Vec::new();
+            let mut arm_live = live.clone();
+            uses(&arm.body, &mut arm_live);
+            // PR97: Loop 2 materializes pattern bindings from the merged post-guard state and
+            // merges alternatives whose `ref mut` exclusive loans match the same places/parents/
+            // views, so `arm.body` is checked once per equivalence class.
+            for alternative in &arm.alternatives {
+                self.state = post_guard_state.clone();
+                self.reachable = post_guard_reachable;
+                let mut ids = BTreeSet::new();
                 // Pattern variables acquire their values only after the guard succeeds.
                 let eligible_list_arm =
                     self.eligible_phase2_list_arm(subject, matched, arm, temporary);
@@ -1291,10 +1516,12 @@ impl<'a> Checker<'a, '_> {
                             .generic_moves
                             .retain(|place, _| place.root != local.id);
                         self.note_binding(local.id);
+                        ids.insert(local.id);
                     }
                 } else {
                     for (local, projection) in &alternative.bindings {
                         self.pattern_locals.insert(local.id);
+                        ids.insert(local.id);
                         // As `TypedMatchArm::views`, which code generation follows.
                         if arm.borrowed.contains(&local.id)
                             && !self.forced_consuming_list.contains(&local.id)
@@ -1369,10 +1596,47 @@ impl<'a> Checker<'a, '_> {
                 {
                     subject_value.clear_loans();
                 }
-                let mut arm_live = live.clone();
-                uses(&arm.body, &mut arm_live);
-                self.keep_for_drop(&mut arm_live);
-                self.retain_live_loans(&arm_live);
+                let mut alt_live = arm_live.clone();
+                self.keep_for_drop(&mut alt_live);
+                self.retain_live_loans(&alt_live);
+                let pointing = self.take_pointing(&ids);
+                let mut merged = false;
+                for entry in &mut body_states {
+                    if entry.reachable != self.reachable {
+                        continue;
+                    }
+                    if let Some(remap) =
+                        self.alt_loan_remap(&entry.state, &self.state, &alternative.bindings, false)
+                    {
+                        let remapped = remap_state(&self.state, &remap);
+                        merge_alt_state(&mut entry.state, &remapped);
+                        entry.ids.extend(ids.iter().copied());
+                        for (id, loans) in &pointing {
+                            entry
+                                .pointing
+                                .entry(*id)
+                                .or_default()
+                                .extend(loans.iter().map(|l| remap.get(l).copied().unwrap_or(*l)));
+                        }
+                        merged = true;
+                        break;
+                    }
+                }
+                if !merged {
+                    body_states.push(MergedAlt {
+                        state: self.state.clone(),
+                        reachable: self.reachable,
+                        protected: Value::default(),
+                        ids,
+                        temporaries: BTreeSet::new(),
+                        pointing,
+                    });
+                }
+            }
+            for entry in body_states {
+                self.state = entry.state;
+                self.reachable = entry.reachable;
+                self.restore_pointing(entry.pointing);
                 let arm_key = (arm.body.span.source, arm.body.span.start, arm.body.span.end);
                 let pushed_tuple_assign = if let Some(leaves) =
                     self.module.compound_assigns.tuple_assign_arms.get(&arm_key)
@@ -1387,7 +1651,8 @@ impl<'a> Checker<'a, '_> {
                     self.tuple_assign_stack.pop();
                 }
                 let value = value?;
-                ids.extend(temporaries);
+                let mut ids = entry.ids;
+                ids.extend(post_guard_temps.iter().copied());
                 // A31: the pattern's variables and temporaries are dropped where the arm ends, in
                 // the reverse order of their bindings (`| (c, s) ->` drops `s` before `c`), as
                 // where a `break` leaves them. A view is no value of its own: the matched storage
