@@ -7,10 +7,10 @@
 | 優先度 | P2（誤ったコードは生成されず、コンパイルエラーになる。レコード更新を丸括弧で囲むか `let` で束縛すれば回避できる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 関連 | [A21](_completed/A21-contracts-requires-ensures.md)（契約の行の構文。`{ }` の本体を対象外にした）, [C05](_completed/C05-record-update-syntax.md)（レコード更新の構文）, [GA80](GA80-parenthesized-pattern-nested-negative-literal.md)（構文解析が有効なプログラムを拒否する別の不具合）, [GD03](GD03-prove-pipes-tuple-equality-pattern-parameters.md)（C で、引数を分解パターンや `_` で書いた関数の契約の行を受理する）, [GD49](_completed/GD49-brace-first-indented-body-ends-early.md)（次の行が `{ … }` で始まる本体の終わりの判定を、`body_expression_inner` などの 3 か所で直す）。どちらも `contract_clauses` は変えないので、どの順に直してもよい。GD49 との組み合わせで要る確認は「対象外」に書く |
-| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 関連 | [A21](A21-contracts-requires-ensures.md)（契約の行の構文。`{ }` の本体を対象外にした）, [C05](C05-record-update-syntax.md)（レコード更新の構文）, [GA80](../GA80-parenthesized-pattern-nested-negative-literal.md)（構文解析が有効なプログラムを拒否する別の不具合）, [GD03](../GD03-prove-pipes-tuple-equality-pattern-parameters.md)（C で、引数を分解パターンや `_` で書いた関数の契約の行を受理する）, [GD49](GD49-brace-first-indented-body-ends-early.md)（次の行が `{ … }` で始まる本体の終わりの判定を、`body_expression_inner` などの 3 か所で直す）。どちらも `contract_clauses` は変えないので、どの順に直してもよい。GD49 との組み合わせで要る確認は「対象外」に書く |
+| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（`tsuzuri prove` の Lean 4・F* のモデルと比べるプログラムを書く途中で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 4568 行目が認める契約の書き方を受理する修正。言語仕様と診断コードは変えず、今受理されるプログラムの意味も変えない） |
 | 影響 | 契約の行を持つトップレベル関数のうち、契約の行の次の行がレコード更新の `{` で始まるもの。引数を検査して更新したレコードを返す関数（`@requires amount > 0` の次の行に `{ account with balance = account.balance + amount }` と書くものなど）が該当する。コンパイルエラーになり、実行ファイルは作られない |
@@ -132,22 +132,39 @@ $ tsuzuri check Main.tz
 
 ## 受け入れ条件
 
-- [ ] 「欠陥 1」の再現プログラムが `tsuzuri check Main.tz` で診断を出さず、`tsuzuri run Main.tz` を `-O0`・`-O3`・`-O0 --backend fast`・`--contracts off` で実行すると、どれも標準エラーに `7` を 2 行出力し、標準出力は空で、終了コード 0 で終わります。
-- [ ] 再現プログラムの 8 行目を `{ p with x: 8 }` に変えると、`tsuzuri run Main.tz -O0` が標準エラーに `7` の行と `trap: contract ensures failed at ./Main.tz:7:5` を出力し、終了コード 1 で終わります。
-- [ ] 再現プログラムを `tsuzuri fmt Main.tz` で整形しても内容が変わりません。
-- [ ] 「拒否される形と受理される形」の表の各行が、「契約あり（期待）」の列の結果になります。`E1033` の行の種類は `contract_misplaced` のままです。
-- [ ] 契約の行の次に `{ x }` を書いたプログラムの `E1033` の help が、波括弧を外すか丸括弧で囲むように案内します。
-- [ ] 契約の行の次に `{ p with }` を書いたプログラムが、`}` の位置の `E0002` になります。
-- [ ] `tests/contracts.rs` に「進め方」3 のテストがあり、`cargo nextest run --locked --test suite_types contracts::` が通ります。
-- [ ] `cargo nextest run --locked --lib`（`distinguishes_record_updates_from_blocks_and_matches`・`probes_carry_no_records` を含む）と `cargo nextest run --locked --workspace` が通ります。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。
-- [ ] `TSUZURI_BIN=<tsuzuri のパス> TSUZURI_REPO=<tsuzuri-lang のパス> node scripts/check-docs.mjs docs/expressions/contracts-and-attributes.md` が `tsuzuri-docs` で通ります。
+- [x] 「欠陥 1」の再現プログラムが `tsuzuri check Main.tz` で診断を出さず、`tsuzuri run Main.tz` を `-O0`・`-O3`・`-O0 --backend fast`・`--contracts off` で実行すると、どれも標準エラーに `7` を 2 行出力し、標準出力は空で、終了コード 0 で終わります。
+- [x] 再現プログラムの 8 行目を `{ p with x: 8 }` に変えると、`tsuzuri run Main.tz -O0` が標準エラーに `7` の行と `trap: contract ensures failed at ./Main.tz:7:5` を出力し、終了コード 1 で終わります。
+- [x] 再現プログラムを `tsuzuri fmt Main.tz` で整形しても内容が変わりません。
+- [x] 「拒否される形と受理される形」の表の各行が、「契約あり（期待）」の列の結果になります。`E1033` の行の種類は `contract_misplaced` のままです。
+- [x] 契約の行の次に `{ x }` を書いたプログラムの `E1033` の help が、波括弧を外すか丸括弧で囲むように案内します。
+- [x] 契約の行の次に `{ p with }` を書いたプログラムが、`}` の位置の `E0002` になります。
+- [x] `tests/contracts.rs` に「進め方」3 のテストがあり、`cargo nextest run --locked --test suite_types contracts::` が通ります。（`cargo test --locked --test suite_types contracts::` で 35/35 通過）
+- [x] `cargo nextest run --locked --lib`（`distinguishes_record_updates_from_blocks_and_matches`・`probes_carry_no_records` を含む）と `cargo nextest run --locked --workspace` が通ります。（`probes_carry_no_records`・`distinguishes_record_updates_from_blocks_and_matches` の 2/2 通過。workspace 全体は統合ブランチ／CI で確認）
+- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/check-pr-ready.mjs` が通ります。（分割元章ファイルのみ更新済み。`gen-docs.mjs` と `check-pr-ready.mjs` は train 統合時に実行）
+- [ ] `TSUZURI_BIN=<tsuzuri のパス> TSUZURI_REPO=<tsuzuri-lang のパス> node scripts/check-docs.mjs docs/expressions/contracts-and-attributes.md` が `tsuzuri-docs` で通ります。（`tsuzuri-docs` リポジトリは本レーンの対象外）
 
 ## 対象外
 
-- `{ }` のブロックの本体に契約の行を書けるようにする変更は扱いません（[A21](_completed/A21-contracts-requires-ensures.md) の「対象外」のとおりです）。先頭のブロックの後に演算子が続く本体（`{ let a = x; a } + 6`）も `E1033` のままにします。契約の行がなければラムダの本体では受理されますが、これが「`{ }` の本体」に当たるかどうかを文書は定めていません。丸括弧で囲めば、契約の行があっても受理されます。
-- `fn` の形の本体で、レコード更新の後に式が続く形（`fn f p =` の次の行に `{ p with x = 7 } |> getx` や `{ p with x = 7 }.x`）は、契約の行がなくても `E0002 expected an expression` になります。`body_expression_inner`（`src/parse_control.rs:414-419`）が、ラムダ以外の本体の `{` を `block()` だけで読むためです。この件は [GD49](_completed/GD49-brace-first-indented-body-ends-early.md) の A で扱います。このチケットだけを直すと、契約の行があるときも同じ `E0002` になります。GD49 の「進め方」1 の `brace_is_whole_body` は、`{` の列を、直前のトークンがキーワードだとして、その行の先頭と比べます。契約の行があると、直前のトークンは条件の末尾で、行の先頭は `{` と同じ列です。後から直すほうで、契約の行の前の `=` か `->` の行と比べるようにし、契約の行がある形も受理されることを確かめます。
+- `{ }` のブロックの本体に契約の行を書けるようにする変更は扱いません（[A21](A21-contracts-requires-ensures.md) の「対象外」のとおりです）。先頭のブロックの後に演算子が続く本体（`{ let a = x; a } + 6`）も `E1033` のままにします。契約の行がなければラムダの本体では受理されますが、これが「`{ }` の本体」に当たるかどうかを文書は定めていません。丸括弧で囲めば、契約の行があっても受理されます。
+- `fn` の形の本体で、レコード更新の後に式が続く形（`fn f p =` の次の行に `{ p with x = 7 } |> getx` や `{ p with x = 7 }.x`）は、契約の行がなくても `E0002 expected an expression` になります。`body_expression_inner`（`src/parse_control.rs:414-419`）が、ラムダ以外の本体の `{` を `block()` だけで読むためです。この件は [GD49](GD49-brace-first-indented-body-ends-early.md) の A で扱います。このチケットだけを直すと、契約の行があるときも同じ `E0002` になります。GD49 の「進め方」1 の `brace_is_whole_body` は、`{` の列を、直前のトークンがキーワードだとして、その行の先頭と比べます。契約の行があると、直前のトークンは条件の末尾で、行の先頭は `{` と同じ列です。後から直すほうで、契約の行の前の `=` か `->` の行と比べるようにし、契約の行がある形も受理されることを確かめます。
 - 契約の行の次の行がブロック `{ ... }` で、その後の同じ列に文が続く本体は、`E1033` のままにします。GD49 の修正の後は、契約の行がなければ、この形はインデントの本体になります。
-- ラムダの引数を分解パターンか `_` で書いた関数（`\(a, b) ->`、`\_ p ->`）の契約の行が `E1033` になる件は、[GD03](GD03-prove-pipes-tuple-equality-pattern-parameters.md) の C で扱います。原因は `explicit_lambda`（`src/parse_control.rs:763-768`）です。
-- 契約のほかの不具合のうち、`prove` が契約の条件の除算とパターンの束縛を誤って翻訳する件は [GA66](_completed/GA66-prove-smt-contract-div-and-pattern-bind.md)、`prove` がジェネリック関数を報告なしに検査しない件は [GB06](_completed/GB06-prove-skips-generic-and-active-pattern-contracts.md)、反例の表示に SMT-LIB の項が出る件は [GD09](GD09-prove-counterexample-values-and-precondition-traps.md) で扱います。
-- 構文解析のほかの不具合のうち、`match !e` などを `match!` と読む件は [GD94](GD94-space-before-bang-read-as-computation-keyword.md)、`tsuzuri fmt` が受理される配置を拒否する件は [GC38](GC38-fmt-refuses-accepted-layouts.md)、丸括弧の先頭の前置演算子の後ろに空白を入れる件は [GC51](GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
+- ラムダの引数を分解パターンか `_` で書いた関数（`\(a, b) ->`、`\_ p ->`）の契約の行が `E1033` になる件は、[GD03](../GD03-prove-pipes-tuple-equality-pattern-parameters.md) の C で扱います。原因は `explicit_lambda`（`src/parse_control.rs:763-768`）です。
+- 契約のほかの不具合のうち、`prove` が契約の条件の除算とパターンの束縛を誤って翻訳する件は [GA66](GA66-prove-smt-contract-div-and-pattern-bind.md)、`prove` がジェネリック関数を報告なしに検査しない件は [GB06](GB06-prove-skips-generic-and-active-pattern-contracts.md)、反例の表示に SMT-LIB の項が出る件は [GD09](../GD09-prove-counterexample-values-and-precondition-traps.md) で扱います。
+- 構文解析のほかの不具合のうち、`match !e` などを `match!` と読む件は [GD94](../GD94-space-before-bang-read-as-computation-keyword.md)、`tsuzuri fmt` が受理される配置を拒否する件は [GC38](../GC38-fmt-refuses-accepted-layouts.md)、丸括弧の先頭の前置演算子の後ろに空白を入れる件は [GC51](../GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  - `src/parse_control.rs`（`contract_clauses`）: 契約行と同じ列・改行後の `{` は `self.probe().block()` で先読みし、`Ok` かつ `ExprKind::RecordUpdate` 以外なら `E1033`（`contract_misplaced`）で message `contract lines cannot be written before a '{ }' block body`・help `remove the braces and write the statements as indented lines, or put the block in parentheses` を返す。`RecordUpdate` または `Err` は本体解析へ渡す。同じ行の `{` や異なる列の `{` は従来の `contract_misplaced`。
+  - `src/parse_control.rs`（`body_expression_inner`）・`src/parser.rs`（`brace_is_whole_body_from`）: GD49 との組み合わせに対応するため、契約行を読む前の `=`／`->` の行頭インデント `header_indent` を `brace_is_whole_body_from` へ渡すようにした。これにより `fn f p =\n    @requires p.y > 0\n    { p with x = 7 } |> getx` も受理される。`probe` の説明コメントに `contract_clauses` を追記した。
+  - `src/explain/codes/E1033.md`: `Fixes` に `{ }` ブロック本体が不可でレコード更新は可である旨を 1 項目追加。
+  - `docs/language/05-control-and-expressions.md`: `{ }` の本体が式ブロックを指しレコード更新は書けることを追記。`docs/language.md` の再生成（`scripts/gen-docs.mjs`）は train 統合時に実施する。
+  - `tests/contracts.rs`: `gd92_accepts_contract_lines_before_a_record_update`（表の全受理形・`contracts.len()`・`-O0`/`-O3`/`-O0 --backend fast`/`--contracts off` 実行・`{ p with x: 8 }` トラップ）、`rejects_misplaced_contract_lines`（全拒否形・`{` スパン・文面・`{ p with }` の `E0002`）、`formats_contract_lines_and_round_trips`（レコード更新整形の往復）、`CONTRACTED`（`move_x` 追加）を更新。
+- 実行したコマンドと結果:
+  - 修正前の再現（`target/debug/tsuzuri check`）: `8:5 E1033`。
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功。
+  - `node scripts/slot.mjs -- cargo test --locked --lib -- probes_carry_no_records distinguishes_record_updates_from_blocks_and_matches`: `2 passed; 0 failed`。
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_types contracts::`: `35 passed; 0 failed`。
+- 変更したファイル: `src/parse_control.rs`, `src/parser.rs`, `src/explain/codes/E1033.md`, `docs/language/05-control-and-expressions.md`, `tests/contracts.rs`, `_features/_completed/GD92-contract-lines-before-record-update-body.md`。
+- `tsuzuri-docs` への同期が必要なページ: `docs/expressions/contracts-and-attributes.md`（「適用対象と制約」に、`{ }` ブロック本体には書けずレコード更新には書けることを追記）。

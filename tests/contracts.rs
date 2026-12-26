@@ -90,11 +90,55 @@ fn rejects_misplaced_contract_lines() {
         "E1033",
         misplaced,
     );
-    rejects(
+    let block_err = rejects(
         &format!("def f :: i64 -> i64 = \\x ->\n    @requires x > 0\n    {{ x }}\n{MAIN}"),
         "E1033",
         misplaced,
     );
+    assert_eq!(
+        block_err.message,
+        "contract lines cannot be written before a '{ }' block body"
+    );
+    assert_eq!(
+        block_err.help.as_deref(),
+        Some(
+            "remove the braces and write the statements as indented lines, or put the block in parentheses"
+        )
+    );
+    for body in [
+        "def f :: i64 -> i64 = \\x ->\n    @requires x > 0\n    { let a = x; a + 6 }\n",
+        "def f :: i64 -> unit = \\x ->\n    @requires x > 0\n    { }\n",
+        "record Point { x: i64, y: i64 }\ndef f :: Point -> i64 = \\p ->\n    @requires p.y > 0\n    { match p.y with | 2 -> 7 | _ -> 0 }\n",
+        "record Point { x: i64, y: i64 }\ndef f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    { { p with x = 7 } }\n",
+        "def f :: Maybe<i64> -> Maybe<i64> = \\m ->\n    @requires Maybe.is_some (ref m)\n    { let! a = m; return a + 1 }\n",
+        "def f :: i64 -> i64 = \\x ->\n    @requires x > 0\n    { let a = x; a } + 6\n",
+    ] {
+        let src = format!("{body}{MAIN}");
+        let err = rejects(&src, "E1033", misplaced);
+        assert_eq!(
+            err.message, "contract lines cannot be written before a '{ }' block body",
+            "{body}"
+        );
+        assert_eq!(&src[err.span.start..err.span.end], "{", "{body}");
+    }
+    for body in [
+        "record Point { x: i64, y: i64 }\ndef f :: Point -> Point = \\p ->\n    @requires p.y > 0\n        { p with x = 7 }\n",
+        "record Point { x: i64, y: i64 }\ndef f :: Point -> Point = \\p ->\n    @requires p.y > 0 { p with x = 7 }\n",
+    ] {
+        let src = format!("{body}{MAIN}");
+        let err = rejects(&src, "E1033", misplaced);
+        assert!(
+            err.message
+                .starts_with("a contract line must start a function body"),
+            "{body}: {}",
+            err.message
+        );
+    }
+    let malformed = tsuzuri::analyze(
+        "record Point { x: i64, y: i64 }\ndef f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    { p with }\n0\n",
+    )
+    .unwrap_err();
+    assert_eq!(malformed.code, "E0002", "{}", malformed.message);
     rejects(
         &format!("def f :: i64 -> i64 = \\x -> x\ndef g :: i64 = f (@requires 1 > 0)\n{MAIN}"),
         "E1033",
@@ -192,6 +236,21 @@ fn formats_contract_lines_and_round_trips() {
     )
     .unwrap();
     assert_eq!(first.formatted, second.formatted);
+    let rec_src = "record Point { x: i64, y: i64 }\ndef f :: Point -> Point = \\p ->\n    @ensures \\r -> r.x == 7\n    { p   with x=7 }\n";
+    let rec_first =
+        tsuzuri::formatter::format_source("Main.tz", rec_src, tsuzuri::syntax::SourceKind::Code)
+            .unwrap();
+    assert_eq!(
+        rec_first.formatted,
+        "record Point { x: i64, y: i64 }\ndef f :: Point -> Point = \\p ->\n    @ensures \\r -> r.x == 7\n    { p with x = 7 }\n"
+    );
+    let rec_second = tsuzuri::formatter::format_source(
+        "Main.tz",
+        &rec_first.formatted,
+        tsuzuri::syntax::SourceKind::Code,
+    )
+    .unwrap();
+    assert_eq!(rec_first.formatted, rec_second.formatted);
 }
 
 #[test]
@@ -630,7 +689,8 @@ def rec down :: i64 -> i64 = \\n ->\n    @requires n >= 0\n    if n == 0 then 0 
 @cpu [\"avx2\"]\ndef scaled :: i64 -> i64 = \\x ->\n    @ensures \\r -> r == x * 3\n    x * 3\n\
 export def exported :: i64 -> i64 = \\x ->\n    @requires x != 0\n    @ensures \\r -> r != 0\n    x\n\
 def lambda_body :: i64 -> i64 = \\x ->\n    @requires x >= 0\n    let f = \\y -> y + x\n    f 1\n\
-def use :: unit -> i64 = \\() ->\n    let xs = [1, 2, 3]\n    sum xs + norm (Point { x: 1, y: -2 }) + first [\"a\"] + first [1] + down 3 + scaled 2 + exported 1 + lambda_body 4\n";
+def move_x :: Point -> Point = \\p ->\n    @requires p.y > -10\n    { p with x = 7 }\n\
+def use :: unit -> i64 = \\() ->\n    let xs = [1, 2, 3]\n    sum xs + norm (Point { x: 1, y: -2 }) + (move_x (Point { x: 1, y: 2 })).x + first [\"a\"] + first [1] + down 3 + scaled 2 + exported 1 + lambda_body 4\n";
 
 /// `source` with every contract line replaced by a comment of its length, so every other span
 /// stays where it was.
@@ -1230,4 +1290,145 @@ def main :: unit -> i32 = \\() -> (pick 0) 0
         }
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+#[test]
+fn gd92_accepts_contract_lines_before_a_record_update() {
+    let prefix = "record Point { x: i64, y: i64 }\n\
+                  def same :: Point -> Point = \\p -> p\n\
+                  def getx :: Point -> i64 = \\p -> p.x\n\
+                  const BASE: Point = Point { x: 1, y: 2 }\n";
+    for (source, expected_contracts) in [
+        (
+            "def f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    { p with x = 7 }\n",
+            1,
+        ),
+        (
+            "def f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    { p with x: 7 }\n",
+            1,
+        ),
+        (
+            "def f :: Point -> i64 -> Point = \\p y ->\n    @requires y > 0\n    { p with x = 7, y, }\n",
+            1,
+        ),
+        (
+            "def f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    { p with\n        x = 7;\n        y = 8\n    }\n",
+            1,
+        ),
+        (
+            "def f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    { same p with x = 7 }\n",
+            1,
+        ),
+        (
+            "def f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    { { p with y = 5 } with x = 7 }\n",
+            1,
+        ),
+        (
+            "def f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    { match p.y with | 2 -> p | _ -> same p with x = 7 }\n",
+            1,
+        ),
+        (
+            "def f :: Point -> i64 = \\p ->\n    @requires p.y > 0\n    { p with x = 7 } |> getx\n",
+            1,
+        ),
+        (
+            "def f :: Point -> i64 = \\p ->\n    @requires p.y > 0\n    { p with x = 7 }\n    |> getx\n",
+            1,
+        ),
+        (
+            "def f :: Point -> i64 = \\p ->\n    @requires p.y > 0\n    { p with x = 7 }.x\n",
+            1,
+        ),
+        (
+            "def f :: Point -> Point\nfn f p =\n    @requires p.y > 0\n    { p with x = 7 }\n",
+            1,
+        ),
+        (
+            "def f :: Point -> i64\nfn f p =\n    @requires p.y > 0\n    { p with x = 7 } |> getx\n",
+            1,
+        ),
+        (
+            "def f :: i64 -> Point -> Point = \\_x -> \\p ->\n    @requires p.y > 0\n    { p with x = 7 }\n",
+            1,
+        ),
+        (
+            "def f :: Point =\n    @ensures \\r -> r.x == 7\n    { BASE with x = 7 }\n",
+            1,
+        ),
+        (
+            "pure def f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    { p with x = 7 }\n",
+            1,
+        ),
+        (
+            "private def rec f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    { p with x = 7 }\n",
+            1,
+        ),
+        (
+            "def f :: 'a -> Point -> Point = \\_a p ->\n    @requires p.y > 0\n    { p with x = 7 }\n",
+            1,
+        ),
+        (
+            "def f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    ({ p with x = 7 })\n",
+            1,
+        ),
+        (
+            "def f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    let q = { p with x = 7 }\n    q\n",
+            1,
+        ),
+        (
+            "def f :: Point -> Point = \\p ->\n    @requires p.y > 0\n    let k = 7\n    { p with x = k }\n",
+            1,
+        ),
+        (
+            "def f :: Point -> i64 = \\p ->\n    @requires p.y > 0\n    ({ let a = p.x; a + 6 })\n",
+            1,
+        ),
+        (
+            "def f :: Point -> i64 = \\p ->\n    @requires p.y > 0\n    ({ let a = p.x; a } + 6)\n",
+            1,
+        ),
+    ] {
+        let full = format!("{prefix}{source}{MAIN}");
+        accepts(&full);
+        let parsed = tsuzuri::parser::parse(&full).expect(&full);
+        let f = parsed
+            .functions
+            .iter()
+            .find(|f| f.name.text == "f")
+            .expect(&full);
+        assert_eq!(f.contracts.len(), expected_contracts, "{full}");
+    }
+
+    let ok_src = "record Point { x: i64, y: i64 }\n\
+                  def without :: Point -> Point = \\p ->\n    { p with x: 7 }\n\
+                  def with_contract :: Point -> Point = \\p ->\n    @ensures \\r -> r.x == 7\n    { p with x: 7 }\n\
+                  Debug.print ((without (Point { x: 1, y: 2 })).x)\n\
+                  Debug.print ((with_contract (Point { x: 1, y: 2 })).x)\n";
+    let ok_dir = project("gd92-ok", ok_src);
+    for args in [
+        &["run", "-O0"][..],
+        &["run", "-O3"][..],
+        &["run", "-O0", "--backend", "fast"][..],
+        &["run", "--contracts", "off"][..],
+    ] {
+        let out = tsuzuri(args, &ok_dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        assert!(out.stdout.is_empty(), "{args:?}: {:?}", out.stdout);
+        assert_eq!(stderr, "7\n7\n", "{args:?}");
+    }
+    let _ = std::fs::remove_dir_all(ok_dir);
+
+    let fail_src = "record Point { x: i64, y: i64 }\n\
+                    def with_contract :: Point -> Point = \\p ->\n    @ensures \\r -> r.x == 7\n    { p with x: 8 }\n\
+                    Debug.print ((with_contract (Point { x: 1, y: 2 })).x)\n";
+    let fail_dir = project("gd92-fail", fail_src);
+    let out = tsuzuri(&["run", "-O0"], &fail_dir);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("trap: contract ensures failed at"),
+        "{stderr:?}"
+    );
+    let _ = std::fs::remove_dir_all(fail_dir);
 }
