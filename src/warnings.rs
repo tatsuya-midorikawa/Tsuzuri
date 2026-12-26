@@ -46,12 +46,18 @@ pub(super) fn unused_locals(
         .copied()
         .collect();
     let used = uses.finish();
+    let used_spans: BTreeSet<(Option<usize>, usize, usize)> = locals
+        .values()
+        .filter(|local| local.provenance == Provenance::User && used.contains(&local.id))
+        .map(|local| (local.span.source, local.span.start, local.span.end))
+        .collect();
     let unused: Vec<_> = locals
         .values()
         .filter(|local| {
             local.provenance == Provenance::User
                 && !local.name.starts_with('_')
                 && !used.contains(&local.id)
+                && !used_spans.contains(&(local.span.source, local.span.start, local.span.end))
         })
         .collect();
     if unused.is_empty() {

@@ -1954,7 +1954,13 @@ impl<'a, 'run> Checker<'a, 'run> {
                 )
                 .with_help(help)
             } else {
-                use_after_move(&name, moved.fields.is_empty(), span, rematched)
+                use_after_move(
+                    &name,
+                    moved.fields.is_empty(),
+                    span,
+                    rematched,
+                    self.in_ensures,
+                )
             };
             if origin.end > origin.start {
                 diagnostic = diagnostic.related(RelatedRole::MovedHere, message, origin);
@@ -8368,10 +8374,17 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.reserving_borrow = false;
                 self.eval_block(expression, live)
             }
-            E::Call(..) => {
+            E::Call(callee, _) => {
                 self.reserving_borrow = false;
                 self.call_has_piped = piped_call;
-                self.eval_call(expression, live)
+                if self.builtin_called(callee) == Some(crate::check::Builtin::ContractEnsures) {
+                    let outer = std::mem::replace(&mut self.in_ensures, true);
+                    let result = self.eval_call(expression, live);
+                    self.in_ensures = outer;
+                    result
+                } else {
+                    self.eval_call(expression, live)
+                }
             }
             E::Lambda(lam) => {
                 self.reserving_borrow = false;

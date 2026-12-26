@@ -1759,6 +1759,7 @@ fn start_checker<'a, 'run>(
         operand_guards: Vec::new(),
         operand_guard_depth: 0,
         in_pattern_borrow: false,
+        in_ensures: false,
         rvalue_temps: rvalue_temp_map,
         stmt_temps: Vec::new(),
         reserved_loans: BTreeSet::new(),
@@ -2228,11 +2229,27 @@ fn error(kind: DiagnosticKind, message: impl Into<String>, span: Span) -> Diagno
 /// second use is the pattern binding a value that is not Copy to a second name (`as`, `&`).
 #[cold]
 #[inline(never)]
-fn use_after_move(name: &str, whole: bool, span: Span, rematched: Option<Span>) -> Diagnostic {
+fn use_after_move(
+    name: &str,
+    whole: bool,
+    span: Span,
+    rematched: Option<Span>,
+    in_ensures: bool,
+) -> Diagnostic {
     let pattern_parameter = name
         .strip_prefix("$lambda")
         .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
     if pattern_parameter && let Some(clauses) = rematched {
+        if in_ensures {
+            return Diagnostic::of(
+                DiagnosticKind::UseAfterMove,
+                "use of moved or partially moved value: this contract line reads a parameter after the body moved it or part of it",
+                clauses,
+            )
+            .with_help(
+                "take the value on entry with '@old (...)' instead of reading the parameter after the body moved it",
+            );
+        }
         return Diagnostic::of(
             DiagnosticKind::UseAfterMove,
             "use of moved or partially moved value: these clauses match the parameter again after its pattern moved the value",
@@ -2651,6 +2668,8 @@ struct Checker<'a, 'run> {
     operand_guard_depth: usize,
     /// A42: true while materializing a `ref mut` pattern binding of a `ref mut` union `match`.
     in_pattern_borrow: bool,
+    /// GD03: true while checking the condition of a `$ensures` contract call.
+    in_ensures: bool,
     /// A48: explicit `ref <rvalue>` borrow expressions (by address) -> synthetic temporary local id.
     rvalue_temps: BTreeMap<usize, usize>,
     /// A48: stack of synthetic temporary local ids created within the active statement/branch frame.

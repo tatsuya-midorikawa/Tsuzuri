@@ -681,7 +681,9 @@ impl<'a> Translator<'a> {
                     _ => Err(unsupported("an unresolved expression", span)),
                 }
             }
-            K::Binary(operator, left, right) => self.binary(*operator, left, right, path, span),
+            K::Binary(operator, left, right) => {
+                self.binary(*operator, left, right, &expression.ty, path, span)
+            }
             K::Call(callee, arguments) => self.call(callee, arguments, expression, path),
             K::If {
                 condition,
@@ -916,6 +918,17 @@ impl<'a> Translator<'a> {
                         self.boolean(format!("(not {equal})"), span)?
                     }))
                 }
+                (
+                    BinaryOp::Equal
+                    | BinaryOp::NotEqual
+                    | BinaryOp::Less
+                    | BinaryOp::LessEqual
+                    | BinaryOp::Greater
+                    | BinaryOp::GreaterEqual,
+                    [left, right, methods @ ..],
+                ) if !methods.is_empty() => {
+                    self.structural_compare(*operator, left, right, methods, path, span)
+                }
                 _ => Err(unsupported("a structural comparison", span)),
             },
             K::Function(_) => Err(unsupported("a function value", span)),
@@ -964,11 +977,136 @@ impl<'a> Translator<'a> {
         }
     }
 
+    fn structural_compare(
+        &mut self,
+        operator: BinaryOp,
+        left_expr: &TypedExpr,
+        right_expr: &TypedExpr,
+        methods: &[TypedExpr],
+        path: &str,
+        span: Span,
+    ) -> Translated {
+        let Type::Reference(ty, _) = &left_expr.ty else {
+            return Err(unsupported("a structural comparison", span));
+        };
+        let Type::Tuple(elements) = ty.as_ref() else {
+            return Err(unsupported("a structural comparison", span));
+        };
+        let equality = matches!(operator, BinaryOp::Equal | BinaryOp::NotEqual);
+        let stride = if equality { 1 } else { 2 };
+        if methods.len() != elements.len() * stride {
+            return Err(unsupported("a structural comparison", span));
+        }
+        let left_value = self.translate(left_expr, path)?;
+        let right_value = self.translate(right_expr, path)?;
+        let (Value::Tuple(left_items), Value::Tuple(right_items)) =
+            (peel(&left_value), peel(&right_value))
+        else {
+            return Err(unsupported("a structural comparison", span));
+        };
+        if left_items.len() != elements.len() || right_items.len() != elements.len() {
+            return Err(unsupported("a structural comparison", span));
+        }
+        let mut current_path = path.to_owned();
+        let mut steps = Vec::with_capacity(elements.len());
+        for (index, element) in elements.iter().enumerate() {
+            let pair_methods = &methods[index * stride..][..stride];
+            let borrowed = Type::Reference(Box::new(element.clone()), false);
+            let eq_args = vec![
+                (left_items[index].clone(), &borrowed),
+                (right_items[index].clone(), &borrowed),
+            ];
+            let Value::Bool(equal) = self.call_values(
+                &pair_methods[0],
+                eq_args,
+                &Type::Bool,
+                &current_path,
+                span,
+                self.drops.len(),
+            )?
+            else {
+                return Err(unsupported("a structural comparison", span));
+            };
+            let different_path =
+                self.boolean(format!("(and {current_path} (not {equal}))"), span)?;
+            let compared = match operator {
+                BinaryOp::Equal => "false".into(),
+                BinaryOp::NotEqual => "true".into(),
+                _ => {
+                    let cmp_args = vec![
+                        (left_items[index].clone(), &borrowed),
+                        (right_items[index].clone(), &borrowed),
+                    ];
+                    let Value::Bool(result) = self.call_values(
+                        &pair_methods[1],
+                        cmp_args,
+                        &Type::Bool,
+                        &different_path,
+                        span,
+                        self.drops.len(),
+                    )?
+                    else {
+                        return Err(unsupported("a structural comparison", span));
+                    };
+                    result
+                }
+            };
+            steps.push((equal.clone(), compared));
+            current_path = self.boolean(format!("(and {current_path} {equal})"), span)?;
+        }
+        let mut result = matches!(
+            operator,
+            BinaryOp::Equal | BinaryOp::LessEqual | BinaryOp::GreaterEqual
+        )
+        .to_string();
+        while let Some((equal, compared)) = steps.pop() {
+            result = self.boolean(format!("(ite {equal} {result} {compared})"), span)?;
+        }
+        Ok(Value::Bool(result))
+    }
+
+    fn collect_pipe_callee<'e>(
+        &self,
+        callee: &'e TypedExpr,
+    ) -> Option<(&'e TypedExpr, Vec<&'e TypedExpr>)> {
+        let mut groups: Vec<&'e [TypedExpr]> = Vec::new();
+        let mut head = callee;
+        while let TypedExprKind::Call(inner, arguments) = &head.kind {
+            groups.push(arguments.as_slice());
+            head = inner;
+        }
+        match head.kind {
+            TypedExprKind::Function(FunctionRef::User(id)) => {
+                let arity = self.module.functions[id].parameters.len();
+                let mut prefix = Vec::new();
+                for group in groups.iter().rev() {
+                    prefix.extend(group.iter());
+                    if prefix.len() >= arity {
+                        return None;
+                    }
+                }
+                if prefix.len() + 1 != arity {
+                    return None;
+                }
+                Some((head, prefix))
+            }
+            TypedExprKind::Function(FunctionRef::Builtin(_)) => {
+                let mut prefix = Vec::new();
+                for group in groups.into_iter().rev() {
+                    prefix.extend(group.iter());
+                }
+                Some((head, prefix))
+            }
+            _ => None,
+        }
+    }
+
     fn binary(
         &mut self,
         operator: BinaryOp,
         left: &TypedExpr,
         right: &TypedExpr,
+        result_ty: &Type,
         path: &str,
         span: Span,
     ) -> Translated {
@@ -995,7 +1133,19 @@ impl<'a> Translator<'a> {
                 ));
             }
             BinaryOp::Power => return Err(unsupported("a power operator", span)),
-            BinaryOp::Pipe => return Err(unsupported("an unresolved pipe", span)),
+            BinaryOp::Pipe => {
+                let Some((callee, prefix)) = self.collect_pipe_callee(right) else {
+                    return Err(unsupported("a closure call", span));
+                };
+                let start = self.drops.len();
+                let left_value = self.translate(left, path)?;
+                let mut values = Vec::with_capacity(prefix.len() + 1);
+                for argument in prefix {
+                    values.push((self.translate(argument, path)?, &argument.ty));
+                }
+                values.push((left_value, &left.ty));
+                return self.call_values(callee, values, result_ty, path, span, start);
+            }
             _ => {}
         }
         let left_value = self.translate(left, path)?;
@@ -1076,6 +1226,15 @@ impl<'a> Translator<'a> {
                 )),
                 _ => Err(unsupported("an unresolved expression", span)),
             },
+            (Value::Unit, Value::Unit) => match operator {
+                BinaryOp::Equal | BinaryOp::LessEqual | BinaryOp::GreaterEqual => {
+                    Ok(Value::Bool("true".into()))
+                }
+                BinaryOp::NotEqual | BinaryOp::Less | BinaryOp::Greater => {
+                    Ok(Value::Bool("false".into()))
+                }
+                _ => Err(unsupported("an unresolved expression", span)),
+            },
             _ => Err(unsupported("an unresolved expression", span)),
         }
     }
@@ -1116,17 +1275,38 @@ impl<'a> Translator<'a> {
         path: &str,
     ) -> Translated {
         let span = expression.span;
+        if !matches!(callee.kind, TypedExprKind::Function(_)) {
+            return Err(unsupported("a closure call", span));
+        }
+        if let TypedExprKind::Function(FunctionRef::User(id)) = &callee.kind
+            && arguments.len() != self.module.functions[*id].parameters.len()
+        {
+            return Err(unsupported("a function value", span));
+        }
+        let start = self.drops.len();
+        let values = arguments
+            .iter()
+            .map(|argument| Ok((self.translate(argument, path)?, &argument.ty)))
+            .collect::<Result<Vec<_>, Unsupported>>()?;
+        self.call_values(callee, values, &expression.ty, path, span, start)
+    }
+
+    fn call_values(
+        &mut self,
+        callee: &TypedExpr,
+        values: Vec<(Value, &Type)>,
+        result_ty: &Type,
+        path: &str,
+        span: Span,
+        start: usize,
+    ) -> Translated {
         match &callee.kind {
             TypedExprKind::Function(FunctionRef::User(id)) => {
                 let function = &self.module.functions[*id];
-                if arguments.len() != function.parameters.len() {
+                if values.len() != function.parameters.len() {
                     return Err(unsupported("a function value", span));
                 }
-                let start = self.drops.len();
-                let values = arguments
-                    .iter()
-                    .map(|argument| self.translate(argument, path))
-                    .collect::<Result<Vec<_>, _>>()?;
+                let values: Vec<Value> = values.into_iter().map(|(value, _)| value).collect();
                 let mut owned = BTreeSet::new();
                 for (parameter, value) in function.parameters.iter().zip(&values) {
                     if !matches!(parameter.ty, Type::Reference(..)) {
@@ -1166,14 +1346,11 @@ impl<'a> Translator<'a> {
                 Ok(result)
             }
             TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
-                let values = arguments
-                    .iter()
-                    .map(|argument| self.translate(argument, path))
-                    .collect::<Result<Vec<_>, _>>()?;
                 let name = instance.builtin.name();
-                let signed = arguments
+                let signed = values
                     .first()
-                    .is_some_and(|argument| matches!(argument.ty, Type::Integer(_, true)));
+                    .is_some_and(|(_, ty)| matches!(ty, Type::Integer(_, true)));
+                let values: Vec<Value> = values.into_iter().map(|(value, _)| value).collect();
                 match (instance.builtin, values.as_slice()) {
                     (
                         Builtin::Assert | Builtin::ContractRequires | Builtin::ContractEnsures,
@@ -1187,7 +1364,7 @@ impl<'a> Translator<'a> {
                         self.obligation(path, &format!("(not {condition})"), what);
                         Ok(Value::Unit)
                     }
-                    (Builtin::Unreachable, _) if expression.ty == Type::Unit => {
+                    (Builtin::Unreachable, _) if *result_ty == Type::Unit => {
                         self.obligation(path, "true", "unreachable code reached");
                         Ok(Value::Unit)
                     }

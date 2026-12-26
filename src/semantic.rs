@@ -1890,10 +1890,16 @@ fn index_function(
         }
     }
     let mut definitions = BTreeMap::new();
+    let mut by_span: BTreeMap<(Option<usize>, usize, usize), usize> = BTreeMap::new();
     for local in locals
         .values()
         .filter(|local| local.provenance == Provenance::User)
     {
+        let key = (local.span.source, local.span.start, local.span.end);
+        if let Some(&definition) = by_span.get(&key) {
+            definitions.insert(local.id, definition);
+            continue;
+        }
         let detail = format!("{}: {}", local.name, local.ty.display(types));
         index.entries.push(SemanticEntry {
             span: local.span,
@@ -1919,6 +1925,7 @@ fn index_function(
             result: String::new(),
             plain_signature: false,
         });
+        by_span.insert(key, definition);
         definitions.insert(local.id, definition);
     }
     // A21: the woven body binds the result once, as a generated local that every `@ensures` line

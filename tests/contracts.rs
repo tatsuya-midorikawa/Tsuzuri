@@ -1505,3 +1505,235 @@ fn gd92_accepts_contract_lines_before_a_record_update() {
     );
     let _ = std::fs::remove_dir_all(fail_dir);
 }
+
+const GD03_PATTERN_PARAMS: &str = "\
+def second :: i32 -> i32 -> i32 = \\_ x ->
+    @requires x > 0i32
+    @ensures \\r -> r > 0i32
+    x
+
+def seven :: unit -> i32 = \\() ->
+    @ensures \\r -> r == 7i32
+    7i32
+
+def next :: i32 -> i32 = \\(x: i32) ->
+    @requires x < 2147483647i32
+    @ensures \\r -> r > x
+    x + 1i32
+
+def width :: (i32 * i32) -> i32 = \\(w, h) ->
+    @requires h != 0i32
+    @ensures \\r -> r == @old (w)
+    w
+
+def main :: unit -> i32 = \\() -> width (3i32, 0i32)
+";
+
+#[test]
+fn contract_lines_work_with_pattern_parameters() {
+    // 1. check passes with no warnings, including record destructuring.
+    let root = project("gd03-patterns", GD03_PATTERN_PARAMS);
+    let check = tsuzuri(&["check"], &root);
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(check.status.success(), "{stderr}");
+    assert!(stderr.is_empty(), "unexpected warnings:\n{stderr}");
+
+    // 2. run traps at the @requires line of `width`.
+    let run = tsuzuri(&["run"], &root);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("trap: contract requires failed at") && stderr.contains("Main.tz:16:5"),
+        "{stderr}"
+    );
+
+    // 3. test --contracts test runs second/next/width and uses numbered parameter name for seven.
+    let test = tsuzuri(&["test", "--contracts", "test"], &root);
+    let test_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&test.stdout),
+        String::from_utf8_lossy(&test.stderr)
+    );
+    assert!(test.status.success(), "{test_out}");
+    assert!(test_out.contains("contract second"), "{test_out}");
+    assert!(test_out.contains("contract next"), "{test_out}");
+    assert!(test_out.contains("contract width"), "{test_out}");
+    assert!(
+        test_out.contains("parameter 1 has type 'unit'") && !test_out.contains("$lambda"),
+        "{test_out}"
+    );
+
+    // 4. prove proves all 4 functions when z3 is installed.
+    if Command::new("z3").arg("--version").output().is_ok() {
+        let prove = tsuzuri(&["prove"], &root);
+        let stdout = String::from_utf8_lossy(&prove.stdout);
+        let stderr = String::from_utf8_lossy(&prove.stderr);
+        assert!(prove.status.success(), "{stdout}{stderr}");
+        assert_eq!(
+            stdout, "proved Main.second\nproved Main.seven\nproved Main.next\nproved Main.width\n",
+            "{stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(root);
+
+    // 5. Record destructuring is accepted without warnings.
+    let rec_src = "\
+record Size { w: i32, h: i32 }
+def area :: Size -> i32 = \\{ w, h } ->
+    @requires w >= 0i32 && h >= 0i32
+    @ensures \\r -> r >= 0i32
+    w * h
+def main :: unit -> i32 = \\() -> area (Size { w: 2i32, h: 3i32 })
+";
+    let rec = accepts(rec_src);
+    assert!(rec.warnings.is_empty(), "{:?}", rec.warnings);
+
+    // 6. Guarded lambda, brace body, and returned lambda remain E1033.
+    let guarded = "\
+def f :: i32 -> i32 = \\x when x > 0i32 ->
+    @requires x < 10i32
+    x
+def main :: unit -> i32 = \\() -> f 1i32
+";
+    rejects(guarded, "E1033", Some("contract_misplaced"));
+
+    let brace = "\
+def f :: (i32 * i32) -> i32 = \\(a, b) ->
+    @requires a > 0i32
+    { a + b }
+def main :: unit -> i32 = \\() -> f (1i32, 2i32)
+";
+    rejects(brace, "E1033", Some("contract_misplaced"));
+
+    let returned = "\
+pure def f :: (i32 * i32) -> (i32 -> i32) = \\(a, b) -> \\c ->
+    @requires a > 0i32
+    a + b + c
+def main :: unit -> i32 = \\() -> f (1i32, 2i32) 3i32
+";
+    let err = rejects(returned, "E1033", Some("contract_misplaced"));
+    assert!(
+        err.message.contains("lambda that the function returns"),
+        "{}",
+        err.message
+    );
+
+    // 7. Unused binding in neither contract nor body still emits W1001.
+    let unused_src = "\
+def f :: (i32 * i32) -> i32 = \\(w, h) ->
+    @requires w > 0i32
+    w
+def main :: unit -> i32 = \\() -> f (1i32, 2i32)
+";
+    let unused_mod = accepts(unused_src);
+    assert!(
+        unused_mod
+            .warnings
+            .iter()
+            .any(|w| w.code == "W1001" && w.message.contains("'h'")),
+        "{:?}",
+        unused_mod.warnings
+    );
+
+    // 8. Moving a field in the body and reading the parameter directly in @ensures gives E1012
+    //    recommending @old (...).
+    let moved_src = "\
+def first_name :: own (string * i64) -> string = \\(name, size) ->
+    @ensures \\_ -> size >= 0
+    name
+def main :: unit -> i32 = \\() -> 0i32
+";
+    let err = rejects(moved_src, "E1012", Some("use_after_move"));
+    assert!(
+        err.message.contains("contract line") && err.help.as_deref().unwrap_or("").contains("@old"),
+        "{} / {:?}",
+        err.message,
+        err.help
+    );
+
+    // 9. LSP rename of `w` in `width` updates declaration, `@ensures`, and body (3 edits).
+    let root = project("gd03-rename", GD03_PATTERN_PARAMS);
+    let root = root.canonicalize().unwrap();
+    let uri = tsuzuri::lsp::file_uri(&root.join("Main.tz")).unwrap();
+    let offset = GD03_PATTERN_PARAMS.find("\\(w, h)").unwrap() + 2;
+    let prefix = &GD03_PATTERN_PARAMS[..offset];
+    let line = prefix.matches('\n').count();
+    let character = prefix
+        .rsplit_once('\n')
+        .map_or(prefix, |(_, rest)| rest)
+        .encode_utf16()
+        .count();
+    let mut input = Vec::new();
+    for message in [
+        serde_json::json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"rootUri": tsuzuri::lsp::file_uri(&root)}}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": uri, "languageId": "tsuzuri", "version": 1, "text": GD03_PATTERN_PARAMS}}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "textDocument/rename", "params": {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}, "newName": "wide"}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}),
+        serde_json::json!({"jsonrpc": "2.0", "method": "exit"}),
+    ] {
+        tsuzuri::lsp::write_message(&mut input, &message).unwrap();
+    }
+    let mut output = Vec::new();
+    assert_eq!(
+        tsuzuri::lsp::serve(std::io::Cursor::new(input), &mut output, Vec::new()),
+        0
+    );
+    let mut cursor = std::io::Cursor::new(output);
+    let mut rename_response = None;
+    while let Some(message) = tsuzuri::lsp::read_message(&mut cursor).unwrap() {
+        let message = message.unwrap();
+        if message.get("id") == Some(&serde_json::json!(1)) {
+            rename_response = Some(message);
+        }
+    }
+    let rename_response = rename_response.expect("missing rename response");
+    let edits = rename_response["result"]["changes"][&uri]
+        .as_array()
+        .unwrap_or_else(|| panic!("{rename_response}"));
+    assert_eq!(edits.len(), 3, "{edits:?}");
+    let lines: Vec<_> = edits
+        .iter()
+        .map(|e| e["range"]["start"]["line"].as_u64().unwrap())
+        .collect();
+    assert!(
+        lines.contains(&14) && lines.contains(&16) && lines.contains(&17),
+        "{edits:?}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn gd03_contract_local_shadowing_does_not_borrow_moved_parameter() {
+    let source = "\
+def f :: own (string * i64) -> string = \\(name, size) ->
+    @ensures \\_ -> { let name = \"ok\"; name.length == 2 }
+    let _ = size
+    name
+
+def main :: unit -> i32 = \\() -> if (f (\"hello\", 5)).length == 5 then 0i32 else 1i32
+";
+    let root = project("gd03-shadow", source);
+    let check = tsuzuri(&["check"], &root);
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(check.status.success(), "{stderr}");
+    let run = tsuzuri(&["run"], &root);
+    let run_err = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{run_err}");
+    let _ = std::fs::remove_dir_all(root);
+
+    let active_src = "\
+def (|Above|_|) :: i64 -> i64 -> bool = \\limit n -> n > limit
+def check_above :: (i64 * i64) -> i64 = \\(limit, value) ->
+    @requires (match value with | Above (limit + 0) -> true | _ -> false)
+    value
+def main :: unit -> i32 = \\() -> if check_above (3, 5) == 5 then 0i32 else 1i32
+";
+    let root = project("gd03-active-arg", active_src);
+    let check = tsuzuri(&["check"], &root);
+    let stderr = String::from_utf8_lossy(&check.stderr);
+    assert!(check.status.success(), "{stderr}");
+    let run = tsuzuri(&["run"], &root);
+    let run_err = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{run_err}");
+    let _ = std::fs::remove_dir_all(root);
+}

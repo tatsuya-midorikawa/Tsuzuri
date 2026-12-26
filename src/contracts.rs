@@ -834,14 +834,19 @@ fn skipped(function: &FunctionDecl, program: &Program) -> Option<String> {
     if function.parameters.is_empty() {
         return Some("it has no parameters".into());
     }
-    if let Some(parameter) = function
+    if let Some((index, parameter)) = function
         .parameters
         .iter()
-        .find(|parameter| parameter.mutable || !generated(&parameter.ty, program))
+        .enumerate()
+        .find(|(_, parameter)| parameter.mutable || !generated(&parameter.ty, program))
     {
+        let label = if parameter.name.provenance == Provenance::Generated {
+            format!("parameter {}", index + 1)
+        } else {
+            format!("parameter '{}'", parameter.name.text)
+        };
         return Some(format!(
-            "parameter '{}' has type '{}', which has no generator",
-            parameter.name.text,
+            "{label} has type '{}', which has no generator",
             crate::docgen::type_text(&parameter.ty)
         ));
     }
