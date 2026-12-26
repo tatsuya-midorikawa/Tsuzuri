@@ -290,6 +290,172 @@ fn package_namespaces_name_root_and_dependency_modules() {
 }
 
 #[test]
+fn gd87_duplicate_internal_module_key_reports_duplicate_module() {
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    use tsuzuri::driver::Project;
+
+    let base = std::env::temp_dir().join(format!(
+        "tsuzuri-gd87-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let case = |name: &str, files: &[(&str, &str)]| {
+        let dir = base.join(name);
+        for (path, text) in files {
+            let full = dir.join(path);
+            fs::create_dir_all(full.parent().unwrap()).unwrap();
+            fs::write(full, text).unwrap();
+        }
+        Project::load(&dir).unwrap().analyze()
+    };
+    let manifest = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nnamespace = \"App\"\n";
+
+    // Repro 4, reversed order (Alpha before Geometry), and explicit App::Geometry.
+    for (name, files, expected_source_suffix) in [
+        (
+            "repro4",
+            vec![
+                ("Tsuzuri.toml", manifest),
+                (
+                    "Geometry/Point.tz",
+                    "def which :: unit -> i64 = \\() -> 1\n",
+                ),
+                (
+                    "Other/Point.tz",
+                    "namespace Geometry\ndef which :: unit -> i64 = \\() -> 2\n",
+                ),
+                ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+            ],
+            "Other/Point.tz",
+        ),
+        (
+            "reversed",
+            vec![
+                ("Tsuzuri.toml", manifest),
+                (
+                    "Alpha/Point.tz",
+                    "namespace Geometry\ndef which :: unit -> i64 = \\() -> 2\n",
+                ),
+                (
+                    "Geometry/Point.tz",
+                    "def which :: unit -> i64 = \\() -> 1\n",
+                ),
+                ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+            ],
+            "Alpha/Point.tz",
+        ),
+        (
+            "explicit",
+            vec![
+                ("Tsuzuri.toml", manifest),
+                (
+                    "X/Point.tz",
+                    "namespace App::Geometry\ndef which :: unit -> i64 = \\() -> 1\n",
+                ),
+                (
+                    "Y/Point.tz",
+                    "namespace Geometry\ndef which :: unit -> i64 = \\() -> 2\n",
+                ),
+                ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+            ],
+            "Y/Point.tz",
+        ),
+    ] {
+        let project = {
+            let dir = base.join(name);
+            for (path, text) in &files {
+                let full = dir.join(path);
+                fs::create_dir_all(full.parent().unwrap()).unwrap();
+                fs::write(full, text).unwrap();
+            }
+            Project::load(&dir).unwrap()
+        };
+        let err = project.analyze().expect_err(name);
+        assert_eq!(err.code, "E1011", "{name}: {}", err.message);
+        assert_eq!(err.kind, Some("duplicate_module"), "{name}: {:?}", err.kind);
+        assert!(
+            err.message.contains("Geometry::Point")
+                && err.message.contains("App::Geometry::Point")
+                && err.message.contains("internal name 'Geometry.Point'"),
+            "{name}: {}",
+            err.message
+        );
+        let src_idx = err.span.source.expect("source index");
+        let src_path = project.sources[src_idx].path.to_string_lossy();
+        assert!(
+            src_path.ends_with(expected_source_suffix),
+            "{name}: expected {expected_source_suffix}, got {src_path}"
+        );
+        let src_text = &project.sources[src_idx].text;
+        assert_eq!(
+            &src_text[err.span.start..err.span.end],
+            "Geometry",
+            "{name}: span {:?}",
+            err.span
+        );
+    }
+
+    // Exact full-name duplicate still reports the existing message.
+    let dup = case(
+        "full_dup",
+        &[
+            ("Tsuzuri.toml", manifest),
+            (
+                "X/Point.tz",
+                "namespace App::Geometry\ndef which :: unit -> i64 = \\() -> 1\n",
+            ),
+            (
+                "Y/Point.tz",
+                "namespace App::Geometry\ndef which :: unit -> i64 = \\() -> 2\n",
+            ),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+        ],
+    )
+    .expect_err("full dup");
+    assert_eq!(dup.code, "E1011");
+    assert_eq!(dup.kind, Some("duplicate_module"));
+    assert!(
+        dup.message
+            .contains("module 'App::Geometry::Point' is declared by more than one file"),
+        "{}",
+        dup.message
+    );
+
+    // Lowercase filename still reports invalid_module_name.
+    let bad = case(
+        "bad_name",
+        &[
+            ("Tsuzuri.toml", manifest),
+            ("point.tz", "def which :: unit -> i64 = \\() -> 1\n"),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+        ],
+    )
+    .expect_err("bad name");
+    assert_eq!(bad.code, "E1011");
+    assert_eq!(bad.kind, Some("invalid_module_name"));
+
+    // Distinct namespace still succeeds.
+    case(
+        "distinct_ns",
+        &[
+            ("Tsuzuri.toml", manifest),
+            ("Geometry/Point.tz", "def which :: unit -> i64 = \\() -> 1\n"),
+            ("Other/Point.tz", "namespace Shapes\ndef which :: unit -> i64 = \\() -> 2\n"),
+            ("Main.tz", "def main :: unit -> i32 = \\() -> (App::Geometry::Point.which () + Shapes::Point.which ()) as i32\n"),
+        ],
+    )
+    .unwrap();
+
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn module_paths_map_to_bounded_dotted_names() {
     let module = analyze_modules(&[("Geometry/Point.tz", "fn value() -> i64 { 42 }")]).unwrap();
     assert!(
@@ -1218,6 +1384,269 @@ checked (std::Result.Ok 40) + local.value + std::Owned.call (ref work) () + valu
         "{}",
         error.message
     );
+}
+
+#[test]
+fn gd87_dotted_member_path_does_not_collide_with_subdirectory_module() {
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+    use tsuzuri::driver::{Backend, Project, Target, TestOptions, run_tests};
+
+    let run_mod_test = |files: &[(&str, &str)]| {
+        let module = analyze_modules(files).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+        for target in [Target::Native, Target::Wasm32] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization: 0,
+                    backend: Backend::Llvm,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?}: {}", e.message));
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?}: {:?}",
+                report.results[0]
+            );
+        }
+    };
+    let assert_mod_err = |files: &[(&str, &str)], code: &str, needle: &str| {
+        let err = analyze_modules(files).expect_err(needle);
+        assert_eq!(err.code, code, "{}", err.message);
+        assert!(err.message.contains(needle), "{}", err.message);
+    };
+
+    // Repro 1 (native + wasm32) and V5 (private A::B.f does not shadow A.B.f).
+    let a_tt = "class B<'v> {\n    def f :: ref 'v -> i64\n}\n";
+    let ab_tz = "def f :: ref i64 -> i64 = \\x -> 7000 + deref x\n";
+    run_mod_test(&[
+        ("A.tt", a_tt),
+        ("A/B.tz", ab_tz),
+        (
+            "Main.tz",
+            "instance A.B<i64> {\n    fn f x = deref x + 1\n}\ntest \"r1\" =\n    let n: i64 = 5\n    assert (A.B.f ref n == 6 && A::B.f ref n == 7005)\n",
+        ),
+    ]);
+    run_mod_test(&[
+        ("A.tt", a_tt),
+        (
+            "A/B.tz",
+            "private def f :: ref i64 -> i64 = \\x -> 7000 + deref x\n",
+        ),
+        (
+            "Main.tz",
+            "instance A.B<i64> {\n    fn f x = deref x + 1\n}\ntest \"v5\" =\n    let n: i64 = 5\n    assert (A.B.f ref n == 6)\n",
+        ),
+    ]);
+
+    // Repro 2, Repro 3, V3, V4, A3.
+    let traits_tt = "class Describe<'v> {\n    def describe :: ref 'v -> i64\n}\n";
+    let lib_tools_tz = "union Kind = Hammer | Saw\n";
+    run_mod_test(&[
+        ("Traits.tt", traits_tt),
+        ("Lib.tz", "union Tools = Nail | Hammer\n"),
+        ("Lib/Tools.tz", lib_tools_tz),
+        (
+            "Main.tz",
+            "instance Traits.Describe<Lib.Tools> {\n    fn describe tool =\n        match deref tool with\n        | Lib.Nail -> 10\n        | Lib.Hammer -> 11\n}\ninstance Traits.Describe<Lib::Tools.Kind> {\n    fn describe kind =\n        match deref kind with\n        | Lib::Tools.Hammer -> 20\n        | Lib::Tools.Saw -> 21\n}\ntest \"r2\" =\n    let a: Lib.Tools = Lib.Tools.Hammer\n    let b = Lib::Tools.Hammer\n    let ok_pat = match a with | Lib.Tools.Hammer -> true | _ -> false\n    assert (ok_pat && Traits.Describe.describe ref a == 11 && Traits.Describe.describe ref b == 20)\n",
+        ),
+    ]);
+    run_mod_test(&[
+        ("Lib.tz", "union Tools = Nail | Hammer deriving (Eq)\n"),
+        ("Lib/Tools.tz", lib_tools_tz),
+        (
+            "Main.tz",
+            "test \"r3\" = assert ((Lib.Hammer == Lib.Nail) == false)\n",
+        ),
+    ]);
+    run_mod_test(&[
+        ("Lib.tz", "union Tools = Nail | Hammer deriving (Eq)\n"),
+        ("Lib/Tools.tz", "private union Kind = Hammer | Saw\n"),
+        (
+            "Main.tz",
+            "test \"v4\" = assert ((Lib.Hammer == Lib.Nail) == false)\n",
+        ),
+    ]);
+    run_mod_test(&[
+        ("Lib.tz", "union Tools = Nail | Hammer\n"),
+        ("Lib/Tools.tz", lib_tools_tz),
+        (
+            "Lib/Use.tz",
+            "def pick :: unit -> i64 = \\() -> match Tools.Hammer with | Tools.Hammer -> 20 | _ -> 0\n",
+        ),
+        ("Main.tz", "test \"a3\" = assert (Lib::Use.pick () == 20)\n"),
+    ]);
+
+    // V1 and A5.
+    run_mod_test(&[
+        (
+            "A.tz",
+            "record P { x: i64 }\nconst ORIGIN: P = P { x: 3 }\n",
+        ),
+        ("A/ORIGIN.tz", "const x: i64 = 99\nconst y: i64 = 99\n"),
+        (
+            "Main.tz",
+            "test \"v1_a5\" = assert (A.ORIGIN.x == 3 && A::ORIGIN.y == 99)\n",
+        ),
+    ]);
+
+    // A2 and A4.
+    run_mod_test(&[
+        ("Choice.tz", "union K = Some2 | None2\n"),
+        (
+            "Main.tz",
+            "union Choice = Some2 | Other\ntest \"a2\" = assert (match Main.Choice.Some2 with | Main.Choice.Some2 -> true | _ -> false)\n",
+        ),
+    ]);
+    run_mod_test(&[
+        ("A.tz", "def other :: unit -> i64 = \\() -> 1\n"),
+        (
+            "A/B.tz",
+            "record T { v: i64 } deriving (Eq, Ord)\nunion U = P of i64 | Q deriving (Eq, Ord)\n",
+        ),
+        (
+            "Main.tz",
+            "test \"a4\" = assert (A::B.T { v: 1 } == A::B.T { v: 1 } && A::B.P 1 < A::B.Q)\n",
+        ),
+    ]);
+
+    // V6, V7 (with `A::B` hint), V8, V9.
+    assert_mod_err(
+        &[
+            ("Lib.tz", "union Tools = Hammer | Nail\n"),
+            ("Lib/Tools.tz", "union Kind = Saw | Drill\n"),
+            (
+                "Main.tz",
+                "let a = Lib::Tools.Hammer\nmatch a with | Lib.Hammer -> 1 | Lib.Nail -> 2\n",
+            ),
+        ],
+        "E1002",
+        "module 'Lib::Tools' has no function or union case 'Hammer'",
+    );
+    let a_other = "def other :: unit -> i64 = \\() -> 1\n";
+    let ab_items = "const SIZE: i64 = 4\ndef (|Even|_|) :: i64 -> bool\nfn (|Even|_|) n = n % 2 == 0\nrecord T { v: i64 }\nunion U = P of i64 | Q\ndef f :: i64 -> i64 = \\x -> 7000 + x\n";
+    assert_mod_err(
+        &[
+            ("A.tz", a_other),
+            ("A/B.tz", ab_items),
+            ("Main.tz", "let _ = A.B.f 5\n"),
+        ],
+        "E1002",
+        "join namespaces and modules with '::', as in 'A::B'",
+    );
+    assert_mod_err(
+        &[
+            ("A.tz", a_other),
+            ("A/B.tz", ab_items),
+            ("Main.tz", "let _ = A.B.T { v: 3 }\n"),
+        ],
+        "E1004",
+        "",
+    );
+    assert_mod_err(
+        &[
+            ("A.tz", a_other),
+            ("A/B.tz", ab_items),
+            ("Main.tz", "let _ = A.B.P 4\n"),
+        ],
+        "E1002",
+        "",
+    );
+    assert_mod_err(
+        &[
+            ("A.tz", a_other),
+            ("A/B.tz", ab_items),
+            ("Main.tz", "let _: A.B.T = A::B.T { v: 3 }\n"),
+        ],
+        "E1004",
+        "",
+    );
+    assert_mod_err(
+        &[
+            ("A.tz", a_other),
+            (
+                "Sub/B.tz",
+                "namespace A\ndef f :: i64 -> i64 = \\x -> 7000 + x\n",
+            ),
+            ("Main.tz", "let _ = A.B.f 5\n"),
+        ],
+        "E1002",
+        "A::B",
+    );
+    assert_mod_err(
+        &[
+            ("A.tz", a_other),
+            ("A/B.tz", ab_items),
+            ("Main.tz", "let _: [i64; A.B.SIZE] = [1, 2, 3, 4]\n"),
+        ],
+        "E1002",
+        "",
+    );
+    assert_mod_err(
+        &[
+            ("A.tz", a_other),
+            ("A/B.tt", "class C<'a> { def m :: ref 'a -> i64 }\n"),
+            ("Main.tz", "instance A.B.C<i64> { fn m _ = 0 }\n"),
+        ],
+        "E1016",
+        "",
+    );
+    assert_mod_err(
+        &[
+            ("A.tz", a_other),
+            ("A/B.tz", ab_items),
+            ("Main.tz", "let _ = match 2 with | A.B.Even -> 1 | _ -> 0\n"),
+        ],
+        "E1020",
+        "",
+    );
+
+    // V2 and A1 with explicit `Proj::` default namespace via Tsuzuri.toml.
+    let root = std::env::temp_dir().join(format!(
+        "tsuzuri-gd87-proj-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let write = |rel: &str, text: &str| {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, text).unwrap();
+    };
+    write(
+        "v2/Tsuzuri.toml",
+        "[package]\nname = \"proj\"\nversion = \"0.1.0\"\nnamespace = \"Proj\"\n",
+    );
+    write("v2/A.tt", a_tt);
+    write("v2/A/B.tz", ab_tz);
+    write(
+        "v2/Main.tz",
+        "instance A.B<i64> {\n    fn f x = deref x + 1\n}\ntest \"v2\" =\n    let n: i64 = 5\n    assert (Proj::A.B.f ref n == 6)\n",
+    );
+    let proj_v2 = Project::load(&root.join("v2")).unwrap().analyze().unwrap();
+    let r = run_tests(&proj_v2, &TestOptions::default()).unwrap();
+    assert!(r.results[0].failure.is_none(), "{:?}", r.results[0]);
+
+    write(
+        "a1/Tsuzuri.toml",
+        "[package]\nname = \"proj\"\nversion = \"0.1.0\"\nnamespace = \"Proj\"\n",
+    );
+    write("a1/Lib.tz", "union Tools = Nail | Hammer\n");
+    write("a1/Lib/Tools.tz", "union Kind = Mallet | Saw\n");
+    write(
+        "a1/Main.tz",
+        "test \"a1\" =\n    let h = Lib.Tools.Hammer\n    let n = Proj::Lib.Tools.Nail\n    let r1 = match h with | Lib.Tools.Hammer -> 1 | _ -> 0\n    let r2 = match n with | Proj::Lib.Tools.Nail -> 2 | _ -> 0\n    assert (r1 == 1 && r2 == 2)\n",
+    );
+    let proj_a1 = Project::load(&root.join("a1")).unwrap().analyze().unwrap();
+    let r = run_tests(&proj_a1, &TestOptions::default()).unwrap();
+    assert!(r.results[0].failure.is_none(), "{:?}", r.results[0]);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

@@ -2499,7 +2499,7 @@ fn resolve_type_decl_node(
     names: &Names,
 ) -> Option<PreDepNode> {
     let qualified = if name.contains(['.', ':']) {
-        names.canonical(module, name)?.into_owned()
+        names.declaration_key(module, name)?.into_owned()
     } else {
         format!("{module}.{name}")
     };
@@ -2538,7 +2538,7 @@ fn collect_expr_deps(
             }
             let qualified = if qname.contains(['.', ':']) {
                 names
-                    .canonical(module, &qname)
+                    .declaration_key(module, &qname)
                     .map(|c| c.into_owned())
                     .unwrap_or(qname.clone())
             } else {
