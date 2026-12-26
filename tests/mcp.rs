@@ -1148,6 +1148,113 @@ fn tz_check_never_shows_the_root_path() {
     );
 }
 
+#[test]
+fn tz_check_enforces_capabilities() {
+    let manifest =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"stdio\"]\n";
+    let main = "def main :: unit -> i32 = \\() ->\n    let! _t = File.reads \"notes.txt\"\n    0\n";
+    let root = temporary_root(&[("Tsuzuri.toml", manifest), ("Main.tz", main)]);
+    let output = tsuzuri(&root, &["check", ".", "--json"]);
+    assert!(!output.status.success());
+    let expected: Vec<Value> = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .map(|line| serde_json::from_str(&from_root(line)).unwrap())
+        .filter(|row: &Value| row["severity"] == "error")
+        .collect();
+    assert_eq!(expected.len(), 1, "{expected:?}");
+    let client = Client::project(&root);
+    client.initialize("2025-06-18");
+    for (id, arguments) in [(1, json!({})), (2, json!({"path": "Main.tz"}))] {
+        let answer = client.call(id, "tz_check", arguments);
+        let structured = &answer["result"]["structuredContent"];
+        assert_eq!(structured["ok"], false, "{answer}");
+        assert_eq!(structured["errors"], 1, "{answer}");
+        let diagnostic = &structured["diagnostics"][0];
+        assert_eq!(diagnostic["code"], "E1036", "{diagnostic}");
+        assert_eq!(diagnostic["kind"], "capability_denied", "{diagnostic}");
+        assert_eq!(diagnostic["path"], "Main.tz", "{diagnostic}");
+        assert_eq!(diagnostic["span"]["line"], 2, "{diagnostic}");
+        assert_eq!(diagnostic["span"]["column"], 15, "{diagnostic}");
+        assert_eq!(
+            diagnostic["message"], expected[0]["message"],
+            "{diagnostic}"
+        );
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.ends_with("\n\nFAILED: 1 error, 0 warnings in 1 file"),
+            "{text}"
+        );
+    }
+
+    // Allowing `fs` clears the diagnostic.
+    let allowed = temporary_root(&[
+        (
+            "Tsuzuri.toml",
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[capabilities]\nallow = [\"fs\", \"stdio\"]\n",
+        ),
+        ("Main.tz", main),
+    ]);
+    let client = Client::project(&allowed);
+    client.initialize("2025-06-18");
+    let answer = client.call(1, "tz_check", json!({}));
+    assert_eq!(answer["result"]["structuredContent"]["ok"], true);
+    assert_eq!(
+        answer["result"]["content"][0]["text"],
+        "OK: 0 errors, 0 warnings in 1 file"
+    );
+
+    // Dependency capability denial matches `check --json` and keeps `std/File.tz` in `related`.
+    let base = temporary_root(&[]);
+    let lib = base.join("lib");
+    let app = base.join("app");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        lib.join("Tsuzuri.toml"),
+        "[package]\nname = \"geometry\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        lib.join("Shapes.tz"),
+        "def load :: unit -> IO<Result<string, Os.Error>> = \\() -> File.reads \"notes.txt\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("Tsuzuri.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ngeometry = { path = \"../lib\", capabilities = [\"stdio\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        app.join("Main.tz"),
+        "using Geometry\ndef main :: unit -> i32 = \\() ->\n    let! _r = Geometry::Shapes.load ()\n    0\n",
+    )
+    .unwrap();
+    let output = tsuzuri(&app, &["check", ".", "--json"]);
+    assert!(!output.status.success());
+    let dep_expected: Vec<Value> = String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .map(|line| serde_json::from_str(&from_root(line)).unwrap())
+        .filter(|row: &Value| row["severity"] == "error")
+        .collect();
+    assert_eq!(dep_expected.len(), 1, "{dep_expected:?}");
+    let client = Client::project(&app);
+    client.initialize("2025-06-18");
+    let answer = client.call(1, "tz_check", json!({}));
+    let structured = &answer["result"]["structuredContent"];
+    assert_eq!(structured["ok"], false, "{answer}");
+    let diagnostic = &structured["diagnostics"][0];
+    assert_eq!(diagnostic["code"], "E1036", "{diagnostic}");
+    assert_eq!(
+        diagnostic["message"], dep_expected[0]["message"],
+        "{diagnostic}"
+    );
+    let related = diagnostic["related"].as_array().expect("related");
+    assert!(
+        related.iter().any(|item| item["path"] == "std/File.tz"),
+        "{related:?}"
+    );
+}
+
 // --- Group L: the binary and the sources -----------------------------------------------------
 
 #[test]
