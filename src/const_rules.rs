@@ -332,15 +332,6 @@ pub(super) fn is_borrowed_vec_read_builtin(builtin: Builtin) -> bool {
     )
 }
 
-pub(super) fn peel_callable_cast(mut expression: &TypedExpr) -> &TypedExpr {
-    while let TypedExprKind::Cast(inner) = &expression.kind
-        && inner.ty.function_purity().is_some()
-    {
-        expression = inner;
-    }
-    expression
-}
-
 fn rejected(span: Span) -> Diagnostic {
     failure(
         DiagnosticKind::ConstOperationNotAllowed,
@@ -382,7 +373,7 @@ fn validate_initializer<'a>(
     pending: &mut Vec<(&'a TypedExpr, Position)>,
 ) -> Result<(), Diagnostic> {
     use TypedExprKind as K;
-    let peeled = peel_callable_cast(initializer);
+    let peeled = initializer.peel_callable_cast();
     match &peeled.kind {
         K::Lambda(lam) if !lam.owned && lam.parameters.len() == 1 => {
             pending.push((&lam.body, Position::Value))
@@ -421,7 +412,7 @@ fn validate_initializer<'a>(
 
 fn is_fixed_array_init_callee(expression: &TypedExpr) -> bool {
     matches!(
-        &peel_callable_cast(expression).kind,
+        &expression.peel_callable_cast().kind,
         TypedExprKind::Function(FunctionRef::Builtin(instance))
             if instance.builtin == Builtin::FixedArrayInit
     )

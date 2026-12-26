@@ -324,8 +324,14 @@ fn name_span(
 /// same as a callback of `Parallel.map_ref`.
 fn reads_by_reference(callback: &TypedExpr) -> bool {
     let mut callee = callback;
-    while let TypedExprKind::Borrow(inner, _) | TypedExprKind::BorrowOperand(inner) = &callee.kind {
-        callee = inner;
+    loop {
+        let next = callee.peel_callable_cast();
+        if let TypedExprKind::Borrow(inner, _) | TypedExprKind::BorrowOperand(inner) = &next.kind {
+            callee = inner;
+        } else {
+            callee = next;
+            break;
+        }
     }
     matches!(callee.kind, TypedExprKind::Function(_))
         && matches!(&callee.ty, Type::Function(parameters, _)
@@ -336,23 +342,29 @@ fn reads_by_reference(callback: &TypedExpr) -> bool {
 /// Whether `callback` is the compiler's adapter of a read callback (see `adapted`).
 fn adapter(module: &CheckedModule, callback: &TypedExpr) -> bool {
     let mut callee = callback;
-    while let TypedExprKind::Borrow(inner, _) | TypedExprKind::BorrowOperand(inner) = &callee.kind {
-        callee = inner;
+    loop {
+        let next = callee.peel_callable_cast();
+        if let TypedExprKind::Borrow(inner, _) | TypedExprKind::BorrowOperand(inner) = &next.kind {
+            callee = inner;
+        } else {
+            callee = next;
+            break;
+        }
     }
     adapted(module, callee).is_some()
 }
 
-/// The callback itself: without borrows and the adapters of read callbacks.
+/// The callback itself: without borrows, callable purity casts, and the adapters of read callbacks.
 fn unwrapped<'a>(module: &CheckedModule, callback: &'a TypedExpr) -> &'a TypedExpr {
     let mut callee = callback;
     loop {
-        if let TypedExprKind::Borrow(inner, _) | TypedExprKind::BorrowOperand(inner) = &callee.kind
-        {
+        let next = callee.peel_callable_cast();
+        if let TypedExprKind::Borrow(inner, _) | TypedExprKind::BorrowOperand(inner) = &next.kind {
             callee = inner;
-        } else if let Some(inner) = adapted(module, callee) {
+        } else if let Some(inner) = adapted(module, next) {
             callee = inner;
         } else {
-            return callee;
+            return next;
         }
     }
 }

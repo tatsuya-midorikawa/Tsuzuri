@@ -3279,3 +3279,22 @@ test "GD14 widen_ref" =
         fn_body(&wasm_ir, "widen_ref_with")
     );
 }
+
+#[test]
+fn gb19_pure_def_initializer_fuses_without_alloc() {
+    let source = r#"
+pure def cell :: i64 -> i64 = \i -> i * i + 7
+
+export def total :: i64 -> i64 = \n -> Array.sum (new [i64] (n, cell))
+
+test "GB19 pure def initializer fuses" =
+    Test.equal (ref 42i64) (ref (total 4))
+"#;
+    let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
+    let body = fn_body(&ir, "total");
+    assert!(
+        !body.contains("@tz.alloc("),
+        "total must fuse pure def initializer without @tz.alloc(:\n{body}"
+    );
+    run_all_modes(source);
+}

@@ -975,19 +975,10 @@ fn local_value(local: &Local) -> TypedExpr {
     }
 }
 
-fn peel_callable_cast(mut expression: &TypedExpr) -> &TypedExpr {
-    while let TypedExprKind::Cast(inner) = &expression.kind
-        && inner.ty.function_purity().is_some()
-    {
-        expression = inner;
-    }
-    expression
-}
-
 fn is_inline_fixed_array_init(result_ty: &Type, callee: &TypedExpr) -> bool {
     result_ty.fixed_length().is_some()
         && matches!(
-            peel_callable_cast(callee).kind,
+            callee.peel_callable_cast().kind,
             TypedExprKind::Function(FunctionRef::Builtin(ref instance))
                 if instance.builtin == Builtin::FixedArrayInit
         )
@@ -1023,7 +1014,7 @@ fn inline_fixed_array_init(expression: &mut TypedExpr) -> Option<&mut TypedExpr>
     let TypedExprKind::Call(callee, arguments) = &mut expression.kind else {
         unreachable!()
     };
-    let inner = peel_callable_cast(callee).clone();
+    let inner = callee.peel_callable_cast().clone();
     callee.kind = inner.kind;
     Some(&mut arguments[0])
 }

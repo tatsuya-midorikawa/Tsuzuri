@@ -637,6 +637,73 @@ fn region_quantified_arguments_keep_the_contract() {
 }
 
 #[test]
+fn gb19_pure_def_region_quantified_and_plain_borrow() {
+    let pure_apply = APPLY
+        .replace("def trim {s}", "pure def trim {s}")
+        .replace("def pick_first {s t}", "pure def pick_first {s t}")
+        .replace("def pick_second {s t}", "pure def pick_second {s t}");
+    let pure_src = format!(
+        "{pure_apply}\n\
+         pure def pick {{s}} :: i64 -> ref {{s}} string -> ref {{s}} string = \\_n text -> text\n\
+         let text = \"abc\"\n\
+         let a = apply trim (ref text)\n\
+         let b = apply (pick 1) (ref text)\n\
+         let c = keep pick_first (ref text) (ref text)\n\
+         a.length + b.length + c.length\n"
+    );
+    analyze(&pure_src).unwrap();
+    let bad_src = format!(
+        "{pure_apply}\n\
+         let text = \"abc\"\n\
+         let c = keep pick_second (ref text) (ref text)\n\
+         c.length\n"
+    );
+    let bad_err = analyze(&bad_src).unwrap_err();
+    assert_eq!(bad_err.code, "E1013", "{}", bad_err.message);
+    assert!(
+        bad_err
+            .message
+            .starts_with("this function does not keep the region-quantified parameter type"),
+        "{}",
+        bad_err.message
+    );
+
+    let plain_src = r#"pure def cube :: i64 -> i64 = \x -> x * x * x
+def plain :: ref string -> own (unit -> i64) -> (unit -> i64) = \text g ->
+    let _n = text.length + (Array.init 2 cube).length
+    g
+def main :: unit -> i32 = \() ->
+    let text = "abc"
+    let g = plain (ref text) (\() -> 5i64)
+    let moved = text
+    do! IO.puts $"{moved.length} {g ()}"
+    0
+"#;
+    analyze(plain_src).unwrap();
+
+    let wrong = analyze(
+        r#"def keep_first {a b} :: ({s t} ref {s} string -> ref {t} string -> ref {s} string) -> ref {a} string -> ref {b} string -> ref {a} string = \f x y -> f x y
+pure def second {s t} :: ref {s} string -> ref {t} string -> ref {t} string = \_x y -> y
+def main :: unit -> i32 = \() ->
+    let a = "a"
+    let b = "b"
+    let kept = keep_first second (ref a) (ref b)
+    do! IO.puts $"{kept.length}"
+    0
+"#,
+    )
+    .unwrap_err();
+    assert_eq!(wrong.code, "E1013", "{}", wrong.message);
+    assert!(
+        wrong
+            .message
+            .starts_with("this function does not keep the region-quantified parameter type"),
+        "{}",
+        wrong.message
+    );
+}
+
+#[test]
 fn region_quantified_types_only_type_named_function_parameters() {
     let misplaced = "region-quantified function types are only supported as whole parameter types of a named function";
     let trim = "def trim {s} :: ref {s} string -> ref {s} string\nfn trim text = text\n";

@@ -914,6 +914,42 @@ fn map_i64 xs = (Parallel.map (\x -> x + 7) xs).length
         pure_native.matches("icmp ule i64 ").any(|_| true) && pure_native.contains(", 512\n"),
         "native pure Parallel.* must emit <= 512 cutoff:\n{pure_native}"
     );
+    let [gb19_native, _] = f22_emits(
+        r#"pure def pure_inc :: i64 -> i64 = \x -> x + 1
+pure def pure_add :: i64 -> i64 -> i64 = \a b -> a + b
+pure def pure_len :: ref i64 -> i64 = \x -> deref x + 1
+
+export def pure_init_i64 :: i64 -> i64
+fn pure_init_i64 n = (Parallel.init n pure_inc).length
+
+export def pure_map_i64 :: ref [i64] -> i64
+fn pure_map_i64 xs = (Parallel.map pure_inc xs).length
+
+export def pure_map_ref_i64 :: ref [i64] -> i64
+fn pure_map_ref_i64 xs = (Parallel.map_ref pure_len xs).length
+
+export def pure_reduce_i64 :: ref [i64] -> i64
+fn pure_reduce_i64 xs = Parallel.reduce 0 pure_add xs
+
+export def pure_local_map_i64 :: ref [i64] -> i64
+fn pure_local_map_i64 xs =
+    let f: pure (i64 -> i64) = \x -> x + 1
+    (Parallel.map f xs).length
+"#,
+    );
+    for fn_name in [
+        "pure_init_i64",
+        "pure_map_i64",
+        "pure_map_ref_i64",
+        "pure_reduce_i64",
+        "pure_local_map_i64",
+    ] {
+        let body = llvm_function_body(&gb19_native, &format!("@tz.fn.Main.{fn_name}("));
+        assert!(
+            body.contains("icmp ule i64 ") && body.contains(", 512\n"),
+            "{fn_name} must emit <= 512 cutoff:\n{body}"
+        );
+    }
     assert!(
         !pure_wasm.contains(", 512\n"),
         "WASM Parallel.* must preserve runtime entry without native cutoff:\n{pure_wasm}"

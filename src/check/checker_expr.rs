@@ -1559,7 +1559,13 @@ impl<'a> Checker<'a> {
             constraints_from,
         } = tail;
         if let Some(hint) = early_hint {
-            self.same(&result, hint, expression.span).map_err(|error| {
+            let mut actual = result.clone();
+            if actual.function_purity() == Some(true)
+                && self.inference.resolve(hint).function_purity() == Some(false)
+            {
+                actual.set_function_purity(false);
+            }
+            self.same(&actual, hint, expression.span).map_err(|error| {
                 self.partial_application(error, &callee.ty, arguments.len(), &result, hint)
             })?;
         }

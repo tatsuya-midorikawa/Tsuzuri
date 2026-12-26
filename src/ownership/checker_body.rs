@@ -6890,7 +6890,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             return;
         }
-        let substituted: Option<(usize, Vec<Arg<'e>>)> = match expression.map(|e| &e.kind) {
+        let substituted: Option<(usize, Vec<Arg<'e>>)> = match expression
+            .map(|e| &e.peel_callable_cast().kind)
+        {
             Some(E::Closure(id, captures))
                 if module.functions[*id].parameters.len() == captures.len() + arguments.len() =>
             {

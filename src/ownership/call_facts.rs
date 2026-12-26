@@ -946,7 +946,7 @@ pub(in crate::ownership) fn known_arity(
     expression: &TypedExpr,
     depth: usize,
 ) -> Option<usize> {
-    match &expression.kind {
+    match &expression.peel_callable_cast().kind {
         E::Function(crate::check::FunctionRef::User(id)) | E::GenericFunction(id, _) => {
             Some(module.functions[*id].parameters.len())
         }
@@ -955,6 +955,7 @@ pub(in crate::ownership) fn known_arity(
             .len()
             .checked_sub(captures.len()),
         E::Call(function, bound) => {
+            let function = function.peel_callable_cast();
             let arity = match (&function.kind, direct_callee(function)) {
                 (_, Some(id)) => module.functions[id].parameters.len(),
                 (E::Local(id), None) if depth <= STORE_SUBSTITUTION_DEPTH => {
@@ -2125,7 +2126,8 @@ pub(in crate::ownership) fn sink_flags(module: &CheckedModule, stores: &[StoreFa
     let mut takes_owned = false;
     // A bound value that names a function (`plus_one`, or the local that the adapter of a
     // function with other parameter conventions binds it to) has no environment.
-    let named = |value: &TypedExpr, locals: &BTreeSet<usize>| match &value.kind {
+    let named = |value: &TypedExpr, locals: &BTreeSet<usize>| match &value.peel_callable_cast().kind
+    {
         E::Function(_) | E::GenericFunction(..) => true,
         E::Local(id) => locals.contains(id),
         _ => false,
@@ -2842,7 +2844,12 @@ pub(in crate::ownership) fn drop_environments(module: &CheckedModule) -> DropEnv
     let bound_types = |bound: Vec<&TypedExpr>| -> Vec<Type> {
         bound
             .into_iter()
-            .filter(|value| !matches!(value.kind, E::Function(_) | E::GenericFunction(..)))
+            .filter(|value| {
+                !matches!(
+                    value.peel_callable_cast().kind,
+                    E::Function(_) | E::GenericFunction(..)
+                )
+            })
             .map(|value| value.ty.clone())
             .collect()
     };
@@ -2998,7 +3005,7 @@ pub(in crate::ownership) fn shown_arity(
     module: &CheckedModule,
     value: &TypedExpr,
 ) -> Option<usize> {
-    match &value.kind {
+    match &value.peel_callable_cast().kind {
         E::Function(crate::check::FunctionRef::User(id)) | E::GenericFunction(id, _) => {
             Some(module.functions[*id].parameters.len())
         }
@@ -3038,7 +3045,12 @@ pub(in crate::ownership) fn builtin_partial_applications(
     result: &Type,
 ) -> Vec<(Type, Vec<Type>)> {
     let scheme = builtin.scheme();
-    let named = |value: &TypedExpr| matches!(value.kind, E::Function(_) | E::GenericFunction(..));
+    let named = |value: &TypedExpr| {
+        matches!(
+            value.peel_callable_cast().kind,
+            E::Function(_) | E::GenericFunction(..)
+        )
+    };
     // The values that the builtin passes to a callback come from its other arguments, and from
     // those that it does not get yet when the call applies it partially.
     let later: Vec<Type> = match result {
@@ -3297,7 +3309,12 @@ pub(in crate::ownership) fn named_locals(body: &TypedExpr) -> BTreeSet<usize> {
     while let Some(expression) = pending.pop() {
         if let E::Block { bindings, .. } = &expression.kind {
             for (local, value) in bindings {
-                if !local.mutable && matches!(value.kind, E::Function(_) | E::GenericFunction(..)) {
+                if !local.mutable
+                    && matches!(
+                        value.peel_callable_cast().kind,
+                        E::Function(_) | E::GenericFunction(..)
+                    )
+                {
                     locals.insert(local.id);
                 }
             }
@@ -3963,7 +3980,7 @@ pub(in crate::ownership) fn value_may_carry_loans(
     expression: &TypedExpr,
     types: &crate::check::TypeContext<'_>,
 ) -> bool {
-    match &expression.kind {
+    match &expression.peel_callable_cast().kind {
         E::Closure(_, captures) => captures
             .iter()
             .any(|capture| capture.ty.carries_loans(types)),
@@ -5335,7 +5352,7 @@ pub(in crate::ownership) fn known_functions<'a>(
         found: &mut Vec<&'a TypedExpr>,
         known: &BTreeMap<usize, Vec<&'a TypedExpr>>,
     ) -> bool {
-        match &value.kind {
+        match &value.peel_callable_cast().kind {
             E::Closure(..)
             | E::Function(crate::check::FunctionRef::User(_))
             | E::GenericFunction(..)
