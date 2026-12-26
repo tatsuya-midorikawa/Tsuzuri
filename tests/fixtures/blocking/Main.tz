@@ -2,8 +2,15 @@
 // is host.c, which tests/tzroutine.mjs links, and the program runs in a directory of eight files.
 extern def host_wait_released :: unit -> unit
 extern def host_release :: unit -> unit
+extern def host_wait_ring :: unit -> unit
+extern def host_release_ring :: unit -> unit
 extern def host_apply :: (i64 -> i64) -> i64 -> i64
 extern def host_call_export :: i64 -> i64
+
+// GC19: wait loop that sysmon can preempt while another P holds a child in its ring.
+def wait_for :: ref Atomic<i64> -> unit = \flag ->
+    while Atomic.load flag == 0 do
+        ()
 
 // The callback of `host_apply` runs inside the host's call, and waits for a tzroutine that it starts.
 def doubled :: i64 -> i64 = \x ->
@@ -109,4 +116,35 @@ def main :: unit -> i32 = \() ->
             | Maybe.Some value -> value
             | Maybe.None -> 0
     do! IO.puts $"files={bytes}"
+    // GC19: child spawned into B's ring while all Ps are busy must run once A enters a blocking call.
+    let ready = Arc.new (Atomic.create 0i64)
+    let ping = Arc.new (Atomic.create 0i64)
+    let pong = Arc.new (Atomic.create 0i64)
+    let done_wg = WaitGroup.create ()
+    WaitGroup.add (ref done_wg) 2
+    for _k in 0 ..< Routine.max_procs () - 2 do
+        let over = Arc.share (ref pong)
+        tzroutine { wait_for (Arc.get (ref over)) }
+    let started_ring = Arc.share (ref ready)
+    tzroutine {
+        wait_for (Arc.get (ref started_ring))
+        host_wait_ring ()
+    }
+    let wg_b = WaitGroup.share (ref done_wg)
+    tzroutine {
+        let (ping_c, pong_c) = (Arc.share (ref ping), Arc.share (ref pong))
+        let wg_c = WaitGroup.share (ref wg_b)
+        tzroutine {
+            Atomic.store (Arc.get (ref ping_c)) 1
+            wait_for (Arc.get (ref pong_c))
+            WaitGroup.done (ref wg_c)
+        }
+        Atomic.store (Arc.get (ref ready)) 1
+        wait_for (Arc.get (ref ping))
+        Atomic.store (Arc.get (ref pong)) 1
+        WaitGroup.done (ref wg_b)
+    }
+    WaitGroup.wait (ref done_wg)
+    host_release_ring ()
+    do! IO.puts "ring=ok"
     0

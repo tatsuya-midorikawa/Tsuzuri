@@ -620,7 +620,7 @@ bump ()
       writeFileSync(join(files, `file${i}.txt`), text);
     }
     // 2 * (1 + ... + 8) from the callbacks, and the same through the export
-    const expected = `rounds=1000 slept\ncallbacks=72\nexports=72\nfiles=${bytes}\n`;
+    const expected = `rounds=1000 slept\ncallbacks=72\nexports=72\nfiles=${bytes}\nring=ok\n`;
     for (const optimization of ["-O0", "-O3"]) {
       const executable = join(temporary, `blocking${optimization}`);
       cli(["build", blocking, optimization, "--link", host, "-o", executable]);

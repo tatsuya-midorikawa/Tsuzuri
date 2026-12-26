@@ -2207,6 +2207,10 @@ static inline tzr_g *tzr_glist_pop_runnable(tzr_g_list *list) {
     return NULL;
 }
 
+#ifndef TZR_INJECT_PAUSE
+#define TZR_INJECT_PAUSE() ((void)0)
+#endif
+
 /* Injects a batch of woken tzroutines into the scheduler with at most one tzr_sched.lock acquisition
  * per batch, waking up to min(count, npidle) idle Ps outside the lock (PR26). */
 static void tzr_injectglist(tzr_g_list *list) {
@@ -2264,10 +2268,11 @@ static void tzr_injectglist(tzr_g_list *list) {
             if (pushed > 0) atomic_store_explicit(&p->tail, tail + pushed, memory_order_release);
             if (batch_head == NULL) batch_tail = NULL;
         }
-        if (batch_count == 0 && locked_head == NULL) {
-            tzr_wakep();
-            return;
-        }
+        TZR_INJECT_PAUSE(); /* tests: another P turns idle after the npidle check above */
+        /* Order the ring stores before reading npidle in tzr_wakep, even when locked_head != NULL (GC19). */
+        atomic_thread_fence(memory_order_seq_cst);
+        tzr_wakep();
+        if (batch_count == 0 && locked_head == NULL) return;
     }
 
     if (batch_count == 0 && locked_head == NULL) return;
@@ -2352,11 +2357,12 @@ static void tzr_ready_unlock(tzr_g *g, tzr_lock *lock) {
 }
 
 static void tzr_after_yield(tzr_m *m, tzr_g *g) {
-    (void)m;
     atomic_store(&g->status, TZR_G_RUNNABLE);
     tzr_mutex_lock(&tzr_sched.lock);
     tzr_globrunqput(g);
+    int others = atomic_load(&tzr_sched.runq_size) > 1;
     tzr_mutex_unlock(&tzr_sched.lock);
+    if (others || !tzr_runq_empty(m->p)) tzr_wakep();
 }
 
 /* A locked G lets what is queued run on its P, or else an M back from a blocking call that waits for
@@ -2834,9 +2840,11 @@ static void tzr_handoffp(tzr_p *p) {
     }
     tzr_mutex_lock(&tzr_sched.lock);
     tzr_pidleput(p);
+    /* Scan every ring while holding tzr_sched.lock so a G moving out of the global queue is not missed (GC19). */
+    int queued = atomic_load(&tzr_sched.runq_size) > 0;
+    for (int i = 0; i < tzr_sched.nprocs && !queued; i++) queued = !tzr_runq_empty(tzr_sched.allp[i]);
     tzr_mutex_unlock(&tzr_sched.lock);
-    /* a G queued before the P was seen idle would wait for nobody */
-    if (atomic_load(&tzr_sched.runq_size) > 0) tzr_wakep();
+    if (queued) tzr_wakep();
 }
 
 /* TZ08: a blocking call of a G (an extern function, or a call of os.c, io.c, net.c or gpu.c that may
