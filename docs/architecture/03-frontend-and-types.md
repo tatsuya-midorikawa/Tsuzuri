@@ -554,7 +554,7 @@ Unicode の版を上げるときは、新しい版の UCD で `scripts/generate-
 根 `exp(±2πik/n)` は、`8k / n` の整数部で 8 分円へ畳んだ角度を `f64` の `Math.cos`・`Math.sin` に 1 回ずつ渡し、要素型へ 1 回丸めます（`unit_root`）。チャープの `k^2 mod 2n` は `i128` で計算します。`Math` の `f64` の超越関数はターゲットと最適化水準に依らずビットが同じで、残りは加減乗除だけなので、変換の結果も native・WASM、`-O0`・`-O3` で同じビットです（`tests/features.mjs` の `fft` が IR に `fmuladd`・fast-math のフラグがないことを確かめます）。
 軸の変換は、入力のビューを目的の形の密なバッファへコピーして（切り詰め・0 埋め）から、軸ごとに線をその場で変換します。作業バッファは軸ごとに 1 つ、計画は軸ごとに 1 回だけ作ります。実数の偶数長は `x[2j] + i x[2j+1]` に詰めた長さ `n / 2` の複素変換 1 回と後処理です。`*_parallel` は `Parallel.for_each_chunk_with` で密なバッファの連続する線を分け、列方向は転置した作業バッファへ書いてから戻します。線ごとの計算（`load`・`kernel`・`store`）は直列版と同じ関数なので、結果は同じビットです。
 `std/Fft.tz` は、終了条件がデータに依る反復を再帰（`doubled_to`）か回数の決まった `for` で書いています。NC09 の時点では、1 つの代入だけを持つ `while` にコンパイラが `llvm.loop.unroll.enable` を付け、LLVM が展開できないと Clang が警告を出したためです。F16 が `while` のヒントを廃止したので現在は `while` でも警告は出ませんが、書き方は戻していません。
-`Polynomial` は係数の配列の上の関数で、`fit` は列を単位長に正規化した設計行列（べき・Chebyshev・Legendre の 3 種類を `design` が作る）を `Linalg.lstsq` へ、`roots` は半回転したコンパニオン行列を `Linalg.eigvals` へ渡します。
+`Polynomial` は係数の配列の上の関数で、`fit` は列を単位長に正規化した設計行列（べき・Chebyshev・Legendre の 3 種類を `design` が作る）を `Linalg.lstsq` へ、`roots` は半回転したコンパニオン行列を `Linalg.eigvals`（2 のべきによる平衡化・上 Hessenberg 化・Francis ダブルシフト実 Schur 分解。固有値だけの経路は `Q` と後退代入を省く）へ渡します。
 検証は `cargo test --locked --test fft --test polynomial` と `node tests/features.mjs target/debug/tsuzuri fft`・`polynomial`（native・WASM の `-O0`・`-O3`）です。
 
 ### C ABI の数値バッファと Blas・Lapack（NC12）
