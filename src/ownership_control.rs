@@ -1451,7 +1451,9 @@ impl<'a> Checker<'a, '_> {
         let mut has_non_copy = false;
         let mut prefix_paths: Vec<Vec<crate::llvm::last_use::ListPrefixStep>> = Vec::new();
         for (index, (binding, proj)) in bindings.iter().enumerate() {
-            if binding.ty.carries_loans(&types) || binding.hides_narrowed() {
+            if crate::check::TypedMatchArm::binding_carries_loans(&binding.ty, &types)
+                || binding.hides_narrowed()
+            {
                 return None;
             }
             if tail_index != Some(index) {

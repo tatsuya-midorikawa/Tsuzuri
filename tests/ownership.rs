@@ -1418,6 +1418,93 @@ test "non-copy list moves" =
         Edition::E2027,
         "E1014",
     );
+
+    // GB64 (D-75 D1): owned list consuming arms accept `Owned.Function` elements and Copy
+    // function elements, and continue rejecting non-Copy values carrying ordinary functions.
+    let owned_fn_accepted = r#"
+def rec drain_fn :: own [|Owned.Function<unit, i64>|] -> i64 = \jobs ->
+    match jobs with
+    | job :: rest ->
+        let n = Owned.call (ref job) ()
+        n + drain_fn rest
+    | [||] -> 0
+
+record Job { run: Owned.Function<i64, i64>, id: i64 }
+
+def finish_job :: own Job -> i64 = \j -> j.id
+def job :: i64 -> Job = \id -> Job { run: Owned.function (\n -> n + id), id: id }
+
+def rec drain_job :: own [|Job|] -> i64 = \l -> match l with | c :: rest -> { let n = finish_job c; n + drain_job rest } | [||] -> 0
+def rec count_job :: own [|Job|] -> i64 = \l -> match l with | _ :: rest -> 1 + count_job rest | [||] -> 0
+def head_job :: own [|Job|] -> i64 = \l -> match l with | c :: _ -> finish_job c | [||] -> 0
+def two_job :: own [|Job|] -> i64 = \l -> match l with | [|a, b|] -> finish_job a * 10 + finish_job b | _ -> 0
+def guarded_job :: own [|Job|] -> i64 = \l -> { if let c :: _ = l then finish_job c else 0 }
+
+record Command { name: string, run: i64 -> i64 }
+
+def rec run_tail :: own [|Command|] -> i64 -> i64 = \todo x ->
+    if todo.length == 0 then return x
+    let y = todo[0].run x
+    run_tail (List.tail todo) y
+
+record Step { run: i64 -> i64, id: i64 }
+
+def rec apply_fn :: own [|i64 -> i64|] -> i64 -> i64 = \fs x ->
+    match fs with
+    | f :: rest -> apply_fn rest (f x)
+    | [||] -> x
+
+def rec total_step :: own [|Step|] -> i64 -> i64 = \fs x ->
+    match fs with
+    | s :: rest -> total_step rest (s.run x)
+    | [||] -> x
+
+test "gb64 owned function list consuming arms" =
+    let before = Alloc.snapshot ()
+    let ok = {
+        let a = strdup "abc";
+        let drained = drain_fn [|Owned.function (\() -> a.length), Owned.function (\() -> 4)|];
+        drained == 7
+            && drain_job [|job 1, job 2, job 3|] == 6
+            && count_job [|job 1, job 2|] == 2
+            && head_job [|job 4, job 5|] == 4
+            && two_job [|job 6, job 7|] == 67
+            && guarded_job [|job 8|] == 8
+            && run_tail [|Command { name: "double", run: \n -> n * 2 }, Command { name: "next", run: \n -> n + 1 }|] 20 == 41
+            && apply_fn [|\n -> n * 2, \n -> n + 1|] 20 == 41
+            && total_step [|Step { run: \n -> n * 3, id: 1 }|] 5 == 15
+    }
+    let delta = Alloc.since before
+    assert ok
+    assert (delta.allocs == delta.frees)
+"#;
+    let owned_fn_module = analyze(owned_fn_accepted)
+        .unwrap_or_else(|e| panic!("{owned_fn_accepted}\n{}: {}", e.code, e.message));
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &owned_fn_module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+    // Non-Copy elements carrying ordinary function values remain rejected with E1012 (D1).
+    rejects_in(
+        "record Command { name: string, run: i64 -> i64 }\ndef finish :: own Command -> i64 -> i64 = \\c x -> c.run x\ndef rec run_all :: own [|Command|] -> i64 -> i64 = \\todo x ->\n    match todo with\n    | c :: rest -> run_all rest (finish c x)\n    | [||] -> x\n0",
+        Edition::E2027,
+        "E1012",
+    );
 }
 
 #[test]
