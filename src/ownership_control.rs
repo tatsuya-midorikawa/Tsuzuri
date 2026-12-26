@@ -1256,7 +1256,10 @@ impl<'a> Checker<'a, '_> {
                         if arm.borrowed.contains(&local.id)
                             && !self.forced_consuming_list.contains(&local.id)
                             && (!self.is_copy(&local.ty) || local.hides_narrowed())
-                            && !local.ty.carries_loans(&self.module.types())
+                            && !crate::check::TypedMatchArm::binding_carries_loans(
+                                &local.ty,
+                                &self.module.types(),
+                            )
                         {
                             let loan_start = self.loans.len();
                             self.view(local, projection, during)?;

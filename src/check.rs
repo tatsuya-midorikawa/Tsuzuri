@@ -3824,6 +3824,12 @@ pub struct TypedMatchArm {
 }
 
 impl TypedMatchArm {
+    /// Whether a pattern binding of `ty` carries loans that forbid viewing or owning it without
+    /// tracking borrows. `Owned.Function` holds no borrow (A30), so it is allowed (GB63, GB64).
+    pub(crate) fn binding_carries_loans(ty: &Type, types: &TypeContext<'_>) -> bool {
+        ty.carries_loans_beside_owned_functions(types)
+    }
+
     /// Whether the body sees `binding` as a view rather than an owned value.
     /// Copy values are independent owned values. Emission copies them unless
     /// the scrutinee is owned and dead afterwards and the projections do not overlap.
@@ -3831,7 +3837,7 @@ impl TypedMatchArm {
     pub fn views(&self, binding: &Local, types: &TypeContext<'_>) -> bool {
         self.borrowed.contains(&binding.id)
             && (!binding.ty.is_copy(types) || binding.hides_narrowed())
-            && !binding.ty.carries_loans(types)
+            && !Self::binding_carries_loans(&binding.ty, types)
     }
 }
 
