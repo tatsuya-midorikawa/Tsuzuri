@@ -94,11 +94,20 @@ pub(crate) fn run(
     backend.count_analysis();
     let (set, ok) = match project.analyze_all() {
         Ok(module) => {
-            let mut warnings = module.warnings.clone();
-            if implicit_copy {
-                warnings.extend(crate::copies::warnings(&module));
+            // E15: an enforced `[capabilities]` policy fails `tz_check` just like `check`.
+            let denied = match project.check_capabilities(&module) {
+                Ok(denied) => denied,
+                Err(error) => vec![error],
+            };
+            if denied.is_empty() {
+                let mut warnings = module.warnings.clone();
+                if implicit_copy {
+                    warnings.extend(crate::copies::warnings(&module));
+                }
+                (DiagnosticSet::from_diagnostics(warnings, 0), true)
+            } else {
+                (DiagnosticSet::from_diagnostics(denied, 0), false)
             }
-            (DiagnosticSet::from_diagnostics(warnings, 0), true)
         }
         Err(set) => (set, false),
     };

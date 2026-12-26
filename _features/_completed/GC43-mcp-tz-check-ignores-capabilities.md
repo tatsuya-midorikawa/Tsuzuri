@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G29・E15 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`tz_check` と `tsuzuri check --json` の比較とソースの読解で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおり `check` と同じ答えに直す） |
 | 影響 | `tsuzuri mcp` の `tz_check`（`path` の指定の有無によらない）。ルート自身の `[capabilities]` と、依存の項目の `capabilities` の両方 |
@@ -78,12 +78,27 @@ $ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protoc
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムで `tz_check` が `"ok": false`、`"errors": 1` と、`path` が `Main.tz`、`line` が 2、`column` が 15 の `E1036`（`kind` は `capability_denied`）を返し、本文の最後の行が `FAILED: 1 error, 0 warnings in 1 file` になる。`{"path": "Main.tz"}` でも同じ。
-- [ ] 依存の `Shapes.tz` が許可のない `File.reads` を使うプロジェクトで、`tz_check` が `"ok": false` と、`tsuzuri check --json` と同じ `message` の `E1036` を返す。
-- [ ] `allow = ["fs", "stdio"]` にすると、`tz_check` が今と同じ `OK: 0 errors, 0 warnings in 1 file` を返す。
-- [ ] `cargo nextest run --locked --test suite_tooling mcp::` と `cargo nextest run --locked --test suite_tooling mcp_knowledge::` が通る。
+- [x] 再現プログラムで `tz_check` が `"ok": false`、`"errors": 1` と、`path` が `Main.tz`、`line` が 2、`column` が 15 の `E1036`（`kind` は `capability_denied`）を返し、本文の最後の行が `FAILED: 1 error, 0 warnings in 1 file` になる。`{"path": "Main.tz"}` でも同じ。
+- [x] 依存の `Shapes.tz` が許可のない `File.reads` を使うプロジェクトで、`tz_check` が `"ok": false` と、`tsuzuri check --json` と同じ `message` の `E1036` を返す。
+- [x] `allow = ["fs", "stdio"]` にすると、`tz_check` が今と同じ `OK: 0 errors, 0 warnings in 1 file` を返す。
+- [x] `cargo nextest run --locked --test suite_tooling mcp::` と `cargo nextest run --locked --test suite_tooling mcp_knowledge::` が通る。
 
 ## 対象外
 
 - `tz_fix_plan` の `remaining_errors` に `E1036` を数えること。CLI の `tsuzuri fix --dry-run` も数えず、仕様も `fix` を検査するコマンドに挙げていない。
 - 言語サーバーで `E1036` を出すこと。仕様が「検査しない」と定めている。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  1. `src/mcp/check.rs`: `run` の `Ok(module)` の枝で `project.check_capabilities(&module)` を呼び（`Err(error)` は `vec![error]`）、非空なら `(DiagnosticSet::from_diagnostics(denied, 0), false)` を返すようにしました。
+  2. `tests/mcp.rs`: `tz_check_enforces_capabilities`（ルートの `{}` / `{"path": "Main.tz"}`、`allow = ["fs", "stdio"]` の対照、依存の `Shapes.tz` による `E1036` と `related` の `std/File.tz`）を追加しました。
+  3. `docs/language/01-overview-and-declarations.md`: 「権限（E15）」の `E1036` を出すコマンドの一覧に MCP の `tz_check` を追加しました。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling mcp:: --status-level pass`: 成功（終了コード 0）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling mcp_knowledge:: --status-level pass`: 成功（終了コード 0）
+- チケットから外れた判断: バッチトレインの制約により `node scripts/gen-docs.mjs`（`docs/language.md` の再生成）および `../tsuzuri-docs` の更新は統合段階に繰り延べました。
+- 更新した文書のページ: `docs/language/01-overview-and-declarations.md`（`tsuzuri-docs/docs/compiler/mcp.md` は同期対象）。
+- 変更したファイルの一覧: `src/mcp/check.rs`, `tests/mcp.rs`, `docs/language/01-overview-and-declarations.md`, `_features/_completed/GC43-mcp-tz-check-ignores-capabilities.md`
