@@ -1580,17 +1580,8 @@ impl Parser<'_> {
             let start = self.take().span;
             self.stop_at_arm = true;
             self.stop_at_arrow = true;
-            let predicate = function_parameters.is_some() && self.guard_predicate();
-            let (pattern, mut guard) = if predicate {
-                let condition = self.expression_inner(0, true, true)?;
-                (
-                    Pattern {
-                        kind: PatternKind::Wildcard,
-                        span: start,
-                        depth: 1,
-                    },
-                    Some(condition),
-                )
+            let (pattern, mut guard) = if function_parameters.is_some() {
+                self.function_guard_arm(start)?
             } else {
                 let pattern = self.pattern(0)?;
                 if exception_arms
@@ -1640,54 +1631,83 @@ impl Parser<'_> {
         Ok(arms)
     }
 
-    fn guard_predicate(&self) -> bool {
-        // A type test `:? T` of the arm itself makes the arm a pattern, at any depth: its type may
-        // hold a `<` that the scan below takes for a comparison (A24).
-        if self.type_test_ahead(false) {
-            return false;
+    fn is_guard_condition_pattern(pattern: &Pattern) -> bool {
+        match &pattern.kind {
+            PatternKind::Binding(name) => {
+                name.text.contains(['.', ':'])
+                    && name.text.rsplit(['.', ':']).next().is_some_and(|last| {
+                        last.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+                    })
+            }
+            PatternKind::Argument(_, None) => true,
+            _ => false,
         }
-        if let TokenKind::Ident(name) = &self.current().kind {
-            if name.as_bytes()[0].is_ascii_lowercase()
-                && self.tokens.get(self.position + 1).is_some_and(|token| {
-                    matches!(
-                        token.kind,
-                        TokenKind::Ident(_)
-                            | TokenKind::LeftParen
-                            | TokenKind::Integer(_)
-                            | TokenKind::Float(_)
-                            | TokenKind::String(_)
-                            | TokenKind::ByteString(_)
-                            | TokenKind::InterpolationStart(_)
-                            | TokenKind::Char(_)
-                            | TokenKind::Utf8Char(_)
-                            | TokenKind::True
-                            | TokenKind::False
-                            | TokenKind::Ref
-                            | TokenKind::Deref
-                    )
-                })
+    }
+
+    /// Reads one function-guard arm by attempting `pattern(0)` on a checkpoint first; if it reads
+    /// a valid pattern ending at `->` or `when` (except a lowercase-ending qualified name such as
+    /// `s.ready`, or a top-level expression-only group such as `(is_big n)`), keep the pattern.
+    /// Otherwise parse the arm as a boolean condition, keeping `pattern_expr_memo` warm so nested
+    /// `(match ...)` forms are not re-parsed (GC27).
+    fn function_guard_arm(&mut self, start: Span) -> Result<(Pattern, Option<Expr>), Diagnostic> {
+        self.speculative_pattern_depth += 1;
+        let result = self.function_guard_arm_inner(start);
+        self.speculative_pattern_depth -= 1;
+        if self.speculative_pattern_depth == 0 {
+            self.pattern_expr_memo.clear();
+        }
+        result
+    }
+
+    fn function_guard_arm_inner(
+        &mut self,
+        start: Span,
+    ) -> Result<(Pattern, Option<Expr>), Diagnostic> {
+        let checkpoint = self.take_checkpoint();
+        let pat_result = self.pattern(0);
+        let pat_err = match pat_result {
+            Ok(pattern)
+                if matches!(self.current().kind, TokenKind::Arrow | TokenKind::When)
+                    && !Self::is_guard_condition_pattern(&pattern) =>
             {
-                return true;
+                let records = self.take_records();
+                self.restore_records(checkpoint);
+                self.apply_records(records, false);
+                return Ok((pattern, None));
+            }
+            Ok(_) => {
+                let _ = self.take_records();
+                None
+            }
+            Err(error) => {
+                let _ = self.take_records();
+                Some((error, self.position))
+            }
+        };
+        self.reset_to_checkpoint(&checkpoint);
+        match self.expression_inner(0, true, true) {
+            Ok(condition) => {
+                let records = self.take_records();
+                self.restore_records(checkpoint);
+                self.apply_records(records, false);
+                Ok((
+                    Pattern {
+                        kind: PatternKind::Wildcard,
+                        span: start,
+                        depth: 1,
+                    },
+                    Some(condition),
+                ))
+            }
+            Err(expr_err) => {
+                let expr_pos = self.position;
+                self.restore_checkpoint(checkpoint);
+                Err(match pat_err {
+                    Some((pat_err, pat_pos)) if pat_pos > expr_pos => pat_err,
+                    _ => expr_err,
+                })
             }
         }
-        for token in &self.tokens[self.position..] {
-            match token.kind {
-                TokenKind::Arrow | TokenKind::When | TokenKind::End => return false,
-                TokenKind::EqualEqual
-                | TokenKind::BangEqual
-                | TokenKind::Less
-                | TokenKind::LessEqual
-                | TokenKind::Greater
-                | TokenKind::GreaterEqual
-                | TokenKind::AndAnd
-                | TokenKind::OrOr
-                | TokenKind::Bang
-                | TokenKind::Ref
-                | TokenKind::Deref => return true,
-                _ => {}
-            }
-        }
-        false
     }
 
     /// Whether the tokens at `index` are `:` and `?` written together, which start a type test
@@ -1701,110 +1721,6 @@ impl Parser<'_> {
             }
             _ => false,
         }
-    }
-
-    /// Whether a type test starts before the arm's `->` or `when` (`group` false), or before the
-    /// `)` that closes the current group (`group` true), at any depth of parentheses (A24): such an
-    /// arm or group is a pattern, whatever else its type holds (a `<` reads as a comparison to the
-    /// scans of the callers). The arm's `->` and `when` are outside every parenthesis. The type of
-    /// an annotation is read as the parser reads it (`annotation_end`), so no token of that type
-    /// (`fn` of `fn() -> T`, a `<`, an arrow inside `<...>`, `[...]`, parentheses or after `fn()`)
-    /// ends the scan or hides a type test after it. The tokens of an expression of its own are not
-    /// the arm's or the group's: a `match`, a handler's `with`, a lambda, a `for` or a local
-    /// function `fn name` has patterns and arrows of its own, so the scan skips to the `)` that
-    /// closes the parentheses around it, and outside any parentheses it answers that no type test
-    /// is ahead; `fn(` starts a function type, as in `type_primary`. A hole after the colon of a
-    /// field, `{ x:? }` or `{ x:?h }`, is no type test either: a type test starts a pattern, so a
-    /// name never stands before its `:`, and a type follows its `?`.
-    fn type_test_ahead(&self, group: bool) -> bool {
-        if self.position >= self.type_tests_end {
-            return false;
-        }
-        let mut depth = 0usize;
-        // The depth of the parentheses around the expression that is skipped.
-        let mut nested: Option<usize> = None;
-        let mut index = self.position;
-        while let Some(token) = self.tokens.get(index) {
-            match token.kind {
-                TokenKind::End => return false,
-                TokenKind::LeftParen => depth += 1,
-                TokenKind::RightParen if group && depth == 0 => return false,
-                TokenKind::RightParen => {
-                    depth = depth.saturating_sub(1);
-                    if nested.is_some_and(|outer| depth < outer) {
-                        nested = None;
-                    }
-                }
-                _ if nested.is_some() => {}
-                TokenKind::Arrow | TokenKind::When if !group && depth == 0 => return false,
-                TokenKind::Fn
-                    if self
-                        .tokens
-                        .get(index + 1)
-                        .is_some_and(|next| next.kind == TokenKind::LeftParen) => {}
-                TokenKind::Match
-                | TokenKind::With
-                | TokenKind::Backslash
-                | TokenKind::For
-                | TokenKind::Fn => {
-                    if depth == 0 {
-                        return false;
-                    }
-                    nested = Some(depth);
-                }
-                TokenKind::Colon if self.type_test_at(index) => {
-                    let hole = (index > self.position
-                        && Self::is_field_ident(&self.tokens[index - 1].kind))
-                        || self.tokens.get(index + 2).is_some_and(|after| {
-                            matches!(
-                                after.kind,
-                                TokenKind::RightBrace
-                                    | TokenKind::RightParen
-                                    | TokenKind::RightBracket
-                                    | TokenKind::Comma
-                                    | TokenKind::Semicolon
-                                    | TokenKind::End
-                            )
-                        });
-                    if !hole {
-                        return true;
-                    }
-                }
-                TokenKind::Colon => {
-                    // Inside a group the annotation is a `type_expr` (`pattern_type_arrow`).
-                    let arrow = group || depth > 0 || self.pattern_type_arrow;
-                    if let Some(end) = self.annotation_end(index, arrow) {
-                        index = end;
-                        continue;
-                    }
-                }
-                _ => {}
-            }
-            index += 1;
-        }
-        false
-    }
-
-    /// The index of the token after the type that follows the `:` at `colon`, read as the type of
-    /// a pattern's annotation (`pattern_suffix`): a `type_expr` when `arrow`, a `type_product`
-    /// otherwise. `None` when no type follows: the colon of a field (`{ x: p }`, `R { x: e }`)
-    /// before a value that is no type. A type holds no `:`, so reading a value that looks like a
-    /// type (`{ x: n }`) never passes over a type test, and its parentheses are balanced. The read
-    /// is a probe on a copy of the parser (`Parser::probe`, as `own_type_ahead` makes), which
-    /// costs the same wherever it is made; `type_test_ahead` makes it only before the last type
-    /// test of the source.
-    #[inline(never)]
-    fn annotation_end(&self, colon: usize, arrow: bool) -> Option<usize> {
-        let mut probe = self.probe();
-        probe.position = colon + 1;
-        probe.type_remainder = None;
-        probe.previous_end = self.tokens[colon].span.end;
-        let read = if arrow {
-            probe.type_expr()
-        } else {
-            probe.type_product()
-        };
-        read.ok().map(|_| probe.position)
     }
 
     pub(super) fn make_pattern(

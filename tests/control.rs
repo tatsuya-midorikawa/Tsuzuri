@@ -2204,3 +2204,218 @@ def run_bad :: unit -> Maybe<i64> = \\() ->
         err.message
     );
 }
+
+#[test]
+fn gc27_function_guard_conditions_and_patterns() {
+    use tsuzuri::driver::{TestOptions, run_tests};
+
+    let source = r#"
+record State { ready: bool, busy: bool }
+record Outer { inner: State }
+
+def is_big :: i64 -> bool = \n -> n > 10
+def Big :: bool -> bool = \b -> b
+def yes :: unit -> bool = \() -> true
+def (|Flag|_|) :: bool -> i64 -> bool = \flag _ -> flag
+def (|Above|_|) :: ref i64 -> i64 -> bool = \limit n -> n > deref limit
+def (|Divisible|_|) :: i64 -> i64 -> bool = \d n -> n % d == 0
+
+def kind_guard :: string -> string = \word ->
+    | String.has_pfx "--" word -> "option"
+    | otherwise -> "word"
+def kind_when :: string -> string = \word ->
+    | _ when String.has_pfx "--" word -> "option"
+    | otherwise -> "word"
+
+def mod_call_guard :: i64 -> i64 = \n ->
+    | Main.is_big n -> 1
+    | otherwise -> 0
+def mod_call_when :: i64 -> i64 = \n ->
+    | _ when Main.is_big n -> 1
+    | otherwise -> 0
+
+def char_guard :: char -> i64 = \c ->
+    | Char.is_digit c -> 1
+    | otherwise -> 0
+def char_when :: char -> i64 = \c ->
+    | _ when Char.is_digit c -> 1
+    | otherwise -> 0
+
+def contains_guard :: ref [i64] -> i64 = \xs ->
+    | Array.contains 3 xs -> 1
+    | otherwise -> 0
+def contains_when :: ref [i64] -> i64 = \xs ->
+    | _ when Array.contains 3 xs -> 1
+    | otherwise -> 0
+
+def maybe_guard :: Maybe<i64> -> i64 = \m ->
+    | Maybe.is_some m -> 1
+    | otherwise -> 0
+def maybe_when :: Maybe<i64> -> i64 = \m ->
+    | _ when Maybe.is_some m -> 1
+    | otherwise -> 0
+
+def index_guard :: ref [bool] -> i64 = \bs ->
+    | bs[0] -> 1
+    | otherwise -> 0
+def index_when :: ref [bool] -> i64 = \bs ->
+    | _ when bs[0] -> 1
+    | otherwise -> 0
+
+def pipe_guard :: i64 -> i64 = \n ->
+    | n |> is_big -> 1
+    | otherwise -> 0
+def pipe_when :: i64 -> i64 = \n ->
+    | _ when n |> is_big -> 1
+    | otherwise -> 0
+
+def field_guard :: State -> i64 = \s ->
+    | s.ready -> 1
+    | otherwise -> 0
+def field_when :: State -> i64 = \s ->
+    | _ when s.ready -> 1
+    | otherwise -> 0
+
+def paren_field_guard :: State -> i64 = \s ->
+    | (s.ready) -> 1
+    | otherwise -> 0
+def paren_field_when :: State -> i64 = \s ->
+    | _ when (s.ready) -> 1
+    | otherwise -> 0
+
+def nested_field_guard :: Outer -> i64 = \o ->
+    | o.inner.ready -> 1
+    | otherwise -> 0
+def nested_field_when :: Outer -> i64 = \o ->
+    | _ when o.inner.ready -> 1
+    | otherwise -> 0
+
+def field_and_when :: State -> i64 -> i64 = \s n ->
+    | s.ready when n > 3 -> 1
+    | otherwise -> 0
+
+def paren_call_guard :: i64 -> i64 = \n ->
+    | (is_big n) -> 1
+    | otherwise -> 0
+def paren_call_when :: i64 -> i64 = \n ->
+    | _ when (is_big n) -> 1
+    | otherwise -> 0
+
+def paren_mod_guard :: i64 -> i64 = \n ->
+    | (Main.is_big n) -> 1
+    | otherwise -> 0
+def paren_mod_when :: i64 -> i64 = \n ->
+    | _ when (Main.is_big n) -> 1
+    | otherwise -> 0
+
+def if_guard :: State -> i64 = \s ->
+    | if s.ready then true else false -> 1
+    | otherwise -> 0
+def if_when :: State -> i64 = \s ->
+    | _ when if s.ready then true else false -> 1
+    | otherwise -> 0
+
+def match_guard :: i64 -> i64 = \n ->
+    | (match n with | 0 -> true | _ -> false) -> 1
+    | otherwise -> 0
+def match_when :: i64 -> i64 = \n ->
+    | _ when (match n with | 0 -> true | _ -> false) -> 1
+    | otherwise -> 0
+
+def active_gt :: i64 -> i64 -> i64 = \k -> \n ->
+    | Flag (k > 3) -> 1
+    | otherwise -> 0
+
+def active_ref :: i64 -> i64 -> i64 = \limit -> \n ->
+    | Above (ref limit) -> 1
+    | otherwise -> 0
+
+def annotated_pat :: Maybe<i64> -> i64 = \m ->
+    | (x: Maybe<i64>) -> Maybe.or 0 x
+
+def kept_conditions :: i64 -> State -> Maybe<i64> -> ref [i64] -> bool -> i64 = \n s m xs b ->
+    | is_big n -> 1
+    | n > 3 when b -> 2
+    | (n > 3) -> 3
+    | s.ready && s.busy -> 4
+    | s.ready == true -> 5
+    | not s.ready -> 6
+    | !s.ready -> 7
+    | yes () -> 8
+    | Some 1 == m -> 9
+    | xs.length == 0 -> 10
+    | (n & 1) == 0 -> 11
+    | otherwise -> 0
+
+def kept_patterns :: i64 -> i64 -> i64 = \k -> \n ->
+    | 0 -> 0
+    | Divisible (k + 1) -> 1
+    | value when value < 0 -> -1
+    | otherwise -> 2
+
+def kept_union :: (i64 | bool) -> i64 = \v ->
+    | :? i64 as n -> n
+    | otherwise -> 0
+
+def big_when :: i64 -> i64 = \n ->
+    | _ when Big (n > 3) -> 1
+    | otherwise -> 0
+
+test "gc27 guard conditions match when" =
+    assert (kind_guard "--help" == "option" && kind_guard "--help" == kind_when "--help")
+    assert (kind_guard "abc" == "word" && kind_guard "abc" == kind_when "abc")
+    assert (mod_call_guard 20 == mod_call_when 20 && mod_call_guard 5 == mod_call_when 5)
+    assert (char_guard '9' == char_when '9' && char_guard 'a' == char_when 'a')
+    let xs = [1, 3, 5]
+    let ys = [1, 2, 5]
+    assert (contains_guard (ref xs) == contains_when (ref xs) && contains_guard (ref ys) == contains_when (ref ys))
+    assert (maybe_guard (Some 1) == maybe_when (Some 1) && maybe_guard None == maybe_when None)
+    let bt = [true]
+    let bf = [false]
+    assert (index_guard (ref bt) == index_when (ref bt) && index_guard (ref bf) == index_when (ref bf))
+    assert (pipe_guard 20 == pipe_when 20 && pipe_guard 5 == pipe_when 5)
+    let sr = State { ready: true, busy: false }
+    let sn = State { ready: false, busy: false }
+    assert (field_guard sr == field_when sr && field_guard sn == field_when sn)
+    assert (paren_field_guard sr == paren_field_when sr && paren_field_guard sn == paren_field_when sn)
+    let ot = Outer { inner: sr }
+    let of_ = Outer { inner: sn }
+    assert (nested_field_guard ot == nested_field_when ot && nested_field_guard of_ == nested_field_when of_)
+    assert (field_and_when sr 5 == 1 && field_and_when sr 1 == 0 && field_and_when sn 5 == 0)
+    assert (paren_call_guard 20 == paren_call_when 20 && paren_call_guard 5 == paren_call_when 5)
+    assert (paren_mod_guard 20 == paren_mod_when 20 && paren_mod_guard 5 == paren_mod_when 5)
+    assert (if_guard sr == if_when sr && if_guard sn == if_when sn)
+    assert (match_guard 0 == match_when 0 && match_guard 1 == match_when 1)
+    assert (active_gt 5 0 == 1 && active_gt 1 0 == 0)
+    assert (active_ref 5 10 == 1 && active_ref 5 2 == 0)
+    assert (annotated_pat (Some 7) == 7 && annotated_pat None == 0)
+    assert (kept_conditions 20 sr None (ref xs) true == 1)
+    assert (kept_conditions 5 sr None (ref xs) true == 2)
+    assert (kept_patterns 2 0 == 0 && kept_patterns 2 9 == 1 && kept_patterns 2 (-4) == -1 && kept_patterns 2 5 == 2)
+    assert (kept_union 42 == 42 && kept_union false == 0)
+    assert (big_when 1 == 0)
+"#;
+    let module = analyze_with_edition(source, Edition::LATEST)
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let report = run_tests(&module, &TestOptions::default()).unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    // D1: uppercase-named call with expression argument in a function guard reads as a pattern.
+    let err = analyze(
+        "def Big :: bool -> bool = \\b -> b\ndef f :: i64 -> i64 = \\n ->\n    | Big (n > 3) -> 1\n    | otherwise -> 0\n",
+    )
+    .expect_err("Big (n > 3) must be E1020");
+    assert_eq!(err.code, "E1020", "{}", err.message);
+
+    // Bare lowercase identifier stays a binding pattern with W1001 and W1003.
+    let warned =
+        analyze("def f :: bool -> i64 = \\flag ->\n    | ready -> 1\n    | otherwise -> 0\n")
+            .unwrap();
+    let codes: Vec<&str> = warned.warnings.iter().map(|w| w.code).collect();
+    assert!(codes.contains(&"W1001"), "missing W1001: {codes:?}");
+    assert!(codes.contains(&"W1003"), "missing W1003: {codes:?}");
+}
