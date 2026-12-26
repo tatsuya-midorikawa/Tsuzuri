@@ -2112,7 +2112,30 @@ impl<'a> Checker<'a> {
         let (left, right) = if let Some(cid) = oei_class {
             let hint = expected;
             let op_sym = Self::binary_op_symbol(*operator);
-            if Self::untyped_number(left) && !Self::untyped_number(right) {
+            let both_untyped =
+                Self::untyped_numeric_tree(left) && Self::untyped_numeric_tree(right);
+            let left_has_float = both_untyped && Self::tree_has_float_literal(left);
+            let right_has_float = both_untyped && Self::tree_has_float_literal(right);
+            if left_has_float {
+                self.soft_hint_class = Some(cid);
+                let left = self.expression(left, hint)?;
+                let sib = self.sibling_hint(&left.ty, hint);
+                let marked = self.operand_results(right);
+                self.soft_hint_class = Some(cid);
+                let right = self.expression(right, sib);
+                self.operand.truncate(marked);
+                (left, right?)
+            } else if right_has_float {
+                self.soft_hint_class = Some(cid);
+                let marked = self.operand_results(right);
+                let right_res = self.expression(right, hint);
+                self.operand.truncate(marked);
+                let right = right_res?;
+                let sib = self.sibling_hint(&right.ty, hint);
+                self.soft_hint_class = Some(cid);
+                let left = self.expression(left, sib)?;
+                (left, right)
+            } else if Self::untyped_number(left) && !Self::untyped_number(right) {
                 self.soft_hint_class = Some(cid);
                 let right = self.expression(right, hint)?;
                 let right_ty = self.inference.resolve(&right.ty);
@@ -2228,7 +2251,19 @@ impl<'a> Checker<'a> {
                         | BinaryOp::Or
                 )
             });
-            if (Self::untyped_number(left) && !Self::untyped_number(right))
+            let both_untyped =
+                Self::untyped_numeric_tree(left) && Self::untyped_numeric_tree(right);
+            let left_has_float = both_untyped && Self::tree_has_float_literal(left);
+            let right_has_float = both_untyped && Self::tree_has_float_literal(right);
+            if left_has_float {
+                let left = self.expression(left, hint)?;
+                let expected = self.sibling_hint(&left.ty, hint);
+                let marked = self.operand_results(right);
+                let right = self.expression(right, expected);
+                self.operand.truncate(marked);
+                (left, right?)
+            } else if right_has_float
+                || (Self::untyped_number(left) && !Self::untyped_number(right))
                 || (Self::untyped_numeric_tree(left) && !Self::untyped_numeric_tree(right))
             {
                 // The number takes the right operand's type: it is injected, never widened.
@@ -2733,19 +2768,27 @@ impl<'a> Checker<'a> {
                 else_branch,
             } => {
                 let condition = self.expression(condition, Some(&Type::Bool))?;
-                if expected.is_none()
+                let expected_is_infer =
+                    expected.is_some_and(|ty| matches!(self.inference.resolve(ty), Type::Infer(_)));
+                let else_has_float_group = Self::untyped_numeric_tree(then_branch)
+                    && !Self::tree_has_float_literal(then_branch)
+                    && Self::branch_is_untyped_numeric(else_branch)
+                    && Self::branch_has_float_literal(else_branch);
+                if (expected.is_none()
                     && Self::untyped_numeric_tree(then_branch)
-                    && !Self::branch_is_untyped_numeric(else_branch)
+                    && !Self::branch_is_untyped_numeric(else_branch))
+                    || ((expected.is_none() || expected_is_infer) && else_has_float_group)
                 {
                     self.soft_hint_class = soft;
-                    let else_branch = self.expression(else_branch, None)?;
+                    let else_expected = if else_has_float_group { expected } else { None };
+                    let else_branch = self.expression(else_branch, else_expected)?;
                     let (then_branch, ty) = if self.can_guide_numeric(&else_branch.ty) {
-                        let branch_expected = self.sibling_hint(&else_branch.ty, None);
+                        let branch_expected = self.sibling_hint(&else_branch.ty, else_expected);
                         let then_branch = self.expression(then_branch, branch_expected)?;
                         let ty = else_branch.ty.clone();
                         (then_branch, ty)
                     } else {
-                        let then_branch = self.expression(then_branch, None)?;
+                        let then_branch = self.expression(then_branch, else_expected)?;
                         self.same(&else_branch.ty, &then_branch.ty, else_branch.span)?;
                         let ty = then_branch.ty.clone();
                         (then_branch, ty)
@@ -2941,6 +2984,9 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 let mut checked = Vec::with_capacity(values.len());
+                let elem_is_infer = element_type
+                    .as_ref()
+                    .is_some_and(|ty| matches!(self.inference.resolve(ty), Type::Infer(_)));
                 let first_typed = if element_type.is_none() {
                     values
                         .iter()
@@ -2949,10 +2995,25 @@ impl<'a> Checker<'a> {
                 } else {
                     None
                 };
-                if let Some(idx) = first_typed {
-                    let first_val = self.expression(&values[idx], None)?;
+                let first_float =
+                    if first_typed.is_none() && (element_type.is_none() || elem_is_infer) {
+                        values
+                            .iter()
+                            .take_while(|v| Self::untyped_numeric_tree(v))
+                            .position(Self::tree_has_float_literal)
+                            .filter(|&i| i > 0)
+                    } else {
+                        None
+                    };
+                if let Some(idx) = first_typed.or(first_float) {
+                    let lead_expected = if first_float.is_some() {
+                        element_type.as_ref()
+                    } else {
+                        None
+                    };
+                    let first_val = self.expression(&values[idx], lead_expected)?;
                     if self.can_guide_numeric(&first_val.ty) {
-                        element_type = self.sibling_hint(&first_val.ty, None).cloned();
+                        element_type = self.sibling_hint(&first_val.ty, lead_expected).cloned();
                         for value in &values[..idx] {
                             let value = self.expression(value, element_type.as_ref())?;
                             if !element_type.as_ref().is_some_and(Type::contains_error) {
@@ -11748,82 +11809,73 @@ impl<'a> Checker<'a> {
             None
         };
 
-        let (mut left, mut left_stripped, mut right, mut right_stripped) =
-            if Self::untyped_number(left_ast) && !Self::untyped_number(right_ast) {
-                let (right, mut r_strip, from_parent) =
-                    self.a40_check_operand(right_ast, child_hint, expected_is_sibling, oei_class)?;
-                parent_sibling_stripped |= from_parent;
-                let mut r_eff = if r_strip {
-                    self.reference_operand(&right.ty).unwrap()
-                } else {
-                    self.inference.resolve(&right.ty)
-                };
-                if let Some(cid) = oei_class {
-                    if !r_strip
-                        && let Some(sr) = self.reference_operand(&r_eff)
-                        && !self
-                            .classes
-                            .has_same_type_operator_head(cid, &r_eff, &self.types)
-                    {
-                        r_strip = true;
-                        r_eff = sr;
-                    }
-                    let (is_flt, int_info, lit_text) = Self::untyped_number_info(left_ast);
-                    if let Some(lh) = self.classes.operator_literal_hint(
-                        cid,
-                        Self::binary_op_symbol(op),
-                        &r_eff,
-                        true,
-                        is_flt,
-                        int_info,
-                        &lit_text,
-                        &mut self.inference,
-                        &self.constraints,
-                        &self.types,
-                        self.names,
-                        expression.span,
-                    )? {
-                        let left = self.check_oei_literal(left_ast, &lh)?;
-                        (left, false, right, r_strip)
-                    } else {
-                        let (left, l_strip, strip_r) =
-                            self.a40_check_operand(left_ast, Some(&r_eff), true, oei_class)?;
-                        r_strip |= strip_r;
-                        (left, l_strip, right, r_strip)
-                    }
-                } else {
-                    let (left, l_strip, strip_r) =
-                        self.a40_check_operand(left_ast, Some(&r_eff), true, oei_class)?;
-                    r_strip |= strip_r;
-                    (left, l_strip, right, r_strip)
-                }
-            } else if !Self::untyped_number(left_ast)
-                && Self::untyped_number(right_ast)
-                && let Some(cid) = oei_class
+        let both_untyped =
+            Self::untyped_numeric_tree(left_ast) && Self::untyped_numeric_tree(right_ast);
+        let left_has_float = both_untyped && Self::tree_has_float_literal(left_ast);
+        let right_has_float = both_untyped && Self::tree_has_float_literal(right_ast);
+        let (mut left, mut left_stripped, mut right, mut right_stripped) = if left_has_float {
+            let (left, mut l_strip, from_parent) =
+                self.a40_check_operand(left_ast, child_hint, expected_is_sibling, oei_class)?;
+            parent_sibling_stripped |= from_parent;
+            let l_eff = if l_strip {
+                self.reference_operand(&left.ty).unwrap()
+            } else {
+                self.inference.resolve(&left.ty)
+            };
+            let marked = self.operand_results(right_ast);
+            let res = self.a40_check_operand(right_ast, Some(&l_eff), true, oei_class);
+            self.operand.truncate(marked);
+            let (right, r_strip, strip_l) = res?;
+            l_strip |= strip_l;
+            (left, l_strip, right, r_strip)
+        } else if right_has_float {
+            let (right, mut r_strip, from_parent) =
+                self.a40_check_operand(right_ast, child_hint, expected_is_sibling, oei_class)?;
+            parent_sibling_stripped |= from_parent;
+            let mut r_eff = if r_strip {
+                self.reference_operand(&right.ty).unwrap()
+            } else {
+                self.inference.resolve(&right.ty)
+            };
+            if let Some(cid) = oei_class
+                && !r_strip
+                && let Some(sr) = self.reference_operand(&r_eff)
+                && !self
+                    .classes
+                    .has_same_type_operator_head(cid, &r_eff, &self.types)
             {
-                let (left, mut l_strip, from_parent) =
-                    self.a40_check_operand(left_ast, child_hint, expected_is_sibling, oei_class)?;
-                parent_sibling_stripped |= from_parent;
-                let mut l_eff = if l_strip {
-                    self.reference_operand(&left.ty).unwrap()
-                } else {
-                    self.inference.resolve(&left.ty)
-                };
-                if !l_strip
-                    && let Some(sl) = self.reference_operand(&l_eff)
+                r_strip = true;
+                r_eff = sr;
+            }
+            let (left, l_strip, strip_r) =
+                self.a40_check_operand(left_ast, Some(&r_eff), true, oei_class)?;
+            r_strip |= strip_r;
+            (left, l_strip, right, r_strip)
+        } else if Self::untyped_number(left_ast) && !Self::untyped_number(right_ast) {
+            let (right, mut r_strip, from_parent) =
+                self.a40_check_operand(right_ast, child_hint, expected_is_sibling, oei_class)?;
+            parent_sibling_stripped |= from_parent;
+            let mut r_eff = if r_strip {
+                self.reference_operand(&right.ty).unwrap()
+            } else {
+                self.inference.resolve(&right.ty)
+            };
+            if let Some(cid) = oei_class {
+                if !r_strip
+                    && let Some(sr) = self.reference_operand(&r_eff)
                     && !self
                         .classes
-                        .has_same_type_operator_head(cid, &l_eff, &self.types)
+                        .has_same_type_operator_head(cid, &r_eff, &self.types)
                 {
-                    l_strip = true;
-                    l_eff = sl;
+                    r_strip = true;
+                    r_eff = sr;
                 }
-                let (is_flt, int_info, lit_text) = Self::untyped_number_info(right_ast);
-                if let Some(rh) = self.classes.operator_literal_hint(
+                let (is_flt, int_info, lit_text) = Self::untyped_number_info(left_ast);
+                if let Some(lh) = self.classes.operator_literal_hint(
                     cid,
                     Self::binary_op_symbol(op),
-                    &l_eff,
-                    false,
+                    &r_eff,
+                    true,
                     is_flt,
                     int_info,
                     &lit_text,
@@ -11833,56 +11885,105 @@ impl<'a> Checker<'a> {
                     self.names,
                     expression.span,
                 )? {
-                    let right = self.check_oei_literal(right_ast, &rh)?;
-                    (left, l_strip, right, false)
+                    let left = self.check_oei_literal(left_ast, &lh)?;
+                    (left, false, right, r_strip)
                 } else {
-                    let marked = self.operand_results(right_ast);
-                    let res = self.a40_check_operand(right_ast, Some(&l_eff), true, oei_class);
-                    self.operand.truncate(marked);
-                    let (right, r_strip, strip_l) = res?;
-                    l_strip |= strip_l;
+                    let (left, l_strip, strip_r) =
+                        self.a40_check_operand(left_ast, Some(&r_eff), true, oei_class)?;
+                    r_strip |= strip_r;
                     (left, l_strip, right, r_strip)
                 }
-            } else if Self::untyped_numeric_tree(left_ast) && !Self::untyped_numeric_tree(right_ast)
-            {
-                let (right, mut r_strip, from_parent) =
-                    self.a40_check_operand(right_ast, child_hint, expected_is_sibling, oei_class)?;
-                parent_sibling_stripped |= from_parent;
-                let mut r_eff = if r_strip {
-                    self.reference_operand(&right.ty).unwrap()
-                } else {
-                    self.inference.resolve(&right.ty)
-                };
-                if let Some(cid) = oei_class
-                    && !r_strip
-                    && let Some(sr) = self.reference_operand(&r_eff)
-                    && !self
-                        .classes
-                        .has_same_type_operator_head(cid, &r_eff, &self.types)
-                {
-                    r_strip = true;
-                    r_eff = sr;
-                }
+            } else {
                 let (left, l_strip, strip_r) =
                     self.a40_check_operand(left_ast, Some(&r_eff), true, oei_class)?;
                 r_strip |= strip_r;
                 (left, l_strip, right, r_strip)
+            }
+        } else if !Self::untyped_number(left_ast)
+            && Self::untyped_number(right_ast)
+            && let Some(cid) = oei_class
+        {
+            let (left, mut l_strip, from_parent) =
+                self.a40_check_operand(left_ast, child_hint, expected_is_sibling, oei_class)?;
+            parent_sibling_stripped |= from_parent;
+            let mut l_eff = if l_strip {
+                self.reference_operand(&left.ty).unwrap()
             } else {
-                let (left, mut l_strip, from_parent) =
-                    self.a40_check_operand(left_ast, child_hint, expected_is_sibling, oei_class)?;
-                parent_sibling_stripped |= from_parent;
-                let l_eff = if l_strip {
-                    self.reference_operand(&left.ty).unwrap()
-                } else {
-                    self.inference.resolve(&left.ty)
-                };
+                self.inference.resolve(&left.ty)
+            };
+            if !l_strip
+                && let Some(sl) = self.reference_operand(&l_eff)
+                && !self
+                    .classes
+                    .has_same_type_operator_head(cid, &l_eff, &self.types)
+            {
+                l_strip = true;
+                l_eff = sl;
+            }
+            let (is_flt, int_info, lit_text) = Self::untyped_number_info(right_ast);
+            if let Some(rh) = self.classes.operator_literal_hint(
+                cid,
+                Self::binary_op_symbol(op),
+                &l_eff,
+                false,
+                is_flt,
+                int_info,
+                &lit_text,
+                &mut self.inference,
+                &self.constraints,
+                &self.types,
+                self.names,
+                expression.span,
+            )? {
+                let right = self.check_oei_literal(right_ast, &rh)?;
+                (left, l_strip, right, false)
+            } else {
                 let marked = self.operand_results(right_ast);
                 let res = self.a40_check_operand(right_ast, Some(&l_eff), true, oei_class);
                 self.operand.truncate(marked);
                 let (right, r_strip, strip_l) = res?;
                 l_strip |= strip_l;
                 (left, l_strip, right, r_strip)
+            }
+        } else if Self::untyped_numeric_tree(left_ast) && !Self::untyped_numeric_tree(right_ast) {
+            let (right, mut r_strip, from_parent) =
+                self.a40_check_operand(right_ast, child_hint, expected_is_sibling, oei_class)?;
+            parent_sibling_stripped |= from_parent;
+            let mut r_eff = if r_strip {
+                self.reference_operand(&right.ty).unwrap()
+            } else {
+                self.inference.resolve(&right.ty)
             };
+            if let Some(cid) = oei_class
+                && !r_strip
+                && let Some(sr) = self.reference_operand(&r_eff)
+                && !self
+                    .classes
+                    .has_same_type_operator_head(cid, &r_eff, &self.types)
+            {
+                r_strip = true;
+                r_eff = sr;
+            }
+            let (left, l_strip, strip_r) =
+                self.a40_check_operand(left_ast, Some(&r_eff), true, oei_class)?;
+            r_strip |= strip_r;
+            (left, l_strip, right, r_strip)
+        } else {
+            let (left, mut l_strip, from_parent) =
+                self.a40_check_operand(left_ast, child_hint, expected_is_sibling, oei_class)?;
+            parent_sibling_stripped |= from_parent;
+            let l_eff = if l_strip {
+                self.reference_operand(&left.ty).unwrap()
+            } else {
+                self.inference.resolve(&left.ty)
+            };
+            let marked = self.operand_results(right_ast);
+            let res = self.a40_check_operand(right_ast, Some(&l_eff), true, oei_class);
+            self.operand.truncate(marked);
+            let (right, r_strip, strip_l) = res?;
+            l_strip |= strip_l;
+            (left, l_strip, right, r_strip)
+        };
 
         let mut left_eff = if left_stripped {
             self.reference_operand(&left.ty).unwrap()
@@ -15321,6 +15422,20 @@ impl<'a> Checker<'a> {
                     && Self::branch_is_untyped_numeric(else_branch)
             }
             _ => Self::untyped_numeric_tree(expression),
+        }
+    }
+
+    pub(in crate::check) fn branch_has_float_literal(expression: &Expr) -> bool {
+        match &expression.kind {
+            ExprKind::If {
+                then_branch,
+                else_branch,
+                ..
+            } => {
+                Self::branch_has_float_literal(then_branch)
+                    || Self::branch_has_float_literal(else_branch)
+            }
+            _ => Self::untyped_numeric_tree(expression) && Self::tree_has_float_literal(expression),
         }
     }
 

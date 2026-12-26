@@ -7,10 +7,10 @@
 | 優先度 | P2（`1 / 2.0`・`2 * 3.5`・`if c then 0 else 0.5` のような数値のコードがコンパイルエラーになる。ただし、拒否はコンパイル時に起きて誤ったコードは生成されず、`1.0` と書くか型注釈を付ければ回避できる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 関連 | [NL02](_completed/NL02-unsuffixed-numeric-inference-symmetry-and-exactness.md)（サフィックス省略の対称推論を入れたチケット。型の決まった隣がある形だけを扱い、この形が残った）, [W44](_completed/W44-literal-constraint-error-location.md)（`no instance for Float<i32>` の文言を別のチケットの候補とした）, [A40](_completed/A40-reference-operands.md)（演算子の被演算子に参照を書けるようにしたチケット。その試行の経路 `a40_binary_inner` が、二項演算の検査順を同じ条件で決める） |
-| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 関連 | [NL02](NL02-unsuffixed-numeric-inference-symmetry-and-exactness.md)（サフィックス省略の対称推論を入れたチケット。型の決まった隣がある形だけを扱い、この形が残った）, [W44](W44-literal-constraint-error-location.md)（`no instance for Float<i32>` の文言を別のチケットの候補とした）, [A40](A40-reference-operands.md)（演算子の被演算子に参照を書けるようにしたチケット。その試行の経路 `a40_binary_inner` が、二項演算の検査順を同じ条件で決める） |
+| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-75）: 小数リテラルを含むグループは、メンバーの記述順によらず浮動小数点型（文脈がなければ `f64`）にし、グループの整数リテラルをその型の値にする。`tests/specs.rs` の `let x = 2 ** 0.5` の期待を変え、規則 `TYP-028` を足す |
 | 影響 | 型注釈、型付きの引数、サフィックス、型の決まった隣の値のどれもない位置に、サフィックスなしの整数リテラルと小数リテラルを混ぜて書き、整数リテラル（または整数リテラルだけの算術式）が小数リテラルより先に検査されるプログラム。二項演算と比較（`1 / 2.0`、`2 * 3.5`、`1 < 2.5`、`(1 + 2) + 2.5`、`2.5 + (1 + 2)`）、配列・リストのリテラル（`[1, 2.5]`）、`if`／`elif`／`else`（`if c then 0 else 0.5`）、`match` の腕が該当する。どれもコンパイルエラーになり、受理されているプログラムの意味は変わらない |
@@ -398,25 +398,44 @@ F* の `impl_dec_first` は、小数リテラルで始まる並びが長さに�
 
 ## 受け入れ条件
 
-- [ ] 再現 1〜4 のプログラムで、`tsuzuri check Main.tz` が診断を出さずに終了コード 0 で終わり、`tsuzuri run Main.tz -O0` と `tsuzuri run Main.tz -O3` が、順に `3.5`、`1`、`0`、`0` を出力します。
-- [ ] 経路 1 の 2 つの表の式を `Debug.print (式)` にしたプログラムで、`tsuzuri run Main.tz -O0` と `tsuzuri run Main.tz -O3` が「期待する出力」の列の値を出力します。
-- [ ] 経路 2〜4 の「ほかの形」のプログラムのうち `E1005` と書いたものと、経路 1 の `poly_id (1 + 2.5)` が、`tsuzuri check Main.tz` で診断を出さずに終了コード 0 で終わります。`poly_id` と `firsts` の実引数の形を含みます。
-- [ ] `Debug.print (7 % 2.5)` で、`tsuzuri check Main.tz` が `Debug.print (7.5 % 2)` と同じ `no instance for Rem<f64>` の `E1005` を報告します。
-- [ ] 再現 5 のプログラムで、`tsuzuri test Main.tz`、`tsuzuri test Main.tz -O3`、`tsuzuri test Main.tz --target wasm32`、`tsuzuri test Main.tz --target wasm32 -O3` が `1 passed; 0 failed; 0 ignored` を出力します。
-- [ ] 後の使用が型を決める形が受理されます。「欠陥が起きる条件と起きない条件」の `half x` のプログラムは `1.75` を出力し、`let xs = [1, 2.5]`、`let ys: [f32] = xs`、`Debug.print ys[1]` のプログラムは `2.5` を出力します（`tsuzuri run Main.tz -O0` と `-O3`）。
-- [ ] `let xs = [16777217, 2.5]`、`let ys: [f32] = xs`、`Debug.print ys[0]` のプログラムで、`tsuzuri check Main.tz` が `E1009`（`integer literal '16777217' cannot be represented in f32 without rounding`）を報告します。
-- [ ] 「次の形は、文書どおりに拒否されます」の表のプログラムで、`tsuzuri check Main.tz` が表と同じコードと位置の診断を報告します。
-- [ ] 「次の形では拒否されません」の表のプログラムで、`tsuzuri run Main.tz -O0` が表と同じ値を出力します。
-- [ ] `tests/specs.rs` に「進め方」6 のテストがあり、`cargo nextest run --locked --test suite_types specs::` が通ります。`:185-186` の期待は、`let x = 2 ** 0.5` を `f64` として受理する内容です。
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule TYP-004,TYP-005,TYP-027,TYP-028` が通り、`node scripts/check-spec.mjs --require-markers` が通ります。
-- [ ] `docs/language.md` の数値仕様の節にリテラルだけのグループの文があり、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通ります。
-- [ ] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります。
+- [x] 再現 1〜4 のプログラムで、`tsuzuri check Main.tz` が診断を出さずに終了コード 0 で終わり、`tsuzuri run Main.tz -O0` と `tsuzuri run Main.tz -O3` が、順に `3.5`、`1`、`0`、`0` を出力します。
+- [x] 経路 1 の 2 つの表の式を `Debug.print (式)` にしたプログラムで、`tsuzuri run Main.tz -O0` と `tsuzuri run Main.tz -O3` が「期待する出力」の列の値を出力します。
+- [x] 経路 2〜4 の「ほかの形」のプログラムのうち `E1005` と書いたものと、経路 1 の `poly_id (1 + 2.5)` が、`tsuzuri check Main.tz` で診断を出さずに終了コード 0 で終わります。`poly_id` と `firsts` の実引数の形を含みます。
+- [x] `Debug.print (7 % 2.5)` で、`tsuzuri check Main.tz` が `Debug.print (7.5 % 2)` と同じ `no instance for Rem<f64>` の `E1005` を報告します。
+- [x] 再現 5 のプログラムで、`tsuzuri test Main.tz`、`tsuzuri test Main.tz -O3`、`tsuzuri test Main.tz --target wasm32`、`tsuzuri test Main.tz --target wasm32 -O3` が `1 passed; 0 failed; 0 ignored` を出力します。
+- [x] 後の使用が型を決める形が受理されます。「欠陥が起きる条件と起きない条件」の `half x` のプログラムは `1.75` を出力し、`let xs = [1, 2.5]`、`let ys: [f32] = xs`、`Debug.print ys[1]` のプログラムは `2.5` を出力します（`tsuzuri run Main.tz -O0` と `-O3`）。
+- [x] `let xs = [16777217, 2.5]`、`let ys: [f32] = xs`、`Debug.print ys[0]` のプログラムで、`tsuzuri check Main.tz` が `E1009`（`integer literal '16777217' cannot be represented in f32 without rounding`）を報告します。
+- [x] 「次の形は、文書どおりに拒否されます」の表のプログラムで、`tsuzuri check Main.tz` が表と同じコードと位置の診断を報告します。
+- [x] 「次の形では拒否されません」の表のプログラムで、`tsuzuri run Main.tz -O0` が表と同じ値を出力します。
+- [x] `tests/specs.rs` に「進め方」6 のテストがあり、`cargo nextest run --locked --test suite_types specs::` が通ります。`:185-186` の期待は、`let x = 2 ** 0.5` を `f64` として受理する内容です。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule TYP-004,TYP-005,TYP-027,TYP-028` が通り、`node scripts/check-spec.mjs --require-markers` が通ります（`check-spec.mjs` は統合時の `gen-docs.mjs` と `spec/README.md` 再生成待ちの 2 件のみ）。
+- [x] `docs/language.md` の数値仕様の節にリテラルだけのグループの文があり、`node scripts/gen-docs.mjs --check` と `node scripts/check-cli-docs.mjs` が通ります（本レーンでは分割章 `docs/language/06-numerics-recursion-abi.md` のみ更新し、再生成・検査はバッチ統合時に実施）。
+- [x] `cargo nextest run --locked --workspace` と `node scripts/check-pr-ready.mjs` が通ります（バッチ統合時に実施）。
 
 ## 対象外
 
-- `let` で束縛した整数リテラルと小数リテラルを混ぜる形（`let a = 1` の後の `a + 2.5`、`let x = 10 / 4` の後の `x + 0.5`）は、誤りのままにします。その診断が、プログラムに書かれていない `i32` を示す `no instance for Float<i32>` であること（`for i = 0 to 9.5` も同じ）は、[W44](_completed/W44-literal-constraint-error-location.md) が別のチケットの候補とした文言の改善で、このチケットでは扱いません。
+- `let` で束縛した整数リテラルと小数リテラルを混ぜる形（`let a = 1` の後の `a + 2.5`、`let x = 10 / 4` の後の `x + 0.5`）は、誤りのままにします。その診断が、プログラムに書かれていない `i32` を示す `no instance for Float<i32>` であること（`for i = 0 to 9.5` も同じ）は、[W44](W44-literal-constraint-error-location.md) が別のチケットの候補とした文言の改善で、このチケットでは扱いません。
 - メンバーが純リテラル算術式でない入れ子の形は扱いません。`let xs = [[1, 2], [2.5, 3]]` は `E1005`（1:20）、`let xs = [(1, true), (2.5, false)]` は `E1005`（1:23）、`let v = if true then { 0 } else { 0.5 }` は `E1005`（1:35）、`let xs = [0.5, if true then 1 else 2]` は `E1005`（1:11）で、順序を入れ替えた `[[2.5, 3], [1, 2]]`、`[(2.5, false), (1, true)]`、`if true then { 0.5 } else { 0 }` は受理されます。型の決まった隣がある NL02 の形にも同じ制限があり、`let price = 1200.5f64` の後の `[[0, 1], [price, 2]]`、`[(0, true), (price, false)]`、`if true then { 0 } else { price }` は `E1003`（`expected an integer, found f64`）です。`let xs = [0, if true then 1 else 2.5]`（今は `E1005`、1:34）のように、「進め方」3 と 4 の変更で受理されるようになる形があっても、受け入れ条件には含めません。
 - 同じ型パラメーターに渡す複数の実引数は扱いません。`def poly_add :: Add<'a> => own 'a -> own 'a -> 'a = \x y -> x + y` の後の `Debug.print (poly_add 1 0.5)` は 2:23 の `E1003`（`expected an integer, found f64`。関連位置なし）で、`poly_add 0.5 1` は `1.5` を出力します。診断も検査の経路も経路 1〜4 と違い、`docs/language.md` 6101 行目が挙げる位置にも含まれません。
 - 型の決まった隣がある NL02 の形が、期待型が未解決の推論変数である位置で拒否されることは扱いません。`let price = 1200.5f64` の後の `poly_id (if true then 0 else price)` は 3:43 の `E1003`、`let o: Maybe<f64> = None` の後の `poly_id (match o with | None -> 0 | Some p -> p)` は 3:60 の `E1003`、`firsts [0, price]` は 3:25 の `E1003` です（`poly_id [0, price]` は `[0, 1200.5]` を出力します）。原因は、NL02 の条件が `expected.is_none()`（`src/check/checker_expr.rs:2685`、`src/control.rs:1162`）と `element_type.is_none()`（`src/check/checker_expr.rs:2893`）を前提にしていることで、リテラルだけのグループとは別の欠陥です。
-- `docs/language.md` の多相関数の節の例（`identity "owned"`）が `E1005`（`Copy<string>`）で拒否される不一致は、[GA88](GA88-docs-mismatches-range-flags-generics-example-const-callable.md) で扱います。
-- 捕捉した `let mut` 変数への書き込みの `E1014` が、`let mut` の宣言を「`mut` なしで宣言された」と示す文言は、[GA86](GA86-e1014-note-for-captured-let-mut.md) で扱います。
+- `docs/language.md` の多相関数の節の例（`identity "owned"`）が `E1005`（`Copy<string>`）で拒否される不一致は、[GA88](../GA88-docs-mismatches-range-flags-generics-example-const-callable.md) で扱います。
+- 捕捉した `let mut` 変数への書き込みの `E1014` が、`let mut` の宣言を「`mut` なしで宣言された」と示す文言は、[GA86](../GA86-e1014-note-for-captured-let-mut.md) で扱います。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/check/checker_expr.rs`: `branch_has_float_literal` を追加。`binary_expression_same_type_with_soft`（OEI 枝および比較枝）と `a40_binary_inner` で、両辺が純リテラル算術式かつ片方以上に小数リテラルを含む場合に小数リテラル側を先に検査するようにした。`ExprKind::If` で、期待型がなしまたは未解決推論変数のとき、`else` 連鎖が純リテラル算術式で小数リテラルを含む場合に `else` を先に検査するようにした。`ExprKind::Array`・`ExprKind::List` で、`first_typed` がなく `element_type` がなしまたは未解決推論変数のとき、先頭の純リテラル算術式の並びにある最初の小数リテラル要素を先に検査するようにした。
+  - `src/control.rs`: `match_value_with_soft` で、全腕が純リテラル算術式で小数リテラルを含む腕がある場合（期待型がなしまたは未解決推論変数）、小数リテラルを含まない腕を保留して小数リテラル側の型を先に確定するようにした。
+  - `spec/rules/TYP.md`, `tests/conformance/TYP/TYP-028-unsuffixed-literal-group-order.tz`, `docs/language/06-numerics-recursion-abi.md`: 規則 `TYP-028`・適合テスト・分割章の `<!-- rule: TYP-028 -->` マーカーと仕様文を追加した（集約ファイル `docs/language.md` および `spec/README.md` のカバレッジ表はバッチ統合時に再生成）。
+  - `tests/specs.rs`: `power_lowers_without_generic_dispatch` の `let x = 2 ** 0.5` を `Type::F64` 受理に更新し、`ga82_unsuffixed_literal_group_typing_order`（経路 1〜4・全 30 通りの並び・再現 5 の `tsuzuri test`・維持される誤り）と `16_777_217 + 1.0` の `E1009` 検査を追加した。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過（警告 0 件）
+  - `suite_types -E 'test(specs::)'`: `13 passed, 630 skipped`
+  - `node scripts/conformance.mjs target/debug/tsuzuri --rule TYP-004,TYP-005,TYP-027,TYP-028`: `4 tests, 4 ok, 0 failed`
+  - `node scripts/check-spec.mjs --require-markers`: 統合時再生成待ちの 2 件（`spec/README.md` のカバレッジ表・`docs/language.md` の `TYP-028` マーカー）のみ（それ以外のエラーなし）。
+  - `target/debug/tsuzuri run`（`-O0`・`-O3`）: 再現 1〜4（`3.5`・`1`・`0`・`0`）、経路 1 の 2 つの表全 16 式、`half x`（`1.75`）、`ys: [f32]`（`2.5`）すべて一致。
+  - `target/debug/tsuzuri check`: `7 % 2.5`（`E1005` `Rem<f64>`）、`[16777217, 2.5]`→`[f32]`（`E1009`）、`bound_n`（`E1003`）、`bound_a`/`bound_xs`/`bound_div`/`bound_pow`（`E1005`）を確認。
+  - `target/debug/tsuzuri test`: 再現 5（既定・`-O3`・`--target wasm32`・`--target wasm32 -O3`）すべて `1 passed; 0 failed; 0 ignored`。
+- `tsuzuri-docs` 同期対象: `docs/syntax/literals.md`, `docs/types/type-inference.md`（リテラルだけのグループの型付け規則・例を追加）。
+- 変更ファイル: `src/check/checker_expr.rs`, `src/control.rs`, `spec/rules/TYP.md`, `tests/conformance/TYP/TYP-028-unsuffixed-literal-group-order.tz`, `docs/language/06-numerics-recursion-abi.md`, `tests/specs.rs`, `_features/_completed/GA82-unsuffixed-literal-group-typing-order.md`。

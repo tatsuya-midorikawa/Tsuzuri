@@ -182,8 +182,10 @@ fn power_lowers_without_generic_dispatch() {
     assert!(ir.contains("call double @tsuzuri_math_pow_f64"), "{ir}");
     let ir = accepts("export def p :: i64 -> i64 -> i64 = \\a b -> @checked a ** b");
     assert!(ir.contains("@llvm.smul.with.overflow.i64"), "{ir}");
-    // An integer literal is not a float unless a float type is expected.
-    rejects("let x = 2 ** 0.5\nx", "E1005");
+    // A group holding a decimal literal is typed as floating-point regardless of order (TYP-028);
+    // a previously bound integer literal stays an integer and is rejected.
+    assert_eq!(entry_type("let x = 2 ** 0.5\nx"), Type::F64);
+    rejects("let n = 2\nlet x = n ** 0.5\nx", "E1005");
 }
 
 #[test]
@@ -449,6 +451,148 @@ test \"nl02 exact decimal and symmetric inference\" =
 }
 
 #[test]
+fn ga82_unsuffixed_literal_group_typing_order() {
+    let poly_id = "def poly_id :: own 'a -> 'a = \\x -> x\n";
+    let firsts = "def firsts :: own ['a] -> ['a] = \\xs -> xs\n";
+    for (src, expected_ty) in [
+        ("1 + 2.5", Type::F64),
+        ("1 / 2.0", Type::F64),
+        ("2 * 3.5", Type::F64),
+        ("1 - 2.5", Type::F64),
+        ("-1 + 0.5", Type::F64),
+        ("1 + -2.5", Type::F64),
+        ("2 ** 0.5", Type::F64),
+        ("1 < 2.5", Type::Bool),
+        ("1 == 1.0", Type::Bool),
+        ("(1 + 2) + 2.5", Type::F64),
+        ("2.5 + (1 + 2)", Type::F64),
+        ("(10 / 4) + 0.5", Type::F64),
+        ("0.5 + 10 / 4", Type::F64),
+        ("(1 + 2) < 2.5", Type::Bool),
+        ("2.5 > (1 + 2)", Type::Bool),
+        ("2.5 + 1 + 2", Type::F64),
+        ("0.5 + 10 + 4", Type::F64),
+        ("let xs = [1, 2.5]\nxs[0]", Type::F64),
+        ("let xs = [1, 2, 2.5, 3]\nxs[0]", Type::F64),
+        (
+            "let xs = [|1, 2.5|]\nmatch xs with | h :: _ -> h | [||] -> 0.0",
+            Type::F64,
+        ),
+        ("let c = true\nif c then 0 else 0.5", Type::F64),
+        (
+            "let c = false\nlet d = false\nif c then 0 elif d then 1 else 0.5",
+            Type::F64,
+        ),
+        (
+            "let c = false\nlet d = true\nif c then 0 elif d then 0.5 else 1",
+            Type::F64,
+        ),
+        ("let f = \\c -> if c then 0 else 0.5\nf true", Type::F64),
+        (
+            "let o: Maybe<i32> = None\nmatch o with\n| None -> 0\n| Some _ -> 0.5",
+            Type::F64,
+        ),
+        (
+            "let n = 2\nmatch n with\n| 0 -> 0\n| 1 -> 1\n| _ -> 0.5",
+            Type::F64,
+        ),
+        (&format!("{poly_id}poly_id (1 + 2.5)"), Type::F64),
+        (&format!("{poly_id}(poly_id [1, 2.5])[0]"), Type::F64),
+        (&format!("{firsts}(firsts [1, 2.5])[0]"), Type::F64),
+        (
+            &format!("{poly_id}poly_id (if true then 0 else 0.5)"),
+            Type::F64,
+        ),
+        (
+            &format!(
+                "{poly_id}let o: Maybe<i32> = None\npoly_id (match o with | None -> 0 | Some _ -> 0.5)"
+            ),
+            Type::F64,
+        ),
+        (
+            "def half :: f64 -> f64 = \\x -> x / 2.0\nlet x = 1 + 2.5\nhalf x",
+            Type::F64,
+        ),
+        (
+            "let xs = [1, 2.5]\nlet ys: [f32] = xs\nys[1]",
+            Type::Binary(32),
+        ),
+    ] {
+        assert_eq!(entry_type(src), expected_ty, "{src}");
+        accepts(src);
+    }
+
+    // All 30 sequences of integer/decimal literals of length 1..=4 as arrays and `+` chains.
+    for len in 1..=4 {
+        for mask in 0..(1u32 << len) {
+            let has_dec = mask != 0;
+            let expected_ty = if has_dec {
+                Type::F64
+            } else {
+                Type::Integer(32, true)
+            };
+            let elems: Vec<&str> = (0..len)
+                .map(|i| if (mask >> i) & 1 == 1 { "2.5" } else { "1" })
+                .collect();
+            let arr_src = format!("let xs = [{}]\nxs[0]", elems.join(", "));
+            assert_eq!(entry_type(&arr_src), expected_ty, "{arr_src}");
+            if len >= 2 {
+                let add_src = elems.join(" + ");
+                assert_eq!(entry_type(&add_src), expected_ty, "{add_src}");
+            }
+        }
+    }
+
+    // Runtime check for Repro 5 via `tsuzuri test`.
+    let repro5 = r#"test "integer literal first" =
+    let a = 1 + 2.5
+    let b = [1, 2.5]
+    let c = if false then 0 else 0.5
+    let o: Maybe<i32> = None
+    let d = match o with
+        | Some _ -> 0
+        | None -> 0.5
+    let e = (1 + 2) + 2.5
+    let f = 2.5 + (1 + 2)
+    let g = (10 / 4) + 0.5
+    assert (a == 3.5)
+    assert (b[0] == 1.0 && b[1] == 2.5)
+    assert (c == 0.5)
+    assert (d == 0.5)
+    assert (e == 5.5)
+    assert (f == 5.5)
+    assert (g == 3.0)
+    assert (1 < 2.5)
+"#;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target/scratch")
+        .join(format!("ga82-spec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let main_tz = dir.join("Main.tz");
+    std::fs::write(&main_tz, repro5).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .arg("test")
+        .arg(&main_tz)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Unchanged rejections: bound integers and `%` on float.
+    let rem_err = rejects("7 % 2.5", "E1005");
+    assert!(rem_err.contains("Rem<f64>"), "{rem_err}");
+    rejects("let a = 1\nlet b = a + 2.5\nb", "E1005");
+    rejects("let x = 10 / 4\nx + 0.5", "E1005");
+    rejects("let n = 0\nlet r: f64 = n\nr", "E1003");
+}
+
+#[test]
 fn nl02_unsuffixed_integer_inexact_in_float_is_rejected_with_e1009() {
     for (source, hint) in [
         ("let a: f16 = 2049\na", "'2049hf'"),
@@ -477,6 +621,10 @@ fn nl02_unsuffixed_integer_inexact_in_float_is_rejected_with_e1009() {
         ),
         (
             "def f :: f32 -> f32 = \\x -> x\nlet y = 1.0 + 16_777_217\nf y",
+            "'16777217f'",
+        ),
+        (
+            "def f :: f32 -> f32 = \\x -> x\nlet y = 16_777_217 + 1.0\nf y",
             "'16777217f'",
         ),
         (
