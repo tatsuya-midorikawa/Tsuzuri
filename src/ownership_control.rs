@@ -756,7 +756,13 @@ impl<'a> Checker<'a, '_> {
                 .collect();
             order.sort_unstable();
             let ordered: Vec<usize> = order.into_iter().map(|(_, id)| id).collect();
-            self.drop_events(&ordered, span);
+            self.drop_events(
+                &ordered,
+                Span {
+                    start: span.end,
+                    ..span
+                },
+            );
         }
         for id in ids {
             self.state.locals.remove(id);

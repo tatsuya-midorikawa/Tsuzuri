@@ -22,7 +22,7 @@ use super::model::{
 use crate::cache::Sha256;
 
 /// The version of the encoding. Bump it whenever the encoding or a row of the graph changes.
-pub(crate) const GRAPH_FORMAT: u32 = 3;
+pub(crate) const GRAPH_FORMAT: u32 = 4;
 const MAGIC: &[u8; 8] = b"TZDEPG\0\0";
 const HEADER_BYTES: usize = 8 + 4 + 32 + 32;
 const CHECKSUM_BYTES: usize = 32;

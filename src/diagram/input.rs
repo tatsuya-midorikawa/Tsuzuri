@@ -13,6 +13,7 @@ use crate::kg::store::KgData;
 pub struct Param {
     pub name: String,
     pub ty: String,
+    pub conv: String,
 }
 
 /// A row of `nodes.jsonl`.
@@ -57,6 +58,7 @@ pub struct FactRow {
     pub effects: Vec<String>,
     pub effects_complete: bool,
     pub ownership: Option<Vec<Event>>,
+    pub truncated_ownership: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,6 +214,11 @@ fn symbol(row: &Row<'_>) -> Result<Symbol, DiagramError> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned(),
+            conv: param
+                .get("conv")
+                .and_then(Value::as_str)
+                .unwrap_or("own")
+                .to_owned(),
         })
         .collect();
     let (line, column) = row.position()?;
@@ -285,6 +292,14 @@ fn events(value: Option<&Value>) -> Option<Vec<Event>> {
     )
 }
 
+fn truncated_ownership(value: &Value) -> usize {
+    value
+        .get("truncated")
+        .and_then(|truncated| truncated.get("ownership"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize
+}
+
 fn fact(row: &Row<'_>) -> Result<(String, FactRow), DiagramError> {
     Ok((
         row.string("id")?,
@@ -296,6 +311,7 @@ fn fact(row: &Row<'_>) -> Result<(String, FactRow), DiagramError> {
                 .collect(),
             effects_complete: row.flag("effects_complete"),
             ownership: events(row.value.get("ownership")),
+            truncated_ownership: truncated_ownership(row.value),
         },
     ))
 }
@@ -413,6 +429,7 @@ impl Input {
                     .map(|param| Param {
                         name: param.name.clone(),
                         ty: param.ty.clone(),
+                        conv: param.conv.clone(),
                     })
                     .collect(),
                 result: node.result.clone(),
@@ -472,6 +489,7 @@ impl Input {
                     .map(|param| Param {
                         name: param.name.clone(),
                         ty: param.ty.clone(),
+                        conv: param.conv.clone(),
                     })
                     .collect(),
                 result: node.result.clone(),
@@ -503,6 +521,7 @@ impl Input {
                         effects: fact.effects.clone(),
                         effects_complete: fact.effects_complete,
                         ownership: events(fact.raw.get("ownership")),
+                        truncated_ownership: truncated_ownership(&fact.raw),
                     },
                 )
             })
