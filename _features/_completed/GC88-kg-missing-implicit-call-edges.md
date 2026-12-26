@@ -7,9 +7,9 @@
 | 優先度 | P2（利用者の instance・既定のメソッド・関数制約を使うコードで、呼ばれている関数に「呼び出し元なし」「テストなし」と答える。コンパイルされるプログラムは誤らない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 後続 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G26・G28・PB29・A14 |
-| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 親 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索と、コンパイラとの比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束する辺とテストを足す修正。演算子の呼び出しを `calls` に出さない G26 の D7 は変えない） |

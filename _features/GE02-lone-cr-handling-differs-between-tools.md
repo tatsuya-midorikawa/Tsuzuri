@@ -251,7 +251,7 @@ let cex_trailing_cr () : Lemma (impl_pos unit16 [98; 13] 2 == 1 /\ off_of unit16
 ## 対象外
 
 - キャレットの位置が 10 行目以降とタブの後でずれる件は [GE06](GE06-diagnostic-caret-column-shift.md) で扱います。
-- `tsuzuri fmt` のほかの不具合（空白の誤りと、コンパイラが受理するプログラムの拒否）は [GD93](GD93-formatter-keyword-member-names-and-and-bang.md)・[GC38](GC38-fmt-refuses-accepted-layouts.md)・[GC51](GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
+- `tsuzuri fmt` のほかの不具合（空白の誤りと、コンパイラが受理するプログラムの拒否）は [GD93](_completed/GD93-formatter-keyword-member-names-and-and-bang.md)・[GC38](_completed/GC38-fmt-refuses-accepted-layouts.md)・[GC51](GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
 - `Iter.lines_bytes` などが最後の行の `\r` を捨てる不具合は [GC49](GC49-iter-lines-keep-final-carriage-return.md) で扱います。実行時のデータの行の分割で、ソースの読み方とは別の処理です。
 - VS Code 拡張の `sourcePosition` は変えません。`E0001` の位置（最初の単独の CR）までに単独の CR がないので、言語サーバーと同じ位置になります。
 - `IO.gets` などが実行時の入力から読む CR と、`TensorCodec` が読むテキストの CR の扱いは変えません。

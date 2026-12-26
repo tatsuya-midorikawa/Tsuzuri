@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 関連 | [G24](_completed/G24-tsuzuri-fix.md)（`tsuzuri fix` とラウンドの規則を追加したチケット）, [G22](_completed/G22-diagnostic-v2.md)（`E1021` の修正案の置き場所 D11 と、言語サーバーだけの検証 D12 を決めたチケット）, [G29](_completed/G29-mcp-server.md)（`tz_fix_plan` を追加したチケット）, [GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（`W1001` と `E1040` の `certain` の修正案の中身を直す。`src/fix.rs` は変えない）, [GE09](GE09-e1042-fix-offered-for-temporary-base.md)（`E1042` の `certain` の修正案が別のエラーを作る不具合を、修正案を出す側で直す。`t[[…]][[…]]` を 2 ラウンドで直す動作を、どちらのチケットも保つ）, [GC44](GC44-mcp-root-removed-from-wrong-paths.md)（`src/mcp/check.rs` の `fix_plan` のパスの表示を直す）。どのチケットとも、先に直す順番の制約はない |
+| 関連 | [G24](_completed/G24-tsuzuri-fix.md)（`tsuzuri fix` とラウンドの規則を追加したチケット）, [G22](_completed/G22-diagnostic-v2.md)（`E1021` の修正案の置き場所 D11 と、言語サーバーだけの検証 D12 を決めたチケット）, [G29](_completed/G29-mcp-server.md)（`tz_fix_plan` を追加したチケット）, [GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（`W1001` と `E1040` の `certain` の修正案の中身を直す。`src/fix.rs` は変えない）, [GE09](GE09-e1042-fix-offered-for-temporary-base.md)（`E1042` の `certain` の修正案が別のエラーを作る不具合を、修正案を出す側で直す。`t[[…]][[…]]` を 2 ラウンドで直す動作を、どちらのチケットも保つ）, [GC44](_completed/GC44-mcp-root-removed-from-wrong-paths.md)（`src/mcp/check.rs` の `fix_plan` のパスの表示を直す）。どのチケットとも、先に直す順番の制約はない |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -186,6 +186,6 @@ F* では、最後のアームの入れ子が何段あっても、ラウンド�
 ## 対象外
 
 - 足したアームが内側の `match` に付くこと。G22 の D11 が決めた既知の制限で、`tests/diagnostic_v2.rs` の `nested_inline_match_fix_is_not_verified_here` が確認しています。このチケットの修正後は、直らない修正案として外れます。
-- `certain` の修正案の中身の誤り（[GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)、[GE09](GE09-e1042-fix-offered-for-temporary-base.md)）。どちらも、修正案を出す側を直します。
+- `certain` の修正案の中身の誤り（[GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)、[GE09](GE09-e1042-fix-offered-for-temporary-base.md)）。どちらも、修正案を出す側を直します。
 - 網羅性の判定の誤り（[GA67](_completed/GA67-exhaustiveness-long-bytestring-signature.md)、[GA85](GA85-false-w1003-rest-pattern-intersect-nesting-limit.md)、[GC47](GC47-missing-unreachable-warning-anonymous-union-bigint.md)）。
-- `tz_fix_plan` の `remaining_errors` に `E1036` を数えること（[GC43](GC43-mcp-tz-check-ignores-capabilities.md) の「対象外」）。
+- `tz_fix_plan` の `remaining_errors` に `E1036` を数えること（[GC43](_completed/GC43-mcp-tz-check-ignores-capabilities.md) の「対象外」）。

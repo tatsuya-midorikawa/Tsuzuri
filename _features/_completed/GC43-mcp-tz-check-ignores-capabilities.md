@@ -7,9 +7,9 @@
 | 優先度 | P2（`[capabilities]` を書いたプロジェクトだけで起きる。`build`・`run` は拒否するので、誤ったプログラムは作られない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 後続 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G29・E15 |
-| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 親 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（`tz_check` と `tsuzuri check --json` の比較とソースの読解で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様どおり `check` と同じ答えに直す） |

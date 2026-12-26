@@ -7,9 +7,9 @@
 | 優先度 | P2（A: 利用者のプログラムがコンパイルできなくなる変更で、`api-diff --effective` が `0 breaking` と終了コード 0 を返す。起きるのは、ケースが 2 つ以上のアクティブパターンだけ。B は P3 相当で、変更の数と終了コードは正しい） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 後続 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G19・A19 |
-| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 親 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（A は Lean 4 のモデルと実際のコンパイラの比較で見つけ、別の担当が最初から再現して確かめた。B は A を確かめる途中で見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が `--effective` に約束する比較を実装し、報告の文を直す。行の形と `--json` のキーは変えない） |

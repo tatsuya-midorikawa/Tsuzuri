@@ -7,9 +7,9 @@
 | 優先度 | P2（終わらない関数を、終わると認める。起きるのは、自分自身を引数に取る型の関数値か、関数を入れた `Arc.new_cyclic` を使うときに限られる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 後続 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A20・A54・PR36・PR71 |
-| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 親 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。プログラム 2 と、表の下の 2 行は、起草のときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 から 4 の修正は、ソースの複製に当てて試した。`suite_types` の `effects_` と `suite_stdlib` の `fusion_law` のテストは通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。自分を受け取る型の関数値の呼び出しを、終わらないかもしれない呼び出しとみなす。`i64 -> i64` のような関数値の呼び出しと、その融合は変わらない |

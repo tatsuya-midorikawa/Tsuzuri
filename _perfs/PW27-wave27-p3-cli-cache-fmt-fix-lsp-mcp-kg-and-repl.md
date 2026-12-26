@@ -37,7 +37,7 @@
 
 - `main` の最新の `ci.yml` が成功していること。
 - 着手する子チケットの再現プログラムが、その時点のコンパイラでも再現すること。先行する修正ですでに解消していた場合は、解消したコミットと回帰テストを子チケットに記録して閉じること。
-- 別 Wave にある前提チケット（GC51 は [PW20](PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) の [GC38](../_features/GC38-fmt-refuses-accepted-layouts.md)）を先に `main` へ着地させてから、該当する子チケットに着手すること。
+- 別 Wave にある前提チケット（GC51 は [PW20](_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) の [GC38](../_features/_completed/GC38-fmt-refuses-accepted-layouts.md)）を先に `main` へ着地させてから、該当する子チケットに着手すること。
 - 先行する優先度の Wave（`PW12`〜`PW26`）と同じファイルを変更するチケットは、先行 Wave 側の該当チケットが `main` にマージされた後に着手すること。
 
 ### 停止条件

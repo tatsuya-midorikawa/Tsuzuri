@@ -7,9 +7,9 @@
 | 優先度 | P2（A は、使わないフィールドのある分割代入だけで `tsuzuri fix` がプロジェクト全体で何も直さなくなる。B は、警告なしにプログラムの結果が変わる。ただし、古い関数名と `str`・`int`・`flt`・`strdup` という名前のローカル変数の両方があるときだけ） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 後続 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G24・C15・KS06・E19 |
-| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 親 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（修正案を適用したプログラムを、もう一度検査して実行する調査で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（G24 の D2「`certain` は意味を保つ契約で、違反は出す側の欠陥」に合わせる） |

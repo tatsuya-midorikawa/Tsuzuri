@@ -7,9 +7,9 @@
 | 優先度 | P2（`Drop` を持つ型の欄を読む関数に、効果の属性も契約も付けられない。生成されるコードに誤りはない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 後続 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A20・A21・A31・B07 |
-| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 親 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（効果の検査の規則を、値を捨てる形ごとの小さいプログラムで調べて見つけ、起草の担当が再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、GC35 の修正と一緒に、ソースの複製に当てて試し、受け入れ条件の 3 つのテストが通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が約束する判定に合わせる。新しく拒否されるのは、値を読まないコールバックを `Anchor.read`・`Anchor.read_shared` に渡す関数だけで、実際に `Drop` を実行しうる） |

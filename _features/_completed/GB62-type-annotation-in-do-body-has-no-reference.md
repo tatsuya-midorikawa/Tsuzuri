@@ -7,9 +7,9 @@
 | 優先度 | P2（`do!` を使う `main` という普通のコードで、`--deny-warnings` が非推奨の型の使用を見逃し、できるはずの名前の変更が拒否される） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 後続 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G12・G19・A24・PB35 |
-| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 親 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（言語サーバーの調査で見つけ、別の担当が最初から再現して確かめた。`W1005` の抜けはその確認の中で見つかり、起票のときにもう一度再現した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（`W1005` の対象は文書のとおりで、抜けていた使用が報告されるようになる） |

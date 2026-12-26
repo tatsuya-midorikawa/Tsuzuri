@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 関連 | [G22](_completed/G22-diagnostic-v2.md)（今の `write_quote` を切り出し、テキスト形式の出力を `tests/diagnostic_v2.rs` で固定したチケット）, [G33](_completed/G33-spec-rule-ids-conformance.md)（規則 DIA-007 を定めたチケット）, [GC90](GC90-trap-position-prefix-match.md)（同じ `E2005` の引用で、示す位置そのものが誤る不具合） |
+| 関連 | [G22](_completed/G22-diagnostic-v2.md)（今の `write_quote` を切り出し、テキスト形式の出力を `tests/diagnostic_v2.rs` で固定したチケット）, [G33](_completed/G33-spec-rule-ids-conformance.md)（規則 DIA-007 を定めたチケット）, [GC90](_completed/GC90-trap-position-prefix-match.md)（同じ `E2005` の引用で、示す位置そのものが誤る不具合） |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -216,5 +216,5 @@ val caret_shift : line:pos -> column:pos ->
 
 - 全角文字の後のキャレット。`write_quote` は 1 文字を 1 桁と数えるので、全角文字を 2 桁で表示する端末では、`let x: i64 = /* 日本 */ true` の `true` を指すキャレットが 2 桁左に表示される計算になります（端末での表示は確認していません）。診断の引用で文字の表示幅をどう数えるかを定めた文書はなく、コンパイラは表示幅の表を持ちません。
 - キャレットを診断の範囲の長さだけ並べる表示（`^^^^`）と、複数の行にまたがる範囲の表示。
-- `run` が `E2005` の位置を取り違える不具合（[GC90](GC90-trap-position-prefix-match.md)）、タプル代入の借用エラーの位置がファイルの先頭になる不具合（[GD44](_completed/GD44-tuple-assign-position-and-internal-names-in-diagnostics.md)）、`E1014` の `note:` の内容の誤り（[GA86](GA86-e1014-note-for-captured-let-mut.md)）。
+- `run` が `E2005` の位置を取り違える不具合（[GC90](_completed/GC90-trap-position-prefix-match.md)）、タプル代入の借用エラーの位置がファイルの先頭になる不具合（[GD44](_completed/GD44-tuple-assign-position-and-internal-names-in-diagnostics.md)）、`E1014` の `note:` の内容の誤り（[GA86](GA86-e1014-note-for-captured-let-mut.md)）。
 - LF を伴わない CR の扱い（[GE02](GE02-lone-cr-handling-differs-between-tools.md)）。
