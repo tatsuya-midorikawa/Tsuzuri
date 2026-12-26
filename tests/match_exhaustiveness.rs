@@ -835,3 +835,89 @@ fn a44_byte_string_and_array_rest_exhaustiveness_and_syntax() {
         assert_eq!(err.code, "E0002", "{bad_syntax}\n{}", err.message);
     }
 }
+
+#[test]
+fn ga67_long_bytestring_and_array_patterns_with_rest() {
+    for n in [127usize, 128, 129, 130, 5000] {
+        let bytes = format!("\"{}\"B", "a".repeat(n));
+        let wilds = vec!["_"; n].join(", ");
+        let wilds_split = format!("{}, .., _", vec!["_"; n - 1].join(", "));
+
+        // Exhaustive forms with byte literals and fixed/variadic array patterns.
+        for source in [
+            format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | {bytes} -> 1\n    | [..] -> 2\nf \"\"B\n"
+            ),
+            format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | {bytes} -> 1\n    | [] -> 2\n    | [_, ..] -> 3\nf \"\"B\n"
+            ),
+            format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | [] -> 1\n    | {bytes} -> 2\n    | [_, ..] -> 3\nf \"\"B\n"
+            ),
+            format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | [{wilds}] -> 1\n    | [..] -> 2\nf \"\"B\n"
+            ),
+            format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | [{wilds_split}] -> 1\n    | [..] -> 2\nf \"\"B\n"
+            ),
+            format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | [{wilds}, ..] -> 1\n    | [..] -> 2\nf \"\"B\n"
+            ),
+            format!(
+                "{MAYBE}def f :: ref Maybe<[i8u]> -> i64 = \\m ->\n    match m with\n    | Some {bytes} -> 1\n    | Some [..] -> 2\n    | None -> 3\nf None\n"
+            ),
+            format!(
+                "def f :: (ref [i8u] * bool) -> i64 = \\p ->\n    match p with\n    | ({bytes}, true) -> 1\n    | ([..], _) -> 2\nlet bs = \"\"B\nf (ref bs, false)\n"
+            ),
+        ] {
+            accepts(&source);
+        }
+
+        // Unreachable arms (`W1003`).
+        assert_eq!(
+            unreachable(&format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | [..] -> 1\n    | {bytes} -> 2\nf \"\"B\n"
+            )),
+            [bytes.as_str()]
+        );
+        assert_eq!(
+            unreachable(&format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | [] -> 1\n    | [_, ..] -> 2\n    | {bytes} -> 3\nf \"\"B\n"
+            )),
+            [bytes.as_str()]
+        );
+        let wilds_pat = format!("[{wilds}]");
+        assert_eq!(
+            unreachable(&format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | [] -> 1\n    | [_, ..] -> 2\n    | {wilds_pat} -> 3\nf \"\"B\n"
+            )),
+            [wilds_pat.as_str()]
+        );
+        assert_eq!(
+            unreachable(&format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | [{wilds}] -> 1\n    | {bytes} -> 2\n    | _ -> 3\nf \"\"B\n"
+            )),
+            [bytes.as_str()]
+        );
+        assert_eq!(
+            unreachable(&format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | {bytes} -> 1\n    | [] -> 2\n    | [_, ..] -> 3\n    | _ -> 4\nf \"\"B\n"
+            )),
+            ["_"]
+        );
+
+        // Non-exhaustive forms still report `E1021` with precise witnesses.
+        missing(
+            &format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | {bytes} -> 1\nf \"\"B\n"
+            ),
+            "_",
+        );
+        missing(
+            &format!(
+                "def f :: ref [i8u] -> i64 = \\bs ->\n    match bs with\n    | {bytes} -> 1\n    | [_, ..] -> 2\nf \"\"B\n"
+            ),
+            "[]",
+        );
+    }
+}
