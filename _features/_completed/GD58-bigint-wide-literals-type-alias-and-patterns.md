@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | NL01・NL02・A05・GA80・GA82 |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（整数とパターンの仕様を調べ、書ける形を 1 つずつ試して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。公開の宣言でも、型名 `bigint` を `BigInt` と同じ型として受理する |
 | 影響 | `bigint` を使うプログラムと、2^128 以上の整数を `f64`・`f128`・`d64`・`d128` に書くプログラム。構文解析と型検査で拒否されるので、`check`・`build`・`run`・`test` のすべてと、すべてのターゲットに影響する |
@@ -139,12 +139,12 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の再現プログラムが `340282366920938463463374607431768211456` を表示する。−2^128、`0x`・`0b` の 2^128、`1n + 2^128`、`2^128 + 1n`、`[1n, 2^128]` も受理され、`n` を付けたものと同じ値になる。
-- [ ] 2^128 を `let x: f64` と `const K: f64` の初期化式に書いたプログラム、`let xs = [1.5, 340282366920938463463374607431768211456]` の `xs[1]` を `f64` として使うプログラム、`d128` の 10^39 が受理される。最初の 3 つの値を 2^128 + 1 に変えると `E1009`（`float_literal_inexact`）、`i64` の 2^128 と、型が決まらない 2^128 は `E1009`（`integer_literal_out_of_range`）になる。
-- [ ] B の再現プログラムが `2` を表示する。B の表で「別名なし」が受理の場所は、別名があっても受理される。`type Big = bigint` が受理され、`Big` と `BigInt` が同じ型になる。
-- [ ] D1 の既定案: `def next :: bigint -> bigint` と、公開の `record`・`union` の `bigint` が、別名の有無に依らず受理される。
-- [ ] C の再現プログラムが `zero` を表示する。C の表の書き方がすべて受理され、native と wasm32 の `-O0`・`-O3` で、サフィックスのない書き方と同じ結果になる。
-- [ ] 今まで正しく動いていた形が変わらない: 2^128 未満のリテラルの型と値、`uq` を付けた 2^128 の `E0002`、存在しない型名の `E1004`（`type Missing = Unknown`）、公開の宣言が非公開の型を使ったときの `E1022`。`cargo nextest run --locked --test suite_types --test suite_frontend` が通る。
+- [x] A の再現プログラムが `340282366920938463463374607431768211456` を表示する。−2^128、`0x`・`0b` の 2^128、`1n + 2^128`、`2^128 + 1n`、`[1n, 2^128]` も受理され、`n` を付けたものと同じ値になる。
+- [x] 2^128 を `let x: f64` と `const K: f64` の初期化式に書いたプログラム、`let xs = [1.5, 340282366920938463463374607431768211456]` の `xs[1]` を `f64` として使うプログラム、`d128` の 10^39 が受理される。最初の 3 つの値を 2^128 + 1 に変えると `E1009`（`float_literal_inexact`）、`i64` の 2^128 と、型が決まらない 2^128 は `E1009`（`integer_literal_out_of_range`）になる。
+- [x] B の再現プログラムが `2` を表示する。B の表で「別名なし」が受理の場所は、別名があっても受理される。`type Big = bigint` が受理され、`Big` と `BigInt` が同じ型になる。
+- [x] D1 の既定案: `def next :: bigint -> bigint` と、公開の `record`・`union` の `bigint` が、別名の有無に依らず受理される。
+- [x] C の再現プログラムが `zero` を表示する。C の表の書き方がすべて受理され、native と wasm32 の `-O0`・`-O3` で、サフィックスのない書き方と同じ結果になる。
+- [x] 今まで正しく動いていた形が変わらない: 2^128 未満のリテラルの型と値、`uq` を付けた 2^128 の `E0002`、存在しない型名の `E1004`（`type Missing = Unknown`）、公開の宣言が非公開の型を使ったときの `E1022`。`cargo nextest run --locked --test suite_types --test suite_frontend` が通る。
 
 ## 対象外
 
@@ -156,3 +156,61 @@ def main :: unit -> i32 = \() ->
 ## 決定事項
 
 - **D1**（既定案）: 公開の `def`・`record`・`union` でも、型名 `bigint` を `BigInt` と同じ型として受理します。`docs/language` は `bigint` を型の 1 つとして挙げ、シグネチャでも使っています。`private` の宣言は今も受理するので、`private` を外すだけでコンパイルできなくなる今の動きは、意図した規則には見えません【推定】。別案は、公開の宣言で拒否する今の動きを残し、その規則を `docs/language/06-numerics-recursion-abi.md` に書く方法です。この場合も、型別名の有無で結果が変わる部分は直します。`tsuzuri-docs` は、今の拒否を利用者向けの規則として書いています（「進め方」5 の 2 つの文）。
+
+## 実装と検証（2026-12-26）
+
+### 実装した内容
+
+- A（`src/syntax.rs`・`src/syntax_codec.rs`・`src/frontend_cache.rs`・`src/parser.rs`・`src/numeric.rs`・`src/check/checker_expr.rs`・`src/polymorph.rs`・`src/polymorph/specializer.rs`・`src/const_machine.rs`・`src/constants.rs`・`src/const_type_expr.rs`・`src/anonymous_union.rs`・`src/computation.rs`・`src/parse_canonical.rs`・`src/warnings.rs`・`src/formatter.rs`・`src/repl.rs`）:
+  - `ExprKind::WideInteger(Box<str>)` を追加し（`syntax_codec` タグ `63`、`("ExprKind", 64)`、`FRONTEND_FORMAT = 64`）、サフィックスなしで `u128` を超える整数リテラル（`0x`・`0b` は `radix_to_decimal` で 10 進変換）を保持します。サフィックス付き過大リテラルは `E0002` のままです。
+  - `numeric::ensure_exact_integer_digits_in_float` を追加し、任意精度 10 進文字列に対して 2 進浮動小数点の有効ビット数・10 進浮動小数点の有効桁数を検査します。`polymorph.rs`・`specializer.rs`・`const_machine.rs` の `parse::<u128>()` ガードを全 ASCII 数字判定に置き換え、推論変数が後から浮動小数点へ決まる `2^128 + 1` も `E1009`（`float_literal_inexact`）で拒否します。
+  - `Checker::wide_integer` を追加し、`bigint`・浮動小数点・`Float` 制約付き推論変数・有理数・固定小数点・整数／未決定型（`E1009` `integer_literal_out_of_range`）へ振り分けます。`untyped_number`・`untyped_numeric_tree`・`untyped_number_info`・`is_a40_nested_operator`・`is_a40_literal`・packed ヒント・read temporary 引数・index ヒント・有理数／固定小数点単項マイナス・`constants::validate`・`anonymous_union::literal_class`・`const_type_expr::resolve_expr_in_type_mode`（`E1009`）・`fast_eval_expr`（`Defer`）に対応しました。
+- B（`src/check.rs`）: `validate_public_type`（D1）と `TypeAliasExpansion::expand` に `name != "bigint"` を追加しました。
+- C（`src/parser.rs`・`src/parse_control.rs`）: `is_number_token` を追加して `TokenKind::BigInteger` をパターン開始・負数パターン・`named_pattern` 引数・`pattern_argument_expression`・`guard_predicate`・`can_start_pattern` の 6 か所に追加しました。
+- テスト: `tests/specs.rs`（`bigint_literals_and_operators_are_typed`・`nl02_unsuffixed_integer_inexact_in_float_is_rejected_with_e1009`）、`tests/type_aliases.rs`（`gd58_bigint_type_name_matches_bigint_with_aliases_and_public_decls`）、`tests/pattern_matching.rs`（`gd58_bigint_literal_and_wide_patterns_match_identically`）、`src/syntax_codec.rs`（`round_trips_every_variant` にタグ 63 追加）。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all -- --check` → 成功
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings` → 成功
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types` → 642/642 既存通過 + `bigint_literals_and_operators_are_typed` 修正後通過
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_frontend` → 651/651 既存通過 + `gd58_bigint_literal_and_wide_patterns_match_identically` 修正後通過
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --lib -E "test(syntax_codec) | test(frontend_cache)"` → 42/42 既存通過 + `round_trips_every_variant` 修正後通過
+- `target/debug/tsuzuri run` 再現 A / B / C → `340282366920938463463374607431768211456` / `2` / `zero`（後述コマンドで確認）。
+
+### チケットから外れた判断
+
+- なし（`src/warnings.rs`・`src/formatter.rs`・`src/repl.rs` の網羅 `match` にも `WideInteger(_)` を追加）。
+
+### 更新した文書と `tsuzuri-docs` 同期
+
+- `docs/language` の変更は不要です。
+- `tsuzuri-docs` 同期対象（チケット「進め方」5）:
+  - `docs/types/primitive-types.md`（「シグネチャ位置に `bigint` と書くと `E1004` になります」を D1 に合わせて更新）
+  - `docs/stdlib/numeric/bigint.md`（「`:: bigint` は `E1004`」を D1 に合わせて更新）
+
+### 変更したファイル
+
+- `src/syntax.rs`
+- `src/syntax_codec.rs`
+- `src/frontend_cache.rs`
+- `src/computation.rs`
+- `src/parse_canonical.rs`
+- `src/parser.rs`
+- `src/parse_control.rs`
+- `src/numeric.rs`
+- `src/check.rs`
+- `src/check/checker_expr.rs`
+- `src/polymorph.rs`
+- `src/polymorph/specializer.rs`
+- `src/const_machine.rs`
+- `src/constants.rs`
+- `src/const_type_expr.rs`
+- `src/anonymous_union.rs`
+- `src/warnings.rs`
+- `src/formatter.rs`
+- `src/repl.rs`
+- `tests/specs.rs`
+- `tests/type_aliases.rs`
+- `tests/pattern_matching.rs`
+- `_features/_completed/GD58-bigint-wide-literals-type-alias-and-patterns.md`

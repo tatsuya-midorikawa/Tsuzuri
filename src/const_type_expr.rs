@@ -649,6 +649,20 @@ pub(super) fn resolve_expr_in_type_mode(
         ExprKind::Block { bindings, result } if bindings.is_empty() => {
             resolve_expr_in_type_mode(result, sort, module, names, depth + 1, allow_implicit)
         }
+        ExprKind::WideInteger(_) => {
+            if sort != ExpectedConstSort::I64 {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::TypeMismatch,
+                    "expected a 'bool' constant expression, found an integer literal",
+                    expr.span,
+                ));
+            }
+            Err(Diagnostic::of(
+                DiagnosticKind::IntegerLiteralOutOfRange,
+                "integer literal is out of range for 'i64'",
+                expr.span,
+            ))
+        }
         ExprKind::Integer(mag, suffix) => {
             if sort != ExpectedConstSort::I64 {
                 return Err(Diagnostic::of(
@@ -1683,6 +1697,7 @@ fn fast_eval_expr(
             active,
             depth + 1,
         ),
+        ExprKind::WideInteger(_) => Ok(FastEvalOutcome::Defer),
         ExprKind::Integer(mag, suffix) => {
             if expected == Some(ExpectedConstSort::Bool) {
                 return Ok(FastEvalOutcome::Defer);

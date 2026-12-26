@@ -876,3 +876,83 @@ test "ga80 preserved and unparenthesized active pattern arguments" =
         }
     }
 }
+
+#[test]
+fn gd58_bigint_literal_and_wide_patterns_match_identically() {
+    let p128 = "340282366920938463463374607431768211456";
+    let source = format!(
+        r#"def same :: BigInt -> BigInt -> bool = \a b -> a == b
+
+def classify :: BigInt -> i64 = \v ->
+    match v with
+    | 0n -> 1
+    | 5n -> 2
+    | 6I -> 3
+    | 0xFFn -> 4
+    | -5n -> 5
+    | (-6n) -> 6
+    | {p128}n -> 7
+    | -{p128}n -> 8
+    | 10n | 11n -> 9
+    | _ -> 0
+
+def classify_unsuffixed :: BigInt -> i64 = \v ->
+    match v with
+    | 0 -> 1
+    | 5 -> 2
+    | 6 -> 3
+    | 255 -> 4
+    | -5 -> 5
+    | (-6) -> 6
+    | {p128} -> 7
+    | -{p128} -> 8
+    | 10 | 11 -> 9
+    | _ -> 0
+
+def containers :: Maybe<BigInt> -> i64 = \m ->
+    match m with
+    | Some 5n -> 1
+    | Some -5n -> 2
+    | Some (-6n) -> 3
+    | _ -> 0
+
+def check_guard :: BigInt -> bool = \v ->
+    match v with
+    | 5n -> true
+    | _ -> false
+
+def check_fn_guard :: BigInt -> bool
+fn check_fn_guard v
+    | same 5n v -> true
+    | _ -> false
+
+test "gd58 bigint patterns" =
+    Test.is_true (classify 0n == classify_unsuffixed 0n && classify 0n == 1)
+    Test.is_true (classify 5n == classify_unsuffixed 5n && classify 5n == 2)
+    Test.is_true (classify 6n == classify_unsuffixed 6n && classify 6n == 3)
+    Test.is_true (classify 255n == classify_unsuffixed 255n && classify 255n == 4)
+    Test.is_true (classify (-5n) == classify_unsuffixed (-5n) && classify (-5n) == 5)
+    Test.is_true (classify (-6n) == classify_unsuffixed (-6n) && classify (-6n) == 6)
+    Test.is_true (classify {p128}n == classify_unsuffixed {p128}n && classify {p128}n == 7)
+    Test.is_true (classify (-{p128}n) == classify_unsuffixed (-{p128}n) && classify (-{p128}n) == 8)
+    Test.is_true (classify 11n == classify_unsuffixed 11n && classify 11n == 9)
+    Test.is_true (containers (Some 5n) == 1 && containers (Some (-5n)) == 2 && containers (Some (-6n)) == 3)
+    let matched_list =
+        match [5n, 9n] with
+        | [5n, _] -> true
+        | _ -> false
+    let matched_cons =
+        match [|5n, 9n|] with
+        | 5n :: _ -> true
+        | _ -> false
+    let matched_guard =
+        check_guard 5n && (check_guard 6n == false) && check_fn_guard 5n && (check_fn_guard 6n == false)
+    let 5n = 5n else
+        return ()
+    let matched_if_let =
+        if let 5n = 5n then true else false
+    Test.is_true (matched_list && matched_cons && matched_guard && matched_if_let)
+"#
+    );
+    run_native_and_wasm(&source, 1);
+}

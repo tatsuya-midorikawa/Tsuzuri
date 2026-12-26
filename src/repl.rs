@@ -2373,6 +2373,7 @@ fn free_value_refs(text: &str, active_patterns: &ActivePatterns) -> BTreeSet<Str
         use ExprKind::*;
         match &expr.kind {
             Integer(..)
+            | WideInteger(_)
             | BigInt(_)
             | Float(..)
             | String(_)

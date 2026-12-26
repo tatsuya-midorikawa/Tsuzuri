@@ -207,6 +207,7 @@ pub(super) fn validate(
     }
     match &expression.kind {
         Expr::Integer(..)
+        | Expr::WideInteger(_)
         | Expr::Float(..)
         | Expr::String(_)
         | Expr::ByteString(_)

@@ -378,6 +378,7 @@ pub(super) fn expand(expression: &mut Expr, names: &Names, module: &str) -> Resu
         }
         ExprKind::Interpolated(interpolation) => hole_values(interpolation),
         ExprKind::Integer(..)
+        | ExprKind::WideInteger(_)
         | ExprKind::BigInt(_)
         | ExprKind::Float(..)
         | ExprKind::String(_)

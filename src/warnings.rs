@@ -1013,6 +1013,7 @@ impl TypeReferences<'_> {
                 }
             }
             Integer(..)
+            | WideInteger(_)
             | BigInt(_)
             | Float(..)
             | String(_)

@@ -265,6 +265,7 @@ impl Parser<'_> {
             | ExprKind::QualifiedFunction(_)
             | ExprKind::TypeFunction(..)
             | ExprKind::Integer(..)
+            | ExprKind::WideInteger(_)
             | ExprKind::BigInt(_)
             | ExprKind::Float(..)
             | ExprKind::String(_)

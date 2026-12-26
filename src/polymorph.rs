@@ -4773,10 +4773,8 @@ impl Checker<'_> {
             crate::numeric::fixed_point_literal(value, bits, scale, negative, span)?;
         } else if ty.is_float() {
             crate::numeric::float_literal(value, ty, span)?;
-            if !value.contains(['.', 'e', 'E'])
-                && let Ok(mag) = value.parse::<u128>()
-            {
-                crate::numeric::ensure_exact_integer_in_float(mag, negative, ty, span)?;
+            if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+                crate::numeric::ensure_exact_integer_digits_in_float(value, negative, ty, span)?;
             }
         }
         Ok(())

@@ -509,6 +509,8 @@ fn literal_class(expression: &Expr) -> Option<(LiteralClass, String)> {
     };
     match &operand.kind {
         ExprKind::Integer(value, None) => Some((LiteralClass::Integer, format!("{sign}{value}"))),
+        ExprKind::WideInteger(digits) => crate::numeric::wide_radix_to_decimal(digits)
+            .map(|decimal| (LiteralClass::Integer, format!("{sign}{decimal}"))),
         ExprKind::Float(text, None) => Some((LiteralClass::Float, format!("{sign}{text}"))),
         _ => None,
     }

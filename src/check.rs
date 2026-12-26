@@ -5936,6 +5936,7 @@ fn validate_public_type(
         TypeExprKind::Named(name) => {
             if crate::numeric::primitive(name).is_none()
                 && crate::numeric::fixed_point_bits(name).is_none()
+                && name != "bigint"
             {
                 let info = names.named_type(module, name, expression.span)?.info();
                 if info.visibility == Visibility::Private {
@@ -12301,7 +12302,8 @@ impl TypeAliasExpansion<'_> {
             }
             TypeExprKind::Named(name)
                 if crate::numeric::primitive(name).is_none()
-                    && crate::numeric::fixed_point_bits(name).is_none() =>
+                    && crate::numeric::fixed_point_bits(name).is_none()
+                    && name != "bigint" =>
             {
                 let named = self.names.named_type(module, name, expression.span)?;
                 if let NamedType::Alias(info) = named {

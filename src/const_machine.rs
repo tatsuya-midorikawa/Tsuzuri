@@ -639,11 +639,9 @@ impl<'a> Run<'a, '_> {
                     )?))
                 } else {
                     let bits = crate::numeric::float_literal(value, &expression.ty, span)?;
-                    if !value.contains(['.', 'e', 'E'])
-                        && let Ok(mag) = value.parse::<u128>()
-                    {
-                        crate::numeric::ensure_exact_integer_in_float(
-                            mag,
+                    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+                        crate::numeric::ensure_exact_integer_digits_in_float(
+                            value,
                             false,
                             &expression.ty,
                             span,
@@ -674,11 +672,16 @@ impl<'a> Run<'a, '_> {
                 if *op == UnaryOp::Negate
                     && let K::GenericFloat(value) = &operand.kind
                     && expression.ty.is_float()
-                    && !value.contains(['.', 'e', 'E'])
-                    && let Ok(mag) = value.parse::<u128>()
+                    && !value.is_empty()
+                    && value.bytes().all(|b| b.is_ascii_digit())
                 {
                     crate::numeric::float_literal(value, &expression.ty, span)?;
-                    crate::numeric::ensure_exact_integer_in_float(mag, true, &expression.ty, span)?;
+                    crate::numeric::ensure_exact_integer_digits_in_float(
+                        value,
+                        true,
+                        &expression.ty,
+                        span,
+                    )?;
                 }
                 self.tasks.push(Task::Finish(expression));
                 self.tasks.push(Task::Eval(operand));

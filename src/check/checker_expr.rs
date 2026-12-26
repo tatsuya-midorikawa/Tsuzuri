@@ -1833,6 +1833,11 @@ impl<'a> Checker<'a> {
     ) -> (bool, Option<(u128, bool)>, String) {
         match &expr.kind {
             ExprKind::Integer(val, None) => (false, Some((*val, false)), val.to_string()),
+            ExprKind::WideInteger(digits) => (
+                false,
+                None,
+                crate::numeric::wide_radix_to_decimal(digits).unwrap_or_else(|| digits.to_string()),
+            ),
             ExprKind::Float(text, None) => (true, None, text.clone()),
             ExprKind::Unary(UnaryOp::Negate, inner) => {
                 let (is_flt, int_info, text) = Self::untyped_number_info(inner);
@@ -2543,6 +2548,9 @@ impl<'a> Checker<'a> {
                 false,
                 expression.span,
             )?,
+            ExprKind::WideInteger(digits) => {
+                self.wide_integer(digits, literal_expected, false, expression.span)?
+            }
             ExprKind::Float(value, suffix) => {
                 if let Some(Type::Rational(bits)) = suffix
                     .as_deref()
@@ -2730,6 +2738,14 @@ impl<'a> Checker<'a> {
                 if matches!(operand.kind, ExprKind::BigInt(_)) =>
             {
                 return self.spec_expression(expression, expected);
+            }
+            ExprKind::Unary(UnaryOp::Negate, operand)
+                if matches!(operand.kind, ExprKind::WideInteger(_)) =>
+            {
+                let ExprKind::WideInteger(digits) = &operand.kind else {
+                    unreachable!()
+                };
+                self.wide_integer(digits, literal_expected, true, expression.span)?
             }
             ExprKind::Unary(UnaryOp::Negate, operand)
                 if matches!(operand.kind, ExprKind::Integer(..)) =>
@@ -3454,6 +3470,7 @@ impl<'a> Checker<'a> {
                         if matches!(
                             value.kind,
                             ExprKind::Integer(_, None)
+                                | ExprKind::WideInteger(_)
                                 | ExprKind::Unary(UnaryOp::Negate | UnaryOp::Plus, _)
                         ) =>
                     {
@@ -6079,6 +6096,7 @@ impl<'a> Checker<'a> {
                 }
             }
             ExprKind::Integer(..)
+            | ExprKind::WideInteger(_)
             | ExprKind::Float(..)
             | ExprKind::BigInt(_)
             | ExprKind::Bool(_)
@@ -9149,12 +9167,14 @@ impl<'a> Checker<'a> {
                         sel_uid, 0, sel_ty, pos, expr.span,
                     ));
                 }
-                let is_int_lit = matches!(&expr.kind, ExprKind::Integer(_, None))
-                    || matches!(
-                        &expr.kind,
-                        ExprKind::Unary(UnaryOp::Negate, inner)
-                            if matches!(inner.kind, ExprKind::Integer(_, None))
-                    );
+                let is_int_lit = matches!(
+                    &expr.kind,
+                    ExprKind::Integer(_, None) | ExprKind::WideInteger(_)
+                ) || matches!(
+                    &expr.kind,
+                    ExprKind::Unary(UnaryOp::Negate, inner)
+                        if matches!(inner.kind, ExprKind::Integer(_, None) | ExprKind::WideInteger(_))
+                );
                 let hint = is_int_lit.then_some(Type::I64);
                 let typed = self.expression(expr, hint.as_ref())?;
                 if typed.ty.contains_error() {
@@ -11046,7 +11066,9 @@ impl<'a> Checker<'a> {
                     Some(Type::Rational(bits)) => Some(bits),
                     _ => None,
                 },
-                ExprKind::Integer(_, None) | ExprKind::Float(_, None) => {
+                ExprKind::Integer(_, None)
+                | ExprKind::WideInteger(_)
+                | ExprKind::Float(_, None) => {
                     expected.and_then(|t| match self.inference.resolve(t) {
                         Type::Rational(bits) => Some(bits),
                         _ => None,
@@ -11057,6 +11079,14 @@ impl<'a> Checker<'a> {
             if let Some(bits) = rat_bits {
                 let raw_text = match &operand.kind {
                     ExprKind::Integer(val, _) => val.to_string(),
+                    ExprKind::WideInteger(digits) => crate::numeric::wide_radix_to_decimal(digits)
+                        .ok_or_else(|| {
+                            Diagnostic::of(
+                                DiagnosticKind::IntegerLiteralOutOfRange,
+                                format!("integer literal is outside the range of r{bits}"),
+                                span,
+                            )
+                        })?,
                     ExprKind::Float(text, _) => text.clone(),
                     _ => unreachable!(),
                 };
@@ -11099,6 +11129,10 @@ impl<'a> Checker<'a> {
                         )?),
                         _ => TypedExprKind::GenericInteger(*val, true),
                     };
+                    return self.finish_expression_with_soft(kind, ty, expected, outer_soft, span);
+                }
+                ExprKind::WideInteger(digits) => {
+                    let (kind, ty) = self.wide_integer(digits, Some(&ty), true, span)?;
                     return self.finish_expression_with_soft(kind, ty, expected, outer_soft, span);
                 }
                 ExprKind::Float(text, None) => {
@@ -11461,9 +11495,10 @@ impl<'a> Checker<'a> {
     pub(in crate::check) fn is_a40_nested_operator(expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Binary(op, _, _) => *op != BinaryOp::Pipe,
-            ExprKind::Unary(UnaryOp::Negate, inner) => {
-                !matches!(inner.kind, ExprKind::Integer(..) | ExprKind::BigInt(_))
-            }
+            ExprKind::Unary(UnaryOp::Negate, inner) => !matches!(
+                inner.kind,
+                ExprKind::Integer(..) | ExprKind::WideInteger(_) | ExprKind::BigInt(_)
+            ),
             ExprKind::Unary(UnaryOp::Not | UnaryOp::BitNot, _) => true,
             _ => false,
         }
@@ -11475,6 +11510,7 @@ impl<'a> Checker<'a> {
         }
         match &expr.kind {
             ExprKind::Integer(..)
+            | ExprKind::WideInteger(_)
             | ExprKind::Float(..)
             | ExprKind::BigInt(_)
             | ExprKind::String(_)
@@ -11483,7 +11519,10 @@ impl<'a> Checker<'a> {
             | ExprKind::Char(_)
             | ExprKind::Utf8Char(_) => true,
             ExprKind::Unary(UnaryOp::Negate, inner) => {
-                matches!(inner.kind, ExprKind::Integer(..) | ExprKind::BigInt(_))
+                matches!(
+                    inner.kind,
+                    ExprKind::Integer(..) | ExprKind::WideInteger(_) | ExprKind::BigInt(_)
+                )
             }
             _ => false,
         }
@@ -12299,7 +12338,9 @@ impl<'a> Checker<'a> {
                     Some(Type::Rational(bits)) => Some(bits),
                     _ => None,
                 },
-                ExprKind::Integer(_, None) | ExprKind::Float(_, None) => {
+                ExprKind::Integer(_, None)
+                | ExprKind::WideInteger(_)
+                | ExprKind::Float(_, None) => {
                     child_hint.and_then(|ty| match self.inference.resolve(ty) {
                         Type::Rational(bits) => Some(bits),
                         _ => None,
@@ -12310,6 +12351,14 @@ impl<'a> Checker<'a> {
             if let Some(bits) = rat_bits {
                 let raw_text = match &operand_ast.kind {
                     ExprKind::Integer(val, _) => val.to_string(),
+                    ExprKind::WideInteger(digits) => crate::numeric::wide_radix_to_decimal(digits)
+                        .ok_or_else(|| {
+                            Diagnostic::of(
+                                DiagnosticKind::IntegerLiteralOutOfRange,
+                                format!("integer literal is outside the range of r{bits}"),
+                                expression.span,
+                            )
+                        })?,
                     ExprKind::Float(raw, _) => raw.clone(),
                     _ => unreachable!(),
                 };
@@ -12349,6 +12398,34 @@ impl<'a> Checker<'a> {
                 _ => None,
             });
             match (&operand_ast.kind, fixed_target) {
+                (ExprKind::WideInteger(digits), Some((bits, scale, fixed_ty))) => {
+                    let decimal =
+                        crate::numeric::wide_radix_to_decimal(digits).ok_or_else(|| {
+                            Diagnostic::of(
+                                DiagnosticKind::IntegerLiteralOutOfRange,
+                                format!(
+                                    "integer literal is outside the range of {}",
+                                    fixed_ty.display(&self.types)
+                                ),
+                                expression.span,
+                            )
+                        })?;
+                    let scaled = crate::numeric::fixed_point_literal(
+                        &decimal,
+                        bits,
+                        scale,
+                        true,
+                        expression.span,
+                    )?;
+                    let finished = self.finish_expression_with_soft(
+                        TypedExprKind::Int(scaled),
+                        fixed_ty,
+                        adjusted_expected.as_ref(),
+                        outer_soft,
+                        expression.span,
+                    )?;
+                    return Ok((finished, parent_sibling_stripped));
+                }
                 (ExprKind::Integer(val, None), Some((bits, scale, fixed_ty))) => {
                     let scaled = crate::numeric::fixed_point_literal(
                         &val.to_string(),
@@ -15140,7 +15217,9 @@ impl<'a> Checker<'a> {
 
     pub(in crate::check) fn untyped_number(expression: &Expr) -> bool {
         match &expression.kind {
-            ExprKind::Integer(_, None) | ExprKind::Float(_, None) => true,
+            ExprKind::Integer(_, None) | ExprKind::WideInteger(_) | ExprKind::Float(_, None) => {
+                true
+            }
             ExprKind::Unary(_, value) => Self::untyped_number(value),
             _ => false,
         }
@@ -15149,7 +15228,9 @@ impl<'a> Checker<'a> {
     /// NL02 (D-71): pure unsuffixed literal arithmetic tree containing no variables, calls, or effects.
     pub(in crate::check) fn untyped_numeric_tree(expression: &Expr) -> bool {
         match &expression.kind {
-            ExprKind::Integer(_, None) | ExprKind::Float(_, None) => true,
+            ExprKind::Integer(_, None) | ExprKind::WideInteger(_) | ExprKind::Float(_, None) => {
+                true
+            }
             ExprKind::Unary(UnaryOp::Negate | UnaryOp::Plus, inner) => {
                 Self::untyped_numeric_tree(inner)
             }
@@ -15463,6 +15544,114 @@ impl<'a> Checker<'a> {
             Type::Union(id, _) => self.names.is_anonymous_union(*id),
             _ => false,
         }
+    }
+
+    pub(in crate::check) fn wide_integer(
+        &mut self,
+        digits: &str,
+        expected: Option<&Type>,
+        negative: bool,
+        span: Span,
+    ) -> Result<(TypedExprKind, Type), Diagnostic> {
+        if expected.is_some_and(|ty| self.is_bigint(ty)) {
+            let value = self.bigint_literal(digits, negative, expected, span)?;
+            return Ok((value.kind, value.ty));
+        }
+        let out_of_range = |ty: &Type, types: &TypeContext<'_>| {
+            Diagnostic::of(
+                DiagnosticKind::IntegerLiteralOutOfRange,
+                format!(
+                    "integer literal is outside the range of {}",
+                    ty.display(types)
+                ),
+                span,
+            )
+        };
+        let Some(decimal) = crate::numeric::wide_radix_to_decimal(digits) else {
+            let ty = expected
+                .filter(|ty| {
+                    ty.is_integer()
+                        || ty.is_float()
+                        || matches!(ty, Type::Rational(_) | Type::FixedPoint(..))
+                })
+                .cloned()
+                .unwrap_or(Type::I32);
+            return Err(out_of_range(&ty, &self.types));
+        };
+        let digits = decimal.as_str();
+        if let Some(Type::Rational(bits)) = expected {
+            let pair = crate::numeric::rational_literal(digits, *bits, negative, span)?;
+            return Ok((
+                TypedExprKind::Rational(Box::new(pair)),
+                Type::Rational(*bits),
+            ));
+        }
+        if let Some(ty @ Type::FixedPoint(bits, scale)) = expected {
+            let kind = match **scale {
+                Type::Length(s) => TypedExprKind::Int(crate::numeric::fixed_point_literal(
+                    digits, *bits, s, negative, span,
+                )?),
+                _ => {
+                    return Err(out_of_range(ty, &self.types));
+                }
+            };
+            return Ok((kind, ty.clone()));
+        }
+        if let Some(ty) = expected.filter(|ty| ty.is_float()) {
+            let bits = crate::numeric::float_literal(digits, ty, span)?;
+            crate::numeric::ensure_exact_integer_digits_in_float(digits, negative, ty, span)?;
+            let float = TypedExpr {
+                kind: TypedExprKind::Float(bits),
+                ty: ty.clone(),
+                span,
+            };
+            let kind = if negative {
+                TypedExprKind::Unary(UnaryOp::Negate, Box::new(float))
+            } else {
+                float.kind
+            };
+            return Ok((kind, ty.clone()));
+        }
+        if let Some(ty) = expected
+            && matches!(ty, Type::Infer(_))
+            && self.inference.is_numeric_literal(ty)
+            && let Some(float_class) = self.classes.class_id("Float")
+            && self
+                .constraints
+                .iter()
+                .any(|c| c.class == float_class && self.inference.resolve(&c.ty) == *ty)
+            && !self.constraints.iter().any(|c| {
+                self.inference.resolve(&c.ty) == *ty
+                    && matches!(
+                        self.classes.declared_name(c.class),
+                        "Integer" | "SignedInteger" | "UnsignedInteger"
+                    )
+            })
+        {
+            let float = TypedExpr {
+                kind: TypedExprKind::GenericFloat(digits.to_owned()),
+                ty: ty.clone(),
+                span,
+            };
+            let kind = if negative {
+                TypedExprKind::Unary(UnaryOp::Negate, Box::new(float))
+            } else {
+                float.kind
+            };
+            return Ok((kind, ty.clone()));
+        }
+        let ty = expected
+            .filter(|ty| ty.is_integer())
+            .cloned()
+            .unwrap_or(Type::I32);
+        Err(Diagnostic::of(
+            DiagnosticKind::IntegerLiteralOutOfRange,
+            format!(
+                "integer literal is outside the range of {}",
+                ty.display(&self.types)
+            ),
+            span,
+        ))
     }
 
     pub(in crate::check) fn integer(

@@ -1802,10 +1802,7 @@ impl Parser<'_> {
             TokenKind::LeftBracket | TokenKind::LeftList => return self.collection_pattern(),
             TokenKind::Minus => {
                 self.take();
-                if !matches!(
-                    self.current().kind,
-                    TokenKind::Integer(_) | TokenKind::Float(_)
-                ) {
+                if !is_number_token(&self.current().kind) {
                     return Err(self.error_of(
                         DiagnosticKind::NegativePatternNeedsNumber,
                         "a negative pattern requires a numeric literal",
@@ -1825,6 +1822,7 @@ impl Parser<'_> {
                 )
             }
             TokenKind::Integer(_)
+            | TokenKind::BigInteger(_)
             | TokenKind::Float(_)
             | TokenKind::String(_)
             | TokenKind::ByteString(_)
@@ -1879,6 +1877,7 @@ impl Parser<'_> {
                         | TokenKind::LeftBracket
                         | TokenKind::LeftList
                         | TokenKind::Integer(_)
+                        | TokenKind::BigInteger(_)
                         | TokenKind::Float(_)
                         | TokenKind::String(_)
                         | TokenKind::ByteString(_)

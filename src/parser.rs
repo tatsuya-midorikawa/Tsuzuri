@@ -5324,6 +5324,7 @@ impl Parser<'_> {
             | TokenKind::True
             | TokenKind::False
             | TokenKind::Integer(_)
+            | TokenKind::BigInteger(_)
             | TokenKind::Float(_)
             | TokenKind::String(_)
             | TokenKind::ByteString(_)
@@ -9570,8 +9571,25 @@ impl Parser<'_> {
         let token = self.take();
         let kind = match &token.kind {
             TokenKind::Integer(text) => {
-                let suffix = crate::numeric::literal_parts(text).1.map(str::to_owned);
-                ExprKind::Integer(integer(&token)?, suffix)
+                let (digits, suffix) = crate::numeric::literal_parts(text);
+                if let Ok(value) = parse_u128_digits(digits) {
+                    ExprKind::Integer(value, suffix.map(str::to_owned))
+                } else if suffix.is_none() {
+                    let normalized = if digits.starts_with("0x") || digits.starts_with("0b") {
+                        digits.to_owned()
+                    } else {
+                        let trimmed = digits.trim_start_matches('0');
+                        if trimmed.is_empty() {
+                            "0".to_owned()
+                        } else {
+                            trimmed.to_owned()
+                        }
+                    };
+                    ExprKind::WideInteger(normalized.into_boxed_str())
+                } else {
+                    let _ = integer(&token)?;
+                    unreachable!("integer() fails for oversized suffixed literal")
+                }
             }
             TokenKind::BigInteger(text) => ExprKind::BigInt(text.as_str().into()),
             TokenKind::Float(text) => {
@@ -9917,19 +9935,29 @@ impl Parser<'_> {
     }
 }
 
-fn integer(token: &Token) -> Result<u128, Diagnostic> {
-    let TokenKind::Integer(text) = &token.kind else {
-        unreachable!("integer() is only called for integer tokens")
-    };
-    let (text, _) = crate::numeric::literal_parts(text);
-    let result = if let Some(digits) = text.strip_prefix("0x") {
+fn is_number_token(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Integer(_) | TokenKind::BigInteger(_) | TokenKind::Float(_)
+    )
+}
+
+fn parse_u128_digits(text: &str) -> Result<u128, std::num::ParseIntError> {
+    if let Some(digits) = text.strip_prefix("0x") {
         u128::from_str_radix(digits, 16)
     } else if let Some(digits) = text.strip_prefix("0b") {
         u128::from_str_radix(digits, 2)
     } else {
         text.parse()
+    }
+}
+
+fn integer(token: &Token) -> Result<u128, Diagnostic> {
+    let TokenKind::Integer(text) = &token.kind else {
+        unreachable!("integer() is only called for integer tokens")
     };
-    result.map_err(|_| {
+    let (text, _) = crate::numeric::literal_parts(text);
+    parse_u128_digits(text).map_err(|_| {
         Diagnostic::of(
             DiagnosticKind::IntegerLiteralTooLarge,
             "integer literal is too large",

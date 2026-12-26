@@ -150,6 +150,39 @@ fn bigint_literals_and_operators_are_typed() {
     ] {
         rejects(source, "E1022");
     }
+    // GD58 Part A: unsuffixed integers >= 2^128 accepted as bigint, f64/f128, and d128.
+    let p128 = "340282366920938463463374607431768211456";
+    let hex128 = "0x100000000000000000000000000000000";
+    let bin128 = format!("0b1{}", "0".repeat(128));
+    let p10_39 = format!("1{}", "0".repeat(39));
+    let wide_bigint = format!(
+        "let a: bigint = {p128}\n\
+         let b: bigint = -{p128}\n\
+         let c: bigint = {hex128}\n\
+         let d: bigint = {bin128}\n\
+         let e = 1n + {p128}\n\
+         let f = {p128} + 1n\n\
+         let xs = [1n, {p128}]\n\
+         a == {p128}n && b == -{p128}n && c == a && d == a && e == f && xs[1] == a"
+    );
+    accepts(&wide_bigint);
+    accepts(&format!(
+        "const K: f64 = {p128}\nlet x: f64 = {p128}\nlet y: f128 = {p128}\nlet z: d128 = {p10_39}\nlet xs = [1.5, {p128}]\nlet _: f64 = xs[1]\nx + K"
+    ));
+    // Unconstrained / integer-typed wide unsuffixed literals report E1009; suffixed uq keeps E0002.
+    for source in [
+        format!("let x = {p128}\nx"),
+        format!("let x: i64 = {p128}\nx"),
+    ] {
+        let err = analyze(&source).expect_err(&source);
+        assert_eq!(err.code, "E1009", "{source}: {}", err.message);
+        assert_eq!(err.kind, Some("integer_literal_out_of_range"), "{source}");
+    }
+    rejects(&format!("let x = {p128}uq\nx"), "E0002");
+    rejects(
+        "type Bad = [i64; (340282366920938463463374607431768211456)]",
+        "E1009",
+    );
 }
 
 #[test]
@@ -661,5 +694,17 @@ fn nl02_unsuffixed_integer_inexact_in_float_is_rejected_with_e1009() {
         "def add_d32 :: d32 -> d32 -> d32 = \\a b -> a + b\nlet x = 12345678.0\nadd_d32 x 1.0",
     ] {
         accepts(source);
+    }
+
+    // GD58 Part A: 2^128 + 1 is inexact in f64 directly, in a float array, and in a const.
+    let p128_p1 = "340282366920938463463374607431768211457";
+    for source in [
+        format!("let a: f64 = {p128_p1}\na"),
+        format!("let xs = [1.5, {p128_p1}]\nlet x: f64 = xs[1]\nx"),
+        format!("const K: f64 = {p128_p1}\nK"),
+    ] {
+        let err = analyze(&source).expect_err(&source);
+        assert_eq!(err.code, "E1009", "{source}: {}", err.message);
+        assert_eq!(err.kind, Some("float_literal_inexact"), "{source}");
     }
 }

@@ -3724,11 +3724,9 @@ fn lower_node_with_sink(
                 unreachable!()
             };
             let bits = crate::numeric::float_literal(value, &expression.ty, expression.span)?;
-            if !value.contains(['.', 'e', 'E'])
-                && let Ok(mag) = value.parse::<u128>()
-            {
-                crate::numeric::ensure_exact_integer_in_float(
-                    mag,
+            if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+                crate::numeric::ensure_exact_integer_digits_in_float(
+                    value,
                     true,
                     &expression.ty,
                     expression.span,
@@ -3745,11 +3743,9 @@ fn lower_node_with_sink(
         }
         GenericFloat(value) => {
             let bits = crate::numeric::float_literal(value, &expression.ty, expression.span)?;
-            if !value.contains(['.', 'e', 'E'])
-                && let Ok(mag) = value.parse::<u128>()
-            {
-                crate::numeric::ensure_exact_integer_in_float(
-                    mag,
+            if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) {
+                crate::numeric::ensure_exact_integer_digits_in_float(
+                    value,
                     false,
                     &expression.ty,
                     expression.span,
