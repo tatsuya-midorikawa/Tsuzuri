@@ -312,6 +312,21 @@ def active_grade_loop :: unit -> i64 = \() ->
         acc = acc + active_grade (ref limits) x
     acc
 
+record Loop { step: pure (ref Loop -> i64 -> i64) }
+
+pure def call_loop :: pure (ref Loop -> i64 -> i64) -> ref Loop -> i64 -> i64 = \f self k -> f self k
+
+def spin_value :: i64 -> i64 = \n ->
+    let knot = Loop { step: \self k -> call_loop self.step self (k + 1) }
+    call_loop knot.step (ref knot) n
+
+def spin_loop :: unit -> i64 = \() ->
+    let t = new [i64] (3, \i -> 10 / (1 - i))
+    let mut acc = 0
+    for x in t do
+        acc = acc + spin_value x
+    acc
+
 def ref_mut_consumer :: ref [i64] -> i64 = \xs ->
     let mut acc = 0
     let r = ref mut acc
@@ -350,6 +365,10 @@ test "early exit, drop, traps, and min/max edge cases" =
     match Domain.run (\() -> active_grade_loop ()) with
     | Result.Ok _ -> assert false
     | Result.Error failure -> assert (String.contains "division by zero" failure.message)
+
+    match Domain.run (\() -> spin_loop ()) with
+    | Result.Ok _ -> assert false
+    | Result.Error failure -> assert (String.contains "division by zero" failure.message)
 "#;
     let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
     let trap_body = fn_body(&ir, "trap_map_exists");
@@ -371,6 +390,11 @@ test "early exit, drop, traps, and min/max edge cases" =
     assert!(
         active_body.contains("@tz.alloc(") || active_body.contains("alloca [3 x i64]"),
         "active-pattern index trap must NOT fuse producer with consumer:\n{active_body}"
+    );
+    let spin_body = fn_body(&ir, "spin_loop");
+    assert!(
+        spin_body.contains("@tz.alloc(") || spin_body.contains("alloca [3 x i64]"),
+        "self-calling function value must NOT fuse producer with consumer:\n{spin_body}"
     );
 
     run_native_modes(source);
