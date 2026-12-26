@@ -7762,7 +7762,10 @@ fn effective_api_diff_tells_the_versions_of_a_package_apart() {
         (
             (one.as_str(), token),
             (entry("c1", "two").as_str(), token),
-            (token, token),
+            (
+                "Common::Value.Token (package common 1.0)",
+                "Common::Value.Token (package common 2.0)",
+            ),
             true,
         ),
         // The same type: in both, beside a second version that the library does not use, and

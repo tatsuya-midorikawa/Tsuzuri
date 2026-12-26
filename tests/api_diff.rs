@@ -2322,3 +2322,130 @@ fn api_diff_and_doc_handle_target_conditional_sources_and_cfg() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+#[test]
+fn effective_diff_reports_active_pattern_payload_changes() {
+    let parity = |body: &str| format!("def (|Even|Odd|) :: i64 -> 'T = \\n ->\n    {body}\n");
+    let int_payload = parity("if n % 2 == 0 then Even (n / 2) else Odd");
+    let str_payload = parity("if n % 2 == 0 then Even \"half\" else Odd");
+    let no_payload = parity("if n % 2 == 0 then Even else Odd");
+    let odd_payload = parity("if n % 2 == 0 then Even else Odd (n / 2)");
+    let same_payload = parity("if n % 2 == 0 then Even (n + 1) else Odd");
+
+    // Default (syntactic) mode leaves multi-case active patterns as `'T`.
+    assert!(compare_mode(&int_payload, &str_payload, &[], false).is_empty());
+
+    // Payload type change is 1 breaking change with distinct `old` and `new` text.
+    let (old_dir, new_dir) = (
+        root("ap-old", &[("Main.tz", &int_payload)]),
+        root("ap-new", &[("Main.tz", &str_payload)]),
+    );
+    let report = report_mode(&old_dir, &new_dir, true);
+    assert_eq!(report.changes.len(), 1, "{:?}", report.changes);
+    let change = &report.changes[0];
+    assert!(change.breaking);
+    assert_eq!(change.name, "Main.(|Even|Odd|)");
+    let old_text = change.old.as_deref().unwrap();
+    let new_text = change.new.as_deref().unwrap();
+    assert_ne!(old_text, new_text);
+    assert!(old_text.contains("i64"), "{old_text}");
+    assert!(new_text.contains("string"), "{new_text}");
+
+    // CLI exits with code 1.
+    let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args([
+            "api-diff",
+            "--effective",
+            old_dir.to_str().unwrap(),
+            new_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    std::fs::remove_dir_all(old_dir).unwrap();
+    std::fs::remove_dir_all(new_dir).unwrap();
+
+    // Losing a payload, gaining a payload, and moving a payload between cases.
+    for (label, before, after) in [
+        ("lose", &int_payload, &no_payload),
+        ("gain", &no_payload, &int_payload),
+        ("move", &int_payload, &odd_payload),
+    ] {
+        let lines = compare_mode(before, after, &[], true);
+        assert_eq!(lines, ["breaking changed def Main.(|Even|Odd|)"], "{label}");
+    }
+
+    // Body-only change with identical payloads stays clean.
+    assert!(compare_mode(&int_payload, &same_payload, &[], true).is_empty());
+
+    // Type-variable renaming is ignored; swapping payloads between cases is breaking.
+    let lr = |a: &str, b: &str, first: &str, second: &str| {
+        format!(
+            "def (|L|R|) :: bool -> own '{a} -> own '{b} -> 'T = \\flag x y ->\n    if flag then L {first} else R {second}\n"
+        )
+    };
+    assert!(compare_mode(&lr("a", "b", "x", "y"), &lr("x", "y", "x", "y"), &[], true).is_empty());
+    assert_eq!(
+        compare_mode(&lr("a", "b", "x", "y"), &lr("a", "b", "y", "x"), &[], true),
+        ["breaking changed def Main.(|L|R|)"]
+    );
+}
+
+#[test]
+fn effective_diff_shows_resolved_text_when_written_forms_match() {
+    let report_for = |old_src: &str, new_src: &str| {
+        let (old_dir, new_dir) = (
+            root("resolved-old", &[("Main.tz", old_src)]),
+            root("resolved-new", &[("Main.tz", new_src)]),
+        );
+        let report = report_mode(&old_dir, &new_dir, true);
+        std::fs::remove_dir_all(old_dir).unwrap();
+        std::fs::remove_dir_all(new_dir).unwrap();
+        report
+    };
+
+    // 1. `Copy` loss turns parameter passing into shared borrow.
+    let report = report_for(
+        "record Ticket { number: i64 }\ndef label :: Ticket -> i64 = \\ticket -> ticket.number\n",
+        "record Ticket { number: i64, owner: string }\ndef label :: Ticket -> i64 = \\ticket -> ticket.number\n",
+    );
+    let label = report
+        .changes
+        .iter()
+        .find(|change| change.name == "Main.label")
+        .unwrap();
+    assert!(label.breaking);
+    assert_ne!(label.old, label.new, "{label:?}");
+
+    // 2. Added `Eq<'a>` requirement.
+    let report = report_for(
+        "def same :: ref 'a -> ref 'a -> bool = \\x y -> true\n",
+        "def same :: ref 'a -> ref 'a -> bool = \\x y -> deref x == deref y\n",
+    );
+    assert_eq!(report.changes.len(), 1, "{:?}", report.changes);
+    assert_ne!(report.changes[0].old, report.changes[0].new);
+
+    // 3. Alias change on record field.
+    let report = report_for(
+        "type Id = i64\nrecord User { id: Id }\n",
+        "type Id = i32\nrecord User { id: Id }\n",
+    );
+    let field = report
+        .changes
+        .iter()
+        .find(|change| change.name == "Main.User.id")
+        .unwrap();
+    assert_ne!(field.old, field.new, "{field:?}");
+
+    // 4. Purity proof obligation (`Item::contract`) change sets a note.
+    let report = report_for(
+        "private pure def same :: own 'a -> 'a = \\x -> x\ndef twice :: own 'a -> 'a = \\x -> x\n",
+        "private pure def same :: own 'a -> 'a = \\x -> x\ndef twice :: own 'a -> 'a = \\x -> same x\n",
+    );
+    assert_eq!(report.changes.len(), 1, "{:?}", report.changes);
+    assert!(
+        !report.changes[0].note.is_empty(),
+        "{:?}",
+        report.changes[0]
+    );
+}
