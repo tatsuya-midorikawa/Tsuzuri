@@ -299,3 +299,89 @@ fn nested_then_send parts n =
         let mut jobs = [NestedProducer (sender, parts, n), NestedConsumer receiver]
         Parallel.for_each_chunk 1 run (ref mut jobs)
         result_of (ref jobs[1])
+
+// GB38: producer and consumer communicate across a bounded channel while extra compute-only chunks
+// outnumber the workers; waiting threads must not stack the consumer on top of the producer.
+record PipeShared { tx: DataChannel.Sender<i64>, rx: DataChannel.Receiver<i64>, last: i64, items: i64 }
+
+def pipe_compute :: i64 -> i64 = \n ->
+    let mut x = n
+    for i in 0i64 ..< n do
+        x = (x * 6364136223846793005 + i) ^^^ (x >>> 7)
+    x &&& 1
+
+def pipe_job :: ref PipeShared -> i64 -> ref mut [i64..] -> unit = \s index slot ->
+    let mut sum = 0i64
+    if index == 0 then
+        for i in 1i64 ..= s.items do
+            ignore (DataChannel.send (ref s.tx) (i * 2 + pipe_compute 200000))
+    elif index == s.last then
+        for _i in 0i64 ..< s.items do
+            sum = sum + Maybe.or 0 (DataChannel.recv (ref s.rx)) / 2
+    else
+        sum = pipe_compute 3000000
+    Array.write 0 sum slot
+
+export def pipeline_with_compute :: i64 -> i64 -> i64 = \others items ->
+    match DataChannel.bounded 1 with
+    | (tx, rx) ->
+        let shared = PipeShared { tx: tx, rx: rx, last: others + 1, items: items }
+        let mut out = Array.init (others + 2) (\_i -> 0i64)
+        Parallel.for_each_chunk_with 1 (ref shared) pipe_job (ref mut out)
+        out[others + 1]
+
+record NestShared { tx: DataChannel.Sender<i64>, rx: DataChannel.Receiver<i64> }
+
+def nest_talk :: ref NestShared -> i64 -> ref mut [i64..] -> unit = \s index slot ->
+    if index == 0 then
+        Array.write 0 (Maybe.or 0 (DataChannel.recv (ref s.rx))) slot
+    else
+        ignore (DataChannel.send (ref s.tx) 42)
+
+def nest_outer :: ref NestShared -> i64 -> ref mut [i64..] -> unit = \s index slot ->
+    if index == 0 then
+        Array.write 0 (pipe_compute 2000000) slot
+    else
+        let mut inner = Array.init 2 (\_i -> 0i64)
+        Parallel.for_each_chunk_with 1 s nest_talk (ref mut inner)
+        Array.write 0 inner[0] slot
+
+export def nested_parallel :: i64
+fn nested_parallel =
+    match DataChannel.bounded 1 with
+    | (tx, rx) ->
+        let shared = NestShared { tx: tx, rx: rx }
+        let mut out = Array.init 2 (\_i -> 0i64)
+        Parallel.for_each_chunk_with 1 (ref shared) nest_outer (ref mut out)
+        out[1]
+
+record HelpShared { tx: DataChannel.Sender<i64>, rx: DataChannel.Receiver<i64>, started: ref Atomic<i64>, helped: ref Atomic<i64>, sends: bool }
+
+def help_job :: ref HelpShared -> i64 -> ref mut [i64..] -> unit = \s index slot ->
+    if index == 0 then
+        while Atomic.load s.started == 0 do ()
+        let mut sum = Maybe.or 0 (DataChannel.recv (ref s.rx))
+        if s.sends then
+            sum = sum + Maybe.or 0 (DataChannel.recv (ref s.rx))
+        Array.write 0 sum slot
+    elif index == 1 then
+        Atomic.store s.started 1
+        let mut tries = 0i64
+        while Atomic.load s.helped == 0 && tries < 1000000000 do
+            tries = tries + 1
+        ignore (DataChannel.send (ref s.tx) (if tries < 1000000000 then 1 else -100))
+    elif s.sends then
+        ignore (DataChannel.send (ref s.tx) 10)
+        Atomic.store s.helped 1
+    else
+        Atomic.store s.helped 1
+
+export def helps :: i64 -> i64 = \sends ->
+    match DataChannel.bounded 1 with
+    | (tx, rx) ->
+        let started = Atomic.create 0i64
+        let helped = Atomic.create 0i64
+        let shared = HelpShared { tx: tx, rx: rx, started: ref started, helped: ref helped, sends: sends != 0 }
+        let mut out = Array.init 3 (\_i -> 0i64)
+        Parallel.for_each_chunk_with 1 (ref shared) help_job (ref mut out)
+        out[0]

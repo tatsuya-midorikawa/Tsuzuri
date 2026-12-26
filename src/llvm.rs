@@ -1258,6 +1258,8 @@ mod timer;
 pub(crate) mod tzroutine_stack;
 #[path = "llvm_wait.rs"]
 mod wait;
+#[path = "llvm_waits.rs"]
+mod waits;
 pub(crate) use gpu_host::{
     declares_gpu_runtime, runtime_source as gpu_runtime_source, with_wasm_gpu_host,
     with_wasm_gpu_host_in_place,
@@ -2598,10 +2600,16 @@ pub(crate) fn emit_wasm_build(
     } else {
         ir
     };
+    let ir = if threads {
+        waits::with_chunk_waits(ir)
+    } else {
+        ir
+    };
     if let Some(marks) = marks {
         let numbering = numbering(ir.len() - notes.len());
-        traps::instrument_numbered(ir, module, marks, sources, true, false, numbering)
-            .map(|output| (output, None))
+        let output =
+            traps::instrument_numbered(ir, module, marks, sources, true, false, numbering)?;
+        Ok((output, None))
     } else {
         Ok((
             EmitOutput {

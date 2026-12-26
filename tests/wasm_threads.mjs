@@ -367,6 +367,27 @@ fn bulk = {
         await stopBurners();
       }
       console.log(`WASM threads O${optimization}: three stages on the 3 threads that they need complete on a busy machine`);
+      // GB38: extra compute-only chunks must not cause a waiting thread to stack the consumer on top
+      // of the producer; a nested parallel joiner wakes a channel waiter to help with unstarted work;
+      // and a waiting receiver still helps a compute-only chunk or a fitting single send.
+      for (const [name, args, workers, expected] of [
+        ["pipeline_with_compute", [2n, 3n], 2, 6n],
+        ["pipeline_with_compute", [9n, 3n], 9, 6n],
+        ["nested_parallel", [], 1, 42n],
+        ["nested_parallel", [], 2, 42n],
+        ["helps", [0n], 1, 1n],
+        ["helps", [1n], 1, 11n],
+      ]) {
+        for (let round = 0; round < 20; round++) {
+          const fresh = await createThreadPool(pipedBytes, { workers });
+          try {
+            assert.equal(fresh.call(`tz_${name}`, ...args), expected, `GB38 ${name}(${args}) O${optimization} W${workers} round ${round}`);
+          } finally {
+            await fresh.close();
+          }
+        }
+      }
+      console.log(`WASM threads O${optimization}: GB38 pipeline_with_compute, nested_parallel and helps passed across 20 fresh pools each`);
       // A job that starts a group of its own and then sends what the group computed to a job of the
       // outer group (nested_then_send). The thread that waits for the end of the nested group runs
       // that group's items and no others, as in the native pool, and the group's first item is taken

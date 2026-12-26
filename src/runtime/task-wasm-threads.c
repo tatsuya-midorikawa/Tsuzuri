@@ -32,10 +32,18 @@ typedef struct {
 static Waiting waiting;
 
 /* Every thread runs its own instance of the module, so a WebAssembly global is a thread-local
-   variable that needs no TLS block: the lock that the thread holds, and how many items it runs on
-   top of one another while it waits on channels. */
+   variable that needs no TLS block: the lock that the thread holds, how many items it runs on
+   top of one another while it waits on channels, the send count returned by a generated `waits`
+   function (GB38), and the stack of blocked `recv` waits on this thread. */
 __attribute__((address_space(1))) static uint32_t mutex_held;
 __attribute__((address_space(1))) static uint32_t help_depth;
+__attribute__((address_space(1))) static uint32_t recv_wait_top;
+__attribute__((address_space(1))) uint64_t tsuzuri_waits_sends;
+
+/* Set in waiting.channel_waiters when every thread blocked while unstarted chunks remained:
+   one channel waiter is woken to help with any chunk (GB38). */
+enum { HELP = 1u << 16, PARKED_CAP = 8 };
+#define PARKED_BIT (1ULL << 63)
 
 __attribute__((import_module("tsuzuri_threads"), import_name("spawn_workers")))
 int32_t spawn_workers(int32_t desired);
@@ -53,18 +61,35 @@ static void notify_all(void) {
 }
 
 static void lock(atomic_uint *mutex) {
+    unsigned expected = 0;
+    if (atomic_compare_exchange_strong_explicit(mutex, &expected, 1,
+            memory_order_acquire, memory_order_relaxed)) {
+        return;
+    }
     for (;;) {
         check_failed();
-        unsigned expected = 0;
-        if (atomic_compare_exchange_weak_explicit(mutex, &expected, 1,
-                memory_order_acquire, memory_order_relaxed)) return;
-        __builtin_wasm_memory_atomic_wait32((int *)mutex, 1, -1);
+        unsigned current = atomic_load_explicit(mutex, memory_order_relaxed);
+        if (current == 0) {
+            if (atomic_compare_exchange_weak_explicit(mutex, &current, 2,
+                    memory_order_acquire, memory_order_relaxed)) {
+                return;
+            }
+            continue;
+        }
+        if (current == 1) {
+            if (!atomic_compare_exchange_weak_explicit(mutex, &current, 2,
+                    memory_order_relaxed, memory_order_relaxed)) {
+                continue;
+            }
+        }
+        __builtin_wasm_memory_atomic_wait32((int *)mutex, 2, -1);
     }
 }
 
 static void unlock(atomic_uint *mutex) {
-    atomic_fetch_and_explicit(mutex, 0x80000000u, memory_order_release);
-    __builtin_wasm_memory_atomic_notify((int *)mutex, UINT32_MAX);
+    if (atomic_fetch_and_explicit(mutex, 0x80000000u, memory_order_release) == 2) {
+        __builtin_wasm_memory_atomic_notify((int *)mutex, UINT32_MAX);
+    }
 }
 
 /* With `queue_mutex` held: something that a waiting thread waits for may have happened. Every
@@ -109,14 +134,19 @@ static unsigned thread_count(void) {
         ? atomic_load_explicit(&state.desired, memory_order_relaxed) : 1;
 }
 
+static int has_unstarted(void);
+
 /* With `queue_mutex` held: this thread is about to wait on the epoch with nothing to run. The last
-   thread to block, when a channel waiter is among them, finds the deadlock. */
+   thread to block, when a channel waiter is among them, asks one waiter to help with any chunk if
+   unstarted chunks remain, and otherwise reports the deadlock (GB38). */
 static void register_blocked(int channel) {
     ++waiting.blocked;
     if (channel) ++waiting.channel_waiters;
     if (waiting.channel_waiters && waiting.blocked == thread_count()) {
-        ++waiting.verdicts;
+        int ask = !(waiting.channel_waiters & HELP) && has_unstarted();
+        if (!ask) ++waiting.verdicts;
         progress();
+        if (ask) waiting.channel_waiters = HELP;
     }
 }
 
@@ -158,17 +188,18 @@ static void start_pool(void) {
 
 typedef struct Group {
     void (*run)(void *, uint64_t);
-    uint32_t (*run_result)(void *, uint64_t);
+    uintptr_t (*waits)(void *, uint64_t);
     void *context;
-    /* Fixed once the group is published: a failure does not shrink it. */
+    /* Fixed once the group is published. */
     uint64_t length;
-    /* The next index to claim, taken with fetch_add and without `queue_mutex`: it can run past `length`
-       by the number of threads that lost the race. A failure moves it to `length` (see run_callback). */
+    /* The next index to claim, taken with CAS and without `queue_mutex` while PARKED_BIT is clear.
+       While chunks are parked in `parked[]`, PARKED_BIT is set so lock-free `claim` returns 0. */
     atomic_uint_least64_t next;
-    /* The items that have not finished or been skipped. A thread takes the items that it ran off once,
-       when it stops, so the group is not over until every thread that claimed an item has let go of it. */
+    /* The items that have not finished. A thread takes the items that it ran off once, when it stops,
+       so the group is not over until every thread that claimed an item has let go of it. */
     atomic_uint_least64_t remaining;
-    uint64_t failure;
+    uint64_t parked[PARKED_CAP];
+    uint32_t parked_count;
     struct Group *next_group;
 } Group;
 
@@ -178,41 +209,56 @@ static Group *groups;
 static Group *groups_tail;
 
 /* Claims the next unstarted item of `group` without the lock: 1 and its index, or 0 when the group
-   has none left. Each index goes to one thread, so a claimed item always runs, once. */
+   has none left or has parked items (PARKED_BIT >= length). */
 static int claim(Group *group, uint64_t *index) {
-    if (atomic_load_explicit(&group->next, memory_order_relaxed) >= group->length) return 0;
-    *index = atomic_fetch_add_explicit(&group->next, 1, memory_order_relaxed);
-    return *index < group->length;
-}
-
-/* With `queue_mutex` held: claims an item of the oldest group that has an unstarted one. */
-static Group *claim_oldest(uint64_t *index) {
-    Group *group = groups;
-    while (group && !claim(group, index)) group = group->next_group;
-    return group;
-}
-
-/* Runs item `index` of `group`, which the calling thread claimed. A failure is the cold path: under
-   `queue_mutex` it records the lowest failing index, and the items that no thread has claimed are taken
-   out of the group by one compare-exchange of `next` to `length`, so that none of them starts. Every
-   index below the failing one was claimed before it, because claims only grow. The thread still holds
-   its item, so the group cannot end here. */
-static void run_callback(Group *group, uint64_t index) {
-    uint32_t failed = 0;
-    if (group->run_result) failed = group->run_result(group->context, index);
-    else group->run(group->context, index);
-    if (!failed) return;
-    lock(&state.queue_mutex);
-    if (index < group->failure) {
-        group->failure = index;
-        uint64_t next = atomic_load_explicit(&group->next, memory_order_relaxed);
-        while (next < group->length && !atomic_compare_exchange_weak_explicit(
-                   &group->next, &next, group->length, memory_order_relaxed, memory_order_relaxed)) {}
-        if (next < group->length) {
-            atomic_fetch_sub_explicit(&group->remaining, group->length - next, memory_order_relaxed);
+    uint64_t next = atomic_load_explicit(&group->next, memory_order_relaxed);
+    while (next < group->length) {
+        if (atomic_compare_exchange_weak_explicit(&group->next, &next, next + 1,
+                memory_order_relaxed, memory_order_relaxed)) {
+            *index = next;
+            return 1;
         }
     }
-    unlock_queue();
+    return 0;
+}
+
+/* With `queue_mutex` held: claims an unstarted index even while PARKED_BIT prevents lock-free claims. */
+static int claim_under_lock(Group *group, uint64_t *index) {
+    uint64_t next = atomic_load_explicit(&group->next, memory_order_relaxed);
+    if (!(next & PARKED_BIT)) return claim(group, index);
+    uint64_t raw = next & ~PARKED_BIT;
+    if (raw >= group->length) return 0;
+    *index = raw;
+    atomic_store_explicit(&group->next, next + 1, memory_order_relaxed);
+    return 1;
+}
+
+/* With `queue_mutex` held: takes one parked item of `group`, clearing PARKED_BIT when the last goes. */
+static int take_parked(Group *group, uint64_t *index) {
+    if (!group->parked_count) return 0;
+    *index = group->parked[--group->parked_count];
+    if (!group->parked_count) {
+        atomic_fetch_and_explicit(&group->next, ~PARKED_BIT, memory_order_relaxed);
+    }
+    return 1;
+}
+
+/* With `queue_mutex` held: whether any live group has a parked or unstarted item. */
+static int has_unstarted(void) {
+    for (Group *group = groups; group; group = group->next_group) {
+        if (group->parked_count > 0) return 1;
+        if ((atomic_load_explicit(&group->next, memory_order_relaxed) & ~PARKED_BIT) < group->length) return 1;
+    }
+    return 0;
+}
+
+/* With `queue_mutex` held: claims an item of the oldest group that has a parked or unstarted one. */
+static Group *claim_oldest(uint64_t *index) {
+    Group *group = groups;
+    while (group && !take_parked(group, index) && !claim_under_lock(group, index)) {
+        group = group->next_group;
+    }
+    return group;
 }
 
 /* Runs the items of `group` that this thread can still claim, without the lock; how many it ran. A
@@ -221,7 +267,7 @@ static uint64_t drain(Group *group) {
     uint64_t done = 0, index;
     while (claim(group, &index)) {
         check_failed();
-        run_callback(group, index);
+        group->run(group->context, index);
         ++done;
     }
     return done;
@@ -255,7 +301,7 @@ static int join_one(unsigned *epoch) {
     }
     --waiting.idle;
     unlock_queue();
-    run_callback(group, index);
+    group->run(group->context, index);
     uint64_t done = 1 + drain(group);
     lock(&state.queue_mutex);
     release(group, done, 1);
@@ -263,21 +309,20 @@ static int join_one(unsigned *epoch) {
     return 1;
 }
 
-static uint64_t submit(void (*run)(void *, uint64_t), uint32_t (*run_result)(void *, uint64_t), void *context, uint64_t length) {
+static void submit(void (*run)(void *, uint64_t), uintptr_t (*waits)(void *, uint64_t), void *context, uint64_t length) {
     check_failed();
     start_pool();
-    if (!length) return UINT64_MAX;
+    if (!length) return;
     if (length == 1) {
-        if (run_result) return run_result(context, 0) ? 0 : UINT64_MAX;
         run(context, 0);
-        return UINT64_MAX;
+        return;
     }
     Group group;
     group.run = run;
-    group.run_result = run_result;
+    group.waits = waits;
     group.context = context;
     group.length = length;
-    group.failure = UINT64_MAX;
+    group.parked_count = 0;
     group.next_group = 0;
     // Item 0 is this thread's, taken before the group is published, as in the native pool: no worker
     // can take every item before the thread that waits for the group has started one.
@@ -289,13 +334,21 @@ static uint64_t submit(void (*run)(void *, uint64_t), uint32_t (*run_result)(voi
     groups_tail = &group;
     progress();
     unlock_queue();
-    run_callback(&group, 0);
+    group.run(group.context, 0);
     // The joiner is this thread, so the last item needs no wakeup.
     (void)atomic_fetch_sub_explicit(&group.remaining, 1 + drain(&group), memory_order_acq_rel);
     for (;;) {
         check_failed();
         lock(&state.queue_mutex);
         if (atomic_load_explicit(&group.remaining, memory_order_acquire) == 0) break;
+        uint64_t index;
+        if (take_parked(&group, &index) || claim_under_lock(&group, &index)) {
+            unlock_queue();
+            group.run(group.context, index);
+            uint64_t done = 1 + drain(&group);
+            (void)atomic_fetch_sub_explicit(&group.remaining, done, memory_order_acq_rel);
+            continue;
+        }
         // With nothing of its own group to start, the thread waits for the join, which cannot change
         // a channel. The epoch is read under the lock that saw the group still running.
         unsigned epoch = atomic_load_explicit(&state.epoch, memory_order_acquire);
@@ -312,11 +365,15 @@ static uint64_t submit(void (*run)(void *, uint64_t), uint32_t (*run_result)(voi
     *link = group.next_group;
     if (groups_tail == &group) groups_tail = before;
     unlock_queue();
-    return group.failure;
 }
 
 void tsuzuri_task_parallel(void (*run)(void *, uint64_t), void *context, uint64_t length) {
-    (void)submit(run, 0, context, length);
+    submit(run, 0, context, length);
+}
+
+void tsuzuri_task_parallel_waiting(void (*run)(void *, uint64_t), void *context, uint64_t length,
+                                   uintptr_t (*waits)(void *, uint64_t)) {
+    submit(run, waits, context, length);
 }
 
 void tsuzuri_task_parallel_worker(void (*run)(void *, uint64_t), void *context, uint64_t length) {
@@ -325,7 +382,17 @@ void tsuzuri_task_parallel_worker(void (*run)(void *, uint64_t), void *context, 
     if (!length) return;
     uint64_t workers = thread_count();
     if (length < workers) workers = length;
-    (void)submit(run, 0, context, workers);
+    submit(run, 0, context, workers);
+}
+
+void tsuzuri_task_parallel_worker_waiting(void (*run)(void *, uint64_t), void *context, uint64_t length,
+                                          uintptr_t (*waits)(void *, uint64_t)) {
+    check_failed();
+    start_pool();
+    if (!length) return;
+    uint64_t workers = thread_count();
+    if (length < workers) workers = length;
+    submit(run, waits, context, workers);
 }
 
 /* Mutex.with_lock (F10). The lock word is the first field of a cell: 0 free, 1 held, 2 held and
@@ -377,15 +444,26 @@ typedef struct {
     uint64_t senders;
     uint64_t receivers;
     uint64_t owners;
-    uint64_t reserved;
+    uint64_t kept;
     uint64_t waiters[2];
 } Channel;
 enum { CHANNEL_ITEMS = 80 };
 _Static_assert(sizeof(Channel) == CHANNEL_ITEMS, "channel block layout");
 
+/* Stack record linking every blocked `recv` of the calling thread so a helped `send` can hand off
+   the oldest buffered item without blocking (GB38). */
+typedef struct RecvWait {
+    Channel *channel;
+    void *item;
+    struct RecvWait *prev;
+    uint32_t ready;
+} RecvWait;
+
 static unsigned char *channel_slot(Channel *channel, uint64_t offset) {
     uint64_t stride = channel->item_size ? channel->item_size : 1;
-    return (unsigned char *)channel + CHANNEL_ITEMS + ((channel->head + offset) % channel->capacity) * stride;
+    uint64_t index = channel->head + offset;
+    if (index >= channel->capacity) index -= channel->capacity;
+    return (unsigned char *)channel + CHANNEL_ITEMS + index * stride;
 }
 
 /* With `queue_mutex` held: the state of a channel changed, which matters to the threads that wait on one. */
@@ -396,29 +474,90 @@ static void channel_changed(void) {
 /* How many items a thread runs on top of one another while it waits on channels, which bounds the stack. */
 enum { HELP_DEPTH = 16 };
 
-/* With `queue_mutex` held: runs an unstarted item, of the oldest group that has one, on top of this
-   thread's work, unless a worker is free to take it (an item that runs on top of a waiting one can
-   never end before the waiting one goes on, so a pipeline that needs every stage to run at once
-   would stall if the third stage were stacked on the second while a worker was free to run it).
-   Returns 1 when the lock was released while the item ran, so the caller has to look at its
-   channel again; the lock is held again when it returns. */
-static int help_one(void) {
-    if (waiting.idle != 0 || help_depth >= HELP_DEPTH) return 0;
+static int fits(Channel *channel, uint64_t sends, unsigned threads) {
+    if (!sends || sends > channel->capacity) return 0;
+    uint64_t others = threads > 1 ? threads - 1 : 0;
+    if (others && sends > (UINT64_MAX - 1) / others) return 0;
+    uint64_t need = sends * others;
+    uint64_t used = channel->count + channel->kept;
+    if (used < channel->count || need > channel->capacity + 1 || used > channel->capacity + 1 - need) return 0;
+    channel->kept += sends - 1;
+    return 1;
+}
+
+/* With `queue_mutex` held: while other threads run, claim only a chunk proven not to stall on this
+   waiter (no waits, or counted sends only to `from` that fit in the buffer); park others so free
+   workers take them first (GB38). */
+__attribute__((noinline, minsize))
+static Group *claim_harmless(Channel *from, uint64_t *index, Channel **kept_channel, uint64_t *kept_amount) {
+    unsigned threads = thread_count();
+    for (Group *group = groups; group; group = group->next_group) {
+        if (!group->waits) {
+            if (take_parked(group, index) || claim_under_lock(group, index)) return group;
+            continue;
+        }
+        for (uint32_t i = group->parked_count; i > 0; i--) {
+            uint64_t candidate = group->parked[i - 1];
+            uintptr_t wait = group->waits(group->context, candidate);
+            if (wait == 0 || (from && wait == (uintptr_t)from && fits(from, tsuzuri_waits_sends, threads))) {
+                group->parked[i - 1] = group->parked[--group->parked_count];
+                if (!group->parked_count) {
+                    atomic_fetch_and_explicit(&group->next, ~PARKED_BIT, memory_order_relaxed);
+                }
+                *index = candidate;
+                if (wait != 0) {
+                    *kept_channel = from;
+                    *kept_amount = tsuzuri_waits_sends - 1;
+                }
+                return group;
+            }
+        }
+        while (group->parked_count < PARKED_CAP && claim_under_lock(group, index)) {
+            uintptr_t wait = group->waits(group->context, *index);
+            if (wait == 0 || (from && wait == (uintptr_t)from && fits(from, tsuzuri_waits_sends, threads))) {
+                if (wait != 0) {
+                    *kept_channel = from;
+                    *kept_amount = tsuzuri_waits_sends - 1;
+                }
+                return group;
+            }
+            if (!group->parked_count) {
+                atomic_fetch_or_explicit(&group->next, PARKED_BIT, memory_order_relaxed);
+            }
+            group->parked[group->parked_count++] = *index;
+        }
+    }
+    return 0;
+}
+
+/* With `queue_mutex` held: runs an unstarted item on top of this thread's work when no worker is
+   free, restricting to harmless items while other threads still run (GB38). Returns 1 when the lock
+   was released while the item ran; the lock is held again on return. */
+__attribute__((noinline, minsize))
+static int help_one(Channel *from) {
+    if (help_depth >= HELP_DEPTH) return 0;
+    int last = (waiting.channel_waiters & HELP) != 0 || waiting.blocked + 1 == thread_count();
+    if (!last && waiting.idle != 0) return 0;
     uint64_t index;
-    Group *group = claim_oldest(&index);
+    Channel *kept_channel = 0;
+    uint64_t kept_amount = 0;
+    Group *group = last ? claim_oldest(&index) : claim_harmless(from, &index, &kept_channel, &kept_amount);
     if (!group) return 0;
+    waiting.channel_waiters &= ~HELP;
     ++help_depth;
     unlock_queue();
-    run_callback(group, index);
+    group->run(group->context, index);
     lock(&state.queue_mutex);
+    if (kept_channel) kept_channel->kept -= kept_amount;
     release(group, 1, 0);
     --help_depth;
     return 1;
 }
 
 /* With `queue_mutex` held: helps or waits until something changed. 0: try again; 2: deadlock. */
-static int channel_wait(void) {
-    if (help_one()) return 0;
+__attribute__((noinline, minsize))
+static int channel_wait(Channel *from) {
+    if (help_one(from)) return 0;
     unsigned epoch = atomic_load_explicit(&state.epoch, memory_order_acquire);
     unsigned verdicts = waiting.verdicts;
     register_blocked(1);
@@ -442,7 +581,22 @@ int32_t tsuzuri_channel_send(void *block, const void *item) {
             channel_changed();
             break;
         }
-        if (channel_wait()) { status = 2; break; }
+        int handed = 0;
+        for (RecvWait *wait = (RecvWait *)(uintptr_t)recv_wait_top; wait; wait = wait->prev) {
+            if (wait->channel == channel && !wait->ready) {
+                __builtin_memcpy(wait->item, channel_slot(channel, 0), channel->item_size);
+                if (++channel->head == channel->capacity) channel->head = 0;
+                --channel->count;
+                __builtin_memcpy(channel_slot(channel, channel->count), item, channel->item_size);
+                ++channel->count;
+                wait->ready = 1;
+                channel_changed();
+                handed = 1;
+                break;
+            }
+        }
+        if (handed) break;
+        if (channel_wait(0)) { status = 2; break; }
     }
     unlock_queue();
     return status;
@@ -452,17 +606,26 @@ int32_t tsuzuri_channel_send(void *block, const void *item) {
 int32_t tsuzuri_channel_recv(void *block, void *item) {
     Channel *channel = block;
     int32_t status = 0;
+    RecvWait wait = { channel, item, (RecvWait *)(uintptr_t)recv_wait_top, 0 };
     lock(&state.queue_mutex);
     for (;;) {
+        if (wait.ready) break;
         if (channel->count > 0) {
             __builtin_memcpy(item, channel_slot(channel, 0), channel->item_size);
-            channel->head = (channel->head + 1) % channel->capacity;
+            if (++channel->head == channel->capacity) channel->head = 0;
             --channel->count;
             channel_changed();
             break;
         }
         if (channel->senders == 0) { status = 1; break; }
-        if (channel_wait()) { status = 2; break; }
+        recv_wait_top = (uint32_t)(uintptr_t)&wait;
+        int dead = channel_wait(channel);
+        recv_wait_top = (uint32_t)(uintptr_t)wait.prev;
+        if (dead) {
+            if (wait.ready) break;
+            status = 2;
+            break;
+        }
     }
     unlock_queue();
     return status;
