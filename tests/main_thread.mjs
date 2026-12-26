@@ -229,6 +229,128 @@ try {
   } else {
     console.log(`main_thread: the bundled toolchain is not at ${bundledClang}; its case is skipped`);
   }
+
+  // GB37: a GCD completion handler that wakes Channel.recv through a shared anchor, and a worker
+  // thread that posts to the main run loop and waits on Channel.recv, must not falsely deadlock;
+  // a post that ends without sending and a call from the main thread itself still trap.
+  const gcdProj = join(scratch, "gb37-gcd");
+  mkdirSync(gcdProj);
+  writeFileSync(
+    join(gcdProj, "Main.tz"),
+    [
+      "@trusted",
+      'extern "dispatch_get_global_queue" def global_queue :: i64 -> i64u -> i64',
+      "@trusted",
+      'extern "dispatch_async_f" def async_f :: i64 -> i64 -> (i64 -> unit) -> unit',
+      "",
+      "def on_done :: i64 -> unit = \\token ->",
+      "    let _ = Anchor.read_shared (\\(inbox: ref Channel<i64>) -> Channel.send inbox 42) token",
+      "    ()",
+      "",
+      "def main :: unit -> i32 = \\() ->",
+      "    let results: Channel<i64> = Channel.make 1",
+      "    let inbox = Anchor.create_shared (Channel.share results)",
+      "    async_f (global_queue 0 0i64u) (Anchor.shared_token (ref inbox)) on_done",
+      "    do! IO.puts (Maybe.or 0 (Channel.recv results))",
+      "    0",
+      "",
+    ].join("\n"),
+  );
+  for (const [label, extra] of [
+    ["-O0", ["-O0"]],
+    ["-O3", ["-O3"]],
+    ["fast", ["--backend", "fast"]],
+  ]) {
+    const exe = join(scratch, `gb37-gcd-${label}`);
+    must(compiler, ["build", gcdProj, ...extra, "-o", exe], { env });
+    for (let i = 0; i < 20; i++) {
+      const res = must(exe, [], { env, timeout: 15_000 });
+      assert.equal(res.stdout, "42\n", `gb37 gcd ${label} iter ${i}`);
+      assert.equal(res.stderr, "", `gb37 gcd ${label} iter ${i}`);
+    }
+    ran += 1;
+  }
+
+  const askProj = join(scratch, "gb37-ask");
+  mkdirSync(askProj);
+  writeFileSync(
+    join(askProj, "Main.tz"),
+    [
+      "export def ask_main :: i64 -> i64",
+      "fn ask_main n =",
+      "    let answers: Channel<i64> = Channel.make 1",
+      "    let reply = Channel.share answers",
+      "    MainThread.post (Owned.function (\\() -> Channel.send reply (n + 1)))",
+      "    Maybe.or 0 (Channel.recv answers)",
+      "",
+      "export def ask_main_no_send :: i64 -> i64",
+      "fn ask_main_no_send _ =",
+      "    let answers: Channel<i64> = Channel.make 1",
+      "    MainThread.post (Owned.function (\\() -> ()))",
+      "    Maybe.or 0 (Channel.recv answers)",
+      "",
+      "export def ask_main_forever :: i64 -> i64",
+      "fn ask_main_forever n =",
+      "    let answers: Channel<i64> = Channel.make 1",
+      "    let reply = Channel.share answers",
+      "    MainThread.after 9223372036854775807 (Owned.function (\\() -> Channel.send reply (n + 1)))",
+      "    Maybe.or 0 (Channel.recv answers)",
+      "",
+    ].join("\n"),
+  );
+  const askHost = join(scratch, "gb37-ask-host.c");
+  writeFileSync(
+    askHost,
+    [
+      "#include <CoreFoundation/CoreFoundation.h>",
+      "#include <pthread.h>",
+      "#include <stdint.h>",
+      "#include <stdio.h>",
+      "#include <string.h>",
+      '#include "lib.h"',
+      "static int64_t g_answer;",
+      "static int g_mode;",
+      "static void *worker(void *arg) {",
+      "    (void)arg;",
+      "    g_answer = g_mode == 1 ? tz_ask_main_no_send(0) : g_mode == 2 ? tz_ask_main_forever(41) : tz_ask_main(41);",
+      "    CFRunLoopStop(CFRunLoopGetMain());",
+      "    return NULL;",
+      "}",
+      "int main(int argc, char **argv) {",
+      "    if (argc > 1 && strcmp(argv[1], \"on_main\") == 0) {",
+      "        printf(\"%lld\\n\", (long long)tz_ask_main(41));",
+      "        return 0;",
+      "    }",
+      "    g_mode = (argc > 1 && strcmp(argv[1], \"no_send\") == 0) ? 1 : (argc > 1 && strcmp(argv[1], \"forever\") == 0) ? 2 : 0;",
+      "    pthread_t th;",
+      "    pthread_create(&th, NULL, worker, NULL);",
+      "    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 5.0, false);",
+      "    pthread_join(th, NULL);",
+      "    printf(\"%lld\\n\", (long long)g_answer);",
+      "    return 0;",
+      "}",
+      "",
+    ].join("\n"),
+  );
+  const askHeader = join(askProj, "lib.h");
+  must(compiler, ["build", askProj, "--emit", "header", "-o", askHeader], { env });
+  for (const optimization of ["-O0", "-O3"]) {
+    const askObj = join(scratch, `gb37-ask${optimization}.o`);
+    const askExe = join(scratch, `gb37-ask${optimization}`);
+    must(compiler, ["build", askProj, "--emit", "object", optimization, "-o", askObj], { env });
+    must(clang, ["-std=c11", "-O1", "-pthread", "-mmacosx-version-min=12.0", ...sysroot, `-I${askProj}`, askHost, askObj, "-framework", "CoreFoundation", "-o", askExe]);
+    for (let i = 0; i < 20; i++) {
+      const res = must(askExe, [], { env, timeout: 15_000 });
+      assert.equal(res.stdout, "42\n", `gb37 ask_main ${optimization} iter ${i}`);
+      assert.equal(res.stderr, "", `gb37 ask_main ${optimization} iter ${i}`);
+    }
+    for (const bad of ["no_send", "on_main", "forever"]) {
+      const dead = run(askExe, [bad], { env, timeout: 15_000 });
+      assert.notEqual(dead.status, 0, `gb37 ask_main ${bad} ${optimization}`);
+      assert.match(dead.stderr, /all tzroutines are asleep - deadlock!/, `gb37 ask_main ${bad} ${optimization}`);
+    }
+    ran += 3;
+  }
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

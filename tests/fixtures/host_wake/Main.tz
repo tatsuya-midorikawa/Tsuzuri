@@ -1,0 +1,144 @@
+// GB37: a host thread that has not joined the runtime wakes waits through a shared anchor
+// (while alive, and after release when it extracted a wake-capable value), while true deadlocks
+// still trap.
+
+@trusted
+extern "gb37_spawn_delayed" def spawn_delayed :: (i64 -> unit) -> i64 -> unit
+@trusted
+extern "gb37_reset_taken" def reset_taken :: unit -> unit
+@trusted
+extern "gb37_wait_taken" def wait_taken :: unit -> unit
+@trusted
+extern "gb37_taken" def taken :: i64 -> i64
+
+def on_send :: i64 -> unit = \token ->
+    let _ = Anchor.read_shared (\(inbox: ref Channel<i64>) -> Channel.send inbox 42) token
+    ()
+
+def on_take_and_send :: i64 -> unit = \token ->
+    match Anchor.read_shared (\(inbox: ref Channel<i64>) -> Channel.share inbox) token with
+    | Result.Ok answers ->
+        let value = taken 42
+        Channel.send answers value
+    | Result.Error _ -> ()
+
+def on_wg :: i64 -> unit = \token ->
+    let _ = Anchor.read_shared (\(group: ref WaitGroup) -> WaitGroup.done group) token
+    ()
+
+def on_dchan :: i64 -> unit = \token ->
+    let _ = Anchor.read_shared (\(tx: ref DataChannel.Sender<i64>) -> { let _ = DataChannel.send tx 42; () }) token
+    ()
+
+def on_sem :: i64 -> unit = \token ->
+    let _ = Anchor.read_shared (\(sem: ref Semaphore) -> Semaphore.release sem 1) token
+    ()
+
+record Gate {
+    cond: Cond,
+    lock: Arc<Mutex<i64>>,
+}
+
+def on_cond :: i64 -> unit = \token ->
+    let _ = Anchor.read_shared (\(gate: ref Gate) -> {
+        Mutex.with_lock (Arc.get (ref gate.lock)) (\(v: ref mut i64) -> { deref v = 42 });
+        Cond.signal (ref gate.cond)
+    }) token
+    ()
+
+def scene_fetch :: unit -> i32 = \() ->
+    let answers: Channel<i64> = Channel.make 1
+    let inbox = Anchor.create_shared (Channel.share answers)
+    spawn_delayed on_send (Anchor.shared_token (ref inbox))
+    Maybe.or 0 (Channel.recv answers) as i32
+
+def scene_fetch_after_release :: unit -> i32 = \() ->
+    reset_taken ()
+    let answers: Channel<i64> = Channel.make 1
+    let token = Anchor.detach_shared (Anchor.create_shared (Channel.share answers))
+    spawn_delayed on_take_and_send token
+    wait_taken ()
+    let _ = Anchor.release_shared token
+    Maybe.or 0 (Channel.recv answers) as i32
+
+def scene_waitgroup :: unit -> i32 = \() ->
+    let group = WaitGroup.create ()
+    WaitGroup.add (ref group) 1
+    let inbox = Anchor.create_shared (WaitGroup.share (ref group))
+    spawn_delayed on_wg (Anchor.shared_token (ref inbox))
+    WaitGroup.wait (ref group)
+    42
+
+def scene_select :: unit -> i32 = \() ->
+    let a: Channel<i64> = Channel.make 1
+    let b: Channel<i64> = Channel.make 1
+    let inbox = Anchor.create_shared (Channel.share a)
+    spawn_delayed on_send (Anchor.shared_token (ref inbox))
+    select
+    | recv v from a -> Maybe.or 0 v as i32
+    | recv v from b -> Maybe.or 0 v as i32
+
+def scene_datachannel :: unit -> i32 = \() ->
+    let (tx, rx): DataChannel.Sender<i64> * DataChannel.Receiver<i64> = DataChannel.bounded 1
+    let inbox = Anchor.create_shared tx
+    spawn_delayed on_dchan (Anchor.shared_token (ref inbox))
+    match DataChannel.recv rx with
+    | Maybe.Some v -> v as i32
+    | Maybe.None -> 0
+
+def scene_semaphore :: unit -> i32 = \() ->
+    let sem = Semaphore.create 1
+    Semaphore.acquire (ref sem) 1
+    let inbox = Anchor.create_shared (Semaphore.share (ref sem))
+    spawn_delayed on_sem (Anchor.shared_token (ref inbox))
+    Semaphore.acquire (ref sem) 1
+    42
+
+def scene_cond :: unit -> i32 = \() ->
+    let gate = Gate { cond: Cond.create (), lock: Arc.new (Mutex.create 0i64) }
+    let inbox = Anchor.create_shared (Gate { cond: Cond.share (ref gate.cond), lock: Arc.share (ref gate.lock) })
+    spawn_delayed on_cond (Anchor.shared_token (ref inbox))
+    Cond.wait_with (ref gate.cond) (Arc.get (ref gate.lock)) (\(v: ref i64) -> deref v > 0) (\(v: ref mut i64) -> deref v) as i32
+
+def scene_tzroutine_recv :: unit -> i32 = \() ->
+    let answers: Channel<i64> = Channel.make 1
+    let inbox = Anchor.create_shared (Channel.share answers)
+    let out = Arc.new (Atomic.create 0i64)
+    let out_child = Arc.share (ref out)
+    tzroutine {
+        Atomic.store (Arc.get (ref out_child)) (Maybe.or 0 (Channel.recv answers))
+    }
+    spawn_delayed on_send (Anchor.shared_token (ref inbox))
+    // Drop inbox only after the tzroutine has received; wait via a second channel for completion.
+    let done: Channel<i64> = Channel.make 1
+    let done_child = Channel.share done
+    tzroutine {
+        while Atomic.load (Arc.get (ref out)) == 0 do
+            Routine.yield ()
+        Channel.send done_child 42
+    }
+    Maybe.or 0 (Channel.recv done) as i32
+
+def scene_deadlock_plain :: unit -> i32 = \() ->
+    let ch: Channel<i64> = Channel.make 0
+    Maybe.or 0 (Channel.recv ch) as i32
+
+def scene_deadlock_after_release :: unit -> i32 = \() ->
+    let token = Anchor.detach_shared (Anchor.create_shared 1i64)
+    let _ = Anchor.release_shared token
+    let ch: Channel<i64> = Channel.make 0
+    Maybe.or 0 (Channel.recv ch) as i32
+
+def main :: Array<string> -> i32 = \args ->
+    let has_arg = Array.len args > 0
+    if has_arg && args[0] == "fetch" then scene_fetch ()
+    elif has_arg && args[0] == "fetch_after_release" then scene_fetch_after_release ()
+    elif has_arg && args[0] == "waitgroup" then scene_waitgroup ()
+    elif has_arg && args[0] == "select" then scene_select ()
+    elif has_arg && args[0] == "datachannel" then scene_datachannel ()
+    elif has_arg && args[0] == "semaphore" then scene_semaphore ()
+    elif has_arg && args[0] == "cond" then scene_cond ()
+    elif has_arg && args[0] == "tzroutine_recv" then scene_tzroutine_recv ()
+    elif has_arg && args[0] == "deadlock_plain" then scene_deadlock_plain ()
+    elif has_arg && args[0] == "deadlock_after_release" then scene_deadlock_after_release ()
+    else 2

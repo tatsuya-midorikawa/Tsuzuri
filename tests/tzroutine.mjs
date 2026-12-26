@@ -656,6 +656,33 @@ bump ()
       assert.match(after.stderr, /a callback was called after main returned/);
       runs += 2;
     }
+
+    // GB37: a host thread that wakes a parked wait through a shared anchor (alive, or after
+    // release when it extracted a wake-capable value) is not falsely reported as deadlocked, while
+    // true deadlocks still trap.
+    const hostWake = join(temporary, "host-wake");
+    mkdirSync(hostWake);
+    writeFileSync(join(hostWake, "Main.tz"), readFileSync(join(root, "tests/fixtures/host_wake/Main.tz"), "utf8"));
+    const hwHost = join(temporary, "host-wake-host.o");
+    execute(process.env.TSUZURI_CLANG ?? "clang", ["-c", "-O2", "-pthread", join(root, "tests/fixtures/host_wake/host.c"), "-o", hwHost]);
+    for (const optimization of ["-O0", "-O3"]) {
+      const exe = join(temporary, `host-wake${optimization}`);
+      cli(["build", hostWake, optimization, "--link", hwHost, "-l", "pthread", "-o", exe]);
+      for (const procs of ["1", "4"]) {
+        for (const mode of ["fetch", "fetch_after_release", "waitgroup", "select", "datachannel", "semaphore", "cond", "tzroutine_recv"]) {
+          const run = spawnSync(exe, [mode], { encoding: "utf8", timeout: 30_000, env: { ...process.env, TSUZURI_MAXPROCS: procs } });
+          assert.equal(run.status, 42, `host_wake ${mode} ${optimization} P${procs}\n${run.stderr}`);
+          assert.equal(run.stderr, "", `host_wake ${mode} ${optimization} P${procs}`);
+          runs++;
+        }
+      }
+      for (const mode of ["deadlock_plain", "deadlock_after_release"]) {
+        const dead = spawnSync(exe, [mode], { encoding: "utf8", timeout: 30_000 });
+        assert.notEqual(dead.status, 0, `host_wake ${mode} ${optimization}`);
+        assert.match(dead.stderr, /all tzroutines are asleep - deadlock!/, `host_wake ${mode} ${optimization}`);
+        runs++;
+      }
+    }
   }
 
   // TZ05 / W11: Time.msleep in a tzroutine waits without its thread (the hook of os.c): a watcher

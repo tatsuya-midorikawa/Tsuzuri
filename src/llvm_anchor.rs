@@ -1,4 +1,5 @@
 use super::*;
+use crate::check::TypeContext;
 
 const ANCHOR_CREATE: &str = "declare i64 @tsuzuri_tz_anchor_create(ptr, ptr, ptr, ptr, ptr)";
 const ANCHOR_BEGIN: &str = "declare i32 @tsuzuri_tz_anchor_begin(i64, ptr, i32, ptr)";
@@ -6,9 +7,59 @@ const ANCHOR_END: &str = "declare i32 @tsuzuri_tz_anchor_end(i64, i32)";
 const ANCHOR_RELEASE: &str = "declare void @tsuzuri_tz_anchor_release(i64)";
 const ANCHOR_CREATE_SHARED: &str =
     "declare i64 @tsuzuri_tz_anchor_create_shared(ptr, ptr, ptr, ptr, ptr)";
-const ANCHOR_BEGIN_SHARED: &str = "declare i32 @tsuzuri_tz_anchor_begin_shared(i64, ptr, ptr)";
+const ANCHOR_BEGIN_SHARED: &str = "declare i32 @tsuzuri_tz_anchor_begin_shared(i64, ptr, ptr, ptr)";
+const ANCHOR_END_SHARED: &str = "declare void @tsuzuri_tz_anchor_end_shared(i64, ptr)";
+const ANCHOR_JOINS: &str = "declare void @tsuzuri_tz_anchor_joins()";
 const ANCHOR_DETACH: &str = "declare void @tsuzuri_tz_anchor_detach(i64)";
 const ANCHOR_RELEASE_SHARED: &str = "declare i32 @tsuzuri_tz_anchor_release_shared(i64)";
+
+/// Whether a value of `ty` may carry something that can wake a parked wait after a shared anchor
+/// read ends (a std handle/sync record, closure, reference-counted block, handle, or custom `Drop`).
+pub(super) fn type_may_wake_wait(ty: &Type, types: &TypeContext<'_>) -> bool {
+    if types.recursive(ty) || ty.has_user_drop(types) {
+        return true;
+    }
+    match ty {
+        Type::Integer(..)
+        | Type::Binary(..)
+        | Type::Decimal(..)
+        | Type::FixedPoint(..)
+        | Type::Rational(..)
+        | Type::Simd(..)
+        | Type::Bool
+        | Type::Unit
+        | Type::Char
+        | Type::Utf8Char
+        | Type::String
+        | Type::Utf8String
+        | Type::Length(..) => false,
+        Type::Array(element)
+        | Type::List(element)
+        | Type::Vec(element)
+        | Type::FixedArray(element, _) => type_may_wake_wait(element, types),
+        Type::Tuple(elements) => elements.iter().any(|el| type_may_wake_wait(el, types)),
+        Type::Reference(inner, _) => type_may_wake_wait(inner, types),
+        Type::Record(id, args) => {
+            types.records[*id].origin == ModuleOrigin::Std
+                || !types.record_fields_all(*id, args, |field| !type_may_wake_wait(field, types))
+        }
+        Type::Union(id, args) => {
+            !types.union_payloads_all(*id, args, |payload| !type_may_wake_wait(payload, types))
+        }
+        Type::Error
+        | Type::Variable(..)
+        | Type::Infer(..)
+        | Type::Partial(..)
+        | Type::Application(..)
+        | Type::ArrayView(..)
+        | Type::Once(_)
+        | Type::Handle(..)
+        | Type::Function(..)
+        | Type::Dyn(_)
+        | Type::Shared(..)
+        | Type::FnPtr(_) => true,
+    }
+}
 
 /// Emits the unique type descriptor (`unnamed_addr` omitted so `llvm_split` keeps one symbol
 /// across codegen units) and box drop helper for an anchored value type `value`.
@@ -93,8 +144,10 @@ impl FunctionEmitter<'_, '_> {
             Builtin::AnchorRead | Builtin::AnchorReadShared => {
                 let value_ty = codegen_identity(&instance.types[0]);
                 let out_ty = &instance.types[1];
+                let shared = instance.builtin == Builtin::AnchorReadShared;
                 self.emit_anchor_read(
-                    instance.builtin == Builtin::AnchorReadShared,
+                    shared,
+                    shared,
                     &value_ty,
                     out_ty,
                     &result,
@@ -137,6 +190,7 @@ impl FunctionEmitter<'_, '_> {
     pub(super) fn emit_anchor_read(
         &mut self,
         shared: bool,
+        joins: bool,
         value_ty: &Type,
         out_ty: &Type,
         result: &Type,
@@ -146,22 +200,29 @@ impl FunctionEmitter<'_, '_> {
     ) -> String {
         let mangled = mangled_type(value_ty, self.module);
         self.globals.anchor_types.insert(value_ty.clone());
-        self.intrinsics.insert(ANCHOR_END.into());
         let box_slot = self.fresh();
         self.allocas
             .push(format!("{box_slot} = alloca ptr, align 8"));
         self.instruction(format!("store ptr null, ptr {box_slot}"));
-        // A shared read begins on any thread; its end is the end of a read (M09 Phase 3).
-        let status = if shared {
+        // A shared read begins on any thread and ends lock-free through the returned slot pointer
+        // (M09 Phase 3, GB37).
+        let (status, slot_slot) = if shared {
             self.intrinsics.insert(ANCHOR_BEGIN_SHARED.into());
-            self.value(format!(
-                "call i32 @tsuzuri_tz_anchor_begin_shared(i64 {token}, ptr @tz.anchor.type.{mangled}, ptr {box_slot})"
-            ))
+            self.intrinsics.insert(ANCHOR_END_SHARED.into());
+            let slot_slot = self.fresh();
+            self.allocas
+                .push(format!("{slot_slot} = alloca ptr, align 8"));
+            let status = self.value(format!(
+                "call i32 @tsuzuri_tz_anchor_begin_shared(i64 {token}, ptr @tz.anchor.type.{mangled}, ptr {box_slot}, ptr {slot_slot})"
+            ));
+            (status, Some(slot_slot))
         } else {
             self.intrinsics.insert(ANCHOR_BEGIN.into());
-            self.value(format!(
+            self.intrinsics.insert(ANCHOR_END.into());
+            let status = self.value(format!(
                 "call i32 @tsuzuri_tz_anchor_begin(i64 {token}, ptr @tz.anchor.type.{mangled}, i32 0, ptr {box_slot})"
-            ))
+            ));
+            (status, None)
         };
         let ok_cond = self.value(format!("icmp eq i32 {status}, 0"));
         let ok_bb = self.label();
@@ -174,9 +235,20 @@ impl FunctionEmitter<'_, '_> {
         let borrowed = self.borrowed_element(value_ty, &box_ptr);
         let borrow_ty = Type::Reference(Box::new(value_ty.clone()), false);
         let produced = run(self, &borrow_ty, &borrowed);
-        let _alive = self.value(format!(
-            "call i32 @tsuzuri_tz_anchor_end(i64 {token}, i32 0)"
-        ));
+        if let Some(slot_slot) = slot_slot {
+            if joins {
+                self.intrinsics.insert(ANCHOR_JOINS.into());
+                self.instruction("call void @tsuzuri_tz_anchor_joins()");
+            }
+            let slot_ptr = self.value(format!("load ptr, ptr {slot_slot}"));
+            self.instruction(format!(
+                "call void @tsuzuri_tz_anchor_end_shared(i64 {token}, ptr {slot_ptr})"
+            ));
+        } else {
+            let _alive = self.value(format!(
+                "call i32 @tsuzuri_tz_anchor_end(i64 {token}, i32 0)"
+            ));
+        }
         let (ok_case, err_case) = self.anchor_result_cases(result);
         let ok_result = self.construct_value(result, ok_case, Some((produced, self.ty(out_ty))));
         let ok_end = self.block.clone();

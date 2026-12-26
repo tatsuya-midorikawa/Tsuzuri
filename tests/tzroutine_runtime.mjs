@@ -34,7 +34,7 @@ const cases = ["spawn", "tree", "pingpong", "mpmc", "select", "relay", "mutex", 
   "callback_scope_host_thread", "callback_scope_nested", "pseudo_outside_detector",
   "pseudo_without_entry", "pseudo_reenters_runtime",
   "anchor_tokens", "anchor_nested", "anchor_dying", "anchor_reset_epoch",
-  "anchor_generation_retire", "anchor_threads", "anchor_pin", "anchor_shared",
+  "anchor_generation_retire", "anchor_threads", "anchor_pin", "anchor_shared", "anchor_shared_deadlock",
   "callback_release_pin",
   "long_sleep"];
 const windows = process.platform === "win32";

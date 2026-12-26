@@ -94,17 +94,45 @@ fn the_ir_calls_the_shared_entries_of_the_runtime() {
     assert_eq!(ir, llvm::emit(&module, llvm::Entry::Console).unwrap());
     for declaration in [
         "declare i64 @tsuzuri_tz_anchor_create_shared(ptr, ptr, ptr, ptr, ptr)\n",
-        "declare i32 @tsuzuri_tz_anchor_begin_shared(i64, ptr, ptr)\n",
-        "declare i32 @tsuzuri_tz_anchor_end(i64, i32)\n",
+        "declare i32 @tsuzuri_tz_anchor_begin_shared(i64, ptr, ptr, ptr)\n",
+        "declare void @tsuzuri_tz_anchor_end_shared(i64, ptr)\n",
         "declare void @tsuzuri_tz_anchor_detach(i64)\n",
         "declare i32 @tsuzuri_tz_anchor_release_shared(i64)\n",
         "declare void @tsuzuri_tz_anchor_release(i64)\n",
     ] {
         assert_eq!(ir.matches(declaration).count(), 1, "{declaration}\n{ir}");
     }
-    // A shared read never begins as a read of one thread's anchor.
+    // A shared read never begins as a read of one thread's anchor, and a scalar read without
+    // captures does not join the runtime.
     assert!(!ir.contains("@tsuzuri_tz_anchor_begin("), "{ir}");
     assert!(!ir.contains("@tsuzuri_tz_anchor_create("), "{ir}");
+    assert!(!ir.contains("@tsuzuri_tz_anchor_end("), "{ir}");
+    let main_start = ir
+        .find("define internal fastcc i32 @tz.fn.Main.main(")
+        .unwrap();
+    let main_body = &ir[main_start..main_start + ir[main_start..].find("\n}\n").unwrap()];
+    assert!(
+        !main_body.contains("@tsuzuri_tz_anchor_joins"),
+        "{main_body}"
+    );
+    // Returning a wake-capable value (Channel) joins the runtime before the shared read ends (GB37).
+    let taking = accepts(
+        "def main :: unit -> i32 = \\() ->\n\
+             let answers: Channel<i64> = Channel.make 1\n\
+             let inbox = Anchor.create_shared (Channel.share answers)\n\
+             let _got = Anchor.read_shared (\\(ch: ref Channel<i64>) -> Channel.share ch) (Anchor.shared_token (ref inbox))\n\
+             0\n",
+    );
+    let taking_ir = llvm::emit(&taking, llvm::Entry::Console).unwrap();
+    let taking_start = taking_ir
+        .find("define internal fastcc i32 @tz.fn.Main.main(")
+        .unwrap();
+    let taking_body =
+        &taking_ir[taking_start..taking_start + taking_ir[taking_start..].find("\n}\n").unwrap()];
+    assert!(
+        taking_body.contains("call void @tsuzuri_tz_anchor_joins()"),
+        "{taking_body}"
+    );
     // A program of thread anchors only names none of the shared entries.
     let plain = accepts(
         "let state = Anchor.create 1i64\nlet _r = Anchor.read (\\(n: ref i64) -> deref n) (Anchor.token (ref state))\n0\n",
