@@ -418,6 +418,7 @@ impl Analysis<'_> {
                 }
                 Binary(BinaryOp::Pipe, _, callee) => {
                     self.applies_locals |= root(callee).is_some();
+                    calls.push((expression, depth));
                 }
                 Block { bindings, .. } => {
                     for (local, init) in bindings {
@@ -468,14 +469,41 @@ impl Analysis<'_> {
         let mut call_b1_args: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
 
         for &(call_expr, depth) in &calls {
-            let TypedExprKind::Call(callee, arguments) = &call_expr.kind else {
-                continue;
+            let (arguments, direct_ok, param_ok) = match &call_expr.kind {
+                TypedExprKind::Call(callee, arguments) => {
+                    let direct_ok = is_direct_non_extern_callee(callee, self.module);
+                    let param_ok = !direct_ok && is_immut_param_callee(callee, &immut_params);
+                    (arguments.iter().collect::<Vec<_>>(), direct_ok, param_ok)
+                }
+                TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                    if matches!(callee.kind, TypedExprKind::Call(..)) {
+                        let Some(sat) = crate::llvm::call_specialization::as_saturated_direct_call(
+                            call_expr,
+                            self.module,
+                        ) else {
+                            continue;
+                        };
+                        let direct_ok = !matches!(
+                            self.module.functions[sat.function].body.kind,
+                            TypedExprKind::HostCall(..)
+                        );
+                        (sat.arguments, direct_ok, false)
+                    } else {
+                        if let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind
+                            && self.module.functions[id].parameters.len() != 1
+                        {
+                            continue;
+                        }
+                        let direct_ok = is_direct_non_extern_callee(callee, self.module);
+                        let param_ok = !direct_ok && is_immut_param_callee(callee, &immut_params);
+                        (vec![argument.as_ref()], direct_ok, param_ok)
+                    }
+                }
+                _ => continue,
             };
             if result_holds_loan(&call_expr.ty, &types) {
                 continue;
             }
-            let direct_ok = is_direct_non_extern_callee(callee, self.module);
-            let param_ok = !direct_ok && is_immut_param_callee(callee, &immut_params);
             if !direct_ok && !param_ok {
                 continue;
             }
@@ -806,13 +834,20 @@ impl Analysis<'_> {
                 live.extend(conditional);
                 self.visit(a, live, depth + 1);
             }
-            Binary(BinaryOp::Pipe, argument, callee)
-                if self.consuming_calls && field_root(callee).is_some() =>
-            {
+            Binary(BinaryOp::Pipe, argument, callee) => {
+                if let Some(roots) = self.call_borrowed_roots.get(&expr_addr(expression)) {
+                    live.extend(roots);
+                }
+                let outer = self.lent.len();
+                if self.consuming_calls && self.applies_locals {
+                    let callback = crate::kg::sites::called_builtin(self.module, callee).is_some()
+                        && matches!(argument.ty, Type::Function(..));
+                    self.lend_roots(argument, callback);
+                }
                 self.callee(callee, live, depth + 1);
-                self.opaque(argument, live, depth + 1);
+                self.lent.truncate(outer);
+                self.visit(argument, live, depth + 1);
             }
-            Binary(BinaryOp::Pipe, ..) => self.opaque(expression, live, depth),
             // A25: the temporary that a read parameter borrows is evaluated as a value before
             // the call (`operand_borrow`). When it is a `match` that makes an anonymous union,
             // as a widening is (`Checker::retag`), or an `if` or a block whose branch is one,
@@ -2246,7 +2281,7 @@ def plus :: i64 -> i64 -> i64 = \\a x -> a + x
             ("a + read (ref (b.f 2))", false),
             ("a + String.len $\"{b.f 2}\"", false),
             ("a + [1, 2, 3, 4][b.f 2 % 4]", false),
-            ("a + ((b.f 2) |> plus 1)", false),
+            ("a + ((b.f 2) |> plus 1)", true),
             (
                 "a + match (try { b.f 2 } with | e -> e) with | Ok n -> n | Error _ -> 6",
                 false,

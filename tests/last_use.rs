@@ -946,3 +946,124 @@ def diamond :: own [Job] -> i64 = \jobs ->
         );
     }
 }
+
+#[test]
+fn pipe_moves_last_uses_and_keeps_b1_borrows() {
+    let source = r"
+@no_copy
+def f1 :: own [i64] -> [i64] = \mut xs ->
+    xs = xs |> Array.update_at 0 1
+    xs
+
+@no_copy
+def f2 :: bool -> own [i64] -> [i64] = \c xs ->
+    if c then xs |> Array.update_at 0 1 else xs |> Array.update_at 1 2
+
+@no_copy
+def f3 :: own [i64] -> [i64] = \mut xs ->
+    for i in 0 ..< 3 do
+        xs = xs |> Array.update_at i 1 |> Array.update_at i 2
+    xs
+
+@no_copy
+def f4 :: own [i64] -> ([i64] -> [i64]) -> [i64] = \mut xs f ->
+    for _ in 0 ..< 3 do
+        xs = xs |> f
+    xs
+
+@no_copy
+def f5a :: own [i64] -> [i64] = \xs ->
+    let _ = xs |> Array.sum
+    xs
+
+@no_copy
+def f5b :: own [i64] -> [i64] = \xs ->
+    let _ = xs |> Array.contains 3
+    xs
+
+@no_copy
+def f6 :: own [i64] -> ([i64] * i64) = \mut xs ->
+    let mut t = 0
+    for i in 0 ..< 3 do
+        xs = Array.update_at i 1 xs
+        t = t + (xs |> Array.sum)
+    (xs, t)
+
+@no_copy
+def f7 :: own [i64] -> ([i64] * i64) = \mut xs ->
+    let mut t = 0
+    for i in 0 ..< 3 do
+        xs = Array.update_at i 1 xs
+        t = t + (ref xs[0..<2] |> Array.sum)
+    (xs, t)
+
+@no_copy
+def f8 :: own [i64] -> [i64] = \mut xs ->
+    ref mut xs |> Array.write 0 1
+    let ys = Array.update_at 0 5 xs
+    ys
+
+def pipe_copy_operand :: [i64] -> [i64] = \xs ->
+    xs |> Array.update_at 0 (xs[0] + 1)
+
+def pipe_copy_after :: [i64] -> ([i64] * i64) = \xs ->
+    let ys = xs |> Array.update_at 0 9
+    (ys, xs[0])
+";
+    let module = analyze(source).unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap();
+        for name in ["f1", "f2", "f3", "f4", "f5a", "f5b", "f6", "f7", "f8"] {
+            assert_eq!(
+                body(&ir, name)
+                    .replace("call nonnull ptr @tz.alloc", "call ptr @tz.alloc")
+                    .matches("call ptr @tz.alloc")
+                    .count(),
+                0,
+                "{name} (wasm={wasm})\n{}",
+                body(&ir, name)
+            );
+        }
+        for name in ["pipe_copy_operand", "pipe_copy_after"] {
+            assert_eq!(
+                body(&ir, name)
+                    .replace("call nonnull ptr @tz.alloc", "call ptr @tz.alloc")
+                    .matches("call ptr @tz.alloc")
+                    .count(),
+                1,
+                "{name} (wasm={wasm})\n{}",
+                body(&ir, name)
+            );
+        }
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Library, wasm).unwrap()
+        );
+    }
+
+    let operand_error = analyze(
+        r"
+@no_copy
+def operand :: own [i64] -> [i64] = \mut xs ->
+    for i in 0 ..< 3 do
+        xs = xs |> Array.update_at i (xs[i] + 1)
+    xs
+",
+    )
+    .expect_err("operand reads xs[i] after piping xs");
+    assert_eq!(operand_error.code, "E1031", "{}", operand_error.message);
+
+    // A pipe into a returning-function call or unsaturated call must still stay excluded by B4.
+    let partial_error = analyze(
+        r"
+def make_reader :: i64 -> (ref [i64] -> i64) = \k ->
+    if k >= 0 then \xs -> xs[k] else \xs -> 0
+@no_copy
+def f :: own [i64] -> [i64] = \xs ->
+    let _ = ref xs |> make_reader 0
+    xs
+",
+    )
+    .expect_err("make_reader returns a closure whose loan cannot be proved scoped");
+    assert_eq!(partial_error.code, "E1031", "{}", partial_error.message);
+}
