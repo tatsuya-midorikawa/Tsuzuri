@@ -375,7 +375,10 @@ fn balanced_end(bytes: &[u8], open: u8, close: u8) -> Option<usize> {
 
 /// Conservative G-stack frame upper bound (in bytes) for audited C / assembly runtime helpers.
 /// Any external symbol NOT listed here returns `None`, causing the calling `tzroutine` to keep the
-/// default 1 MiB stack (`@tsuzuri_tz_go`).
+/// default 1 MiB stack (`@tsuzuri_tz_go`). Only helpers whose C frame is strictly below 16 KiB may
+/// stay on Class 0 (48 KiB), because Class 0's POSIX guard is 16 KiB and C runtime code is not
+/// stack-probed; larger helpers (such as `Net.read` / `Net.recv_from`) run on Class 1 (128 KiB
+/// guard) or Class 2 (GB08).
 fn bounded_runtime_helper_bytes(symbol: &str, has_owned_timer_drop: bool) -> Option<u64> {
     if symbol.starts_with("@llvm.") {
         if symbol.starts_with("@llvm.dbg.")

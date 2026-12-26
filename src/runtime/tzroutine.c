@@ -989,7 +989,7 @@ static inline int tzr_select_class(uint64_t min_stack_bytes) {
 
 #if !defined(_WIN32)
 /* PM13: 2 MiB slabs carve multiple Class 0 (64 KiB slot: 16 KiB guard + 48 KiB usable -> 32 slots)
- * and Class 1 (144 KiB slot: 16 KiB guard + 128 KiB usable -> 14 slots) stacks from a single
+ * and Class 1 (256 KiB slot: 128 KiB guard + 128 KiB usable -> 8 slots, GB08) stacks from a single
  * anonymous mapping, setting each slot's PROT_NONE guard once on first use. */
 struct tzr_slab {
     char *base;
@@ -1122,9 +1122,9 @@ static char *tzr_slab_alloc(int cls, tzr_slab **out_slab, uint32_t *out_slot) {
 }
 
 /* A standalone stack is one private mapping: `guard` bytes of PROT_NONE at the low end, then `size`
- * usable bytes. The OS commits pages only when they are touched. A frame can be larger than the
- * guard, so the compiler builds the code of a program that spawns with stack probes (TZ02): a
- * frame touches the guard instead of jumping over it. */
+ * usable bytes. The OS commits pages only when they are touched. The compiler builds generated IR
+ * of a program that spawns with stack probes (TZ02), while C runtime code is compiled without them,
+ * so each class's guard must exceed the largest C runtime frame callable on that class (GB08). */
 static char *tzr_stack_map(int cls, size_t guard, size_t size) {
     size_t total = guard + size;
     void *map = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -1940,8 +1940,10 @@ static void tzr_init(void) {
     tzr_sched.class_usable[TZR_CLASS_DEFAULT] = tzr_sched.stack_size;
     size_t small_guard = ((size_t)TZR_SMALL_GUARD + page - 1) / page * page;
     size_t default_guard = ((size_t)TZR_GUARD + page - 1) / page * page;
+    /* GB08: C runtime code is not stack-probed, so each class guard must exceed the largest C
+     * frame callable on it (< 16 KiB on Class 0; up to 70 KiB such as Net.read on Class 1). */
     tzr_sched.class_guard[TZR_CLASS_SMALL] = small_guard;
-    tzr_sched.class_guard[TZR_CLASS_MEDIUM] = small_guard;
+    tzr_sched.class_guard[TZR_CLASS_MEDIUM] = default_guard;
     tzr_sched.class_guard[TZR_CLASS_DEFAULT] = default_guard;
     tzr_sched.nprocs = nprocs;
 #if defined(_WIN32)

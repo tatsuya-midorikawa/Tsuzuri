@@ -571,6 +571,37 @@ static void small_overflow_body(void) {
     tsuzuri_tz_spawn_sized(overflow_routine, NULL, 36 * 1024);
     join(scope);
 }
+/* GB08: an unprobed 64 KiB C frame near the bottom of a Class 1 (128 KiB) stack must hit the
+ * guard page instead of jumping over a 16 KiB guard into another tzroutine's stack. */
+static unsigned char *volatile gb08_frame_address;
+static TZR_NOINLINE void gb08_unprobed_frame(void) {
+    unsigned char buffer[64 * 1024];
+    gb08_frame_address = buffer;
+    gb08_frame_address[0] = 1;
+}
+static _Atomic int gb08_waiter_started;
+static void gb08_medium_waiter(void *env) {
+    atomic_store_explicit(&gb08_waiter_started, 1, memory_order_release);
+    int64_t v;
+    (void)tsuzuri_tz_chan_recv(env, &v, 1);
+}
+static void gb08_medium_jump_routine(void *env) {
+    unsigned char used[120 * 1024];
+    gb08_frame_address = used;
+    for (size_t i = sizeof used; i > 0; i -= 4096) gb08_frame_address[i - 1] = 1;
+    gb08_unprobed_frame();
+    tsuzuri_tz_chan_close(env);
+}
+static void medium_jump_body(void) {
+    tzr_chan *c = chan_make(8, 0);
+    atomic_store_explicit(&gb08_waiter_started, 0, memory_order_relaxed);
+    void *scope = tsuzuri_tz_scope_enter();
+    tsuzuri_tz_spawn_sized(gb08_medium_waiter, c, 128 * 1024);
+    while (!atomic_load_explicit(&gb08_waiter_started, memory_order_acquire)) tzr_os_yield();
+    tsuzuri_tz_spawn_sized(gb08_medium_jump_routine, c, 128 * 1024);
+    join(scope);
+    _exit(0);
+}
 /* 14. TSUZURI_TZROUTINE_STACK_KIB sizes the stacks (a child per setting) */
 static void stack_body(int64_t kib) {
     void *scope = tsuzuri_tz_scope_enter();
@@ -5917,6 +5948,7 @@ int main(int argc, char **argv) {
     if (only && strcmp(only, "child-deadlock-scope") == 0) deadlock_scope_body();
     if (only && strcmp(only, "child-overflow") == 0) overflow_body();
     if (only && strcmp(only, "child-small-overflow") == 0) small_overflow_body();
+    if (only && strcmp(only, "child-medium-jump") == 0) medium_jump_body();
     if (only && strcmp(only, "child-exit-deadlock") == 0) exit_deadlock_body();
     if (only && strcmp(only, "child-timer-deadlock") == 0) timer_deadlock_body();
     if (only && strcmp(only, "child-recover") == 0) recover_body();
