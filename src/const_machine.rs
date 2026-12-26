@@ -3836,9 +3836,15 @@ impl<'a> Run<'a, '_> {
                 else {
                     return Err(unsupported(span));
                 };
-                let text: String = char::decode_utf16(units.iter().copied())
-                    .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
-                    .collect();
+                let mut text = String::with_capacity(units.len());
+                for item in char::decode_utf16(units.iter().copied()) {
+                    match item {
+                        Ok(ch) => text.push(ch),
+                        Err(_) => {
+                            return Err(trapped(span, "unpaired surrogate in Utf8String.of_str"));
+                        }
+                    }
+                }
                 self.charge(1 + text.len(), span)?;
                 Ok(EvalValue::leaf(
                     TypedExprKind::String(StringLiteral::Utf8(text)),
