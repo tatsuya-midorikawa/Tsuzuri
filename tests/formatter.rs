@@ -437,6 +437,10 @@ fn fingerprints_ignore_positions_but_preserve_program_structure() {
         ast_fingerprint(parser::parse("f [1]").unwrap()),
         ast_fingerprint(parser::parse("f[1]").unwrap())
     );
+    assert_ne!(
+        ast_fingerprint(parser::parse("Set.union (a, b)").unwrap()),
+        ast_fingerprint(parser::parse("Set.union(a, b)").unwrap())
+    );
 }
 
 #[test]
@@ -1729,4 +1733,96 @@ def pick :: Maybe<i64> -> i64 = \\m ->
     // C.4: consecutive prefix `~` keeps written whitespace so it never merges into `~~~`.
     let c4 = "let n = 5\nlet _s = $\"{~ ~ ~n}\"\n";
     check_stable(c4, c4);
+}
+
+#[test]
+fn gd93_formats_postfix_keyword_members_and_and_bang_groups() {
+    // Defect 1: keyword member names, nested type arguments (`>>`, `>>>`), scalar byte strings,
+    // and function declarations keep `(` / `[` attached.
+    for source in [
+        "let a = Set.singleton 1\nlet b = Set.singleton 2\nlet c = Set.union(a, b)\nDebug.print (Set.len (ref c))\n",
+        "def pick<'a> :: 'a -> 'a -> 'a = \\a _b -> a\nlet _x = pick::<Maybe<i64>>(Maybe.Some 3, 9)\nlet _y = pick::<Maybe<Maybe<i64>>>(Maybe.None, Maybe.None)\n",
+        "let _z = Set.union(Set.singleton 2)(Set.singleton 1)\nlet _b = u8\"abc\"B[1]\nlet _r = ref Set.union(Set.singleton 1, Set.singleton 2)\n",
+        "fn union(x: i64, y: i64) -> i64 {\n    x + y\n}\nlet _a = Arc.new(5)\nlet _c = Rc.new(5)\n",
+    ] {
+        assert_eq!(formatted_in(source, Edition::LATEST), source, "{source}");
+    }
+
+    // Spaced forms remain spaced.
+    let spaced = "\
+def pick<'a> :: 'a -> 'a = \\x -> x
+def add :: i64 -> i64 -> i64 = \\x y -> x + y
+def neg :: bool -> i64 = \\flag ->
+    let r = match !flag with | true -> 1 | false -> 2
+    r
+let xs = new [i64](3, \\i -> i)
+let r = Arc.new (5)
+let c = Set.union (Set.singleton 1) (Set.singleton 2)
+let twice = pick::<i64> >> (add 1)
+Debug.print (pick::<Maybe<i64>> (Maybe.Some 3))
+Debug.print (xs[1] + deref (Arc.get (ref r)) + Set.len (ref c) + twice 4)
+Debug.print (neg true)
+";
+    assert_eq!(formatted_in(spaced, Edition::LATEST), spaced);
+    assert_eq!(
+        formatted_in("let _x = new[i64](3, \\i -> i)\n", Edition::LATEST),
+        "let _x = new [i64](3, \\i -> i)\n"
+    );
+    assert_eq!(
+        formatted_in("let _f = f >>(add 1)\n", Edition::LATEST),
+        "let _f = f >> (add 1)\n"
+    );
+
+    // Defect 2: `and!` stays aligned with its `let!` group and keeps `!` attached.
+    let both = "\
+def both :: bool -> Maybe<i64> -> Maybe<i64> -> Maybe<i64> = \\c a b ->
+    if c then
+        let! x = a
+        and! y = b
+        return x + y
+    else
+        Maybe.None
+";
+    assert_eq!(formatted_in(both, Edition::LATEST), both);
+
+    let broken_and = "\
+def both :: Maybe<i64> -> Maybe<i64> -> Maybe<i64> = \\a b ->
+    let! x = a
+and ! y = b
+    return x + y
+";
+    let fixed_and = "\
+def both :: Maybe<i64> -> Maybe<i64> -> Maybe<i64> = \\a b ->
+    let! x = a
+    and! y = b
+    return x + y
+";
+    assert_eq!(formatted_in(broken_and, Edition::LATEST), fixed_and);
+
+    let nested_and = "\
+def nested :: Maybe<i64> -> Maybe<i64> -> Maybe<i64> = \\a b ->
+    let! x = Maybe {
+        let! p = a
+        and! q = b
+        return p + q
+    }
+    and! y = b
+    return x + y
+";
+    assert_eq!(formatted_in(nested_and, Edition::LATEST), nested_and);
+
+    let checked_and = "\
+def checked :: Maybe<i64> -> Maybe<i64> -> Maybe<i64> = \\a b ->
+    @checked let! x = a
+    and! y = b
+    return x + y
+";
+    assert_eq!(formatted_in(checked_and, Edition::LATEST), checked_and);
+
+    let comp_fixture = std::fs::read_to_string("tests/fixtures/computations/Main.tz").unwrap();
+    let comp_formatted = formatted_in(&comp_fixture, Edition::LATEST);
+    assert!(
+        comp_formatted.contains("    and! second = Maybe.Some 21"),
+        "{comp_formatted}"
+    );
 }
