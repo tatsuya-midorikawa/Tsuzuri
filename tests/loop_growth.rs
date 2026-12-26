@@ -245,6 +245,28 @@ fn copy_chain(n: usize, fillers: usize) -> String {
     source
 }
 
+fn copy_chain_each(n: usize, fillers: usize) -> String {
+    let mut source = String::from(
+        "def run :: i64 -> i64\nfn run n =\n    let y = \"filler\"\n    let a = \"other\"\n",
+    );
+    for k in 0..n {
+        source.push_str(&format!("    let mut u{k} = ref y\n"));
+    }
+    source.push_str("    let mut z = 0\n    let mut i = 0\n    while i < n do\n");
+    for k in 0..n {
+        source.push_str(&format!("        z = z + String.len u{k}\n"));
+    }
+    for k in (1..n).rev() {
+        source.push_str(&format!("        u{k} = u{}\n", k - 1));
+    }
+    source.push_str("        u0 = ref a\n");
+    for _ in 0..fillers {
+        source.push_str("        z = z + String.len y\n");
+    }
+    source.push_str("        i = i + 1\n    z\ndo! IO.puts (str (run 3))\n");
+    source
+}
+
 fn interpreter(ops: usize, subs: usize) -> String {
     let calls: Vec<String> = (0..subs).map(|j| format!("Call{j}")).collect();
     let opcodes: Vec<String> = (0..ops)
@@ -486,7 +508,7 @@ fn the_statistic_counts_what_the_stops_count() {
     let sm = tsuzuri::analyze_with_edition(&state_machine(16, 72, 6, 2), Edition::E2027).unwrap();
     let sm_stats = ownership::settled_loop_growth(&sm);
     assert_eq!(sm_stats.faster.value, 1);
-    assert_eq!(sm_stats.growing.value, 1);
+    assert_eq!(sm_stats.growing.value, 4);
     assert_eq!(
         sm_stats
             .iterations
@@ -495,31 +517,42 @@ fn the_statistic_counts_what_the_stops_count() {
             .unwrap()
             .iteration_loans
             .as_slice(),
-        &[105, 693, 735, 775, 813, 849, 883]
+        &[105, 645, 675, 705, 735, 765, 795]
     );
 
     let pipe = tsuzuri::analyze_with_edition(&pipeline(16, 2, 4), Edition::E2027).unwrap();
     let pipe_stats = ownership::settled_loop_growth(&pipe);
     assert_eq!(pipe_stats.faster.value, 1);
-    assert_eq!(pipe_stats.growing.value, 1);
+    assert_eq!(pipe_stats.growing.value, 15);
     let pipe_loans = &pipe_stats.iterations.site.as_ref().unwrap().iteration_loans;
     assert_eq!(pipe_loans.first().copied(), Some(71));
-    assert_eq!(pipe_loans.last().copied(), Some(671));
+    assert_eq!(pipe_loans.last().copied(), Some(131));
 
-    for n in [2, 6, 12] {
-        let copied = tsuzuri::analyze_with_edition(&copy_chain(n, 0), Edition::E2027).unwrap();
-        let stats = ownership::settled_loop_growth(&copied);
-        assert_eq!(stats.growing.value, n - 1, "copy_chain({n}, 0)");
-        assert_eq!(stats.growing_large.value, 0, "copy_chain({n}, 0)");
-        assert_eq!(stats.iterations.value, n + 1, "copy_chain({n}, 0)");
+    // PR87: `copy_chain` only reads `u{n-1}`, so deduplicated shared loans let it settle.
+    for (n, fillers) in [(25, 0), (9, 200)] {
+        tsuzuri::analyze_with_edition(&copy_chain(n, fillers), Edition::E2027).unwrap();
     }
 
-    let large_copied = tsuzuri::analyze_with_edition(&copy_chain(6, 30), Edition::E2027).unwrap();
+    for n in [2, 6, 12] {
+        let copied = tsuzuri::analyze_with_edition(&copy_chain_each(n, 0), Edition::E2027).unwrap();
+        let stats = ownership::settled_loop_growth(&copied);
+        assert_eq!(stats.growing.value, n - 1, "copy_chain_each({n}, 0)");
+        // `copy_chain_each(12, 0)` exceeds `200 / 8 = 25` loans once its 12 locals hold both places.
+        assert_eq!(
+            stats.growing_large.value,
+            if n == 12 { n - 1 } else { 0 },
+            "copy_chain_each({n}, 0)"
+        );
+        assert_eq!(stats.iterations.value, n + 1, "copy_chain_each({n}, 0)");
+    }
+
+    let large_copied =
+        tsuzuri::analyze_with_edition(&copy_chain_each(6, 30), Edition::E2027).unwrap();
     let large_stats = ownership::settled_loop_growth(&large_copied);
     assert_eq!(large_stats.growing.value, 5);
     assert_eq!(large_stats.growing_large.value, 5);
 
-    for stopped in [copy_chain(25, 0), copy_chain(9, 200)] {
+    for stopped in [copy_chain_each(25, 0), copy_chain_each(13, 200)] {
         let error = tsuzuri::analyze_with_edition(&stopped, Edition::E2027).unwrap_err();
         assert_eq!(
             (error.code, error.kind),
@@ -723,4 +756,77 @@ fn settling_loops_of_the_corpus_stay_far_from_the_loop_stops_3_of_4() {
 #[test]
 fn settling_loops_of_the_corpus_stay_far_from_the_loop_stops_4_of_4() {
     check_settling_loops_corpus_shard(3, 4);
+}
+
+#[test]
+fn chained_shared_borrows_merge_without_losing_conflicts() {
+    let chain = |calls: usize| {
+        let mut source = String::from(
+            "def longer :: ref string -> ref string -> ref string = \\s t -> if s.length > t.length then s else t\n\
+             def last :: ref string -> ref string -> i64 = \\a b ->\n\
+                 let r0 = longer a b\n",
+        );
+        let (mut prev2, mut prev1) = (String::from("b"), String::from("r0"));
+        for i in 1..calls {
+            let next = format!("r{i}");
+            source.push_str(&format!("    let {next} = longer {prev2} {prev1}\n"));
+            prev2 = prev1;
+            prev1 = next;
+        }
+        source.push_str(&format!("    {prev1}.length\n"));
+        source
+    };
+    tsuzuri::analyze(&chain(14)).unwrap();
+    tsuzuri::analyze(&chain(40)).unwrap();
+
+    let mut alternating = String::from(
+        "def longer :: ref string -> ref string -> ref string = \\s t -> if s.length > t.length then s else t\n\
+         def last :: ref string -> ref string -> i64 = \\a b ->\n\
+             let mut p = a\n\
+             let mut q = b\n",
+    );
+    for _ in 0..20 {
+        alternating.push_str("    p = longer p q\n    q = longer q p\n");
+    }
+    alternating.push_str("    p.length + q.length\n");
+    tsuzuri::analyze(&alternating).unwrap();
+
+    let mut same = String::from(
+        "def longer :: ref string -> ref string -> ref string = \\s t -> if s.length > t.length then s else t\n\
+         def last :: ref string -> ref string -> i64 = \\a b ->\n\
+             let r0 = longer a b\n",
+    );
+    for i in 1..40 {
+        same.push_str(&format!("    let r{i} = longer r{} r{}\n", i - 1, i - 1));
+    }
+    same.push_str("    r39.length\n");
+    tsuzuri::analyze(&same).unwrap();
+
+    let two = "record Two {r s} { a: ref {r} string, b: ref {s} string }\n\
+        def either :: ref Two -> ref Two -> ref Two = \\s t -> if s.a.length > t.a.length then s else t\n\
+        def f :: unit -> i64 = \\() ->\n\
+            let left = \"abc\"\n\
+            let mut right = \"de\"\n\
+            let x = Two { a: ref left, b: ref right }\n\
+            let u = (either (ref x) (ref x)).a\n\
+            right = \"new\"\n\
+            u.length\n";
+    tsuzuri::analyze(two).unwrap();
+
+    let twice = "def longer :: ref mut i64 -> ref mut i64 -> ref mut i64 = \\s t -> if deref s > deref t then s else t\n\
+        def twice :: ref mut i64 -> ref mut i64 -> unit = \\a b ->\n\
+            let r = longer a b\n\
+            let t = longer a b\n\
+            deref r = 1\n\
+            deref t = 2\n";
+    let errors = tsuzuri::analyze_all(twice).unwrap_err();
+    assert_eq!(errors.diagnostics.len(), 2, "{errors:?}");
+    let second_line = twice.lines().nth(3).unwrap();
+    let line_start = twice.find(second_line).unwrap();
+    let a_pos = line_start + second_line.rfind(" a ").unwrap() + 1;
+    let b_pos = line_start + second_line.rfind(" b").unwrap() + 1;
+    assert_eq!(errors.diagnostics[0].kind, Some("borrow_conflict"));
+    assert_eq!(errors.diagnostics[0].span.start, a_pos);
+    assert_eq!(errors.diagnostics[1].kind, Some("borrow_conflict"));
+    assert_eq!(errors.diagnostics[1].span.start, b_pos);
 }

@@ -8314,6 +8314,28 @@ fn copy_chain(n: usize, fillers: usize) -> String {
     source
 }
 
+fn copy_chain_each(n: usize, fillers: usize) -> String {
+    let mut source = String::from(
+        "def run :: i64 -> i64\nfn run n =\n    let y = \"filler\"\n    let a = \"other\"\n",
+    );
+    for k in 0..n {
+        source.push_str(&format!("    let mut u{k} = ref y\n"));
+    }
+    source.push_str("    let mut z = 0\n    let mut i = 0\n    while i < n do\n");
+    for k in 0..n {
+        source.push_str(&format!("        z = z + String.len u{k}\n"));
+    }
+    for k in (1..n).rev() {
+        source.push_str(&format!("        u{k} = u{}\n", k - 1));
+    }
+    source.push_str("        u0 = ref a\n");
+    for _ in 0..fillers {
+        source.push_str("        z = z + String.len y\n");
+    }
+    source.push_str("        i = i + 1\n    z\ndo! IO.puts (str (run 3))\n");
+    source
+}
+
 /// A31, review round 1 of the loan budget (`LOOP_LOAN_GROWTH`, since removed, which then stopped a
 /// loop when an iteration made 500 loans more than the first). A reference that a loop assigns
 /// again (`code = sub0`) widens at the first merge to every place that the loop gives it, and a
@@ -8356,9 +8378,13 @@ fn a_loop_that_grows_once_settles_and_one_that_keeps_growing_stops() {
         inner.push_str("            z = z + String.len y\n");
     }
     inner.push_str("            j = j + 1\n        i = i + 1\n    z - z\ndef run :: i64 -> i64\nfn run n =\n    let mut b = Box { cell: Mutex.create [\\() -> 3], s: \"abcd\" }\n    let keep = Arc.new (Mutex.create [\\() -> 0])\n    let k = run2 (ref mut b) (Arc.share (ref keep)) n\n    Mutex.with_lock (Arc.get (ref keep)) (\\c -> c[0] ()) + k\ndo! IO.puts (str (run 1))\n");
+    // PR87: `copy_chain` only reads `u{n-1}`, which previously grew only from duplicate `y`/`a`
+    // loans; with deduplicated shared borrows in `Checker::place`, both settle and are accepted.
+    accepts_in_both_editions(&[("Main.tz", &copy_chain(25, 0))]);
+    accepts_in_both_editions(&[("Main.tz", &copy_chain(9, 200))]);
     let late = late_hand_on(40);
-    let long = copy_chain(25, 0);
-    let large = copy_chain(9, 200);
+    let long = copy_chain_each(25, 0);
+    let large = copy_chain_each(13, 200);
     // A34 (`loopplace`): `inner` and `late` now settle without hitting E1017.
     accepts_in_both_editions(&[("Main.tz", &inner)]);
     accepts_in_both_editions(&[("Main.tz", &late)]);
@@ -8370,8 +8396,8 @@ fn a_loop_that_grows_once_settles_and_one_that_keeps_growing_stops() {
         ),
         (
             &large,
-            (17, 9),
-            "keep growing: each of the last 8 iterations made more borrows than the one before it, and at least as many more as that one added (the last made 212)",
+            (21, 9),
+            "keep growing: each of the last 12 iterations made more borrows than the one before it, and at least as many more as that one added (the last made ",
         ),
     ] {
         for edition in [Edition::E2026, Edition::E2027] {
