@@ -369,6 +369,10 @@ impl Item {
 
     /// The declaration as `tsuzuri doc` shows it, with `export` and `const` in front where it has them.
     fn text(&self) -> String {
+        self.text_with(&self.shown)
+    }
+
+    fn text_with(&self, body: &str) -> String {
         let mut text = String::new();
         for kind in self.asserts.kinds() {
             text.push('@');
@@ -399,7 +403,7 @@ impl Item {
         if self.pure.is_some() {
             text.push_str("pure ");
         }
-        text.push_str(&self.shown);
+        text.push_str(body);
         text
     }
 }
@@ -1583,6 +1587,52 @@ fn parameters(parameters: &[Ident], renaming: &mut Renaming<'_>) -> Vec<Ident> {
 
 /// The items that one module declares, under `module`, its full name, in the canonical form
 /// that decides what changed or in the form that `tsuzuri doc` shows.
+/// Builds a tuple describing each case of a multi-case active pattern with its resolved payload,
+/// matching `$active_payload<index>` from `declared` to the corresponding argument in `resolved`.
+/// Uses `Tuple` rather than `Apply` so `Renaming` resolves dependency package names inside payloads.
+fn active_pattern_result(
+    pattern: &crate::syntax::ActivePattern,
+    declared: &TypeExpr,
+    resolved: &TypeExpr,
+) -> TypeExpr {
+    let mut payloads = BTreeMap::new();
+    if let (TypeExprKind::Apply(_, names), TypeExprKind::Apply(_, types)) =
+        (&declared.kind, &resolved.kind)
+    {
+        for (name, ty) in names.iter().zip(types.iter()) {
+            if let TypeExprKind::Variable(text) = &name.kind
+                && let Some(index) = text
+                    .strip_prefix("$active_payload")
+                    .and_then(|rest| rest.parse::<usize>().ok())
+            {
+                payloads.insert(index, ty.clone());
+            }
+        }
+    }
+    let entries: Vec<TypeExpr> = pattern
+        .cases
+        .iter()
+        .enumerate()
+        .map(|(index, case)| {
+            let tag = TypeExpr {
+                kind: TypeExprKind::Named(case.text.clone()),
+                span: Span::default(),
+            };
+            match payloads.remove(&index) {
+                Some(payload) => TypeExpr {
+                    kind: TypeExprKind::Tuple(vec![tag, payload]),
+                    span: Span::default(),
+                },
+                None => tag,
+            }
+        })
+        .collect();
+    TypeExpr {
+        kind: TypeExprKind::Tuple(entries),
+        span: Span::default(),
+    }
+}
+
 fn add_items(
     module: &str,
     program: &Program,
@@ -1681,6 +1731,16 @@ fn add_items(
             |signature| signature.parameters.iter().collect(),
         );
         let result = signature.map_or(&declaration.result, |signature| &signature.result);
+        let effective_result = match (effective, pattern, signature) {
+            (Some(_), Some(pattern), Some(signature)) if pattern.cases.len() > 1 => Some(
+                active_pattern_result(pattern, &declaration.result, &signature.result),
+            ),
+            _ => None,
+        };
+        let compared_result = effective_result
+            .as_ref()
+            .or(implicit.as_ref())
+            .unwrap_or(result);
         let constraints = effective
             .and_then(|resolved| resolved.requirements.get(&api_key(declaration.name.span)))
             .map_or(declaration.constraints.as_slice(), Vec::as_slice);
@@ -1691,7 +1751,7 @@ fn add_items(
                 &declaration.regions,
                 constraints,
                 &types,
-                implicit.as_ref().unwrap_or(result),
+                compared_result,
                 fresh(),
             )
         } else {
@@ -1708,7 +1768,7 @@ fn add_items(
                 &declaration.regions,
                 constraints,
                 &types,
-                implicit.as_ref().unwrap_or(result),
+                compared_result,
                 renaming,
             )
         };
@@ -2696,7 +2756,11 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             || (was.contract != now.contract && !added_default);
         let slot_changed = was.slot != now.slot;
         let (shown_was, shown_now) = if signature_changed {
-            (was.shown.clone(), now.shown.clone())
+            if was.shown == now.shown {
+                (was.text.clone(), now.text.clone())
+            } else {
+                (was.shown.clone(), now.shown.clone())
+            }
         } else if slot_changed {
             (
                 format!("{} (slot {})", was.shown, was.slot.unwrap_or(0)),
@@ -2707,6 +2771,7 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
         } else {
             continue;
         };
+        let same_text = shown_was == shown_now;
         // A default that goes away leaves the instances that relied on it unfinished; one
         // that comes is a convenience.
         let lost_default = was.default && !now.default;
@@ -2721,6 +2786,8 @@ fn compare_members(old: &Item, new: &Item, changes: &mut Vec<Change>) {
                 "vtable slot index changed"
             } else if lost_default && !signature_changed {
                 "instances that relied on the default must define the method"
+            } else if signature_changed && same_text && was.contract != now.contract {
+                "region correspondence or purity proof obligation changed"
             } else {
                 ""
             },
@@ -2998,13 +3065,22 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
             && old.asserts.0 & !new.asserts.0 == 0
             && !added_obligation
             && old.contract == new.contract;
+        let (old_text, new_text) = {
+            let (was, now) = (old.text(), new.text());
+            if was == now {
+                (old.text_with(&old.header), new.text_with(&new.header))
+            } else {
+                (was, now)
+            }
+        };
+        let same_text = old_text == new_text;
         changes.push(Change {
             breaking: !widened,
             action: Action::Changed,
             kind: new.kind,
             name: new.name.clone(),
-            old: Some(old.text()),
-            new: Some(new.text()),
+            old: Some(old_text),
+            new: Some(new_text),
             note: if old.borrowing_defaults != new.borrowing_defaults {
                 "default parameter conventions change; effective signatures may differ"
             } else if old.extern_counts != new.extern_counts {
@@ -3025,6 +3101,8 @@ fn compare_items(old: &Item, new: &Item, changes: &mut Vec<Change>) {
                 "values of the type are now bound to their OS thread"
             } else if copy_removed {
                 "values of the type are moved again"
+            } else if same_text && old.contract != new.contract {
+                "region correspondence or purity proof obligation changed"
             } else {
                 ""
             },

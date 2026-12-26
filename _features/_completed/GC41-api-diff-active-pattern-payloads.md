@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G19・A19 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（A は Lean 4 のモデルと実際のコンパイラの比較で見つけ、別の担当が最初から再現して確かめた。B は A を確かめる途中で見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様が `--effective` に約束する比較を実装し、報告の文を直す。行の形と `--json` のキーは変えない） |
 | 影響 | `tsuzuri api-diff --effective`。生成コードには影響しない |
@@ -143,14 +143,29 @@ summary: 2 breaking, 0 non-breaking
 
 ## 受け入れ条件
 
-- [ ] A の `tsuzuri api-diff --effective old new` が、`(|Even|Odd|)` の breaking な変更を 1 件だけ報告し、終了コード 1 を返す。`old` と `new` の文は異なり、`i64` と `string` を含む。
-- [ ] `Even` がペイロードを失う変更、得る変更、`i64` のペイロードが `Even` から `Odd` へ移る変更が、それぞれ breaking な変更 1 件になる。
-- [ ] 本体だけが変わり、どのケースのペイロードの型も同じ 2 つの版は `0 breaking` のままである。`(|L|R|) :: bool -> own 'a -> own 'b -> 'T` の型変数の改名も変更にならず、`L` と `R` のペイロードの型 `'a` と `'b` の入れ替えは breaking になる。
-- [ ] A の変更を既定のモードで比べた結果は、今と同じ `0 breaking` である。
-- [ ] B の `label` と、表の上の 2 つの変更で、`old` と `new` の文が異なる。表の 3 つ目では `note` が `null` でない。変更の件数と終了コードは、どれも今と同じである。
-- [ ] `tests/api_diff.rs` の既存のテストがすべて通る。
+- [x] A の `tsuzuri api-diff --effective old new` が、`(|Even|Odd|)` の breaking な変更を 1 件だけ報告し、終了コード 1 を返す。`old` と `new` の文は異なり、`i64` と `string` を含む。
+- [x] `Even` がペイロードを失う変更、得る変更、`i64` のペイロードが `Even` から `Odd` へ移る変更が、それぞれ breaking な変更 1 件になる。
+- [x] 本体だけが変わり、どのケースのペイロードの型も同じ 2 つの版は `0 breaking` のままである。`(|L|R|) :: bool -> own 'a -> own 'b -> 'T` の型変数の改名も変更にならず、`L` と `R` のペイロードの型 `'a` と `'b` の入れ替えは breaking になる。
+- [x] A の変更を既定のモードで比べた結果は、今と同じ `0 breaking` である。
+- [x] B の `label` と、表の上の 2 つの変更で、`old` と `new` の文が異なる。表の 3 つ目では `note` が `null` でない。変更の件数と終了コードは、どれも今と同じである。
+- [x] `tests/api_diff.rs` の既存のテストがすべて通る。
 
 ## 対象外
 
 - `tsuzuri kg impact` も A の変更を報告しない。知識グラフを比べる別の実装（`src/kg/impact.rs`）なので、ここでは直さない。
 - 既定のモードでペイロードを推測すること。本体の型検査が要る。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  1. `src/api_diff.rs`: `active_pattern_result` を追加し、`--effective` でケースが 2 つ以上のアクティブパターンの結果型を `$active_payload<番号>` と解決後の引数から `(Case * Payload)` / `Case` の `Tuple` として比較用 `header` に渡すようにしました（合成ノードには `Span::default()` を付け、`Renaming::ty` が `resolved.annotations` で `'T` に戻さないようにしました）。
+  2. `src/api_diff.rs`: `Item::text_with` を追加し、`compare_items`（`old.text() == new.text()` のとき `header` を表示）と `compare_members`（`was.shown == now.shown` のとき `text` を表示）で解決後の形を報告するようにしました。それでも前後が同じで `contract` だけが異なる場合は `note` に `"region correspondence or purity proof obligation changed"` を設定します。
+  3. `docs/language/01-overview-and-declarations.md`、`docs/stability.md`、`docs/architecture/02-build-cache-and-platform.md` を更新しました。
+  4. `tests/api_diff.rs`: `effective_diff_reports_active_pattern_payload_changes`（CLI 終了コード 1 を含む）と `effective_diff_shows_resolved_text_when_written_forms_match` を追加しました。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling api_diff::`: 成功（60 tests）
+- チケットから外れた判断: バッチトレインの制約により `node scripts/gen-docs.mjs`（`docs/language.md`・`docs/architecture.md` の再生成）および `../tsuzuri-docs` の更新は統合段階に繰り延べました。
+- 更新した文書のページ: `docs/language/01-overview-and-declarations.md`, `docs/stability.md`, `docs/architecture/02-build-cache-and-platform.md`（`tsuzuri-docs` の `api-diff` ページは同期対象）。
+- 変更したファイルの一覧: `src/api_diff.rs`, `tests/api_diff.rs`, `docs/language/01-overview-and-declarations.md`, `docs/stability.md`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GC41-api-diff-active-pattern-payloads.md`
