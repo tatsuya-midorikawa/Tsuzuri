@@ -738,16 +738,18 @@ pub(crate) fn builtin_facts(builtin: Builtin) -> BuiltinFacts {
         | Utf8StringFromSlice | Utf8StringFromSliceLossy | StringFromUtf8Lossy
         | StringTryFromUtf8Slice | StringTryFromUtf8Owned | StringToWellFormed | ToString | Display
         | Parse | DisplayQuoted
-        | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray | VecWithCapacity
-        | VecPush | VecPushMut | VecPushMutStd | VecGrowOneMut | VecReserve | VecReserveMut | VecClone | StringToCodeUnits
+        | ListCons | ArrayConcat | ArrayAppend | ArrayToList | ListReverse | ListToArray
+        | VecPush | VecPushMut | VecPushMutStd | VecGrowOneMut | VecClone | StringToCodeUnits
         | StringFromCodeUnits | TensorCodecToBytes
         // C16: a word push grows the vector as `Vec.push_mut` does and checks nothing else.
         | BytesPushU16Le | BytesPushU16Be | BytesPushU32Le | BytesPushU32Be | BytesPushU64Le
         | BytesPushU64Be => {
             facts(None, true, false, false, false, false, None)
         }
-        // C17: negative capacity traps; chunks allocate on the slow path.
-        BumpArenaNew => facts(None, true, true, false, false, false, None),
+        // C17 / GB90: negative capacity traps; allocation happens on the slow path or upfront.
+        BumpArenaNew | VecWithCapacity | VecReserve | VecReserveMut => {
+            facts(None, true, true, false, false, false, None)
+        }
         // C17: shared-reference BumpArena operations mutate or observe interior cursor/capacity state.
         BumpArenaAllocatedBytes | BumpArenaCapacity => {
             facts(Some(Effect::Rc), false, false, false, false, false, None)
@@ -2398,6 +2400,18 @@ impl<'s, 'a> Scan<'s, 'a> {
                     _ => {}
                 }
                 if *operator == BinaryOp::Pipe {
+                    if crate::ranges::vec_capacity_call(self.state.module, right, 1)
+                        == Some(Builtin::VecWithCapacity)
+                        && self
+                            .facts
+                            .as_ref()
+                            .is_some_and(|facts| facts.capacity_non_negative(left))
+                    {
+                        self.source_why(Effect::Alloc, span, builtin_why(Builtin::VecWithCapacity));
+                        self.exempt(Effect::Trap, span, "non-negative-length");
+                        stack.push(Item::Node(left, read(false)));
+                        return true;
+                    }
                     match &right.kind {
                         K::Function(FunctionRef::User(id)) | K::Closure(id, _) => {
                             let captures: &'a [TypedExpr] = match &right.kind {
@@ -2522,6 +2536,27 @@ impl<'s, 'a> Scan<'s, 'a> {
                 // as the emitter writes it without its check; the call does nothing else. PR15: nor
                 // can a `Bytes` word load or store.
                 let module = self.state.module;
+                // GB90: a `Vec.with_cap`, `Vec.reserve`, or `Vec.reserve_mut` call whose capacity
+                // argument is proven non-negative cannot trap on a negative capacity; keep `alloc`
+                // (and partial-application `alloc` when partially applied).
+                if let Some(builtin) =
+                    crate::ranges::vec_capacity_call(module, callee, arguments.len())
+                    && self
+                        .facts
+                        .as_ref()
+                        .is_some_and(|facts| facts.capacity_non_negative(&arguments[0]))
+                {
+                    self.source_why(Effect::Alloc, span, builtin_why(builtin));
+                    if matches!(&callee.ty, Type::Function(parameters, _) if arguments.len() < parameters.len())
+                    {
+                        self.source(Effect::Alloc, span, "partial-application");
+                    }
+                    self.exempt(Effect::Trap, span, "non-negative-length");
+                    for value in arguments.iter().rev() {
+                        stack.push(Item::Node(value, read(false)));
+                    }
+                    return true;
+                }
                 // GB89: a `WasmHeapFits` check on a non-negative count bounded by a non-ZST
                 // collection's length (plus a small literal) cannot trap on size overflow.
                 if matches!(

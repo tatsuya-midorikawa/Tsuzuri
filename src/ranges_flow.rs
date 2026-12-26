@@ -46,6 +46,8 @@ enum Step<'a> {
     CheckIndex(&'a TypedExpr, &'a TypedExpr),
     /// Check a `Vec.at index vec` call after both arguments have been visited (PR24).
     CheckVecAt(&'a TypedExpr, &'a TypedExpr),
+    /// Check that an argument expression is non-negative right after visiting it (GB90, GC85).
+    CheckNonNegative(&'a TypedExpr),
     /// Check that a jumping self-tail call preserves active `p >= 0` candidates (PR69 Phase 2).
     CheckSelfTail(&'a TypedExpr),
     /// Record site argument facts before evaluating a call or closure expression (PR72).
@@ -397,6 +399,14 @@ impl<'a> Walk<'a, '_> {
                         {
                             self.accesses.push((address(index), counter));
                         }
+                    }
+                }
+                Step::CheckNonNegative(expr) => {
+                    let mut terms = 0;
+                    if self.expr_non_negative(expr)
+                        || Self::is_non_negative_length_sum(self.module, expr, &mut terms)
+                    {
+                        self.facts.proven.insert(address(expr));
                     }
                 }
                 Step::CheckSelfTail(expression) => {
@@ -1014,7 +1024,18 @@ impl<'a> Walk<'a, '_> {
                 {
                     stack.push(Step::CheckSelfTail(expression));
                 }
-                stack.extend(expression.children().into_iter().rev().map(Step::Visit));
+                if vec_capacity_call(self.module, callee, arguments.len()).is_some() {
+                    // Check the capacity argument immediately after visiting it so later arguments
+                    // cannot mutate locals used in the proof (GB90).
+                    for argument in arguments[1..].iter().rev() {
+                        stack.push(Step::Visit(argument));
+                    }
+                    stack.push(Step::CheckNonNegative(&arguments[0]));
+                    stack.push(Step::Visit(&arguments[0]));
+                    stack.push(Step::Visit(callee));
+                } else {
+                    stack.extend(expression.children().into_iter().rev().map(Step::Visit));
+                }
                 if self
                     .site_recorder
                     .as_ref()
@@ -1093,12 +1114,16 @@ impl<'a> Walk<'a, '_> {
                     }
                 }
             }
-            TypedExprKind::Binary(BinaryOp::Pipe, _, _) => {
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
                 if self.allow_params && self.self_tail.is_some_and(|plan| plan.is_jump(expression))
                 {
                     stack.push(Step::CheckSelfTail(expression));
                 }
-                stack.extend(expression.children().into_iter().rev().map(Step::Visit));
+                stack.push(Step::Visit(callee));
+                if vec_capacity_call(self.module, callee, 1) == Some(Builtin::VecWithCapacity) {
+                    stack.push(Step::CheckNonNegative(argument));
+                }
+                stack.push(Step::Visit(argument));
                 if self
                     .site_recorder
                     .as_ref()
@@ -1588,6 +1613,66 @@ impl<'a> Walk<'a, '_> {
             }
         }
         arrays.into_iter().collect()
+    }
+
+    /// Whether `expr` is a sum of up to 8 terms, each either a non-negative literal below `2^31` or
+    /// the length of a collection whose element occupies at least 1 byte (GB90).
+    fn is_non_negative_length_sum(
+        module: &CheckedModule,
+        expr: &TypedExpr,
+        terms: &mut usize,
+    ) -> bool {
+        if expr.ty != Type::I64 || *terms >= 8 {
+            return false;
+        }
+        match &expr.kind {
+            TypedExprKind::Binary(BinaryOp::Add, left, right) => {
+                Self::is_non_negative_length_sum(module, left, terms)
+                    && Self::is_non_negative_length_sum(module, right, terms)
+            }
+            TypedExprKind::Int(value) if *value < (1u128 << 31) => {
+                *terms += 1;
+                true
+            }
+            _ if Self::is_non_zst_length(module, expr) => {
+                *terms += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn is_non_zst_length(module: &CheckedModule, expr: &TypedExpr) -> bool {
+        let collection = match &expr.kind {
+            TypedExprKind::StringLength(_) => return true,
+            TypedExprKind::Length(collection) => collection.as_ref(),
+            TypedExprKind::Call(callee, arguments) if arguments.len() == 1 => {
+                if !is_collection_length_callee(module, callee) {
+                    return false;
+                }
+                &arguments[0]
+            }
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                if !is_collection_length_callee(module, callee) {
+                    return false;
+                }
+                argument.as_ref()
+            }
+            _ => return false,
+        };
+        let mut ty = &collection.ty;
+        while let Type::Reference(next, _) = ty {
+            ty = next;
+        }
+        match ty {
+            Type::String | Type::Utf8String => true,
+            Type::Array(elem)
+            | Type::List(elem)
+            | Type::Vec(elem)
+            | Type::FixedArray(elem, _)
+            | Type::ArrayView(elem) => crate::llvm::layout_bound(elem, module, true).0 > 0,
+            _ => false,
+        }
     }
 
     /// Whether `expr >= 0` is provable at the current program point for any signed integer of at

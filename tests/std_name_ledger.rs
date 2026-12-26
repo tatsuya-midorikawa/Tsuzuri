@@ -1145,6 +1145,13 @@ const LEDGER: &[Entry] = &[
         },
     },
     Entry {
+        file: "src/ranges.rs",
+        function: "vec_capacity_call",
+        kinds: "K1 K3",
+        names: &["Vec"],
+        class: Class::Kept(RULE),
+    },
+    Entry {
         file: "src/refinement_check.rs",
         function: "validate_functions",
         kinds: "K6",
