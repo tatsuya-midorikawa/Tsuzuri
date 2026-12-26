@@ -698,6 +698,22 @@ fn contract_lines_accept_borrowed_reads_of_droppable_values() {
     }
 }
 
+/// GC35: std higher-order callbacks taken by `own` do not pollute contract purity even when the
+/// program defines a trapping user `Drop`.
+#[test]
+fn contract_lines_accept_std_callbacks_when_user_drop_exists() {
+    tsuzuri::analyze_current(&format!(
+        "record Lease {{ taken: i64, returned: i64 }}\n\
+         instance Drop<Lease> {{\n    fn drop lease = assert (lease.taken == lease.returned)\n}}\n\
+         def check_slice :: ref [i64] -> i64 = \\xs ->\n\
+             @requires Array.forall (\\x -> x > 0) xs\n\
+             @ensures \\r -> r == Array.fold (\\n x -> n + x) 0 xs\n\
+             Array.fold (\\n x -> n + x) 0 xs\n\
+         {MAIN}"
+    ))
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+}
+
 /// Review 3 of #64: the 32 contract lines of a function may take more than 255 `@old` values;
 /// the woven body is laid out by counts that do not wrap, in `check` and in `off`.
 #[test]

@@ -491,6 +491,173 @@ def main :: unit -> i32 = \() -> 0
     assert_eq!(alloc_err.kind, Some("effect_alloc_in_no_alloc"));
 }
 
+/// GC35 A & B: dropping values whose types hide user `Drop`s (closures, `dyn`, `Owned.Function`,
+/// `IO`, `Seq`, `Timer`, `Context.AfterFunc`, and runtime handles such as `Channel`/`Anchor.Shared`)
+/// is rejected when the program contains a `Drop` violating the attribute, and accepted otherwise.
+#[test]
+fn hidden_drops_in_opaque_values_and_runtime_handles_are_checked() {
+    let lease = "record Lease { taken: i64, returned: i64 }\ninstance Drop<Lease> { fn drop lease = assert (lease.taken == lease.returned) }\n";
+    let alloc_lease = "record Lease { taken: i64, returned: i64 }\ninstance Drop<Lease> { fn drop lease = ignore ((Array.init lease.taken (\\i -> i)).length) }\n";
+    let spin_lease = "record Lease { taken: i64, returned: i64 }\ninstance Drop<Lease> { fn drop lease = { let mut i = lease.taken; while i > 0 do i = i - 1 } }\n";
+    let noop_lease = "record Lease { taken: i64, returned: i64 }\ninstance Drop<Lease> { fn drop _lease = () }\n";
+
+    let reject = |label: &str, source: &str| {
+        let err = tsuzuri::analyze_current(source)
+            .expect_err(&format!("{label}: expected E1031\n{source}"));
+        assert_eq!(err.code, "E1031", "{label}: {}", err.message);
+    };
+
+    // A & B under @no_trap.
+    for (label, sig) in [
+        (
+            "Owned.Function",
+            "own Owned.Function<i64, i64> -> i64 = \\_work -> 0",
+        ),
+        ("function value", "own (i64 -> i64) -> i64 = \\_f -> 0"),
+        ("IO", "own IO<i64> -> i64 = \\_io -> 0"),
+        ("Seq", "own Seq<i64> -> i64 = \\_s -> 0"),
+        ("dyn Display", "own dyn Display -> i64 = \\_d -> 0"),
+        ("Maybe fn", "own Maybe<i64 -> i64> -> i64 = \\_m -> 0"),
+        ("Timer", "own Timer -> i64 = \\_t -> 0"),
+        (
+            "Context.AfterFunc",
+            "own Context.AfterFunc -> i64 = \\_a -> 0",
+        ),
+        ("Channel", "own Channel<Lease> -> i64 = \\_ch -> 0"),
+        ("SendOnly", "own SendOnly<Lease> -> i64 = \\_ch -> 0"),
+        ("ReceiveOnly", "own ReceiveOnly<Lease> -> i64 = \\_ch -> 0"),
+        (
+            "DataChannel.Sender",
+            "own DataChannel.Sender<Lease> -> i64 = \\_ch -> 0",
+        ),
+        (
+            "DataChannel.Receiver",
+            "own DataChannel.Receiver<Lease> -> i64 = \\_ch -> 0",
+        ),
+        ("Job", "own Job<Lease> -> i64 = \\_j -> 0"),
+        ("ErrGroup", "own ErrGroup<Lease> -> i64 = \\_g -> 0"),
+        (
+            "Anchor.Shared",
+            "own Anchor.Shared<Lease> -> i64 = \\_a -> 0",
+        ),
+        (
+            "Arc<Channel<Lease>>",
+            "own Arc<Channel<Lease>> -> i64 = \\_a -> 0",
+        ),
+        (
+            "Anchor.release_shared",
+            "i64 -> unit = \\key -> ignore (Anchor.release_shared key)",
+        ),
+        (
+            "Vec.clear_mut fn",
+            "ref mut Vec<i64 -> i64> -> unit = \\v -> Vec.clear_mut v",
+        ),
+    ] {
+        reject(
+            label,
+            &format!("{lease}@no_trap\ndef skip :: {sig}\n{MAIN}"),
+        );
+    }
+
+    reject(
+        "record fn overwrite",
+        &format!(
+            "{lease}record BoxFn {{ run: i64 -> i64 }}\n@no_trap\ndef f :: ref mut BoxFn -> unit = \\b -> b.run = (\\x -> x)\n{MAIN}"
+        ),
+    );
+    reject(
+        "Array.write fn under @no_alloc",
+        &format!(
+            "{alloc_lease}@no_alloc\ndef f :: ref mut [i64 -> i64] -> unit = \\fs -> Array.write 0 (\\x -> x) fs\n{MAIN}"
+        ),
+    );
+    reject(
+        "index assign fn under @no_alloc",
+        &format!(
+            "{alloc_lease}@no_alloc\ndef f :: ref mut [i64 -> i64] -> unit = \\fs -> fs[0] = (\\x -> x)\n{MAIN}"
+        ),
+    );
+    reject(
+        "Vec.pop_mut fn under @no_alloc",
+        &format!(
+            "{alloc_lease}@no_alloc\ndef f :: ref mut Vec<i64 -> i64> -> i64 = \\v -> match Vec.pop_mut v with | Some _ -> 1 | None -> 0\n{MAIN}"
+        ),
+    );
+    reject(
+        "select recv _f under @no_alloc",
+        &format!(
+            "{alloc_lease}@no_alloc\ndef f :: ref Channel<Owned.Function<i64, i64>> -> i64 = \\ch -> select | recv _g from ch -> 1 | default -> 0\n{MAIN}"
+        ),
+    );
+    reject(
+        "for _f in ch under @no_alloc",
+        &format!(
+            "{alloc_lease}@no_alloc\ndef f :: ref Channel<Owned.Function<i64, i64>> -> i64 = \\ch ->\n    let mut n = 0\n    for _g in ch do n = n + 1\n    n\n{MAIN}"
+        ),
+    );
+    reject(
+        "own fn under @terminates with while Drop",
+        &format!(
+            "{spin_lease}@terminates\ndef skip :: own (i64 -> i64) -> i64 = \\_f -> 0\n{MAIN}"
+        ),
+    );
+    reject(
+        "own Arc<Channel<i64 -> i64>> under @terminates with while Drop",
+        &format!(
+            "{spin_lease}@terminates\ndef skip :: own Arc<Channel<i64 -> i64>> -> i64 = \\_ch -> 0\n{MAIN}"
+        ),
+    );
+
+    // D1: accepted when Drop is a no-op or absent, and for non-dropping / closed patterns even
+    // when a trapping `Lease` Drop exists in the program.
+    tsuzuri::analyze_current(&format!(
+        "{noop_lease}\
+         @no_trap\ndef skip :: own Owned.Function<i64, i64> -> i64 = \\_work -> 0\n\
+         @no_alloc\ndef apply :: own (i64 -> i64) -> i64 -> i64 = \\f x -> f x\n\
+         def user_apply :: i64 -> i64 = \\n -> apply (\\x -> x) n\n\
+         def take :: own (i64 -> i64) -> i64 = \\g -> g 1\n\
+         @no_trap\ndef run :: ((i64 -> i64) -> i64) -> i64 = \\k -> k (\\x -> x)\n\
+         def user_run :: unit -> i64 = \\() -> run take\n\
+         {MAIN}"
+    ))
+    .unwrap_or_else(|e| panic!("noop_lease: {}: {}", e.code, e.message));
+
+    tsuzuri::analyze_current(
+        r#"record Lease { taken: i64, returned: i64 }
+instance Drop<Lease> { fn drop lease = assert (lease.taken == lease.returned) }
+record BoxFn { n: i64, run: i64 -> i64 }
+
+@no_trap
+def borrow_fn :: ref (i64 -> i64) -> i64 = \f -> (deref f) 1
+
+@no_trap
+def fold_with_lambda :: ref [i64] -> i64 -> i64 = \xs n ->
+    let _ = Int.max n
+    Array.fold (\acc x -> acc + x) 0 xs
+
+@no_trap
+def chan_len :: ref Channel<Lease> -> i64 = \ch -> Channel.len ch
+
+@no_trap
+def discard_io :: i64 -> i64 = \n ->
+    let _ = IO.pure n
+    n
+
+@no_trap
+def drop_i64_chan :: own Channel<i64> -> i64 = \_ch -> 0
+
+@no_trap
+def share_arc_fn :: ref Arc<BoxFn> -> i64 = \a -> (Arc.get (ref (Arc.share a))).n
+
+@no_trap
+def clone_vec_fn :: ref Vec<i64 -> i64> -> i64 = \v -> Vec.len (ref (Vec.clone v))
+
+def main :: unit -> i32 = \() -> 0
+"#,
+    )
+    .unwrap_or_else(|e| panic!("accepted with lease: {}: {}", e.code, e.message));
+}
+
 /// Review of #63: `Os.__write` and `Os.__open` copy the path into the C heap and may wait for the
 /// other end of a FIFO, so the `File` functions that reach them allocate and may not terminate.
 #[test]

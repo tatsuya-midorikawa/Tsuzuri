@@ -400,6 +400,313 @@ test "early exit, drop, traps, and min/max edge cases" =
     run_native_modes(source);
 }
 
+/// GC35 D2: hidden drops in intervening statements never overtake a producer trap, while
+/// drop-free closures and movable drops keep fusion intact.
+#[test]
+fn fusion_law_defers_or_blocks_hidden_drops_before_producer_trap() {
+    let trap_source = r#"
+record Lease { taken: i64, returned: i64 }
+instance Drop<Lease> {
+    fn drop lease = assert (lease.taken == lease.returned)
+}
+
+def adder :: i64 -> (i64 -> i64) = \n ->
+    let held = Arc.new (Lease { taken: 3, returned: 2 })
+    \x -> x + n * (Arc.get held).taken
+
+def spend_block :: i64 -> i64 = \n ->
+    let work = adder 1
+    let parts = new [i64] (n, \i -> 100 / (i - 2))
+    let mut total = { let _held = work; 0 }
+    for part in parts do
+        total = total + part
+    total
+
+def spend_match :: i64 -> i64 = \n ->
+    let work = adder 1
+    let parts = new [i64] (n, \i -> 100 / (i - 2))
+    let mut total = match work with | _w -> 0
+    for part in parts do
+        total = total + part
+    total
+
+def spend_branch :: bool -> i64 -> i64 = \flag n ->
+    let work = adder 1
+    let parts = new [i64] (n, \i -> 100 / (i - 2))
+    let mut total = if flag then { let _held = work; 0 } else 0
+    for part in parts do
+        total = total + part
+    total
+
+def spend_inner_alias :: i64 -> i64 = \n ->
+    let work = adder 1
+    let parts = new [i64] (n, \i -> 100 / (i - 2))
+    let mut total = { let inner = work; let _held = inner; 0 }
+    for part in parts do
+        total = total + part
+    total
+
+def spend_with_heap_fits :: i64 -> i64 -> i64 = \n m ->
+    let work = adder 1
+    let parts = new [i64] (n, \i -> 100 / (i - 2))
+    let s = new [i64] (m, \j -> j) |> Array.sum
+    let mut total = { let _held = work; s }
+    for part in parts do
+        total = total + part
+    total
+
+def spend_owned :: i64 -> i64 = \n ->
+    let lease = Lease { taken: 3, returned: 2 }
+    let work = Owned.function (\x -> x + lease.taken)
+    let parts = new [i64] (n, \i -> 100 / (i - 2))
+    Owned.drop work
+    let mut total = 0
+    for part in parts do
+        total = total + part
+    total
+
+test "spend_block traps" =
+    ignore (spend_block 4)
+
+test "spend_match traps" =
+    ignore (spend_match 4)
+
+test "spend_branch traps" =
+    ignore (spend_branch true 4)
+
+test "spend_inner_alias traps" =
+    ignore (spend_inner_alias 4)
+
+test "spend_with_heap_fits traps" =
+    ignore (spend_with_heap_fits 4 4)
+
+test "spend_owned traps" =
+    ignore (spend_owned 4)
+"#;
+    let trap_ir = emit_test_ir(trap_source, false, llvm::Allocator::Counting, false);
+    // `spend_branch`, `spend_inner_alias`, and `spend_with_heap_fits` must not fuse.
+    for name in ["spend_branch", "spend_inner_alias", "spend_with_heap_fits"] {
+        let body = fn_body(&trap_ir, name);
+        assert!(
+            body.contains("@tz.alloc(") || body.contains("alloca [4 x i64]"),
+            "{name} must NOT fuse producer with consumer:\n{body}"
+        );
+    }
+    let wasm_trap_ir = emit_test_ir(trap_source, true, llvm::Allocator::Counting, false);
+    for name in ["spend_inner_alias", "spend_with_heap_fits"] {
+        let body = fn_body(&wasm_trap_ir, name);
+        assert!(
+            body.contains("@tz.alloc(") || body.contains("alloca [4 x i64]"),
+            "wasm {name} must NOT fuse producer with consumer:\n{body}"
+        );
+    }
+    // `spend_block`, `spend_match`, and `spend_owned` rescue the drop to after the fused loop
+    // (after the loop's division call / `sdiv`, before returning).
+    for name in ["spend_block", "spend_match", "spend_owned"] {
+        let body = fn_body(&trap_ir, name);
+        let prod_pos = body
+            .find("sdiv i64")
+            .or_else(|| body.find("call fastcc i64 @tz.fn.$lambda."))
+            .unwrap_or_else(|| panic!("{name}: missing producer in IR:\n{body}"));
+        let drop_pos = body
+            .rfind("@tz.fn.$builtin.Owned.drop")
+            .or_else(|| body.rfind("@tz.closure.drop"))
+            .or_else(|| body.rfind("@tz.release"))
+            .or_else(|| body.rfind("@tz.fn.Main.$instance."))
+            .unwrap_or_else(|| panic!("{name}: missing release/drop in IR:\n{body}"));
+        assert!(
+            prod_pos < drop_pos,
+            "{name}: drop/release at {drop_pos} must come after producer loop at {prod_pos}:\n{body}"
+        );
+    }
+    let bin = env!("CARGO_BIN_EXE_tsuzuri");
+    let scratch = std::env::temp_dir().join(format!("tz-gc35-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&scratch);
+    for (name, call) in [
+        ("spend_block", "spend_block 4"),
+        ("spend_match", "spend_match 4"),
+        ("spend_branch", "spend_branch true 4"),
+        ("spend_inner_alias", "spend_inner_alias 4"),
+        ("spend_with_heap_fits", "spend_with_heap_fits 4 4"),
+        ("spend_owned", "spend_owned 4"),
+    ] {
+        let dir = scratch.join(name);
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("Main.tz");
+        let source = format!(
+            "{trap_source}\ndef main :: unit -> i32 = \\() ->\n    let _ = {call}\n    0i32\n"
+        );
+        std::fs::write(&path, source).unwrap();
+        for optimization in [0, 3] {
+            let opt = format!("-O{optimization}");
+            let output = std::process::Command::new(bin)
+                .args(["run", &opt])
+                .arg(&path)
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                !output.status.success(),
+                "native {opt} {name} unexpectedly succeeded:\n{stderr}"
+            );
+            assert!(
+                stderr.contains("division by zero"),
+                "native {opt} {name} trapped for wrong reason:\n{stderr}"
+            );
+        }
+    }
+
+    let wasm_dir = scratch.join("wasm");
+    let _ = std::fs::create_dir_all(&wasm_dir);
+    let wasm_tz = wasm_dir.join("Main.tz");
+    let wasm_source = format!(
+        "{trap_source}
+export def run_block :: i64 -> i64 = \\n -> spend_block n
+export def run_match :: i64 -> i64 = \\n -> spend_match n
+export def run_branch :: bool -> i64 -> i64 = \\flag n -> spend_branch flag n
+export def run_inner_alias :: i64 -> i64 = \\n -> spend_inner_alias n
+export def run_with_heap_fits :: i64 -> i64 -> i64 = \\n m -> spend_with_heap_fits n m
+export def run_owned :: i64 -> i64 = \\n -> spend_owned n
+"
+    );
+    std::fs::write(&wasm_tz, wasm_source).unwrap();
+    let mjs_path = wasm_dir.join("trap.mjs");
+    let glue_build = std::process::Command::new(bin)
+        .args([
+            "build",
+            "--no-cache",
+            "--target",
+            "wasm32",
+            "--emit",
+            "bindings-js",
+        ])
+        .arg(&wasm_tz)
+        .arg("-o")
+        .arg(&mjs_path)
+        .output()
+        .unwrap();
+    assert!(
+        glue_build.status.success(),
+        "wasm32 bindings-js build failed:\n{}",
+        String::from_utf8_lossy(&glue_build.stderr)
+    );
+    let wasm_runner = r#"
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const [mjsPath, wasmPath] = process.argv.slice(1);
+const { load, TsuzuriTrap } = await import(pathToFileURL(mjsPath).href);
+const bytes = readFileSync(wasmPath);
+const sites = JSON.parse(readFileSync(`${wasmPath}.trap.json`, "utf8")).sites;
+const api = await load(bytes, { sites });
+for (const [name, fn] of [
+  ["spend_block", () => api.exports.run_block(4n)],
+  ["spend_match", () => api.exports.run_match(4n)],
+  ["spend_branch", () => api.exports.run_branch(true, 4n)],
+  ["spend_inner_alias", () => api.exports.run_inner_alias(4n)],
+  ["spend_with_heap_fits", () => api.exports.run_with_heap_fits(4n, 4n)],
+  ["spend_owned", () => api.exports.run_owned(4n)],
+]) {
+  let caught;
+  try { fn(); } catch (e) { caught = e; }
+  if (!(caught instanceof TsuzuriTrap) || caught.trap.reason !== "trap" || caught.trap.kind !== "integer division by zero") {
+    console.error(`${name}: expected integer division by zero TsuzuriTrap, got`, caught);
+    process.exit(1);
+  }
+}
+"#;
+    for opt in ["-O0", "-O3"] {
+        let wasm_file = wasm_dir.join(format!("trap{opt}.wasm"));
+        let build = std::process::Command::new(bin)
+            .args([
+                "build",
+                "--no-cache",
+                "--target",
+                "wasm32",
+                "--trap-info",
+                opt,
+            ])
+            .arg(&wasm_tz)
+            .arg("-o")
+            .arg(&wasm_file)
+            .output()
+            .unwrap();
+        assert!(
+            build.status.success(),
+            "wasm32 {opt} build failed:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run_wasm = std::process::Command::new("node")
+            .args(["--input-type=module", "-e", wasm_runner])
+            .arg(&mjs_path)
+            .arg(&wasm_file)
+            .output()
+            .unwrap();
+        assert!(
+            run_wasm.status.success(),
+            "wasm32 {opt} failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&run_wasm.stdout),
+            String::from_utf8_lossy(&run_wasm.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+
+    // Keep.tz & KeepDrop.tz: fusion stays intact (no `@tz.alloc(`) and outputs match.
+    let keep_source = r#"
+record Lease { taken: i64, returned: i64 }
+instance Drop<Lease> {
+    fn drop lease = assert (lease.taken == lease.returned)
+}
+record Door { lease: Lease, width: i64 }
+
+@inline(never)
+def total :: i64 -> i64 = \n ->
+    let price = \x -> x + n
+    let t = new [i64] (n, \i -> i * 2)
+    let mut s = price 1
+    for y in t do
+        s = s + price y
+    s
+
+@inline(never)
+def rate :: i64 -> ref [i64] -> i64 = \k xs ->
+    xs |> Array.map (\x -> 1000000 / x) |> Array.map (\x -> x + k) |> Array.sum
+
+@inline(never)
+def area :: own Door -> i64 -> i64 = \door n ->
+    let t = new [i64] (n, \i -> 100 / (i + 1))
+    let width = door.width
+    let mut s = 0
+    for y in t do
+        s = s + y * width
+    s
+
+@inline(never)
+def hold :: own (i64 -> i64) -> i64 -> i64 = \work n ->
+    let t = new [i64] (n, \i -> 100 / (i + 1))
+    let mut s = { let _held = work; 0 }
+    for y in t do
+        s = s + y
+    s
+
+test "keep and keep_drop preserve fused results" =
+    let door = Door { lease: Lease { taken: 1, returned: 1 }, width: 3 }
+    let k = door.width
+    Test.equal (ref 33i64) (ref (total 4))
+    Test.equal (ref 1750006i64) (ref (rate 2 (ref [1, 2, 4])))
+    Test.equal (ref 624i64) (ref (area door 4))
+    Test.equal (ref 208i64) (ref (hold (\x -> x + k) 4))
+"#;
+    let keep_ir = emit_test_ir(keep_source, false, llvm::Allocator::Counting, false);
+    for name in ["total", "rate", "area", "hold"] {
+        let body = fn_body(&keep_ir, name);
+        assert!(
+            !body.contains("@tz.alloc("),
+            "{name} must stay fused without @tz.alloc(:\n{body}"
+        );
+    }
+    run_all_modes(keep_source);
+}
+
 fn run_native_modes(source: &str) {
     let module = tsuzuri::analyze_current(source).unwrap_or_else(|e| {
         let line = source[..e.span.start].lines().count();
