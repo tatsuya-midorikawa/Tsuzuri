@@ -3023,6 +3023,16 @@ impl<'a> Checker<'a> {
                 let ty = self.annotation(annotation)?;
                 validate_size(&ty, &self.types, expression.span)?;
                 let (Type::Array(element) | Type::List(element)) = &ty else {
+                    if matches!(ty, Type::FixedArray(..)) {
+                        return Err(Diagnostic::of(
+                            DiagnosticKind::NewOnFixedArray,
+                            "'new' creates a heap array or list; use 'FixedArray.init initializer' with an expected type '[T; N]' to create a fixed-length array value",
+                            expression.span,
+                        ));
+                    }
+                    if ty.contains_error() {
+                        return Ok(TypedExpr::error(expression.span));
+                    }
                     unreachable!("the parser requires a collection type after 'new'")
                 };
                 let length = self.index_operand(length)?;

@@ -158,6 +158,24 @@ fn fixed_array_literals_need_the_expected_length() {
         "E1005",
         "'new' creates a heap array or list; remove 'new' to create a fixed-length array value",
     );
+    let fixed_init_msg = "'new' creates a heap array or list; use 'FixedArray.init initializer' with an expected type '[T; N]' to create a fixed-length array value";
+    rejects_with(
+        "def f :: [i64; 2]\nfn f = new [i64; 2] (2, \\i -> i)",
+        "E1005",
+        fixed_init_msg,
+    );
+    rejects_with(
+        "const N: i64 = 4\ndef f :: [i64; N]\nfn f = new [i64; N] (4, \\i -> i)",
+        "E1005",
+        fixed_init_msg,
+    );
+    rejects_with(
+        "def f :: own [i64; N] -> i64 = \\_ ->\n    let xs = new [i64; N] (4, \\i -> i)\n    xs[0]\n0",
+        "E1005",
+        fixed_init_msg,
+    );
+    accepts("new [[i64; 2]] (3, \\i -> [i, i * i])");
+    accepts("new [|i64|] (2, \\i -> i)");
     accepts("def f :: [ubyte; 0]\nfn f = []");
     rejects("def f :: [i64; 2]\nfn f = [1, true]", "E1003");
 }
