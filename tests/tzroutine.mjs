@@ -619,6 +619,146 @@ def spin :: ref Atomic<i64> -> i64 = \\state ->
     runs++;
   }
 
+  // GB07: small-element aggregate values (bool/ubyte/i16/i64 arrays) keep conservative leaf-slot
+  // stack bounds across -O0, -O3, --backend fast, tsuzuri test, and Clang -fstack-usage.
+  const gb07Last = (elemTy, len, exprs, fallback) => `def last :: i64 -> ${elemTy} = \\kind ->
+    let page: [${elemTy}; ${len}] =
+        match kind with
+${exprs.map((e, i) => `        | ${i} -> FixedArray.init (\\_ -> ${e})`).join("\n")}
+        | _ -> FixedArray.init (\\_ -> ${fallback})
+    page[${len - 1}]
+
+def main :: unit -> i32 = \\() ->
+    let done: Channel<${elemTy}> = Channel.make 1
+    let out = Channel.share (ref done)
+    tzroutine { Channel.send (ref out) (last 2) }
+    do! IO.puts (Maybe.or ${fallback} (Channel.recv (ref done)))
+    0
+`;
+  const gb07Main = project(gb07Last("ubyte", 640, ["10uy", "11uy", "12uy", "13uy", "14uy", "15uy", "16uy"], "17uy"));
+  for (const flags of [["-O0"], ["-O3"], ["-O0", "--backend", "fast"]]) {
+    const run = cli(["run", gb07Main, ...flags]);
+    assert.equal(lines(run.stdout), "12\n", `GB07 main ${flags.join(" ")}`);
+    runs++;
+  }
+  const gb07Channel = project(`def main :: unit -> i32 = \\() ->
+    let blocks: Channel<[ubyte; 8192]> = Channel.make 1
+    let done: Channel<ubyte> = Channel.make 1
+    let input = Channel.share (ref blocks)
+    let out = Channel.share (ref done)
+    tzroutine {
+        match Channel.recv (ref input) with
+        | Some block -> Channel.send (ref out) block[8191]
+        | None -> ()
+    }
+    Channel.send (ref blocks) (FixedArray.init (\\i -> (i % 256) as ubyte))
+    do! IO.puts (Maybe.or 0uy (Channel.recv (ref done)))
+    0
+`);
+  assert.equal(lines(cli(["run", gb07Channel, "-O0"]).stdout), "255\n");
+  runs++;
+  const gb07Phases = project(`def blank :: unit -> [[bool; 48]; 48] = \\() -> FixedArray.init (\\_ -> FixedArray.init (\\_ -> false))
+
+def step :: ref [[bool; 48]; 48] -> ref mut [[bool; 48]; 48] -> unit = \\source target ->
+    for y in 0 ..< 48 do
+        for x in 0 ..< 48 do
+            target[y][x] = !source[y][x]
+
+def alive :: ref [[bool; 48]; 48] -> i64 = \\board ->
+    let mut count = 0
+    for y in 0 ..< 48 do
+        for x in 0 ..< 48 do
+            if board[y][x] then count = count + 1
+    count
+
+def phase6 :: i64 -> i64 = \\rounds ->
+    let mut now = blank ()
+    let mut next = blank ()
+    for _ in 0 ..< rounds do
+        step (ref now) (ref mut next)
+        let old = now
+        now = next
+        next = old
+    alive (ref now)
+
+${[5, 4, 3, 2, 1].map((n) => `def phase${n} :: i64 -> i64 = \\rounds ->
+    let mut now = blank ()
+    let mut next = blank ()
+    for _ in 0 ..< rounds do
+        step (ref now) (ref mut next)
+        let old = now
+        now = next
+        next = old
+    let below = phase${n + 1} rounds
+    alive (ref now) + below`).join("\n\n")}
+
+def main :: unit -> i32 = \\() ->
+    let done: Channel<i64> = Channel.make 1
+    let out = Channel.share (ref done)
+    tzroutine { Channel.send (ref out) (phase1 3) }
+    do! IO.puts (Maybe.or 0i64 (Channel.recv (ref done)))
+    0
+`);
+  assert.equal(lines(cli(["run", gb07Phases, "-O3"]).stdout), "13824\n");
+  runs++;
+  const gb07Test = project(`def last :: i64 -> ubyte = \\kind ->
+    let page: [ubyte; 640] =
+        match kind with
+        | 0 -> FixedArray.init (\\_ -> 10uy)
+        | 1 -> FixedArray.init (\\_ -> 11uy)
+        | 2 -> FixedArray.init (\\_ -> 12uy)
+        | 3 -> FixedArray.init (\\_ -> 13uy)
+        | 4 -> FixedArray.init (\\_ -> 14uy)
+        | 5 -> FixedArray.init (\\_ -> 15uy)
+        | 6 -> FixedArray.init (\\_ -> 16uy)
+        | _ -> FixedArray.init (\\_ -> 17uy)
+    page[639]
+
+test "last byte" =
+    let done: Channel<ubyte> = Channel.make 1
+    let out = Channel.share (ref done)
+    tzroutine { Channel.send (ref out) (last 2) }
+    assert (Maybe.or 0uy (Channel.recv (ref done)) == 12uy)
+`);
+  assert.match(cli(["test", gb07Test]).stdout, /^ok 1/m);
+  runs++;
+  if (process.platform !== "win32") {
+    const clang = process.env.TSUZURI_CLANG ?? "clang";
+    for (const [label, source] of [
+      ["bool", gb07Last("bool", 640, ["false", "true", "true", "false", "true", "false", "true"], "false")],
+      ["ubyte", gb07Last("ubyte", 640, ["10uy", "11uy", "12uy", "13uy", "14uy", "15uy", "16uy"], "17uy")],
+      ["i16", gb07Last("i16", 640, ["10i16", "11i16", "12i16", "13i16", "14i16", "15i16", "16i16"], "17i16")],
+      ["i64", gb07Last("i64", 384, ["10i64", "11i64", "12i64", "13i64", "14i64", "15i64", "16i64"], "17i64")],
+    ]) {
+      const dir = project(source);
+      const ll = join(temporary, `gb07-su-${label}.ll`);
+      const obj = join(temporary, `gb07-su-${label}.o`);
+      const su = join(temporary, `gb07-su-${label}.su`);
+      cli(["build", dir, "-O0", "--emit", "llvm", "-o", ll]);
+      const ir = readFileSync(ll, "utf8");
+      const sized = ir.match(/call void @tsuzuri_tz_spawn_sized\(ptr (@tz\.tzroutine\.start\.[^,]+), ptr [^,]+, i64 (\d+)\)/);
+      if (sized) {
+        const startName = sized[1].slice(1);
+        const requested = Number(sized[2]);
+        execute(clang, ["-c", "-O0", "-Wno-override-module", "-fstack-usage", ll, "-o", obj]);
+        const frames = new Map();
+        for (const line of readFileSync(su, "utf8").trim().split("\n")) {
+          const cols = line.split("\t");
+          if (cols.length >= 2) {
+            const sym = cols[0].slice(cols[0].lastIndexOf(":") + 1);
+            frames.set(sym, Number(cols[1]));
+          }
+        }
+        const actual = (frames.get(startName) ?? 0) + (frames.get("tz.fn.Main.last") ?? 0);
+        assert.ok(actual > 0 && frames.has("tz.fn.Main.last"), `GB07 -fstack-usage ${label}: missing frames`);
+        assert.ok(actual <= requested - 32768, `GB07 -fstack-usage ${label}: actual ${actual} > bound ${requested - 32768}`);
+      } else {
+        assert.match(ir, /call void @tsuzuri_tz_go\(/, `GB07 -fstack-usage ${label}: expected spawn call`);
+      }
+      runs++;
+    }
+  }
+
   // TZ06: a tzroutine may switch away inside Mutex.with_lock: the lock is the G's (TZ02 trapped).
   const locked = project(`let lock = Mutex.create 0i64
 tzroutine { () }

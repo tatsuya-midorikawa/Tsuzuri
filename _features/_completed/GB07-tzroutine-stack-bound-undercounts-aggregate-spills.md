@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | PM13・A45・TZ02 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（言語の意味も文書の約束も変えない。見積もりを、文書のとおり実際より小さくならない値に直す） |
 | 影響 | `tzroutine { ... }` を起動する native のプログラム。`tzroutine` から届く関数が、4 バイトより小さい要素（`bool`・`ubyte`・`byte`・`i16` など）の配列を値として読む、返す、チャンネルで送る、`match` や `if` の結果にするとき。AArch64 で確かめた。x86-64 では、`-O0` の `phi` だけで見積もりが小さい（Linux 向けにコンパイルして frame を測っただけで、実行はしていない）。WebAssembly は見積もりを使わない |
@@ -181,16 +181,32 @@ not ok 1 - Main last byte
 
 ## 受け入れ条件
 
-- [ ] `TSUZURI_TZROUTINE_STACK_KIB` を付けずに `Main.tz` を `-O0`・`-O3`・`-O0 --backend fast` で実行すると、どれも `12` を出力して終了コード 0 で終わる。
-- [ ] `[ubyte; 8192]` をチャンネルで渡すプログラムが、`-O0` で `255` を出力して終了コード 0 で終わる。
-- [ ] `phase1`〜`phase6` のプログラムを既定の `tsuzuri build`（`-O3`）でビルドした実行ファイルが、`13824` を出力して終了コード 0 で終わる。
-- [ ] `last 2` を `tzroutine` で計算する関数を呼ぶ `test` が、フラグなしの `tsuzuri test` で `ok` になる。
-- [ ] 「進め方」3 の `-fstack-usage` の比較が、`bool`・`ubyte`・`i16`・`i64` の要素で通る（HEAD `53d32133` では、`ubyte` で合計が「要求 − 32,768」= 13,752 バイトを超える）。
-- [ ] 小さいスタックが選ばれるプログラムが減らない: `tests/tzroutine.rs` の `sizes_bounded_tzroutines_and_falls_back_for_recursion_indirect_and_extern` が、GB09 の修正を当てる前も後も、期待する値を変えずに通る。
-- [ ] `cargo test --locked --lib tzroutine_stack::`、`cargo nextest run --locked --test suite_concurrency tzroutine::`、`node tests/tzroutine.mjs target/debug/tsuzuri` が通る。
+- [x] `TSUZURI_TZROUTINE_STACK_KIB` を付けずに `Main.tz` を `-O0`・`-O3`・`-O0 --backend fast` で実行すると、どれも `12` を出力して終了コード 0 で終わる。
+- [x] `[ubyte; 8192]` をチャンネルで渡すプログラムが、`-O0` で `255` を出力して終了コード 0 で終わる。
+- [x] `phase1`〜`phase6` のプログラムを既定の `tsuzuri build`（`-O3`）でビルドした実行ファイルが、`13824` を出力して終了コード 0 で終わる。
+- [x] `last 2` を `tzroutine` で計算する関数を呼ぶ `test` が、フラグなしの `tsuzuri test` で `ok` になる。
+- [x] 「進め方」3 の `-fstack-usage` の比較が、`bool`・`ubyte`・`i16`・`i64` の要素で通る（HEAD `53d32133` では、`ubyte` で合計が「要求 − 32,768」= 13,752 バイトを超える）。
+- [x] 小さいスタックが選ばれるプログラムが減らない: `tests/tzroutine.rs` の `sizes_bounded_tzroutines_and_falls_back_for_recursion_indirect_and_extern` が、GB09 の修正を当てる前も後も、期待する値を変えずに通る。
+- [x] `cargo test --locked --lib tzroutine_stack::`、`cargo nextest run --locked --test suite_concurrency tzroutine::`、`node tests/tzroutine.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - LLVM が見積もりの後で関数をインライン展開し、呼び出し元の frame が大きくなる誤り。同じファイルの別の原因なので、GB09 で直す。`ssa_result_spill_bytes` と `StackSolver` の両方を触るので、1 つずつマージする。両方を当てると、`Net.read_into` の `tzroutine` の要求は 48,424 バイトで、48 KiB の上限まで 728 バイトしか残らない。どちらの数え方も、この余りを超えて大きくしない。
 - `--backend fast` の frame が見積もりより大きくなる誤り（GC25）。
 - 見積もりが小さいときに、ガードを飛び越えてほかの `tzroutine` のスタックを壊す誤り（GB08）。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/llvm_tzroutine_stack.rs`: `LARGE_AGGREGATE_BYTES = 4096`、`TypeTable::leaf_bytes`（`leaf_memo` 付きでスカラー／ベクター葉ごとに `slot = align_up(max(4, size), 4)`、`arg = align_up(size, 8)` を合計）、`is_aggregate_type`、`aggregate_spill_bytes` を追加。集約型について、`load`・`insertvalue`・`select`・`freeze`・仮引数は `max(base, 2 × 葉の枠)`、呼出し結果は `base + 2 × 葉の枠`、`phi`（合流元 `e` 個）は `max(base, (e + 2) × 葉の枠)`、呼出し実引数は既存 24 バイトに葉の引数バイト合計を加算し、4,096 バイト超の集約型の結果・実引数・仮引数は `Unbounded`（`@tsuzuri_tz_go` / 1 MiB）にフォールバックするよう修正。`freeze` と `fneg` を分離。
+  - 単体テスト `aggregate_phi_and_large_aggregates_are_sized_conservatively` を追加（8 ブロックの `load [640 x i8]` + `phi` で `>= 43,520 + 32,768` バイト、`[8192 x i8]` の `load` で `@tsuzuri_tz_go`）。
+  - `tests/tzroutine.mjs`: `Main.tz`（`[ubyte; 640]`、`-O0`・`-O3`・`-O0 --backend fast`）、`[ubyte; 8192]` のチャンネル（`-O0`）、`phase1`〜`phase6`（`[[bool; 48]; 48]`、`-O3`）、フラグなしの `tsuzuri test`、および POSIX 向け Clang `-O0 -fstack-usage` 検査（`bool`・`ubyte`・`i16` は 640 要素、`i64` は 384 要素で 4,096 バイト以内に収めて有界経路を直接検証）を追加。
+  - `docs/architecture/05-llvm-wasm-and-abi.md`: PM13 の保守的スピル上限記述を更新（`docs/architecture.md` の再生成はバッチ統合時に実施）。
+- 検証（macOS arm64）:
+  - 修正前再現: `Main.tz` の `-O0` IR は要求 `47,400` バイト（実フレーム `50,032 + 16 = 50,048` バイト超過）、`[ubyte; 8192]` のチャンネルは `-O0` で `trap: stack overflow`（終了コード 134）。
+  - 修正後: `Main.tz` の `-O0` IR は要求 `108,280` バイト（`50,048 <= 75,512`）。
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+  - `cargo test --locked --lib tzroutine_stack::`: 6/6 通過。
+  - `cargo nextest run --locked --test suite_concurrency tzroutine::`: 通過（`sizes_bounded_tzroutines_and_falls_back_for_recursion_indirect_and_extern` を変更なしで維持）。
+  - `node scripts/slot.mjs -- node tests/tzroutine.mjs target/debug/tsuzuri`: `tzroutine: 264 runs passed`。
+- `tsuzuri-docs`: 更新不要（文書どおりの保守的見積もりへの修正）。

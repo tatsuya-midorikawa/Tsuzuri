@@ -33,11 +33,13 @@ const FRAME_PROLOGUE_BYTES: u64 = 256;
 const CALL_ARG_BASE_BYTES: u64 = 64;
 const CALL_ARG_PER_OPERAND_BYTES: u64 = 24;
 const CPU_DISPATCH_STUB_BYTES: u64 = 512;
+const LARGE_AGGREGATE_BYTES: u64 = 4096;
 const MAX_TYPE_DEPTH: usize = 64;
 
 struct TypeTable<'a> {
     defs: BTreeMap<&'a str, &'a str>,
     memo: BTreeMap<&'a str, Option<(u64, u64)>>,
+    leaf_memo: BTreeMap<&'a str, Option<(u64, u64)>>,
 }
 
 impl<'a> TypeTable<'a> {
@@ -56,6 +58,7 @@ impl<'a> TypeTable<'a> {
         Self {
             defs,
             memo: BTreeMap::new(),
+            leaf_memo: BTreeMap::new(),
         }
     }
 
@@ -65,6 +68,66 @@ impl<'a> TypeTable<'a> {
 
     fn size(&mut self, ty: &'a str) -> Option<u64> {
         self.layout(ty).map(|(size, _)| size)
+    }
+
+    /// Returns `(slot_bytes, arg_bytes)` for `ty` decomposed into scalar/vector leaves (GB07):
+    /// each non-empty leaf reserves `align_up(size.max(4), 4)` bytes for spill slots and
+    /// `align_up(size, 8)` bytes when passed as a call argument.
+    fn leaf_bytes(&mut self, ty: &'a str) -> Option<(u64, u64)> {
+        self.leaf_bytes_depth(ty.trim(), 0)
+    }
+
+    fn leaf_slot_bytes(&mut self, ty: &'a str) -> Option<u64> {
+        self.leaf_bytes(ty).map(|(slot, _)| slot)
+    }
+
+    fn leaf_arg_bytes(&mut self, ty: &'a str) -> Option<u64> {
+        self.leaf_bytes(ty).map(|(_, arg)| arg)
+    }
+
+    fn leaf_bytes_depth(&mut self, ty: &'a str, depth: usize) -> Option<(u64, u64)> {
+        if depth > MAX_TYPE_DEPTH || ty.is_empty() {
+            return None;
+        }
+        if ty.starts_with('%') {
+            if let Some(&cached) = self.leaf_memo.get(ty) {
+                return cached;
+            }
+            let body = *self.defs.get(ty)?;
+            self.leaf_memo.insert(ty, None);
+            let computed = self.leaf_bytes_depth(body, depth + 1);
+            self.leaf_memo.insert(ty, computed);
+            return computed;
+        }
+        if let Some(inner) = ty.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            let (count_str, elem_ty) = inner.split_once(" x ")?;
+            let count: u64 = count_str.trim().parse().ok()?;
+            let (slot, arg) = self.leaf_bytes_depth(elem_ty.trim(), depth + 1)?;
+            return Some((count.checked_mul(slot)?, count.checked_mul(arg)?));
+        }
+        if let Some(inner) = ty
+            .strip_prefix("<{")
+            .and_then(|s| s.strip_suffix("}>"))
+            .or_else(|| ty.strip_prefix('{').and_then(|s| s.strip_suffix('}')))
+        {
+            let inner = inner.trim();
+            if inner.is_empty() {
+                return Some((0, 0));
+            }
+            let mut total_slot = 0u64;
+            let mut total_arg = 0u64;
+            for field in split_top_level(inner, b',') {
+                let (slot, arg) = self.leaf_bytes_depth(field.trim(), depth + 1)?;
+                total_slot = total_slot.checked_add(slot)?;
+                total_arg = total_arg.checked_add(arg)?;
+            }
+            return Some((total_slot, total_arg));
+        }
+        let size = self.layout_depth(ty, depth)?.0;
+        if size == 0 {
+            return Some((0, 0));
+        }
+        Some((align_up(size.max(4), 4)?, align_up(size, 8)?))
     }
 
     fn layout_depth(&mut self, ty: &'a str, depth: usize) -> Option<(u64, u64)> {
@@ -595,6 +658,24 @@ fn mentions_slot_outside_load_store(trimmed: &str, slot: &str) -> bool {
     false
 }
 
+fn is_aggregate_type(ty: &str) -> bool {
+    let ty = ty.trim();
+    ty.starts_with('[') || ty.starts_with('{') || ty.starts_with("<{") || ty.starts_with('%')
+}
+
+fn aggregate_spill_bytes<'a>(ty: &'a str, copies: u64, types: &mut TypeTable<'a>) -> Option<u64> {
+    let size = types.size(ty)?;
+    let base = align_up(size.max(8), 8)?;
+    if !is_aggregate_type(ty) {
+        return Some(base);
+    }
+    if size > LARGE_AGGREGATE_BYTES {
+        return None;
+    }
+    let leaf_slot = types.leaf_slot_bytes(ty)?;
+    Some(base.max(leaf_slot.checked_mul(copies)?))
+}
+
 fn parse_parameter_bytes<'a>(params: &'a str, types: &mut TypeTable<'a>) -> Option<u64> {
     let params = params.trim();
     if params.is_empty() {
@@ -612,7 +693,16 @@ fn parse_parameter_bytes<'a>(params: &'a str, types: &mut TypeTable<'a>) -> Opti
             byval_extra = align_up(types.size(inner_ty)?, 16)?;
         }
         let (ty, _) = take_llvm_type(param)?;
-        let spill = align_up(types.size(ty)?.max(16), 16)?;
+        let size = types.size(ty)?;
+        let base = align_up(size.max(16), 16)?;
+        let spill = if is_aggregate_type(ty) {
+            if size > LARGE_AGGREGATE_BYTES {
+                return None;
+            }
+            base.max(types.leaf_slot_bytes(ty)?.checked_mul(2)?)
+        } else {
+            base
+        };
         total = total.checked_add(spill)?.checked_add(byval_extra)?;
     }
     Some(total)
@@ -697,7 +787,15 @@ fn ssa_result_spill_bytes<'a>(rhs: &'a str, types: &mut TypeTable<'a>) -> Option
     if rhs.contains("call ") {
         let ret_ty = call_return_type(rhs)?;
         let size = types.size(ret_ty)?;
-        return align_up(size.max(8), 8);
+        let base = align_up(size.max(8), 8)?;
+        if is_aggregate_type(ret_ty) {
+            if size > LARGE_AGGREGATE_BYTES {
+                return None;
+            }
+            let leaf_slot = types.leaf_slot_bytes(ret_ty)?;
+            return base.checked_add(leaf_slot.checked_mul(2)?);
+        }
+        return Some(base);
     }
     let opcode_end = rhs
         .bytes()
@@ -724,7 +822,7 @@ fn ssa_result_spill_bytes<'a>(rhs: &'a str, types: &mut TypeTable<'a>) -> Option
                 rest = after.trim_start();
             }
             let (ty, _) = take_llvm_type(rest)?;
-            align_up(types.size(ty)?.max(8), 8)
+            aggregate_spill_bytes(ty, 2, types)
         }
         "phi" => {
             while let Some(after) = rest
@@ -737,8 +835,12 @@ fn ssa_result_spill_bytes<'a>(rhs: &'a str, types: &mut TypeTable<'a>) -> Option
             {
                 rest = after.trim_start();
             }
-            let (ty, _) = take_llvm_type(rest)?;
-            align_up(types.size(ty)?.max(8), 8)
+            let (ty, after_ty) = take_llvm_type(rest)?;
+            let edges = split_top_level(after_ty.trim(), b',')
+                .into_iter()
+                .filter(|part| !part.trim().is_empty())
+                .count() as u64;
+            aggregate_spill_bytes(ty, edges.checked_add(2)?, types)
         }
         "select" => {
             while let Some(after) = rest
@@ -752,9 +854,13 @@ fn ssa_result_spill_bytes<'a>(rhs: &'a str, types: &mut TypeTable<'a>) -> Option
             let parts = split_top_level(rest, b',');
             let true_arm = parts.get(1)?.trim();
             let (ty, _) = take_llvm_type(true_arm)?;
-            align_up(types.size(ty)?.max(8), 8)
+            aggregate_spill_bytes(ty, 2, types)
         }
-        "insertvalue" | "extractvalue" => {
+        "insertvalue" => {
+            let (agg_ty, _) = take_llvm_type(rest)?;
+            aggregate_spill_bytes(agg_ty, 2, types)
+        }
+        "extractvalue" => {
             let (agg_ty, _) = take_llvm_type(rest)?;
             align_up(types.size(agg_ty)?.max(8), 8)
         }
@@ -792,7 +898,19 @@ fn ssa_result_spill_bytes<'a>(rhs: &'a str, types: &mut TypeTable<'a>) -> Option
             let (vec_ty, _) = take_llvm_type(rest)?;
             align_up(types.size(vec_ty)?.max(16), 16)
         }
-        "freeze" | "fneg" => {
+        "freeze" => {
+            while let Some(after) = rest
+                .strip_prefix("nnan ")
+                .or_else(|| rest.strip_prefix("ninf "))
+                .or_else(|| rest.strip_prefix("nsz "))
+                .or_else(|| rest.strip_prefix("fast "))
+            {
+                rest = after.trim_start();
+            }
+            let (ty, _) = take_llvm_type(rest)?;
+            aggregate_spill_bytes(ty, 2, types)
+        }
+        "fneg" => {
             while let Some(after) = rest
                 .strip_prefix("nnan ")
                 .or_else(|| rest.strip_prefix("ninf "))
@@ -1045,8 +1163,27 @@ fn analyze_function<'a>(
                 split_top_level(args_text, b',')
             };
             let arg_count = arg_parts.len() as u64;
-            let call_area = CALL_ARG_BASE_BYTES
+            let mut call_area = CALL_ARG_BASE_BYTES
                 .saturating_add(arg_count.saturating_mul(CALL_ARG_PER_OPERAND_BYTES));
+            for arg in &arg_parts {
+                if let Some((arg_ty, _)) = take_llvm_type(arg.trim())
+                    && is_aggregate_type(arg_ty)
+                {
+                    let Some(size) = types.size(arg_ty) else {
+                        has_unbounded_op = true;
+                        break;
+                    };
+                    if size > LARGE_AGGREGATE_BYTES {
+                        has_unbounded_op = true;
+                        break;
+                    }
+                    let Some(arg_leaf) = types.leaf_arg_bytes(arg_ty) else {
+                        has_unbounded_op = true;
+                        break;
+                    };
+                    call_area = call_area.saturating_add(arg_leaf);
+                }
+            }
             max_call_args_bytes = max_call_args_bytes.max(call_area);
 
             if call.name.starts_with('%') {
@@ -1971,6 +2108,93 @@ declare void @tsuzuri_tz_go(ptr, ptr)
         assert!(
             !out.contains("@tsuzuri_tz_spawn_sized"),
             "recursive @tz.seq.drop.* must not be sized:\n{out}"
+        );
+    }
+
+    #[test]
+    fn aggregate_phi_and_large_aggregates_are_sized_conservatively() {
+        let ir = "\
+define internal i8 @leaf_phi(ptr %p0, ptr %p1, ptr %p2, ptr %p3, ptr %p4, ptr %p5, ptr %p6, ptr %p7, i64 %k) {
+entry:
+  switch i64 %k, label %b7 [ i64 0, label %b0 i64 1, label %b1 i64 2, label %b2 i64 3, label %b3 i64 4, label %b4 i64 5, label %b5 i64 6, label %b6 ]
+b0:
+  %v0 = load [640 x i8], ptr %p0
+  br label %join
+b1:
+  %v1 = load [640 x i8], ptr %p1
+  br label %join
+b2:
+  %v2 = load [640 x i8], ptr %p2
+  br label %join
+b3:
+  %v3 = load [640 x i8], ptr %p3
+  br label %join
+b4:
+  %v4 = load [640 x i8], ptr %p4
+  br label %join
+b5:
+  %v5 = load [640 x i8], ptr %p5
+  br label %join
+b6:
+  %v6 = load [640 x i8], ptr %p6
+  br label %join
+b7:
+  %v7 = load [640 x i8], ptr %p7
+  br label %join
+join:
+  %m = phi [640 x i8] [ %v0, %b0 ], [ %v1, %b1 ], [ %v2, %b2 ], [ %v3, %b3 ], [ %v4, %b4 ], [ %v5, %b5 ], [ %v6, %b6 ], [ %v7, %b7 ]
+  %r = extractvalue [640 x i8] %m, 0
+  ret i8 %r
+}
+define internal void @tz.tzroutine.start.$once.agg_phi.0(ptr %env) {
+entry:
+  %x = call i8 @leaf_phi(ptr %env, ptr %env, ptr %env, ptr %env, ptr %env, ptr %env, ptr %env, ptr %env, i64 2)
+  ret void
+}
+define internal i8 @huge_load(ptr %p) {
+entry:
+  %v = load [8192 x i8], ptr %p
+  %r = extractvalue [8192 x i8] %v, 0
+  ret i8 %r
+}
+define internal void @tz.tzroutine.start.$once.agg_huge.0(ptr %env) {
+entry:
+  %x = call i8 @huge_load(ptr %env)
+  ret void
+}
+define i32 @main() {
+entry:
+  call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.agg_phi.0, ptr null)
+  call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.agg_huge.0, ptr null)
+  ret i32 0
+}
+declare void @tsuzuri_tz_go(ptr, ptr)
+";
+        let out = with_sized_spawns(ir.to_owned());
+        let line = out
+            .lines()
+            .find(|l| {
+                l.contains("@tsuzuri_tz_spawn_sized")
+                    && l.contains("@tz.tzroutine.start.$once.agg_phi.0")
+            })
+            .unwrap_or_else(|| panic!("expected sized spawn for agg_phi:\n{out}"));
+        let bytes: u64 = line
+            .rsplit_once("i64 ")
+            .unwrap()
+            .1
+            .trim_end_matches(')')
+            .parse()
+            .unwrap();
+        assert!(
+            bytes >= 43_520 + SAFETY_MARGIN_BYTES,
+            "expected >= {}, got {bytes}\n{line}",
+            43_520 + SAFETY_MARGIN_BYTES
+        );
+        assert!(
+            out.contains(
+                "call void @tsuzuri_tz_go(ptr @tz.tzroutine.start.$once.agg_huge.0, ptr null)"
+            ),
+            "aggregate > 4096 bytes must keep @tsuzuri_tz_go:\n{out}"
         );
     }
 }
