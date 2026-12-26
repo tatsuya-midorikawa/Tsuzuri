@@ -65,30 +65,182 @@ pub fn resolve_path(root: &Path, arg: &str, wanted: Wanted) -> Result<PathBuf, T
     }
 }
 
-/// `path` relative to `root` with `/` between the parts, or `.` for the root and a path outside.
+fn join_parts(path: &Path) -> String {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// `path` relative to `root` with `/` between the parts. A path under the build cache's package
+/// store keeps `packages/...` so a user's home directory never appears; any other path outside
+/// `root` uses `..` from their common parent (or just its last component if they share none).
 pub fn relative_text(root: &Path, path: &Path) -> String {
     let real = crate::cache::real_path(path).unwrap_or_else(|_| path.to_path_buf());
     match real.strip_prefix(root).or_else(|_| path.strip_prefix(root)) {
         Ok(relative) if relative.as_os_str().is_empty() => ".".into(),
-        Ok(relative) => relative
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("/"),
-        Err(_) => ".".into(),
+        Ok(relative) => join_parts(relative),
+        Err(_) => {
+            if let Some(store) = crate::cache::package_store() {
+                let store_real = crate::cache::real_path(&store).unwrap_or_else(|_| store.clone());
+                if let Ok(relative) = real
+                    .strip_prefix(&store_real)
+                    .or_else(|_| real.strip_prefix(&store))
+                    .or_else(|_| path.strip_prefix(&store_real))
+                    .or_else(|_| path.strip_prefix(&store))
+                {
+                    let tail = join_parts(relative);
+                    return if tail.is_empty() {
+                        "packages".into()
+                    } else {
+                        format!("packages/{tail}")
+                    };
+                }
+            }
+            let base: Vec<_> = root.components().collect();
+            let target: Vec<_> = real.components().collect();
+            let common = base
+                .iter()
+                .zip(&target)
+                .take_while(|(left, right)| left == right)
+                .count();
+            if common == 0 {
+                return target
+                    .last()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned())
+                    .unwrap_or_else(|| ".".into());
+            }
+            let mut parts: Vec<String> = vec!["..".into(); base.len() - common];
+            parts.extend(
+                target[common..]
+                    .iter()
+                    .map(|part| part.as_os_str().to_string_lossy().into_owned()),
+            );
+            parts.join("/")
+        }
     }
 }
 
-/// `message` without the root's absolute path: `{root}/` and `{root}\` go, the root alone is `.`.
-pub fn scrub(message: &str, root: &Path) -> String {
-    let root = root.to_string_lossy();
-    if root.is_empty() {
+fn is_start_boundary(prev: Option<char>) -> bool {
+    prev.is_none_or(|ch| ch.is_whitespace() || matches!(ch, '(' | '\'' | '"' | '`'))
+}
+
+fn is_end_boundary(prev: Option<char>, next: Option<char>) -> bool {
+    match next {
+        None | Some('/') | Some('\\') | Some('\'') => true,
+        Some(_) if prev == Some('\'') => false,
+        Some(ch) => {
+            ch.is_whitespace()
+                || matches!(
+                    ch,
+                    '"' | '`' | ')' | ']' | '}' | ',' | ':' | ';' | '>' | '?'
+                )
+        }
+    }
+}
+
+fn scrub_inner(message: &str, root: &Path, parents: bool) -> String {
+    let mut candidates: Vec<(String, usize, bool)> = Vec::new();
+    let root_text = root.to_string_lossy();
+    if root_text.is_empty() {
         return message.to_owned();
     }
-    message
-        .replace(&format!("{root}/"), "")
-        .replace(&format!("{root}\\"), "")
-        .replace(root.as_ref(), ".")
+    candidates.push((root_text.into_owned(), 0, root.parent().is_none()));
+    if parents {
+        let mut depth = 0;
+        let mut current = root.parent();
+        while let Some(dir) = current {
+            depth += 1;
+            let text = dir.to_string_lossy();
+            if !text.is_empty() {
+                candidates.push((text.into_owned(), depth, dir.parent().is_none()));
+            }
+            current = dir.parent();
+        }
+    }
+    let mut out = String::with_capacity(message.len());
+    let mut index = 0;
+    let mut prev = None;
+    while index < message.len() {
+        let rest = &message[index..];
+        let mut matched = None;
+        if is_start_boundary(prev) {
+            for (dir, depth, is_fs_root) in &candidates {
+                let Some(after) = rest.strip_prefix(dir.as_str()) else {
+                    continue;
+                };
+                let next = after.chars().next();
+                if *is_fs_root {
+                    // Rewrite a filesystem root only for a quoted path like `'/geometry'`, never
+                    // for prose such as `with '/' between its parts`.
+                    if prev == Some('\'')
+                        && next.is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.')
+                    {
+                        matched = Some((dir.len(), *depth, true));
+                        break;
+                    }
+                } else if is_end_boundary(prev, next) {
+                    matched = Some((dir.len(), *depth, false));
+                    break;
+                }
+            }
+        }
+        if let Some((len, depth, is_fs_root)) = matched {
+            let after = &rest[len..];
+            let next = after.chars().next();
+            let consumed = if depth == 0 {
+                if let Some(sep @ ('/' | '\\')) = next {
+                    len + sep.len_utf8()
+                } else {
+                    out.push('.');
+                    len
+                }
+            } else {
+                for step in 0..depth {
+                    if step > 0 {
+                        out.push('/');
+                    }
+                    out.push_str("..");
+                }
+                if is_fs_root {
+                    out.push('/');
+                }
+                len
+            };
+            prev = message[..index + consumed].chars().next_back();
+            index += consumed;
+        } else {
+            let ch = rest.chars().next().unwrap();
+            out.push(ch);
+            prev = Some(ch);
+            index += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// `message` without the root's absolute path at path boundaries: `{root}/` and `{root}\` go,
+/// and the root alone becomes `.`.
+pub fn scrub(message: &str, root: &Path) -> String {
+    scrub_inner(message, root, false)
+}
+
+/// `scrub` for project-loading errors, also rewriting parent directories of `root` to `..` paths.
+pub fn scrub_load(message: &str, root: &Path) -> String {
+    scrub_inner(message, root, true)
+}
+
+/// Formats a `Project::load` or `fix::run` error for MCP tools, prefixing a root-relative
+/// `path:line:column: ` when the diagnostic carries a source span.
+pub(crate) fn load_error(root: &Path, error: &crate::driver::SourceError) -> ToolError {
+    let message = scrub_load(&error.diagnostic.message, root);
+    if error.diagnostic.span.end == 0 {
+        return ToolError(message);
+    }
+    let shown = relative_text(root, &error.path);
+    let (line, column) =
+        crate::diagnostic::location(&error.located_text(), error.diagnostic.span.start);
+    ToolError(format!("{shown}:{line}:{column}: {message}"))
 }
 
 #[cfg(test)]
@@ -171,6 +323,32 @@ mod tests {
         );
         assert_eq!(relative_text(root, Path::new("/r/a/b.tz")), "a/b.tz");
         assert_eq!(relative_text(root, Path::new("/r")), ".");
-        assert_eq!(relative_text(root, Path::new("/elsewhere")), ".");
+        assert_eq!(relative_text(root, Path::new("/elsewhere")), "../elsewhere");
+        assert_eq!(scrub("'/r-lib'", root), "'/r-lib'");
+        assert_eq!(scrub_load("'/r-lib'", root), "'../r-lib'");
+        assert_eq!(scrub("x/r/Main.tz", root), "x/r/Main.tz");
+        assert_eq!(scrub("https://h/r/doc", root), "https://h/r/doc");
+        assert_eq!(scrub("'/r lib'", root), "'/r lib'");
+        let app = Path::new("/work/app");
+        assert_eq!(
+            scrub_load(
+                "cannot inspect dependency directory '/work/app-lib': no",
+                app
+            ),
+            "cannot inspect dependency directory '../app-lib': no"
+        );
+        assert_eq!(
+            scrub_load("with '/' between its parts", Path::new("/app")),
+            "with '/' between its parts"
+        );
+        assert_eq!(
+            scrub_load("cannot inspect '/geometry'", Path::new("/app")),
+            "cannot inspect '../geometry'"
+        );
+        assert_eq!(
+            relative_text(app, Path::new("/work/geometry/Tsuzuri.toml")),
+            "../geometry/Tsuzuri.toml"
+        );
+        assert_eq!(scrub_load("'/work/app lib'", app), "'../app lib'");
     }
 }

@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G29 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索と実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様と文書のとおりに直す） |
 | 影響 | `tsuzuri mcp` の `tz_check`・`tz_fix_plan`・`tz_impact` と、知識グラフを読むツールのエラー |
@@ -100,15 +100,33 @@ Windows では確かめていません。メッセージの中の区切りは `\
 
 ## 受け入れ条件
 
-- [ ] 再現 1 の `tz_check` のメッセージが `cannot inspect dependency directory '../app-lib': No such file or directory (os error 2)` になる。
-- [ ] 再現 2 の `tz_check` で、本文・`path`・`edits[].path` が `nested/work/app/Main.tz` になり、表示されるソースの行がファイルの行と同じになる。
-- [ ] B の 3 つの状態で、`tz_check` の位置が順に `Tsuzuri.toml:6:1`、`../geometry/Tsuzuri.toml:1:1`、`../geometry/Tsuzuri.toml:2:8` になる。どのツールの答えにも `/work/` が現れない。
-- [ ] B の 3 行目で、`tz_fix_plan` と `tz_symbol` のエラーが `../geometry/Tsuzuri.toml:2:8: expected '"'` になる。
-- [ ] ルートの `Tsuzuri.toml` に `[sources]` の `common = ["../x"]` を書いたときの `tz_check` のメッセージが、今と同じく `with '/' between its parts` を含む。
-- [ ] 今正しい答えが変わらない。`tests/mcp.rs` の `tz_check_never_shows_the_root_path`・`tz_check_matches_check_json` と、`tests/mcp_knowledge.rs` の `tz_fix_plan_keeps_source_lines_that_name_the_root` が、期待値を変えずに通る。
-- [ ] `cargo nextest run --locked --test suite_tooling mcp::`、`cargo nextest run --locked --test suite_tooling mcp_knowledge::`、`cargo test --locked --lib mcp::path` が通る。
+- [x] 再現 1 の `tz_check` のメッセージが `cannot inspect dependency directory '../app-lib': No such file or directory (os error 2)` になる。
+- [x] 再現 2 の `tz_check` で、本文・`path`・`edits[].path` が `nested/work/app/Main.tz` になり、表示されるソースの行がファイルの行と同じになる。
+- [x] B の 3 つの状態で、`tz_check` の位置が順に `Tsuzuri.toml:6:1`、`../geometry/Tsuzuri.toml:1:1`、`../geometry/Tsuzuri.toml:2:8` になる。どのツールの答えにも `/work/` が現れない。
+- [x] B の 3 行目で、`tz_fix_plan` と `tz_symbol` のエラーが `../geometry/Tsuzuri.toml:2:8: expected '"'` になる。
+- [x] ルートの `Tsuzuri.toml` に `[sources]` の `common = ["../x"]` を書いたときの `tz_check` のメッセージが、今と同じく `with '/' between its parts` を含む。
+- [x] 今正しい答えが変わらない。`tests/mcp.rs` の `tz_check_never_shows_the_root_path`・`tz_check_matches_check_json` と、`tests/mcp_knowledge.rs` の `tz_fix_plan_keeps_source_lines_that_name_the_root` が、期待値を変えずに通る。
+- [x] `cargo nextest run --locked --test suite_tooling mcp::`、`cargo nextest run --locked --test suite_tooling mcp_knowledge::`、`cargo test --locked --lib mcp::path` が通る。
 
 ## 対象外
 
 - `tsuzuri check` の表示。CLI は、渡されたパスと絶対パスを今のまま使う。
 - `tz_impact` が、依存の壊れたディレクトリに `neither a knowledge graph nor a project directory` と答えて原因を示さないこと（`src/mcp/knowledge.rs` の 580 行）。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  1. `src/mcp/path.rs`: `relative_text` でビルドキャッシュ（`package_store()`）配下は `packages/...`、その他のルート外パスは共通の親からの `..` 相対パス（共通要素がなければ末尾要素）を返すようにしました。`scrub` をパス境界判定（開始: 先頭・空白・`(`・引用符、終了: `/`・`\`・終端・区切り文字、直前が `'` なら終端・`/`・`\`・`'` のみ）に変更し、`Project::load` 用の `scrub_load` で親ディレクトリの `..` 書き換え（FS ルートは `'/名前` のみ）を行うようにしました。読み込みエラーを整形する `load_error` を追加しました。
+  2. `src/mcp/check.rs`: 描画後の `scrub` / `scrub_value` を廃止し、描画前に `message`・`help`・`related[].message`・`fixes[].title` のみを書き換える `scrub_diagnostic` を導入しました。`fix_plan` は `title`・`reason` のみを書き換え、`edits[].path` の `scrub` を除去しました。読み込みエラーは `load_error` を使います。
+  3. `src/mcp/knowledge.rs`: `opened` の読み込みエラーに `load_error` を使うようにしました。
+  4. `docs/architecture/02-build-cache-and-platform.md`: 「MCP サーバー」の記述を更新しました。
+  5. `src/mcp/path.rs`（単体テスト）と `tests/mcp.rs`（`tz_check_scrubs_only_path_boundaries_and_shows_outside_dependencies`）に回帰テストを追加しました。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `node scripts/slot.mjs -- cargo test --locked --lib mcp::path`: 2 passed, 0 failed
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling mcp::`: 成功（51 tests）
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_tooling mcp_knowledge::`: 成功（24 tests）
+- チケットから外れた判断: バッチトレインの制約により `node scripts/gen-docs.mjs`（`docs/architecture.md` の再生成）は統合段階に繰り延べました。
+- 更新した文書のページ: `docs/architecture/02-build-cache-and-platform.md`。
+- 変更したファイルの一覧: `src/mcp/path.rs`, `src/mcp/check.rs`, `src/mcp/knowledge.rs`, `tests/mcp.rs`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GC44-mcp-root-removed-from-wrong-paths.md`

@@ -1255,6 +1255,142 @@ fn tz_check_enforces_capabilities() {
     );
 }
 
+#[test]
+fn tz_check_scrubs_only_path_boundaries_and_shows_outside_dependencies() {
+    // Reproduction 1: missing sibling `../app-lib` must become `../app-lib`, not `.-lib`.
+    let base = temporary_root(&[]);
+    let app = base.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("Main.tz"), "def main :: unit -> i32 = \\() -> 0\n").unwrap();
+    std::fs::write(
+        app.join("Tsuzuri.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ngeometry = { path = \"../app-lib\" }\n",
+    )
+    .unwrap();
+    let client = Client::project(&app);
+    client.initialize("2025-06-18");
+    let answer = client.call(1, "tz_check", json!({}));
+    let message = answer["result"]["structuredContent"]["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.starts_with("cannot inspect dependency directory '../app-lib': "),
+        "{message}"
+    );
+    assert!(
+        !answer.to_string().contains(base.to_str().unwrap()),
+        "{answer}"
+    );
+
+    // `[sources]` error mentioning `'/'` must stay intact.
+    std::fs::write(
+        app.join("Tsuzuri.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[sources]\ncommon = [\"../x\"]\n",
+    )
+    .unwrap();
+    let client = Client::project(&app);
+    client.initialize("2025-06-18");
+    let answer = client.call(1, "tz_check", json!({}));
+    let message = answer["result"]["structuredContent"]["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap();
+    assert!(message.contains("with '/' between its parts"), "{message}");
+
+    // Part B: three broken states of sibling `../geometry`.
+    let geometry = base.join("geometry");
+    std::fs::write(
+        app.join("Tsuzuri.toml"),
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\n\n[dependencies]\ngeometry = { path = \"../geometry\" }\n",
+    )
+    .unwrap();
+    let client = Client::project(&app);
+    client.initialize("2025-06-18");
+    let missing = client.call(1, "tz_check", json!({}));
+    let text = missing["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("Tsuzuri.toml:6:1: "), "{text}");
+    assert!(text.contains("'../geometry'"), "{text}");
+    assert!(
+        !missing.to_string().contains(base.to_str().unwrap()),
+        "{missing}"
+    );
+
+    std::fs::create_dir_all(&geometry).unwrap();
+    let client = Client::project(&app);
+    client.initialize("2025-06-18");
+    let no_manifest = client.call(1, "tz_check", json!({}));
+    let text = no_manifest["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.starts_with("../geometry/Tsuzuri.toml:1:1: "), "{text}");
+    assert!(
+        !no_manifest.to_string().contains(base.to_str().unwrap()),
+        "{no_manifest}"
+    );
+
+    std::fs::write(
+        geometry.join("Tsuzuri.toml"),
+        "[package]\nname = geometry\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let client = Client::project(&app);
+    client.initialize("2025-06-18");
+    let bad_manifest = client.call(1, "tz_check", json!({}));
+    let text = bad_manifest["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.starts_with("../geometry/Tsuzuri.toml:2:8: "), "{text}");
+    assert!(
+        !bad_manifest.to_string().contains(base.to_str().unwrap()),
+        "{bad_manifest}"
+    );
+    for (id, tool, args) in [
+        (2, "tz_fix_plan", json!({})),
+        (3, "tz_symbol", json!({"id": "main"})),
+    ] {
+        let answer = client.call(id, tool, args);
+        assert_eq!(answer["result"]["isError"], true, "{tool}: {answer}");
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            text, "../geometry/Tsuzuri.toml:2:8: expected '\"'",
+            "{tool}: {text}"
+        );
+        assert!(
+            !answer.to_string().contains(base.to_str().unwrap()),
+            "{tool}: {answer}"
+        );
+    }
+
+    // Reproduction 2 (Unix): a relative path and source literal containing the root path stay intact.
+    #[cfg(unix)]
+    {
+        let root = temporary_root(&[]);
+        let root_text = root.to_str().unwrap();
+        let nested_rel = format!("nested{root_text}");
+        let nested = root.join(&nested_rel);
+        std::fs::create_dir_all(&nested).unwrap();
+        let line = format!("    let unused = \"{root_text}\"");
+        std::fs::write(
+            nested.join("Main.tz"),
+            format!("def main :: unit -> i32 = \\() ->\n{line}\n    0\n"),
+        )
+        .unwrap();
+        let client = Client::project(&root);
+        client.initialize("2025-06-18");
+        let answer = client.call(1, "tz_check", json!({"path": nested_rel}));
+        let expected_path = format!("{nested_rel}/Main.tz");
+        let structured = &answer["result"]["structuredContent"];
+        let diagnostic = &structured["diagnostics"][0];
+        assert_eq!(diagnostic["path"], expected_path, "{diagnostic}");
+        assert_eq!(
+            diagnostic["fixes"][0]["edits"][0]["path"], expected_path,
+            "{diagnostic}"
+        );
+        let text = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with(&format!("{expected_path}:2:9:")), "{text}");
+        assert!(text.contains(&format!("\n  2 | {line}\n")), "{text}");
+    }
+}
+
 // --- Group L: the binary and the sources -----------------------------------------------------
 
 #[test]
