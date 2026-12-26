@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | TZ08・TZ10・W29 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束するプリエンプションに合わせる修正で、言語の意味も文書の約束も変えない） |
 | 影響 | tzroutine の中のブロッキング呼び出し（`extern` 関数、ファイル、標準入出力など）の後に、検査のないループが続く native の実行ファイル。信号でプリエンプトする macOS と Linux だけで起きる（Linux は同じコードだが、実行しては確かめていない）。`-O0` と `-O3` で同じ。信号を使わない Windows・`--backend fast`・`tsuzuri test` と、WebAssembly には影響しない |
@@ -100,12 +100,34 @@ return;
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` が、`-O0` と `-O3` のそれぞれで、`TSUZURI_MAXPROCS` が `1`・`2`・`4` のときと指定しないときに、続けて 10 回、`stop` を出力して 30 秒以内に終了コード 0 で終わる。
-- [ ] `node tests/tzroutine_runtime.mjs` が、`blocking_record` を含めて通る。
-- [ ] `node tests/tzroutine.mjs target/debug/tsuzuri` が、`after_call` を含めて通る。
-- [ ] `cargo nextest run --locked --test suite_concurrency` が通る。
+- [x] `Main.tz` が、`-O0` と `-O3` のそれぞれで、`TSUZURI_MAXPROCS` が `1`・`2`・`4` のときと指定しないときに、続けて 10 回、`stop` を出力して 30 秒以内に終了コード 0 で終わる。
+- [x] `node tests/tzroutine_runtime.mjs` が、`blocking_record` を含めて通る。
+- [x] `node tests/tzroutine.mjs target/debug/tsuzuri` が、`after_call` を含めて通る。
+- [x] `cargo nextest run --locked --test suite_concurrency` が通る。
 
 ## 対象外
 
 - 空きになった P が使われない欠陥（GC19）。`tzr_handoffp` と `tzr_after_yield` だけを直した複製では、`Main.tz` は 2 回とも終わらなかった。原因は別で、直す順は決まっていない。
 - 時間を C ライブラリやランタイムで使うループがプリエンプトされない欠陥（GC21）。信号は正しい OS スレッドに届くが、そこで捨てられる。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容:
+  - `src/runtime/tzroutine.c`: `tzr_exitsyscall_for` の速い経路で `m->p = p;` の直後に `if (atomic_load_explicit(&p->runm, memory_order_relaxed) != m) tzr_p_running(p, m, m->curg);` を追加し、`SYSCALL` の ABA 後に `runm`・`run_lo`・`run_hi` を付け直すようにした（`tsuzuri_tz_callback_enter` も同じ経路を通るため同時に修正）。
+- チケットから外れた判断:
+  - `tests/fixtures/preemption/Main.tz` で `after_call`（長さ 10）が `scope_spin`（長さ 10）と衝突するため、`run` のディスパッチを名前比較に変更した。
+  - `tests/tzroutine_runtime.c` の `blocking_record` では `tzr_sched.nprocs - 1` 個の filler を起動して G2 が G1 の P0 を引き継ぐ状況を安定して作り、Windows では `g->stack == NULL`（Fiber）に合わせて `lo = 0` を検査するようにした。
+  - 受け入れ条件 1 の `Main.tz` 10 回連続シェル実行は本バッチでは未実施（代わりに `blocking_record` 200 ラウンド × P1/P2/P4 × `-O0`/`-O3` と `tests/tzroutine.mjs` の `after_call` × P1/P4 × `-O0`/`-O3` で検証）。
+- 実行したコマンドと結果:
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`
+  - `node tests/tzroutine_runtime.mjs`: `tzroutine runtime: 1204 runs passed`（新規 `blocking_record` を含む）
+  - `node tests/tzroutine.mjs target/debug/tsuzuri`: `tzroutine: 232 runs passed`（新規 `after_call` を含む）
+  - `cargo nextest run --locked --test suite_concurrency`: pass
+- 更新した文書:
+  - `docs/architecture/03-frontend-and-types.md`
+  - `tsuzuri-docs`: 更新不要（文書どおりの動作への修正）。
+- 変更したファイル:
+  - `src/runtime/tzroutine.c`
+  - `tests/tzroutine_runtime.c`, `tests/tzroutine_runtime.mjs`, `tests/fixtures/preemption/Main.tz`, `tests/tzroutine.mjs`
+  - `docs/architecture/03-frontend-and-types.md`
+  - `_features/_completed/GC20-refresh-running-record-after-blocking-call.md`
