@@ -440,8 +440,11 @@ impl Analysis<'_> {
                     self.excluded.insert(m.local.id);
                     for arm in &m.arms {
                         for alternative in &arm.alternatives {
-                            self.excluded
-                                .extend(alternative.bindings.iter().map(|(b, _)| b.id));
+                            for (binding, _) in &alternative.bindings {
+                                if arm.views(binding, &types) {
+                                    self.excluded.insert(binding.id);
+                                }
+                            }
                             for step in &alternative.steps {
                                 if let PatternStep::Bind(local, _) = step {
                                     self.excluded.insert(local.id);
@@ -988,10 +991,15 @@ impl Analysis<'_> {
                 self.recording = outer;
                 *live = self.match_headers(arms, &bodies, &fall, depth);
                 live.remove(&local.id);
-                let owned = !value.is_place()
-                    || matches!(value.kind, Local(id) if unread(live, id) && !self.excluded.contains(&id));
                 if self.recording {
-                    self.record_bindings(local.id, arms, owned);
+                    let owned: Vec<bool> = bodies
+                        .iter()
+                        .map(|body| {
+                            !value.is_place()
+                                || matches!(value.kind, Local(id) if unread(body, id) && !self.excluded.contains(&id))
+                        })
+                        .collect();
+                    self.record_bindings(local.id, arms, &owned);
                 }
                 // Matching reads the place but does not take the whole value.
                 if let Local(id) = value.kind {
@@ -1094,9 +1102,9 @@ impl Analysis<'_> {
         entries
     }
 
-    fn record_bindings(&mut self, subject: usize, arms: &[TypedMatchArm], owned: bool) {
+    fn record_bindings(&mut self, subject: usize, arms: &[TypedMatchArm], owned: &[bool]) {
         let types = self.module.types();
-        for arm in arms {
+        for (arm, &owned) in arms.iter().zip(owned) {
             let disjoint = arm.alternatives.iter().all(|alternative| {
                 let paths: Option<Vec<_>> = alternative
                     .bindings
@@ -2403,6 +2411,14 @@ def plus :: i64 -> i64 -> i64 = \\a x -> a + x
                 "live_after",
             ),
             vec![("rest".to_string(), false, false)]
+        );
+        // Live only in the exit arm of a loop: the cons arm still hands off `tail` (PR95).
+        assert_eq!(
+            tail_move_flags(
+                "def loop_live_after :: own [|i64|] -> i64 = \\list ->\n    let mut todo = list\n    let mut total = 0\n    while let head :: tail = todo do\n        total += head\n        todo = tail\n    total + todo.length\n0",
+                "loop_live_after",
+            ),
+            vec![("tail".to_string(), true, false)]
         );
         // Whole subject aliased with `as`: keeps the copy.
         assert_eq!(

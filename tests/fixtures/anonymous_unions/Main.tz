@@ -500,7 +500,7 @@ export def narrow_copy :: i64 -> i64 = \n ->
 // narrow_generic: a narrowing into Copy members of a union with a type variable copies the number in a step of the
 // pattern whatever the type argument, here a pair of a string and a function that captures n, which holds loans:
 // through a read parameter and from an owned value that is read again. The narrowing of a Copy union beside a binding
-// that moves another part of the matched value copies the array once.
+// that moves another part of the matched value moves the array without copying (PR95).
 def generic_number :: (i64 | f64 | Maybe<'a>) -> i64 = \value ->
     match value with
     | :? (i64 | f64) as number -> scale number

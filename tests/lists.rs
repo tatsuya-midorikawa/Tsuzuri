@@ -588,6 +588,31 @@ def rec by_tail :: own [|i64|] -> own i64 -> i64 = \xs acc ->
         let v = List.head (ref xs)
         by_tail (List.tail xs) (acc + v)
 
+def by_while_let :: own [|i64|] -> i64 = \list ->
+    let mut todo = list
+    let mut total = 0
+    while let head :: tail = todo do
+        total += head
+        todo = tail
+    total
+
+def by_while_let_len :: own [|i64|] -> i64 = \list ->
+    let mut todo = list
+    let mut total = 0
+    while let head :: tail = todo do
+        total += head
+        todo = tail
+    total + todo.length
+
+def by_for_if_let :: own [|i64|] -> i64 = \list ->
+    let mut todo = list
+    let mut total = 0
+    for _ in 0 .. 999 do
+        if let head :: tail = todo then
+            total += head
+            todo = tail
+    total
+
 test "1000-element cons-pattern handoff allocates zero times" =
     let xs1 = build 1000 [||]
     let s1 = Alloc.snapshot ()
@@ -601,9 +626,21 @@ test "1000-element cons-pattern handoff allocates zero times" =
     let s3 = Alloc.snapshot ()
     let r3 = by_tail xs3 0
     let d3 = Alloc.since s3
-    assert (r1 == 500500 && r2 == 500500 && r3 == 500500)
-    assert (d1.allocs == 0 && d2.allocs == 0 && d3.allocs == 0)
-    assert (d1.frees == d3.frees && d2.frees == d3.frees && d1.frees == 14)
+    let xs4 = build 1000 [||]
+    let s4 = Alloc.snapshot ()
+    let r4 = by_while_let xs4
+    let d4 = Alloc.since s4
+    let xs5 = build 1000 [||]
+    let s5 = Alloc.snapshot ()
+    let r5 = by_while_let_len xs5
+    let d5 = Alloc.since s5
+    let xs6 = build 1000 [||]
+    let s6 = Alloc.snapshot ()
+    let r6 = by_for_if_let xs6
+    let d6 = Alloc.since s6
+    assert (r1 == 500500 && r2 == 500500 && r3 == 500500 && r4 == 500500 && r5 == 500500 && r6 == 500500)
+    assert (d1.allocs == 0 && d2.allocs == 0 && d3.allocs == 0 && d4.allocs == 0 && d5.allocs == 0 && d6.allocs == 0)
+    assert (d1.frees == d3.frees && d2.frees == d3.frees && d4.frees == d3.frees && d5.frees == d3.frees && d6.frees == d3.frees && d1.frees == 14)
 "#;
     let module = analyze(source).unwrap_or_else(|e| panic!("{source}\n{}: {}", e.code, e.message));
     use tsuzuri::driver::{Target, TestOptions, run_tests};

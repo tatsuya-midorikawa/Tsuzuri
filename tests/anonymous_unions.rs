@@ -7751,21 +7751,22 @@ def whole :: own (i64 | f64 | [i64]) -> i64 = \v ->
     let module = accepts_in(&source, Edition::E2026);
     let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
     assert_eq!(ir, llvm::emit(&module, llvm::Entry::Library).unwrap());
-    // One copy for each arm that narrows: the retagging copies the array of the narrowed value.
+    // Owned narrowing bindings move without copying the array (PR95); only `through` (behind a
+    // reference) still copies once during retagging.
     for (name, copies) in [
-        ("tuple", 1),
-        ("field", 1),
+        ("tuple", 0),
+        ("field", 0),
         ("through", 1),
-        ("either", 2),
-        ("ored", 1),
+        ("either", 0),
+        ("ored", 0),
     ] {
         let body = function_body(&ir, name);
         assert_eq!(body.matches("@tz.alloc").count(), copies, "{name}:\n{body}");
     }
-    // `W1006` is at the pattern only, as for a union that is not Copy, never at the binder.
+    // `W1006` remains only for `through`; owned narrowing bindings move without warning (PR95).
     let pattern = ":? (i64 | [i64]) as x";
     let warnings = tsuzuri::copies::warnings(&module);
-    for name in ["tuple", "field", "through", "either"] {
+    for (name, expected) in [("tuple", 0), ("field", 0), ("through", 1), ("either", 0)] {
         let start = source.find(&format!("def {name} ::")).unwrap();
         let end = start + source[start..].find("\n\n").unwrap();
         let spelled: Vec<&str> = warnings
@@ -7774,8 +7775,7 @@ def whole :: own (i64 | f64 | [i64]) -> i64 = \v ->
             .filter(|warning| (start..end).contains(&warning.span.start))
             .map(|warning| &source[warning.span.start..warning.span.end])
             .collect();
-        let narrowings = source[start..end].matches(pattern).count();
-        assert_eq!(spelled, vec![pattern; narrowings], "{name}");
+        assert_eq!(spelled, vec![pattern; expected], "{name}");
     }
     // Expected values by hand: the string's length times 1000000 (2000000 in the second arm of
     // `either`) plus arr x; `whole` 1000 arr x plus size, 10 for each number of an array.
