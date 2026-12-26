@@ -387,7 +387,10 @@ fn gd87_duplicate_internal_module_key_reports_duplicate_module() {
             err.message
         );
         let src_idx = err.span.source.expect("source index");
-        let src_path = project.sources[src_idx].path.to_string_lossy();
+        let src_path = project.sources[src_idx]
+            .path
+            .to_string_lossy()
+            .replace('\\', "/");
         assert!(
             src_path.ends_with(expected_source_suffix),
             "{name}: expected {expected_source_suffix}, got {src_path}"
