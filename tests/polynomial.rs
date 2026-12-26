@@ -428,3 +428,27 @@ test "the closed forms of the first polynomials" =
 "#,
     );
 }
+
+#[test]
+fn linear_fit_converges_for_3_to_200_equispaced_points() {
+    run_tz_test(
+        r#"test "fit 1 converges for 3 to 200 equispaced points in f64 and f32" =
+    for m in 3i64 ..= 200i64 do
+        let denom = (m - 1) as f64
+        let x = Tensor.init [m] (\i -> (i as f64) / denom)
+        let y = Tensor.init [m] (\i -> 1.0 + 2.0 * ((i as f64) / denom))
+        match Polynomial.fit 1 (Tensor.view (ref x)) (Tensor.view (ref y)) with
+        | Result.Ok c ->
+            assert (Math.abs (c[0] - 1.0) <= 1e-9)
+            assert (Math.abs (c[1] - 2.0) <= 1e-9)
+        | Result.Error _ -> assert false
+
+        let denom32 = (m - 1) as f32
+        let x32 = Tensor.init [m] (\i -> (i as f32) / denom32)
+        let y32 = Tensor.init [m] (\i -> 1.0f32 + 2.0f32 * ((i as f32) / denom32))
+        match Polynomial.fit 1 (Tensor.view (ref x32)) (Tensor.view (ref y32)) with
+        | Result.Ok _ -> ()
+        | Result.Error _ -> assert false
+"#,
+    );
+}
