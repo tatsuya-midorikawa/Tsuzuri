@@ -7,9 +7,9 @@
 | 優先度 | P2（C は、仕様が受理すると書いている正しい関数を `check` も拒否する。どれも誤った証明や実行結果にはならず、直接の呼び出し、`match`、名前を付けた引数に書き換えれば避けられる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 後続 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A21 |
-| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 親 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（`tsuzuri prove` の翻訳を Lean 4 のモデルに写すときに、仕様が対応すると書いている形を 1 つずつ実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、z3 5.5.0。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が書いている形を受理する修正で、言語の意味も文書の約束も変えない） |

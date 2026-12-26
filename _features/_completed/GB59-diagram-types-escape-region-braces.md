@@ -7,9 +7,9 @@
 | 優先度 | P2（仕様にある書き方の型が 1 つあるだけで、プロジェクト全体の型の図が描画されない。終了コードは 0 で、診断もない。コンパイルされるプログラムは誤らない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 後続 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G30 |
-| 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
+| 親 | [PW20](../../_perfs/_completed/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（生成した図を Mermaid で読み直す網羅的な試験で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文書の約束どおりの図にする修正） |

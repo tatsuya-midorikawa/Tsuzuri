@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
-| 関連 | [NC16](_completed/NC16-index-ref-and-zero-alloc-element-reads.md)（`E1042` とこの修正案を足したチケット）, [A37](_completed/A37-index-base-place-borrow.md)（一時値の基底を `E1013` にする規則）, [G24](_completed/G24-tsuzuri-fix.md)（`tsuzuri fix` の全か無の検証）, [GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（同じ種類の不具合。`W1001` と `E1040` の `certain` の修正案を直す）, [GB16](_completed/GB16-optional-index-of-temporary-rejected.md)（一時値への `?[k]` の誤った拒否を直す）, [GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md)（同じ `index_access_typed` の、排他借用の対象の渡し方を直す） |
+| 関連 | [NC16](_completed/NC16-index-ref-and-zero-alloc-element-reads.md)（`E1042` とこの修正案を足したチケット）, [A37](_completed/A37-index-base-place-borrow.md)（一時値の基底を `E1013` にする規則）, [G24](_completed/G24-tsuzuri-fix.md)（`tsuzuri fix` の全か無の検証）, [GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)（同じ種類の不具合。`W1001` と `E1040` の `certain` の修正案を直す）, [GB16](_completed/GB16-optional-index-of-temporary-rejected.md)（一時値への `?[k]` の誤った拒否を直す）, [GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md)（同じ `index_access_typed` の、排他借用の対象の渡し方を直す） |
 | 親 | [PW27](../_perfs/PW27-wave27-p3-cli-cache-fmt-fix-lsp-mcp-kg-and-repl.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -164,7 +164,7 @@ let repaired_applies_the_rest (project:list base) : Lemma (applied repaired proj
    - `docs/language/07-diagnostics.md` の、修正案を持つ診断を挙げる段落（46 行）に、`E1042` の修正案と、それが付く基底の条件を足し、`node scripts/gen-docs.mjs` で `docs/language.md` を作り直します。
    - `tsuzuri-docs` の `docs/compiler/diagnostics.md:163` の「`certain` 修正案付き」に、基底が一時値のときは付かないことを足します。
 
-[GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md) とは直す関数が違うので、どちらが先でもかまいません。GC39 と [GE07](GE07-fix-dry-run-repeats-ineffective-fix.md) も `docs/language/07-diagnostics.md` の 46 行を変えるので、後からマージするチケットで文を合わせます。[GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md) は同じ `index_access_typed` の `wants_mut_window` の分岐を変えますが、このチケットの分岐とは重なりません。
+[GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md) とは直す関数が違うので、どちらが先でもかまいません。GC39 と [GE07](GE07-fix-dry-run-repeats-ineffective-fix.md) も `docs/language/07-diagnostics.md` の 46 行を変えるので、後からマージするチケットで文を合わせます。[GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md) は同じ `index_access_typed` の `wants_mut_window` の分岐を変えますが、このチケットの分岐とは重なりません。
 
 ## 受け入れ条件
 
@@ -183,6 +183,6 @@ let repaired_applies_the_rest (project:list base) : Lemma (applied repaired proj
 - 一時値の基底を受理すること。`ref (make 3)[[...]]` の `E1013` は A37 の規則どおりです。
 - 窓や基底を作る式に、`ref` とは別の借用の誤りがあるプログラム。たとえば、関数のローカル変数 `t` の窓 `t[[Slice.range 0 2]]` を結果にする関数、`make 3 |> $[[Slice.range 0 2]]`、`(Tensor.view (make 3))[[Slice.all()]]` では、修正案を適用すると窓の寿命や別の一時値の `E1013` が現れ、今と同じく `E2008` になります。型エラーがあるあいだは借用の検査が実行されないので、修正案を出す時点では分かりません。
 - キーが定数でないときに、定数の基底 `ref HH[i]` が `E1013` になること。このチケットは、受理する範囲を変えません。
-- `W1001` と `E1040` の誤った `certain` の修正案（[GC39](GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)）、一時値への `?[k]` の誤った拒否（[GB16](_completed/GB16-optional-index-of-temporary-rejected.md)）、`ref mut` の変数を通した添字代入の不具合（[GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md)）。
+- `W1001` と `E1040` の誤った `certain` の修正案（[GC39](_completed/GC39-fix-certain-edits-punned-field-and-renamed-builtin.md)）、一時値への `?[k]` の誤った拒否（[GB16](_completed/GB16-optional-index-of-temporary-rejected.md)）、`ref mut` の変数を通した添字代入の不具合（[GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md)）。
 - 適用してもエラーを消さない `E1021` の `maybe` の修正案の繰り返し（[GE07](GE07-fix-dry-run-repeats-ineffective-fix.md)）。
 - `E2008` の原因になった修正案だけを捨てて続けること。G24 の D2 が却下した案です。

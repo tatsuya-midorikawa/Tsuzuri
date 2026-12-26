@@ -172,7 +172,7 @@ B の反例と、「進め方」2 の採らない案の規則が結果を変え�
    - `try_fuse_consumer_call`: 827〜837 行の、融合する配列を先頭へ移す処理をやめ、左辺を先頭へ移します。融合する配列が左辺でないときは、移した数だけ `t_setup_idx` をずらします。
    - `find_single_consumer_call`: 使っていない `is_pipe`（1595 行）で、同じように並べ替えます。
 
-2. **B**: このチケットでは直しません。[GC35](../GC35-hidden-drops-in-effect-checks-and-fusion.md) の「進め方」5（D2）が、`Drop` を融合したループの後へ移して、正しい融合を残したまま直します。`Door`、`Lock` の配列、`Owned.Function`、`dyn Display` の形が直ることは、GC35 の試作で確かめてあります。
+2. **B**: このチケットでは直しません。[GC35](GC35-hidden-drops-in-effect-checks-and-fusion.md) の「進め方」5（D2）が、`Drop` を融合したループの後へ移して、正しい融合を残したまま直します。`Door`、`Lock` の配列、`Owned.Function`、`dyn Display` の形が直ることは、GC35 の試作で確かめてあります。
    - 採らない案（2026-12-24 に取り下げ）: `src/effects.rs` の 4980 行と 4768 行の `has_user_drop` を、型を見て「値を解放すると、利用者の `drop` を実行しうるか」を調べる関数に変える。`Type::stores_some`（`src/check.rs` の 987 行）で、`runs_on_drop`（1019 行）が真になる型を中に持つかを調べ、`Type::Function` は除く。実装は短いが、`door.width` のように、そうした値のフィールドを読むだけの組まで融合されなくなり、間の配列の確保が 1 回増える。
 
 3. 回帰テストを足します。`tsuzuri test` は、オーバーフローを数えるために融合を実行しないので、`.tz` のテストでは見つかりません。
