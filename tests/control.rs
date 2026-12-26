@@ -1731,3 +1731,134 @@ test "gd49" =
         assert_eq!(err.code, "E0002", "{bad}\n{}", err.message);
     }
 }
+
+#[test]
+fn gd51_multiline_application_and_let_block_layouts() {
+    use tsuzuri::driver::{TestOptions, run_tests};
+    let main_src = r#"
+def volume :: i64 -> i64 -> i64 -> i64 = \w h d -> w * h * d
+def call_a :: unit -> i64 = \() ->
+    (volume
+        2
+        3
+        4)
+def call_a_partial :: unit -> i64 = \() ->
+    (volume 2
+        3
+        4)
+def call_a_paren_arg :: unit -> i64 = \() ->
+    (volume
+        2
+        (3)
+        4)
+def scaled :: i64 -> i64 = \n ->
+    let y =
+        let z = n + 1
+        z * 10
+    y + 2
+def scaled_mut :: i64 -> i64 = \n ->
+    let mut y =
+        let z = n + 1
+        z * 10
+    y =
+        let z = y + 1
+        z + 1
+    y +=
+        let z = 2
+        z * 3
+    y
+def scaled_bang :: i64 -> Maybe<i64> = \n ->
+    Maybe {
+        let! y =
+            let z = n + 1
+            Some (z * 10)
+        return y + 2
+    }
+def scaled_else :: Maybe<i64> -> i64 = \m ->
+    let Some y =
+        let z = m
+        z
+    else
+        return 0
+    y + 2
+def scaled_where :: i64 -> i64 = \n ->
+    | otherwise -> y + 2
+    where
+        y =
+            let z = n + 1
+            z * 10
+def scaled_braced :: i64 -> i64 = \n -> {
+    let y =
+        let z = n + 1
+        z * 10;
+    y + 2
+}
+def lambda_rhs :: i64 -> i64 = \n ->
+    let rec down =
+        \k -> if k <= 0 then 0 else down (k - 1)
+    let id =
+        \x -> x
+    down n + id 4
+def same_column :: i64 -> i64 = \n ->
+    let y =
+    n * 10
+    y + 2
+def piped :: i64 -> i64 = \n ->
+    let y =
+        { let z = n; z * 10 }
+      |> Int.max 3
+    y + 2
+def star_amp_semi :: unit -> (i64 * i64 * i64) = \() ->
+    let a = 6i64
+    let b = 3i64
+    let v = (a
+        *b)
+    let w = (a
+        &b)
+    let z =
+        a * 10;
+    (v, w, z)
+def braced_two :: unit -> i64 = \() -> {
+    volume 2
+    3
+    4
+}
+test "gd51" =
+    assert (call_a () == 24 && call_a_partial () == 24 && call_a_paren_arg () == 24)
+    assert (scaled 4 == 52 && scaled_mut 4 == 58)
+    assert (scaled_bang 4 == Some 52 && scaled_else (Some 50) == 52 && scaled_else None == 0)
+    assert (scaled_where 4 == 52 && scaled_braced 4 == 52)
+    assert (lambda_rhs 3 == 4 && same_column 4 == 42 && piped 4 == 42)
+    assert (star_amp_semi () == (18, 2, 60) && braced_two () == 4)
+"#;
+    let module = analyze(main_src).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let report = run_tests(&module, &TestOptions::default()).unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0].failure
+    );
+
+    // Top-level `let y =` indented block.
+    let top_level = "let y =\n    let z = 4 + 1\n    z * 10\ny + 2\n";
+    analyze(top_level).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // Lambda bodies inside parentheses keep newline statement boundaries.
+    let lambda_two = "def note :: i64 -> unit = \\_ -> ()\nlet f = (\\x ->\n    note x\n    note (x + 1))\nf 1\n";
+    analyze(lambda_two).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+
+    // Rejections specified by GD51 (D1 and post-body boundary and ref operand).
+    for (bad, col_text) in [
+        ("let f = (\\x -> x + 1\n    5)\n", "5"),
+        ("let xs = [1\n    2]\n", "2"),
+        (
+            "def total :: ref [i64] -> i64 -> i64 = \\xs n -> xs.length + n\nlet xs = [1]\n(total\n    ref xs\n    2)\n",
+            "2",
+        ),
+    ] {
+        let err = analyze(bad).expect_err(bad);
+        assert_eq!(err.code, "E0002", "{bad}\n{}", err.message);
+        let snippet = &bad[err.span.start..err.span.end];
+        assert_eq!(snippet, col_text, "{bad}\n{snippet:?}\n{}", err.message);
+    }
+}

@@ -441,6 +441,10 @@ struct Parser<'a> {
     in_entry_root: bool,
     /// GD49 (D1): `(token_position, header_line_indent)` right after an inline body ended.
     pub(super) ended_inline_body: Option<(usize, usize)>,
+    /// GD51: `Some(token_position)` right after any `->`/`then`/`else`/`do` body ended.
+    pub(super) ended_body: Option<usize>,
+    /// GD51 (D1): whether the innermost enclosing delimiter is `(` ... `)`.
+    pub(super) in_parens: bool,
     stop_at_arm: bool,
     stop_at_arrow: bool,
     active_patterns: BTreeMap<String, ActivePattern>,
@@ -511,6 +515,7 @@ pub(super) struct DelimitedFlags {
     pub(super) stop_at_arrow: bool,
     pub(super) slice_context: Option<bool>,
     pub(super) stop_at_slice_dotdot: bool,
+    pub(super) in_parens: bool,
 }
 
 impl Parser<'_> {
@@ -520,6 +525,7 @@ impl Parser<'_> {
             stop_at_arrow: std::mem::replace(&mut self.stop_at_arrow, false),
             slice_context: self.slice_context.take(),
             stop_at_slice_dotdot: std::mem::replace(&mut self.stop_at_slice_dotdot, false),
+            in_parens: std::mem::replace(&mut self.in_parens, false),
         }
     }
 
@@ -528,6 +534,7 @@ impl Parser<'_> {
         self.stop_at_arrow = outer.stop_at_arrow;
         self.slice_context = outer.slice_context;
         self.stop_at_slice_dotdot = outer.stop_at_slice_dotdot;
+        self.in_parens = outer.in_parens;
     }
 }
 
@@ -547,6 +554,8 @@ impl<'a> Parser<'a> {
             in_routine: false,
             in_entry_root: false,
             ended_inline_body: None,
+            ended_body: None,
+            in_parens: false,
             stop_at_arm: false,
             stop_at_arrow: false,
             active_patterns: BTreeMap::new(),
@@ -605,6 +614,8 @@ impl<'a> Parser<'a> {
             in_routine: self.in_routine,
             in_entry_root: self.in_entry_root,
             ended_inline_body: None,
+            ended_body: self.ended_body,
+            in_parens: self.in_parens,
             stop_at_arm: self.stop_at_arm,
             stop_at_arrow: self.stop_at_arrow,
             active_patterns: BTreeMap::new(),
@@ -5325,8 +5336,8 @@ impl Parser<'_> {
         } else {
             None
         };
-        self.expect(&TokenKind::Equal, "'=' in the binding")?;
-        let value = self.expression_inner(0, true, stop_at_newline)?;
+        let equal_span = self.expect(&TokenKind::Equal, "'=' in the binding")?.span;
+        let value = self.value_after_equal(equal_span, true, stop_at_newline)?;
         let has_else = self.at(&TokenKind::Else)
             && (!stop_at_newline
                 || !self.newline_before_current()
@@ -5483,6 +5494,61 @@ impl Parser<'_> {
         let prev_end = self.tokens[after - 1].span.end;
         self.source[prev_end..next.span.start].contains(['\n', '\r'])
             && self.column(next.span) < brace_col
+    }
+
+    /// GD51 (B): reads the RHS of `=` or compound assignment as an indented layout block when it
+    /// starts deeper on the next line (and either newlines end statements or it begins with `let`).
+    fn value_after_equal(
+        &mut self,
+        equal_span: Span,
+        allow_record: bool,
+        stop_at_newline: bool,
+    ) -> Result<Expr, Diagnostic> {
+        if (stop_at_newline || self.at(&TokenKind::Let))
+            && self.newline_before_current()
+            && self.column(self.current().span) > self.line_indent(equal_span)
+        {
+            let outer_entry = std::mem::replace(&mut self.in_entry_root, false);
+            let value = self.layout_block(self.column(self.current().span));
+            self.in_entry_root = outer_entry;
+            let mut value = value?;
+            // Keep a trailing `;` as the binding or assignment delimiter instead of a unit result.
+            if self.position > 0
+                && self.tokens[self.position - 1].kind == TokenKind::Semicolon
+                && let ExprKind::Block {
+                    ref mut bindings,
+                    ref mut result,
+                } = value.kind
+                && matches!(result.kind, ExprKind::Unit)
+                && bindings.last().is_some_and(|b| {
+                    b.name.provenance == Provenance::Generated
+                        && b.name.text == "_"
+                        && b.annotation.is_none()
+                })
+            {
+                let last = bindings.pop().expect("checked last");
+                **result = last.value;
+                self.position -= 1;
+                self.previous_end = if self.position > 0 {
+                    self.tokens[self.position - 1].span.end
+                } else {
+                    0
+                };
+                value.span = value.span.through(result.span);
+                value.depth = bindings
+                    .iter()
+                    .map(Binding::depth)
+                    .max()
+                    .unwrap_or(0)
+                    .max(result.depth)
+                    + usize::from(!bindings.is_empty());
+            }
+            return Ok(match value.kind {
+                ExprKind::Block { bindings, result } if bindings.is_empty() => *result,
+                kind => Expr { kind, ..value },
+            });
+        }
+        self.expression_inner(0, allow_record, stop_at_newline)
     }
 
     pub(super) fn check_ended_inline_body(&self) -> Result<(), Diagnostic> {
@@ -6549,7 +6615,7 @@ impl Parser<'_> {
                 left = self.range_expression(left, op, allow_record, stop_at_newline)?;
                 continue;
             }
-            if minimum <= APPLICATION && self.space_argument() {
+            if minimum <= APPLICATION && self.space_argument(stop_at_newline) {
                 left = self.application(left, allow_record, stop_at_newline)?;
                 continue;
             }
@@ -6572,8 +6638,9 @@ impl Parser<'_> {
                 left = self.make(ExprKind::Cast(Box::new(left), ty), span, depth)?;
                 continue;
             }
-            if minimum == 0 && self.eat(&TokenKind::Equal) {
-                let right = self.expression_inner(0, allow_record, stop_at_newline)?;
+            if minimum == 0 && self.at(&TokenKind::Equal) {
+                let equal_span = self.take().span;
+                let right = self.value_after_equal(equal_span, allow_record, stop_at_newline)?;
                 let span = left.span.through(right.span);
                 let depth = left.depth.max(right.depth) + 1;
                 left = self.make(
@@ -6614,7 +6681,7 @@ impl Parser<'_> {
                     Self::require_window_borrow(None, multi_axis, bad_span)?;
                 }
                 let op_span = self.take().span;
-                let right = self.expression_inner(0, allow_record, stop_at_newline)?;
+                let right = self.value_after_equal(op_span, allow_record, stop_at_newline)?;
                 let span = left.span.through(right.span);
                 let depth = left.depth.max(right.depth) + 1;
                 left = self.make(
@@ -6904,7 +6971,7 @@ impl Parser<'_> {
         let outer_slice = self.slice_context.take();
         let mut arguments = Vec::new();
         let res = (|| -> Result<(), Diagnostic> {
-            while self.space_argument() {
+            while self.space_argument(stop_at_newline) {
                 if self.at(&TokenKind::LeftParen) {
                     let start = self.take().span;
                     if self.eat(&TokenKind::RightParen) {
@@ -6968,8 +7035,13 @@ impl Parser<'_> {
         self.make(ExprKind::Call(Box::new(left), arguments), span, depth)
     }
 
-    fn space_argument(&self) -> bool {
-        !self.newline_before_current()
+    fn space_argument(&self, stop_at_newline: bool) -> bool {
+        let same_line = !self.newline_before_current();
+        let parens_continuation = !stop_at_newline
+            && self.in_parens
+            && self.ended_body != Some(self.position)
+            && !matches!(self.current().kind, TokenKind::Ampersand | TokenKind::Star);
+        (same_line || parens_continuation)
             && self.tokens[self.position - 1].span.end < self.current().span.start
             && match &self.current().kind {
                 // `finally` ends the last arm of a `try ... with`.
@@ -7708,6 +7780,7 @@ impl Parser<'_> {
 
     fn expressions(&mut self, end: TokenKind) -> Result<Vec<Expr>, Diagnostic> {
         let outer = self.enter_delimited();
+        self.in_parens = end == TokenKind::RightParen;
         let res = (|| -> Result<Vec<Expr>, Diagnostic> {
             let mut values = Vec::new();
             if !self.at(&end) {
@@ -9014,7 +9087,7 @@ impl Parser<'_> {
                 ));
             }
             let imp = self.qualified_ident()?;
-            if self.space_argument()
+            if self.space_argument(true)
                 || (!self.newline_before_current()
                     && matches!(
                         self.current().kind,
@@ -9590,7 +9663,7 @@ impl Parser<'_> {
         let outer_slice = std::mem::replace(&mut self.slice_context, borrow);
         let mut value = self.term(allow_record, stop_at_newline)?;
         self.slice_context = outer_slice;
-        if self.space_argument() {
+        if self.space_argument(stop_at_newline) {
             let keyword = if token.kind == TokenKind::Ref {
                 "ref"
             } else {

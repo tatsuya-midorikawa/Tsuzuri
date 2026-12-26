@@ -1644,6 +1644,11 @@ fn g69_multiline_unparenthesized_call_help_and_cascade_suppression() {
     assert_eq!(set.diagnostics[0].code, "E1003");
     assert_eq!(set.diagnostics[0].help.as_deref(), Some(expected_help));
 
+    // Following the help by wrapping the multi-line call in parentheses compiles cleanly (GD51).
+    let wrapped = "def flush_block :: i64 -> i64 -> bool -> unit\nfn flush_block _out _pos _is_final = ()\n\ndef run :: unit -> i64\nfn run _u =\n    (flush_block\n        1\n        2\n        true)\n    0\n\nrun ()\n";
+    let module = analyze_all(wrapped).expect(wrapped);
+    assert!(module.warnings.is_empty(), "{:#?}", module.warnings);
+
     // Single indented argument at block tail (argument itself has no error): still emits help.
     let tail_arg = "def inc :: i64 -> i64\nfn inc x = x + 1\n\ndef run :: unit -> i64\nfn run _u =\n    inc\n        41\n\nrun ()\n";
     let set = analyze_all(tail_arg).expect_err(tail_arg);

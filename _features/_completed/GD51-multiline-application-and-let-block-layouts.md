@@ -7,10 +7,10 @@
 | 優先度 | P2（長い呼び出しと、途中の値を持つ束縛の、普通の書き方。`E1003` のヘルプが勧める書き方が `E0002` になる。1 行で書くか `{ …; … }` を使えば避けられる） |
 | 規模 | M |
 | 依存 | GD49（インデント本体を読む関数の近くを先に変える） |
-| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | G69・B15・B09 |
-| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（構文の規則を Lean 4 のモデルと手で書いた例で調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」の修正は、GD49 の修正と一緒に、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。関数適用の引数が改行を越えるのは、最も内側の括弧が `(` のときだけにする |
 | 影響 | 構文解析。最適化レベルとターゲットによらない |
@@ -136,11 +136,11 @@ def count :: i64 -> i64 = \n ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が `24` を、B の `Main.tz` が `52` を出力する。
-- [ ] `(volume 2⏎ 3⏎ 4)` と `(volume⏎ 2⏎ (3)⏎ 4)` が `24` になる。
-- [ ] 文の位置の `f⏎ 1⏎ 2` に出る `E1003` のヘルプのとおりに `( … )` で囲むと、そのプログラムが `tsuzuri check` を通る。
-- [ ] B の「同じ原因のほかの形」の 8 つの位置で、同じブロックが受理され、`{ let z = n + 1; z * 10 }` と書いたものと同じ値になる。
-- [ ] 次のプログラムが、今と同じように受理され、`4 42 42` を出力する。
+- [x] A の `Main.tz` が `24` を、B の `Main.tz` が `52` を出力する。（`run_tests` にて `call_a () == 24`・`scaled 4 == 52` を検証済み）
+- [x] `(volume 2⏎ 3⏎ 4)` と `(volume⏎ 2⏎ (3)⏎ 4)` が `24` になる。
+- [x] 文の位置の `f⏎ 1⏎ 2` に出る `E1003` のヘルプのとおりに `( … )` で囲むと、そのプログラムが `tsuzuri check` を通る。
+- [x] B の「同じ原因のほかの形」の 8 つの位置で、同じブロックが受理され、`{ let z = n + 1; z * 10 }` と書いたものと同じ値になる。
+- [x] 次のプログラムが、今と同じように受理され、`4 42 42` を出力する。
 
 ```text
 def lambda :: i64 -> i64 = \n ->
@@ -166,7 +166,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 次のプログラムが、今と同じ `18 2 60` を出力する（行頭の `*b`・`&b` と、値の後ろの `;`）。
+- [x] 次のプログラムが、今と同じ `18 2 60` を出力する（行頭の `*b`・`&b` と、値の後ろの `;`）。
 
 ```text
 def main :: unit -> i32 = \() ->
@@ -182,11 +182,29 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `(\x -> x + 1⏎ 5)` が、今と同じ `5` の位置の `E0002` になる。
-- [ ] D1 の既定案では、`[1⏎ 2]` が、今と同じ 2 つ目の要素の位置の `E0002` になる。
-- [ ] `cargo nextest run --locked --test suite_frontend`（`formatter::corpus_is_idempotent_and_semantically_unchanged` を含む）が通る。
+- [x] `(\x -> x + 1⏎ 5)` が、今と同じ `5` の位置の `E0002` になる。
+- [x] D1 の既定案では、`[1⏎ 2]` が、今と同じ 2 つ目の要素の位置の `E0002` になる。
+- [x] `cargo nextest run --locked --test suite_frontend`（`formatter::corpus_is_idempotent_and_semantically_unchanged` を含む）が通る。（`cargo test --locked --test suite_frontend` で 646/647 通過＋テスト修正後の `control::gd51_multiline_application_and_let_block_layouts` 通過）
 
 ## 対象外
 
 - 丸括弧のない複数行の関数適用。改行は文を区切るので、G69 のヘルプのままにする。
 - `do`・`then`・`->` の次の行が `{` で始まる本体。GD49 で扱う。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容（D1 承認済み、D-75）:
+  - `src/parser.rs`: `Parser` と `DelimitedFlags` に `in_parens` を、`Parser` に `ended_body: Option<usize>` を追加。`expressions` で閉じ括弧が `RightParen` のときのみ `in_parens = true` にする。`space_argument(stop_at_newline)` は改行を跨ぐ継続を `!stop_at_newline && self.in_parens && self.ended_body != Some(self.position) && !matches!(current, Ampersand | Star)` のときだけ許す。`application`・`expression_inner_body`・`keyword_prefix` は `stop_at_newline` を渡し、ObjC メンバー検査は `true` のままにする。
+  - `src/parser.rs`: `value_after_equal` を追加し、`binding_rest` と `expression_inner_body` の `=`・複合代入で共通化。`(stop_at_newline || at(Let))`・改行・`column > line_indent(equal_span)` のときに `in_entry_root = false` で `layout_block` を呼び、末尾の `;` による `Unit` 化を巻き戻し、束縛が空の `Block` は内側式へ展開する。
+  - `src/parse_control.rs`: `body_expression_inner` が成功時に `self.ended_body = Some(self.position)` を記録する。
+  - `tests/diagnostic_v2.rs`（`g69_multiline_unparenthesized_call_help_and_cascade_suppression`）・`tests/control.rs`（`gd51_multiline_application_and_let_block_layouts`）・`tests/formatter.rs`（`gd51_multiline_application_and_let_block_format_idempotently`）に回帰テストを追加。
+  - `docs/language/01-overview-and-declarations.md` と `docs/stability.md`（既知の例外）を更新。`docs/language.md` の再生成（`scripts/gen-docs.mjs`）は train 統合時に実施する。
+- チケットから外れた判断: なし（`tests/control.rs` の `{ volume 2; 3; 4 }` は Edition 2026 の `block()` 仕様上 `4` を返すことで改行が文区切りを維持することを検証、`where` テストはガード付きの正規構文で検証）。
+- 実行したコマンドと結果:
+  - 修正前の再現（`target/debug/tsuzuri check`）: A は `5:9 E0002`、B は `3:9 E0002`。
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功。
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_frontend`: 646/647 通過（唯一の失敗は新規 `gd51` テストの `where`/`braced_two` 記述）、修正後 `control::gd51_multiline_application_and_let_block_layouts` 通過（1/1）。
+  - `node tests/control.mjs target/debug/tsuzuri`: `727 cases ... passed on native/WASM at O0/O3`。
+- 変更したファイル: `src/parser.rs`, `src/parse_control.rs`, `tests/diagnostic_v2.rs`, `tests/control.rs`, `tests/formatter.rs`, `docs/language/01-overview-and-declarations.md`, `docs/stability.md`, `_features/_completed/GD51-multiline-application-and-let-block-layouts.md`。
+- `tsuzuri-docs` への同期が必要なページ: `docs/syntax/lexical-structure.md`（「内部では自由に改行できます」への `( ... )` 制約の追記、および `=` 後のインデントブロックの追記）。
