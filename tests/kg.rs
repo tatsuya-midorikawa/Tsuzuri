@@ -2063,3 +2063,164 @@ fn gb62_uses_type_records_do_body_let_annotation() {
     assert_eq!(uses_item.len(), 1, "{edges:?}");
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+fn write_gc88_project(root: &std::path::Path, extra_size_record: bool) {
+    std::fs::create_dir_all(root).unwrap();
+    let files: &[(&str, &str)] = &[
+        (
+            "Tsuzuri.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        ),
+        ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+        (
+            "Calc.tz",
+            "\
+def plus :: i64 -> i64 -> i64 = \\a b -> a + b
+
+def same :: i64 -> i64 -> bool = \\a b -> a == b
+
+def bye :: i64 -> unit = \\n -> assert (n == 1)
+
+def double :: i64 -> i64 = \\n -> n * 2
+",
+        ),
+        ("Side.tz", "def sides :: i64 -> i64 = \\n -> n * 4\n"),
+        (
+            "Money.tz",
+            "\
+record Money { n: i64 }
+
+instance Add<Money> { fn add a b = Money { n: Calc.plus a.n b.n } }
+
+instance Eq<Money> {
+    fn eq a b = Calc.same a.n b.n
+    fn ne a b = not (Calc.same a.n b.n)
+}
+
+instance Drop<Money> { fn drop _m = Calc.bye 1 }
+",
+        ),
+        (
+            "Shape.tt",
+            "\
+class Shape<'a> {
+    def edge :: ref 'a -> i64
+    def twice :: ref 'a -> i64 = \\s -> Calc.double (Shape.edge s)
+}
+",
+        ),
+        (
+            "Sq.tz",
+            "\
+record Sq { side: i64 }
+
+instance Shape<Sq> { fn edge s = Side.sides s.side }
+
+def make :: unit -> dyn Shape = \\() -> Dyn.of (Sq { side: 3 })
+",
+        ),
+        (
+            "Point.tz",
+            "record Point { x: i64 }\n\ndef size :: Point -> i64 = \\p -> p.x\n",
+        ),
+        (
+            "Next.tz",
+            "def next :: 'T -> i64\n    @'T : #size = \\v -> 'T.size v + 1\n",
+        ),
+        (
+            "T.tz",
+            "\
+test \"operator\" =
+    let m = Money { n: 1 } + Money { n: 2 }
+    assert (m.n == 3)
+
+test \"tuple\" = assert ((Money { n: 1 }, 5) == (Money { n: 1 }, 5))
+
+test \"maybe\" = assert (Some (Money { n: 1 }) == Some (Money { n: 1 }))
+
+test \"default\" = assert (Shape.twice (ref Sq { side: 3 }) == 24)
+
+test \"member\" = assert (Next.next (Point { x: 3 }) == 4)
+
+test \"dyn\" =
+    let d = Sq.make ()
+    assert (Shape.edge d == 12)
+",
+        ),
+    ];
+    for (name, body) in files {
+        std::fs::write(root.join(name), body).unwrap();
+    }
+    if extra_size_record {
+        std::fs::write(
+            root.join("Other.tz"),
+            "record Other { x: i64 }\n\ndef size :: Other -> i64 = \\o -> o.x\n",
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn gc88_calls_and_tested_by_cover_implicit_paths_and_keep_member_precision() {
+    let scratch = std::env::temp_dir().join(format!("tsuzuri-kg-gc88-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    write_gc88_project(&scratch, true);
+    let project = tsuzuri::driver::Project::load(&scratch).unwrap();
+    let model = kg::collect(&project).unwrap();
+    let edges = rows(&text(|o| model.write_edges(o)));
+
+    let calls_from = |from: &str| -> std::collections::BTreeSet<String> {
+        edges
+            .iter()
+            .filter(|e| e["rel"] == "calls" && e["from"] == from)
+            .map(|e| e["to"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let next_calls = calls_from("P::Next.next");
+    assert!(next_calls.contains("P::Point.size"), "{next_calls:?}");
+    assert!(next_calls.contains("P::Other.size"), "{next_calls:?}");
+    let twice_calls = calls_from("P::Shape.Shape.twice");
+    assert!(twice_calls.contains("P::Calc.double"), "{twice_calls:?}");
+    assert!(
+        twice_calls.contains("P::Shape.Shape.edge"),
+        "{twice_calls:?}"
+    );
+    // Operators, Eq, and Drop remain excluded from `calls` (G26 D7).
+    let op_calls = calls_from("test:P::T.operator");
+    assert!(
+        !op_calls.iter().any(|to| to.contains("Money")),
+        "{op_calls:?}"
+    );
+
+    let tests_for = |from: &str| -> Vec<String> {
+        let mut found: Vec<String> = edges
+            .iter()
+            .filter(|e| e["rel"] == "tested_by" && e["from"] == from)
+            .map(|e| e["to"].as_str().unwrap().to_owned())
+            .collect();
+        found.sort();
+        found
+    };
+    for (id, expected) in [
+        ("P::Calc.plus", &["test:P::T.operator"][..]),
+        ("P::Calc.same", &["test:P::T.maybe", "test:P::T.tuple"][..]),
+        (
+            "P::Calc.bye",
+            &["test:P::T.maybe", "test:P::T.operator", "test:P::T.tuple"][..],
+        ),
+        (
+            "P::Calc.double",
+            &["test:P::T.default", "test:P::T.dyn"][..],
+        ),
+        (
+            "P::Shape.Shape.twice",
+            &["test:P::T.default", "test:P::T.dyn"][..],
+        ),
+        ("P::Side.sides", &["test:P::T.default", "test:P::T.dyn"][..]),
+        ("P::Point.size", &["test:P::T.member"][..]),
+        ("P::Other.size", &[][..]),
+    ] {
+        assert_eq!(tests_for(id), expected, "{id}");
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+}

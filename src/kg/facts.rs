@@ -14,7 +14,8 @@ use super::model::{
 use super::sites;
 use crate::check::kg_capture::{Capture, FUNCTION_NODES, VIEW_NODES};
 use crate::check::{
-    Builtin, CheckedModule, FunctionRef, ModuleOrigin, Signature, Type, TypeContext, TypedExprKind,
+    Builtin, CheckedFunction, CheckedModule, FunctionRef, ModuleOrigin, Signature, Type,
+    TypeContext, TypedExprKind,
 };
 use crate::copies::{CopyCost, CopyKind};
 use crate::diagnostic::Span;
@@ -126,35 +127,39 @@ fn signature_key(
     )
 }
 
-/// Reachability in `module.functions` starting from `seeds`, following calls, closures, lifted
-/// lambdas, implicit `Drop` instances and `Dyn.of` vtable slots (PB29 Phase 2).
-pub(crate) fn dependency_reachable(module: &CheckedModule, seeds: &[usize]) -> Vec<bool> {
-    let count = module.functions.len();
-    let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
-    for (id, function) in module.functions.iter().enumerate() {
-        if matches!(function.module.as_str(), "$lambda" | "$once")
-            && let Some(parent) = function.origin.parent
-            && parent < count
-        {
-            children[parent].push(id);
+struct Reachability<'a> {
+    children: Vec<Vec<usize>>,
+    has_drops: bool,
+    types: TypeContext<'a>,
+}
+
+impl<'a> Reachability<'a> {
+    fn new(module: &'a CheckedModule) -> Self {
+        let count = module.functions.len();
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
+        for (id, function) in module.functions.iter().enumerate() {
+            if matches!(function.module.as_str(), "$lambda" | "$once")
+                && let Some(parent) = function.origin.parent
+                && parent < count
+            {
+                children[parent].push(id);
+            }
+        }
+        Self {
+            children,
+            has_drops: !module.user_drops.is_empty(),
+            types: module.types(),
         }
     }
-    let has_drops = !module.user_drops.is_empty();
-    let types = module.types();
-    let mut visited = vec![false; count];
-    let mut pending = Vec::new();
-    let mut seen_drop_types = BTreeSet::new();
-    let mut packed_dyn = BTreeSet::new();
-    let enqueue = |id: usize, visited: &mut [bool], pending: &mut Vec<usize>| {
-        if id < count && !std::mem::replace(&mut visited[id], true) {
-            pending.push(id);
-        }
-    };
-    for &seed in seeds {
-        enqueue(seed, &mut visited, &mut pending);
-    }
-    let mut note_type = |ty: &Type, visited: &mut [bool], pending: &mut Vec<usize>| {
-        if !has_drops {
+
+    fn note_type(
+        &self,
+        module: &CheckedModule,
+        ty: &Type,
+        seen_drop_types: &mut BTreeSet<Type>,
+        out: &mut Vec<usize>,
+    ) {
+        if !self.has_drops {
             return;
         }
         let mut stack = vec![ty.clone()];
@@ -163,16 +168,16 @@ pub(crate) fn dependency_reachable(module: &CheckedModule, seeds: &[usize]) -> V
                 continue;
             }
             if let Some(&drop_fn) = module.user_drops.get(&current) {
-                enqueue(drop_fn, visited, pending);
+                out.push(drop_fn);
             }
             match &current {
                 Type::Record(id, args) => {
                     stack.extend(args.iter().cloned());
-                    stack.extend(types.record_fields(*id, args));
+                    stack.extend(self.types.record_fields(*id, args));
                 }
                 Type::Union(id, args) => {
                     stack.extend(args.iter().cloned());
-                    stack.extend(types.union_payloads(*id, args).into_iter().flatten());
+                    stack.extend(self.types.union_payloads(*id, args).into_iter().flatten());
                 }
                 Type::Array(inner)
                 | Type::ArrayView(inner)
@@ -186,11 +191,18 @@ pub(crate) fn dependency_reachable(module: &CheckedModule, seeds: &[usize]) -> V
                 _ => {}
             }
         }
-    };
-    while let Some(id) = pending.pop() {
-        for &child in &children[id] {
-            enqueue(child, &mut visited, &mut pending);
-        }
+    }
+
+    /// Direct callees of `id` in the specialized module: calls, closures, implicit `Drop`
+    /// instances, and `Dyn.of` vtable slots (shared by `dependency_reachable` and `tested_by_edges`).
+    fn outgoing(
+        &self,
+        module: &CheckedModule,
+        id: usize,
+        seen_drop_types: &mut BTreeSet<Type>,
+        packed_dyn: &mut BTreeSet<(crate::check::DynType, Type)>,
+        out: &mut Vec<usize>,
+    ) {
         let function = &module.functions[id];
         for ty in function
             .signature
@@ -199,15 +211,15 @@ pub(crate) fn dependency_reachable(module: &CheckedModule, seeds: &[usize]) -> V
             .chain([&function.signature.result])
             .chain(function.parameters.iter().map(|local| &local.ty))
         {
-            note_type(ty, &mut visited, &mut pending);
+            self.note_type(module, ty, seen_drop_types, out);
         }
         let mut exprs = vec![&function.body];
         while let Some(expr) = exprs.pop() {
-            note_type(&expr.ty, &mut visited, &mut pending);
+            self.note_type(module, &expr.ty, seen_drop_types, out);
             match &expr.kind {
                 TypedExprKind::Function(FunctionRef::User(callee))
                 | TypedExprKind::Closure(callee, _) => {
-                    enqueue(*callee, &mut visited, &mut pending);
+                    out.push(*callee);
                 }
                 TypedExprKind::Function(FunctionRef::Builtin(instance))
                     if instance.builtin == Builtin::DynOf =>
@@ -221,9 +233,7 @@ pub(crate) fn dependency_reachable(module: &CheckedModule, seeds: &[usize]) -> V
                                 continue;
                             }
                             if let Some(slots) = module.vtables.get(&(key.clone(), value.clone())) {
-                                for &slot in slots {
-                                    enqueue(slot, &mut visited, &mut pending);
-                                }
+                                out.extend(slots.iter().copied());
                             }
                             if let Some(layout) = module.dyn_layouts.get(&key) {
                                 keys.extend(layout.upcasts.iter().cloned());
@@ -236,7 +246,147 @@ pub(crate) fn dependency_reachable(module: &CheckedModule, seeds: &[usize]) -> V
             exprs.extend(expr.children());
         }
     }
+}
+
+/// Reachability in `module.functions` starting from `seeds`, following calls, closures, lifted
+/// lambdas, implicit `Drop` instances and `Dyn.of` vtable slots (PB29 Phase 2).
+pub(crate) fn dependency_reachable(module: &CheckedModule, seeds: &[usize]) -> Vec<bool> {
+    let count = module.functions.len();
+    let reach = Reachability::new(module);
+    let mut visited = vec![false; count];
+    let mut pending = Vec::new();
+    let mut seen_drop_types = BTreeSet::new();
+    let mut packed_dyn = BTreeSet::new();
+    let mut out = Vec::new();
+    let enqueue = |id: usize, visited: &mut [bool], pending: &mut Vec<usize>| {
+        if id < count && !std::mem::replace(&mut visited[id], true) {
+            pending.push(id);
+        }
+    };
+    for &seed in seeds {
+        enqueue(seed, &mut visited, &mut pending);
+    }
+    while let Some(id) = pending.pop() {
+        for &child in &reach.children[id] {
+            enqueue(child, &mut visited, &mut pending);
+        }
+        out.clear();
+        reach.outgoing(module, id, &mut seen_drop_types, &mut packed_dyn, &mut out);
+        for &callee in &out {
+            enqueue(callee, &mut visited, &mut pending);
+        }
+    }
     visited
+}
+
+fn tested_by_target<'a>(function: &CheckedFunction, capture: &'a Capture) -> Option<&'a str> {
+    if function.module.starts_with('$') {
+        return None;
+    }
+    let base = function
+        .name
+        .split(".$mono.")
+        .next()
+        .unwrap_or(&function.name);
+    let key = (function.module.clone(), base.to_owned());
+    capture
+        .function_ids
+        .get(&key)
+        .or_else(|| capture.default_function_ids.get(&key))
+        .map(String::as_str)
+}
+
+/// `tested_by` (GC88): built from the specialized `CheckedModule` so tuple/option `Eq`, `Drop`,
+/// default class methods, constrained member calls, and `Dyn.of` vtables are exact per test.
+pub(crate) fn tested_by_edges(
+    module: &CheckedModule,
+    capture: &Capture,
+    table: &SpanTable,
+) -> Vec<super::model::EdgeRow> {
+    use crate::check::kg_capture::{TESTED_BY_DEPTH, TESTED_BY_LIMIT};
+    use std::collections::VecDeque;
+
+    let count = module.functions.len();
+    let reach = Reachability::new(module);
+    let callable_ids: BTreeSet<&str> = capture
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, "def" | "method" | "extern") && node.name != "$entry")
+        .map(|node| node.id.as_str())
+        .collect();
+    let test_ids: BTreeSet<&str> = capture
+        .nodes
+        .iter()
+        .filter(|node| node.kind == "test")
+        .map(|node| node.id.as_str())
+        .collect();
+    let mut test_fns: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (id, function) in module.functions.iter().enumerate() {
+        if let Some(node_id) = tested_by_target(function, capture)
+            && test_ids.contains(node_id)
+        {
+            test_fns.entry(node_id).or_default().push(id);
+        }
+    }
+    let mut edges = Vec::new();
+    let mut buf = Vec::new();
+    for test in capture.nodes.iter().filter(|node| node.kind == "test") {
+        let Some(seeds) = test_fns.get(test.id.as_str()) else {
+            continue;
+        };
+        let Some(span) = table.locate(test.span) else {
+            continue;
+        };
+        let mut visited_depth = vec![usize::MAX; count];
+        let mut queue = VecDeque::new();
+        for &seed in seeds {
+            if seed < count && visited_depth[seed] == usize::MAX {
+                visited_depth[seed] = 0;
+                queue.push_back((seed, 0usize));
+            }
+        }
+        let mut seen_drop_types = BTreeSet::new();
+        let mut packed_dyn = BTreeSet::new();
+        let mut emitted = BTreeSet::new();
+        while let Some((id, depth)) = queue.pop_front() {
+            if depth > visited_depth[id] {
+                continue;
+            }
+            if depth > 0
+                && let Some(node_id) = tested_by_target(&module.functions[id], capture)
+                && callable_ids.contains(node_id)
+                && emitted.insert(node_id)
+            {
+                edges.push(super::model::EdgeRow {
+                    rel: "tested_by",
+                    from: node_id.to_owned(),
+                    to: test.id.clone(),
+                    args: None,
+                    span: span.clone(),
+                });
+                if emitted.len() == TESTED_BY_LIMIT {
+                    break;
+                }
+            }
+            for &child in &reach.children[id] {
+                if depth < visited_depth[child] {
+                    visited_depth[child] = depth;
+                    queue.push_front((child, depth));
+                }
+            }
+            if depth < TESTED_BY_DEPTH {
+                buf.clear();
+                reach.outgoing(module, id, &mut seen_drop_types, &mut packed_dyn, &mut buf);
+                for &next in &buf {
+                    if next < count && depth + 1 < visited_depth[next] {
+                        visited_depth[next] = depth + 1;
+                        queue.push_back((next, depth + 1));
+                    }
+                }
+            }
+        }
+    }
+    edges
 }
 
 /// The name of each final function in the chains of `effect_sites`: a node's ID, or an std

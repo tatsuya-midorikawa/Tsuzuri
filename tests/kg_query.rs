@@ -985,3 +985,147 @@ fn callers_resolves_std_and_project_builtin_functions() {
     );
     let _ = std::fs::remove_dir_all(&outer);
 }
+
+#[test]
+fn gc88_queries_report_callers_callees_and_tests_for() {
+    let outer = std::env::temp_dir().join(format!("tsuzuri-kg-query-gc88-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&outer);
+    let root = outer.join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    for (name, body) in [
+        (
+            "Tsuzuri.toml",
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\n",
+        ),
+        ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+        (
+            "Calc.tz",
+            "\
+def plus :: i64 -> i64 -> i64 = \\a b -> a + b
+def same :: i64 -> i64 -> bool = \\a b -> a == b
+def bye :: i64 -> unit = \\n -> assert (n == 1)
+def double :: i64 -> i64 = \\n -> n * 2
+",
+        ),
+        ("Side.tz", "def sides :: i64 -> i64 = \\n -> n * 4\n"),
+        (
+            "Money.tz",
+            "\
+record Money { n: i64 }
+instance Add<Money> { fn add a b = Money { n: Calc.plus a.n b.n } }
+instance Eq<Money> {
+    fn eq a b = Calc.same a.n b.n
+    fn ne a b = not (Calc.same a.n b.n)
+}
+instance Drop<Money> { fn drop _m = Calc.bye 1 }
+",
+        ),
+        (
+            "Shape.tt",
+            "\
+class Shape<'a> {
+    def edge :: ref 'a -> i64
+    def twice :: ref 'a -> i64 = \\s -> Calc.double (Shape.edge s)
+}
+",
+        ),
+        (
+            "Sq.tz",
+            "\
+record Sq { side: i64 }
+instance Shape<Sq> { fn edge s = Side.sides s.side }
+def make :: unit -> dyn Shape = \\() -> Dyn.of (Sq { side: 3 })
+",
+        ),
+        (
+            "Point.tz",
+            "record Point { x: i64 }\ndef size :: Point -> i64 = \\p -> p.x\n",
+        ),
+        (
+            "Next.tz",
+            "def next :: 'T -> i64\n    @'T : #size = \\v -> 'T.size v + 1\n",
+        ),
+        (
+            "T.tz",
+            "\
+test \"operator\" =
+    let m = Money { n: 1 } + Money { n: 2 }
+    assert (m.n == 3)
+test \"tuple\" = assert ((Money { n: 1 }, 5) == (Money { n: 1 }, 5))
+test \"maybe\" = assert (Some (Money { n: 1 }) == Some (Money { n: 1 }))
+test \"default\" = assert (Shape.twice (ref Sq { side: 3 }) == 24)
+test \"member\" = assert (Next.next (Point { x: 3 }) == 4)
+test \"dyn\" =
+    let d = Sq.make ()
+    assert (Shape.edge d == 12)
+",
+        ),
+    ] {
+        std::fs::write(root.join(name), body).unwrap();
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .current_dir(&root)
+            .args(["kg"])
+            .args(args)
+            .env("TSUZURI_CACHE_DIR", outer.join("cache"))
+            .env_remove("TSUZURI_KG")
+            .env_remove("TSUZURI_KG_DIR")
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["build"]).status.success());
+
+    let callers_double = run(&["callers", "P::Calc.double", "--depth", "8"]);
+    assert!(
+        callers_double.status.success(),
+        "{}",
+        stderr(&callers_double)
+    );
+    assert!(
+        stdout(&callers_double).contains("P::Shape.Shape.twice"),
+        "{}",
+        stdout(&callers_double)
+    );
+    let callers_size = run(&["callers", "P::Point.size", "--depth", "8"]);
+    assert!(callers_size.status.success(), "{}", stderr(&callers_size));
+    assert!(
+        stdout(&callers_size).contains("P::Next.next"),
+        "{}",
+        stdout(&callers_size)
+    );
+    let callees_twice = run(&["callees", "P::Shape.Shape.twice"]);
+    assert!(callees_twice.status.success(), "{}", stderr(&callees_twice));
+    let text = stdout(&callees_twice);
+    assert!(
+        text.contains("P::Calc.double") && text.contains("P::Shape.Shape.edge"),
+        "{text}"
+    );
+    let callees_next = run(&["callees", "P::Next.next"]);
+    assert!(callees_next.status.success(), "{}", stderr(&callees_next));
+    assert!(
+        stdout(&callees_next).contains("P::Point.size"),
+        "{}",
+        stdout(&callees_next)
+    );
+    for (id, expected) in [
+        ("P::Calc.same", &["test:P::T.tuple", "test:P::T.maybe"][..]),
+        (
+            "P::Calc.bye",
+            &["test:P::T.operator", "test:P::T.tuple", "test:P::T.maybe"][..],
+        ),
+        (
+            "P::Calc.double",
+            &["test:P::T.default", "test:P::T.dyn"][..],
+        ),
+        ("P::Side.sides", &["test:P::T.default", "test:P::T.dyn"][..]),
+    ] {
+        let out = run(&["tests-for", id]);
+        assert!(out.status.success(), "{id}: {}", stderr(&out));
+        let text = stdout(&out);
+        for test in expected {
+            assert!(text.contains(test), "{id} missing {test}:\n{text}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&outer);
+}

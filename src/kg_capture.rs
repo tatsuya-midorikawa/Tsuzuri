@@ -44,6 +44,8 @@ pub(crate) struct Capture {
     pub(crate) tests: Vec<CapturedTest>,
     /// (function module, base name) of an abstract function -> the ID of its node.
     pub(crate) function_ids: BTreeMap<(String, String), String>,
+    /// (function module, base name) of a class default method body -> the ID of its class method node.
+    pub(crate) default_function_ids: BTreeMap<(String, String), String>,
     /// (module key, declared name) of a record, union, alias, or handle -> final ID of its node.
     pub(crate) type_ids: BTreeMap<(String, String), String>,
     /// (module key, declared name) of a class -> final ID of its node.
@@ -103,6 +105,9 @@ pub(crate) struct CapturedNode {
     pub(crate) parent: Option<usize>,
     /// The abstract function of a function-like node.
     pub(crate) function: Option<usize>,
+    /// The abstract default-method body of a class method node (traversed for `calls` and
+    /// `tested_by` without adding facts rows or ownership events, GC88).
+    pub(crate) default_function: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -284,6 +289,7 @@ impl Builder<'_, '_> {
             extent,
             parent: Some(parent),
             function: None,
+            default_function: None,
         }
     }
 }
@@ -403,6 +409,13 @@ pub(super) fn collect_abstract(capture: &mut Capture, input: &Abstract<'_>) {
                 node.id.clone(),
             );
         }
+        if let Some(default_fn) = node.default_function {
+            let function = &functions[default_fn];
+            builder.capture.default_function_ids.insert(
+                (function.module.clone(), function.name.clone()),
+                node.id.clone(),
+            );
+        }
         if node.kind == "method"
             && let Some(parent) = node.parent
             && builder.capture.nodes[parent].kind == "class"
@@ -427,7 +440,6 @@ pub(super) fn collect_abstract(capture: &mut Capture, input: &Abstract<'_>) {
     builder.capture.visited = VIEW_NODES - budget;
     declared_edges(&mut builder);
     uses_type_edges(&mut builder);
-    tested_by_edges(&mut builder);
     recursion(&mut builder);
     ownership_events(&mut builder);
 }
@@ -638,6 +650,7 @@ fn declare_module(
         },
         parent: None,
         function: None,
+        default_function: None,
     });
     let item = |name: &str| ids::item_id(&module.id, name);
     for declaration in functions {
@@ -1039,6 +1052,10 @@ fn declare_module(
             node.result = Some(docgen::type_text(&method.result));
             node.public = method.visibility == Visibility::Public;
             node.pure = method.pure;
+            node.default_function = builder
+                .input
+                .classes
+                .default_function(&format!("{key}.{}", class.name.text), &method.name.text);
             documented(&mut node, method.doc.as_ref());
             builder.push(node);
         }
@@ -1251,20 +1268,33 @@ fn callee_id(builder: &Builder<'_, '_>, id: usize) -> Option<String> {
         .flatten()
 }
 
-/// The target of a callee or a function value (appendix D1).
-fn target_of(builder: &Builder<'_, '_>, expression: &TypedExpr) -> Option<String> {
+/// The targets of a callee or a function value (appendix D1, GC88).
+fn target_of(builder: &Builder<'_, '_>, expression: &TypedExpr) -> Vec<String> {
     match &expression.kind {
         TypedExprKind::Function(FunctionRef::User(id)) | TypedExprKind::GenericFunction(id, _) => {
-            callee_id(builder, *id)
+            callee_id(builder, *id).into_iter().collect()
         }
         TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
-            Some(instance.builtin.name().to_owned())
+            vec![instance.builtin.name().to_owned()]
         }
         TypedExprKind::Method(m) => {
             let (class, method, _) = m.as_ref();
-            Some(builder.method_id(*class, *method))
+            vec![builder.method_id(*class, *method)]
         }
-        _ => None,
+        TypedExprKind::TypeFunction(tf) => {
+            let mut ids = BTreeSet::new();
+            let _ = recursion::type_function_targets(
+                tf,
+                builder.input.names,
+                &builder.types,
+                expression.span,
+                &mut ids,
+            );
+            ids.into_iter()
+                .filter_map(|id| callee_id(builder, id))
+                .collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -1275,7 +1305,7 @@ fn function_edges(builder: &mut Builder<'_, '_>, budget: &mut usize) {
         .capture
         .nodes
         .iter()
-        .filter_map(|node| Some((node.id.clone(), node.function?)))
+        .filter_map(|node| Some((node.id.clone(), node.function.or(node.default_function)?)))
         .collect();
     let types = builder.types;
     let mut edges = Vec::new();
@@ -1294,31 +1324,37 @@ fn function_edges(builder: &mut Builder<'_, '_>, budget: &mut usize) {
             let mut children = expression.children();
             match &expression.kind {
                 TypedExprKind::Call(callee, arguments) => {
-                    if let Some(to) = target_of(builder, callee) {
-                        edges.push(CapturedEdge {
-                            rel: "calls",
-                            from: id.clone(),
-                            to,
-                            args: Some(
-                                arguments
-                                    .iter()
-                                    .map(|argument| argument_conv(argument, &types))
-                                    .collect(),
-                            ),
-                            span: callee.span,
-                        });
+                    let targets = target_of(builder, callee);
+                    if !targets.is_empty() {
+                        let args: Vec<&'static str> = arguments
+                            .iter()
+                            .map(|argument| argument_conv(argument, &types))
+                            .collect();
+                        for to in targets {
+                            edges.push(CapturedEdge {
+                                rel: "calls",
+                                from: id.clone(),
+                                to,
+                                args: Some(args.clone()),
+                                span: callee.span,
+                            });
+                        }
                         children.remove(0);
                     }
                 }
                 TypedExprKind::Binary(crate::syntax::BinaryOp::Pipe, argument, callee) => {
-                    if let Some(to) = target_of(builder, callee) {
-                        edges.push(CapturedEdge {
-                            rel: "calls",
-                            from: id.clone(),
-                            to,
-                            args: Some(vec![argument_conv(argument, &types)]),
-                            span: callee.span,
-                        });
+                    let targets = target_of(builder, callee);
+                    if !targets.is_empty() {
+                        let args = vec![argument_conv(argument, &types)];
+                        for to in targets {
+                            edges.push(CapturedEdge {
+                                rel: "calls",
+                                from: id.clone(),
+                                to,
+                                args: Some(args.clone()),
+                                span: callee.span,
+                            });
+                        }
                         children.pop();
                     }
                 }
@@ -1370,8 +1406,9 @@ fn function_edges(builder: &mut Builder<'_, '_>, budget: &mut usize) {
                 }
                 TypedExprKind::Function(FunctionRef::User(_) | FunctionRef::Builtin(_))
                 | TypedExprKind::GenericFunction(..)
-                | TypedExprKind::Method(..) => {
-                    if let Some(to) = target_of(builder, expression) {
+                | TypedExprKind::Method(..)
+                | TypedExprKind::TypeFunction(..) => {
+                    for to in target_of(builder, expression) {
                         edges.push(CapturedEdge {
                             rel: "calls",
                             from: id.clone(),
@@ -1553,47 +1590,6 @@ fn uses_type_edges(builder: &mut Builder<'_, '_>) {
 /// The reference graph of the abstract functions (`recursion::check`), as a `Digraph`.
 fn reference_graph(references: &[Vec<usize>]) -> algo::Digraph {
     algo::Digraph::from_lists(references)
-}
-
-/// `tested_by` (appendix D3): the user functions that a test reaches by at most 8 references.
-fn tested_by_edges(builder: &mut Builder<'_, '_>) {
-    let graph = reference_graph(builder.input.references);
-    let callable: BTreeMap<usize, &CapturedNode> = builder
-        .capture
-        .nodes
-        .iter()
-        .filter(|node| matches!(node.kind, "def" | "method" | "extern") && node.name != "$entry")
-        .filter_map(|node| Some((node.function?, node)))
-        .collect();
-    let mut edges = Vec::new();
-    for test in builder
-        .capture
-        .nodes
-        .iter()
-        .filter(|node| node.kind == "test")
-    {
-        let Some(function) = test.function else {
-            continue;
-        };
-        let visits = algo::bfs(&graph, &[function], TESTED_BY_DEPTH, usize::MAX);
-        let mut listed = 0;
-        for visit in visits.iter().filter(|visit| visit.depth > 0) {
-            if listed == TESTED_BY_LIMIT {
-                break;
-            }
-            if let Some(node) = callable.get(&visit.node) {
-                listed += 1;
-                edges.push(CapturedEdge {
-                    rel: "tested_by",
-                    from: node.id.clone(),
-                    to: test.id.clone(),
-                    args: None,
-                    span: test.span,
-                });
-            }
-        }
-    }
-    builder.capture.edges.extend(edges);
 }
 
 /// `recursion` (algorithm A4): the strongly connected components of the reference graph.

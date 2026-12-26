@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G26・G28・PB29・A14 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索と、コンパイラとの比較で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束する辺とテストを足す修正。演算子の呼び出しを `calls` に出さない G26 の D7 は変えない） |
 | 影響 | `tsuzuri kg callers`・`callees`・`path`・`tests-for`・`impact`、`tsuzuri test --affected`、MCP の同じツール。最適化レベルとターゲットには関係しない |
@@ -138,15 +138,29 @@ test "dyn" =
 
 ## 受け入れ条件
 
-- [ ] 表の 6 つの変更のそれぞれで、失敗するテストがすべて `tsuzuri test head --affected base --list` の一覧に入る。`Calc.tz` の 4 つは `affected: all 6 tests (an instance of a std class reaches the change)`、`Side.sides` は `affected: 2 of 6 tests (base)`、`Point.size` は `affected: 1 of 6 tests (base)` になる。
-- [ ] `tsuzuri kg tests-for` が、表の 6 つの関数のそれぞれで「失敗するテスト」の列のテストをすべて答える。`Calc.double` と `Shape.twice` は `default` と `dyn` を答える（`Dyn.of` は、呼ばれないメソッドも含めて vtable のすべてのメソッドに届くとみなす）。残りの 5 つの関数は、列と同じテストだけを答える。
-- [ ] `kg callers Calc.double` が `P::Shape.Shape.twice` を、`kg callers Point.size` が `P::Next.next` を答える。`kg callees Shape.twice` は `P::Calc.double` と `P::Shape.Shape.edge` を、`kg callees Next.next` は `P::Point.size` を答える。
-- [ ] `Point` のほかに `def size` を持つ `record` のモジュールを足すと、`kg callees Next.next` は両方の `size` を答え、`kg tests-for` は、テストが使う `Point.size` にだけ `member` を答える。
-- [ ] 知識グラフを作っても作らなくても、生成される LLVM IR と診断が同じである（`analysis_with_capture_keeps_the_ir_identical`、`ownership_sink_does_not_change_diagnostics`）。
-- [ ] `cargo nextest run --locked --test suite_tooling kg` と `cargo test --locked --lib kg` が通る。
+- [x] 表の 6 つの変更のそれぞれで、失敗するテストがすべて `tsuzuri test head --affected base --list` の一覧に入る。`Calc.tz` の 4 つは `affected: all 6 tests (an instance of a std class reaches the change)`、`Side.sides` は `affected: 2 of 6 tests (base)`、`Point.size` は `affected: 1 of 6 tests (base)` になる。
+- [x] `tsuzuri kg tests-for` が、表の 6 つの関数のそれぞれで「失敗するテスト」の列のテストをすべて答える。`Calc.double` と `Shape.twice` は `default` と `dyn` を答える（`Dyn.of` は、呼ばれないメソッドも含めて vtable のすべてのメソッドに届くとみなす）。残りの 5 つの関数は、列と同じテストだけを答える。
+- [x] `kg callers Calc.double` が `P::Shape.Shape.twice` を、`kg callers Point.size` が `P::Next.next` を答える。`kg callees Shape.twice` は `P::Calc.double` と `P::Shape.Shape.edge` を、`kg callees Next.next` は `P::Point.size` を答える。
+- [x] `Point` のほかに `def size` を持つ `record` のモジュールを足すと、`kg callees Next.next` は両方の `size` を答え、`kg tests-for` は、テストが使う `Point.size` にだけ `member` を答える。
+- [x] 知識グラフを作っても作らなくても、生成される LLVM IR と診断が同じである（`analysis_with_capture_keeps_the_ir_identical`、`ownership_sink_does_not_change_diagnostics`）。
+- [x] `cargo nextest run --locked --test suite_tooling kg` と `cargo test --locked --lib kg` が通る。
 
 ## 対象外
 
 - 定数・型の変更と、宣言の削除。GC82 で直す。`affected_tests` を両方で変えるので、1 つずつマージする。
 - 演算子の呼び出しを `calls` に出すこと（G26 の D7 の拡張点）。
 - `effects` が `dyn` とクロージャの先を追わないこと。文書に書かれた制限である。
+
+## 実装と検証（2026-12-26）
+
+- `calls`（`src/recursion.rs`, `src/kg_capture.rs`）: `recursion::type_function_targets` を共有関数として抽出し、`target_of` が呼び出し先の列を返すように変更して `TypedExprKind::TypeFunction` を `calls` に反映。`CapturedNode::default_function`（`facts`・所有権事象には入れない）と `Capture::default_function_ids` を追加し、class の既定のメソッド本体も `function_edges` で走査する。演算子・比較・`str`・`Drop` は G26 D7 のとおり `calls` に出さない。
+- `tested_by`（`src/kg/facts.rs`, `src/kg/model.rs`）: 宣言視点の `kg_capture::tested_by_edges` を廃止し、`dependency_reachable` の後続展開を `Reachability::outgoing` へ共有化したうえで、特殊化後の `CheckedModule` から 0-1 幅優先探索（深さ 8・1 テスト 200 件・`$lambda` / `$once` は親と同じ深さ・既定メソッドは `default_function_ids` 経由で class のメソッドへ帰属）で生成する。
+- `affected_tests`（`src/kg/impact.rs`）: `instance_classes`・`is_std_instance` を `std_instance_in` と `std_instance_methods` で共有し、逆向きの探索がプロジェクト外の class の instance のメソッドに届いた場合に `an instance of a std class reaches the change` 理由で全テストを選択する。
+- テスト: `tests/kg.rs`（`gc88_calls_and_tested_by_cover_implicit_paths_and_keep_member_precision`）、`tests/kg_impact.rs`（`gc88_affected_tests_cover_std_instances_defaults_and_type_functions`）、`tests/kg_query.rs`（`gc88_queries_report_callers_callees_and_tests_for`）を追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功
+  - `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_tooling kg`: 146 passed / 147（新規 `gc88_affected_tests_cover_std_instances_defaults_and_type_functions` の `numbers()` 二重減算を修正して 1 passed / 1、計 147 passed）
+  - `cargo test --locked --lib kg`: 65 passed, 0 failed
+- 文書: `docs/architecture/02-build-cache-and-platform.md` を更新（`docs/architecture.md` の再生成は統合時に実施）。統合時に `tsuzuri-docs` の `docs/compiler/knowledge-graph-format.md` と `docs/compiler/knowledge-graph.md` の更新が必要。
+- 変更ファイル: `docs/architecture/02-build-cache-and-platform.md`, `src/kg/facts.rs`, `src/kg/impact.rs`, `src/kg/model.rs`, `src/kg_capture.rs`, `src/recursion.rs`, `tests/kg.rs`, `tests/kg_impact.rs`, `tests/kg_query.rs`, `_features/_completed/GC88-kg-missing-implicit-call-edges.md`。

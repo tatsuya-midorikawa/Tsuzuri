@@ -585,22 +585,51 @@ fn changed_modules(base: &KgData, head: &KgData) -> BTreeSet<String> {
         .collect()
 }
 
-/// An instance, in a changed module, of a class that the project does not declare: operator
-/// overloads call it without a call edge.
-fn std_instance_in(data: &KgData, modules: &BTreeSet<String>) -> bool {
-    let classes: BTreeMap<&str, &str> = data
-        .edges()
+fn instance_classes(data: &KgData) -> BTreeMap<&str, &str> {
+    data.edges()
         .iter()
         .filter(|edge| edge.rel == "instance_of")
         .map(|edge| (edge.from.as_str(), edge.to.as_str()))
+        .collect()
+}
+
+fn is_std_instance<'a>(
+    data: &'a KgData,
+    node: &super::store::Node,
+    classes: &BTreeMap<&'a str, &'a str>,
+) -> bool {
+    node.kind == "instance"
+        && classes
+            .get(node.id.as_str())
+            .is_none_or(|class| data.node(class).is_none())
+}
+
+/// An instance, in a changed module, of a class that the project does not declare: operator
+/// overloads call it without a call edge.
+fn std_instance_in(data: &KgData, modules: &BTreeSet<String>) -> bool {
+    let classes = instance_classes(data);
+    data.nodes
+        .iter()
+        .any(|node| modules.contains(&node.module) && is_std_instance(data, node, &classes))
+}
+
+/// The method IDs belonging to instances of classes that the project does not declare (GC88).
+fn std_instance_methods(data: &KgData) -> BTreeSet<&str> {
+    let classes = instance_classes(data);
+    let std_instances: BTreeSet<&str> = data
+        .nodes
+        .iter()
+        .filter(|node| is_std_instance(data, node, &classes))
+        .map(|node| node.id.as_str())
         .collect();
-    data.nodes.iter().any(|node| {
-        node.kind == "instance"
-            && modules.contains(&node.module)
-            && classes
-                .get(node.id.as_str())
-                .is_none_or(|class| data.node(class).is_none())
-    })
+    if std_instances.is_empty() {
+        return BTreeSet::new();
+    }
+    data.edges()
+        .iter()
+        .filter(|edge| edge.rel == "contains" && std_instances.contains(edge.from.as_str()))
+        .map(|edge| edge.to.as_str())
+        .collect()
 }
 
 /// The call graph of the head with the virtual edges of dispatch: a call of `C.m` also reaches
@@ -692,8 +721,12 @@ fn affected_tests(base: &KgData, head: &KgData) -> (Tests, BTreeMap<String, Vec<
             none,
         );
     }
-    type WalkResult = (BTreeMap<usize, Option<usize>>, BTreeSet<String>);
-    let walk = |data: &KgData| -> Option<WalkResult> {
+    enum WalkOutcome {
+        TooDeep,
+        StdInstance,
+        Done(BTreeMap<usize, Option<usize>>, BTreeSet<String>),
+    }
+    let walk = |data: &KgData| -> WalkOutcome {
         let graph = dispatch_graph(data).reversed();
         let seeds: Vec<usize> = data
             .nodes
@@ -702,9 +735,16 @@ fn affected_tests(base: &KgData, head: &KgData) -> (Tests, BTreeMap<String, Vec<
             .filter_map(|node| data.index.number(&node.id))
             .collect();
         if algo::reaches_beyond(&graph, &seeds, MAX_DEPTH) {
-            return None;
+            return WalkOutcome::TooDeep;
         }
         let visits = algo::bfs(&graph, &seeds, MAX_DEPTH, usize::MAX);
+        let std_methods = std_instance_methods(data);
+        if visits
+            .iter()
+            .any(|visit| std_methods.contains(data.index.name(visit.node)))
+        {
+            return WalkOutcome::StdInstance;
+        }
         let parent: BTreeMap<usize, Option<usize>> = visits
             .iter()
             .map(|visit| (visit.node, visit.parent))
@@ -715,15 +755,22 @@ fn affected_tests(base: &KgData, head: &KgData) -> (Tests, BTreeMap<String, Vec<
             .filter(|id| id.starts_with("test:"))
             .map(str::to_owned)
             .collect();
-        Some((parent, tests))
+        WalkOutcome::Done(parent, tests)
     };
-    let (Some((head_parent, head_tests)), Some((base_parent, base_tests))) =
-        (walk(head), walk(base))
-    else {
-        return (
-            Tests::All(format!("callers deeper than {MAX_DEPTH} calls")),
-            none,
-        );
+    let (head_parent, head_tests, base_parent, base_tests) = match (walk(head), walk(base)) {
+        (WalkOutcome::Done(hp, ht), WalkOutcome::Done(bp, bt)) => (hp, ht, bp, bt),
+        (WalkOutcome::StdInstance, _) | (_, WalkOutcome::StdInstance) => {
+            return (
+                Tests::All("an instance of a std class reaches the change".into()),
+                none,
+            );
+        }
+        (WalkOutcome::TooDeep, _) | (_, WalkOutcome::TooDeep) => {
+            return (
+                Tests::All(format!("callers deeper than {MAX_DEPTH} calls")),
+                none,
+            );
+        }
     };
     let tests: Vec<String> = head_tests
         .union(&base_tests)
