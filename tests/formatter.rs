@@ -1387,3 +1387,16 @@ fn gd49_brace_first_body_formats_idempotently() {
         ast_fingerprint(parser::parse(&first.formatted).unwrap()),
     );
 }
+
+#[test]
+fn gd51_multiline_application_and_let_block_format_idempotently() {
+    let source = "def volume :: i64 -> i64 -> i64 -> i64 = \\w h d -> w * h * d\ndef scaled :: i64 -> i64 = \\n ->\n    let y =\n        let z = n + 1\n        z * 10\n    y + 2\ndef main :: unit -> i32 = \\() ->\n    let v = (volume\n        2\n        3\n        4)\n    do! IO.puts $\"{v} {scaled 4}\"\n    0\n";
+    let first = format_source("Main.tz", source, SourceKind::Code).unwrap();
+    let second = format_source("Main.tz", &first.formatted, SourceKind::Code).unwrap();
+    assert_eq!(first.formatted, second.formatted);
+    assert!(!second.changed);
+    assert_eq!(
+        ast_fingerprint(parser::parse(source).unwrap()),
+        ast_fingerprint(parser::parse(&first.formatted).unwrap()),
+    );
+}

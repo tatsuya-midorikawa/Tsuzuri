@@ -449,6 +449,9 @@ impl Parser<'_> {
             }
         })();
         self.in_entry_root = outer_entry;
+        if result.is_ok() {
+            self.ended_body = Some(self.position);
+        }
         result
     }
 
