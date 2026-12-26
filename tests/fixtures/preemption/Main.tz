@@ -272,10 +272,77 @@ fn after_call _ =
         Routine.yield ()
     if Result.is_ok (ref made) then "after_call: ok" else "after_call: err"
 
+// GC21: loops that repeat large Array.copy, array-zeroing for loops, or long String.compare must
+// yield to another tzroutine even on one P (`copying` and `filling` stop via Phase 1 polls,
+// `comparing` stops via Phase 2 SIGURG inside tz_text).
+def copying :: unit -> string
+fn copying _ =
+    let stop = Arc.new (Atomic.create 0i64)
+    let received = Arc.new (Atomic.create 0i64)
+    let result = Arc.new (Atomic.create 0i64)
+    let copy_stop = Arc.share (ref stop)
+    let copy_result = Arc.share (ref result)
+    tzroutine {
+        let table = Array.create 1000000 7i64
+        let mut count = 0i64
+        while Atomic.load (Arc.get (ref copy_stop)) == 0i64 do
+            let copy = Array.copy (ref table)
+            count = count + copy[count % 1000000]
+        Atomic.store (Arc.get (ref copy_result)) (count + 1)
+    }
+    tick50 (Arc.share (ref stop)) (Arc.share (ref received))
+    while Atomic.load (Arc.get (ref result)) == 0i64 do
+        Routine.yield ()
+    $"copying: ticks={Atomic.load (Arc.get (ref received))}"
+
+def filling :: unit -> string
+fn filling _ =
+    let stop = Arc.new (Atomic.create 0i64)
+    let received = Arc.new (Atomic.create 0i64)
+    let result = Arc.new (Atomic.create 0i64)
+    let fill_stop = Arc.share (ref stop)
+    let fill_result = Arc.share (ref result)
+    tzroutine {
+        let mut table = Array.create 1000000 7i64
+        let mut count = 0i64
+        while Atomic.load (Arc.get (ref fill_stop)) == 0i64 do
+            for i in 0i64 ..< 1000000 do
+                table[i] = (count + i) % 7
+            count = (count + 1 + table[count % 1000000]) % 1000003
+        Atomic.store (Arc.get (ref fill_result)) (count + 1)
+    }
+    tick50 (Arc.share (ref stop)) (Arc.share (ref received))
+    while Atomic.load (Arc.get (ref result)) == 0i64 do
+        Routine.yield ()
+    $"filling: ticks={Atomic.load (Arc.get (ref received))}"
+
+def comparing :: unit -> string
+fn comparing _ =
+    let stop = Arc.new (Atomic.create 0i64)
+    let received = Arc.new (Atomic.create 0i64)
+    let result = Arc.new (Atomic.create 0i64)
+    let cmp_stop = Arc.share (ref stop)
+    let cmp_result = Arc.share (ref result)
+    tzroutine {
+        let a = String.repeat 4000000 "あい"
+        let b = String.repeat 4000000 "あい"
+        let mut count = 0i64
+        while Atomic.load (Arc.get (ref cmp_stop)) == 0i64 do
+            count = count + String.compare (ref a) (ref b)
+        Atomic.store (Arc.get (ref cmp_result)) (count + 1)
+    }
+    tick50 (Arc.share (ref stop)) (Arc.share (ref received))
+    while Atomic.load (Arc.get (ref result)) == 0i64 do
+        Routine.yield ()
+    $"comparing: ticks={Atomic.load (Arc.get (ref received))}"
+
 // The case is told by its name (falling back to length for the original TZ10 cases).
 def run :: ref string -> string
 fn run name =
     if name == "after_call" then after_call ()
+    elif name == "copying" then copying ()
+    elif name == "filling" then filling ()
+    elif name == "comparing" then comparing ()
     elif name.length == 4 then busy ()
     elif name.length == 5 then tight ()
     elif name.length == 6 then values ()
@@ -284,10 +351,10 @@ fn run name =
     elif name.length == 9 then drop_spin ()
     elif name.length == 10 then scope_spin ()
     elif name.length == 12 then closure_spin ()
-    else "usage: busy|values|tight|inlined|dyn_spin|drop_spin|scope_spin|closure_spin|after_call"
+    else "usage: busy|values|tight|inlined|dyn_spin|drop_spin|scope_spin|closure_spin|after_call|copying|filling|comparing"
 
 def main :: Array<string> -> i32
 fn main args =
-    let text = if args.length < 1 then "usage: busy|values|tight|inlined|dyn_spin|drop_spin|scope_spin|closure_spin|after_call" else run (ref args[args.length - 1])
+    let text = if args.length < 1 then "usage: busy|values|tight|inlined|dyn_spin|drop_spin|scope_spin|closure_spin|after_call|copying|filling|comparing" else run (ref args[args.length - 1])
     do! IO.puts text
     0

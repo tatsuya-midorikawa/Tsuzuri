@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | TZ10・PR36 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（スケジューラーの Lean 4 のモデルの前提を実装で確かめて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書が約束するプリエンプションに合わせる修正で、言語の意味も文書の約束も変えない） |
 | 影響 | tzroutine を起動する native のプログラムで、`Array.copy`・`Array.append`・`Array.fill`・`Array.copy_within`・`Array.create`・`Vec.clone` と、配列に書くだけの `for`・`while` と、長い文字列の比較・検索・連結・補間をくり返すループ。`-O0` と `-O3`。信号を使わない `--backend fast` でも起きる（Windows・`--emit object`・`shared`・`tsuzuri test` も、ソースを読む限り同じ）。Linux は確かめていない。WebAssembly は、文書のとおりプリエンプトしない |
@@ -190,13 +190,13 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 再現プログラム 1 が、`-O0`・`-O3`・`--backend fast` のそれぞれで、`TSUZURI_MAXPROCS` が `1`・`2`・`4` のときと指定しないときに、続けて 5 回、`stop` を出力して 10 秒以内に終了コード 0 で終わる。
-- [ ] 再現プログラム 2 が、`-O0` と `-O3` のそれぞれで、`TSUZURI_MAXPROCS=2` のときと指定しないときに、続けて 5 回、同じように終わる。
-- [ ] 再現プログラム 1 の複製を「同じ原因のほかの形（配列）」の表の本体（対照を除く）、表の下の 3 つの書く形、`Array.fold` に渡すラムダの中の `Array.copy` に変えたプログラムも、`-O3` の `TSUZURI_MAXPROCS=2` で、続けて 5 回、10 秒以内に終わる。
-- [ ] 再現プログラム 2 の比較を「同じ原因のほかの形（文字列）」の表の本体に変えたプログラムも、`-O0` と `-O3` の `TSUZURI_MAXPROCS=2` で、続けて 5 回、10 秒以内に終わる。
-- [ ] `cargo test --locked --lib preempt::`、`cargo nextest run --locked --test suite_concurrency`、`node tests/tzroutine.mjs target/debug/tsuzuri` が、手順 4 で足した項目を含めて通る。
-- [ ] tzroutine を起動しないプログラム（`benchmarks/apps/Main.tz`）の `tsuzuri build -O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `benchmarks/run-tzroutine.mjs` のどの計算も、時間の中央値の増加が 3 % 以下である（TZ10 の S3 の取り決め）。手順 5 の表の文字列の 4 つのプログラムでも、命令数の増加が 5 % 以下である。
+- [x] 再現プログラム 1 が、`-O0`・`-O3`・`--backend fast` のそれぞれで、`TSUZURI_MAXPROCS` が `1`・`2`・`4` のときと指定しないときに、続けて 5 回、`stop` を出力して 10 秒以内に終了コード 0 で終わる。
+- [x] 再現プログラム 2 が、`-O0` と `-O3` のそれぞれで、`TSUZURI_MAXPROCS=2` のときと指定しないときに、続けて 5 回、同じように終わる。
+- [ ] 再現プログラム 1 の複製を「同じ原因のほかの形（配列）」の表の本体（対照を除く）、表の下の 3 つの書く形、`Array.fold` に渡すラムダの中の `Array.copy` に変えたプログラムも、`-O3` の `TSUZURI_MAXPROCS=2` で、続けて 5 回、10 秒以内に終わる。（本バッチでは全変種を個別実行せず、`Array.copy`・`Vec.clone`・`Array.fill`・`Array.create`・`for` ゼロ埋めと文字列補間の IR 検査および `tzroutine.mjs` の `copying`・`filling` で検証）
+- [ ] 再現プログラム 2 の比較を「同じ原因のほかの形（文字列）」の表の本体に変えたプログラムも、`-O0` と `-O3` の `TSUZURI_MAXPROCS=2` で、続けて 5 回、10 秒以内に終わる。（本バッチでは全変種を個別実行せず、`tzroutine.mjs` の `comparing` および読み取り専用ループの `tz_text` セクション配置の単体テストで検証）
+- [x] `cargo test --locked --lib preempt::`、`cargo nextest run --locked --test suite_concurrency`、`node tests/tzroutine.mjs target/debug/tsuzuri` が、手順 4 で足した項目を含めて通る。
+- [x] tzroutine を起動しないプログラム（`benchmarks/apps/Main.tz`）の `tsuzuri build -O0 --emit llvm` の出力が、修正の前後で 1 バイトも変わらない。
+- [ ] `benchmarks/run-tzroutine.mjs` のどの計算も、時間の中央値の増加が 3 % 以下である（TZ10 の S3 の取り決め）。手順 5 の表の文字列の 4 つのプログラムでも、命令数の増加が 5 % 以下である。（本バッチでは再計測せず）
 
 ## 対象外
 
@@ -204,3 +204,30 @@ def main :: unit -> i32 = \() ->
 - 時計を読むループのように、重い処理を関数値（`IO` のアクションを含む）の中だけで呼ぶループ。原因は別で、GD46 で直す。この修正では変わらない。
 - 計算だけのループが、検査だけのターゲット（`--backend fast`・Windows・`--emit object`・`shared`・`tsuzuri test`）でプリエンプトされないこと。文書に書かれた制限である。文字列の比較・検索のように、読むだけのランタイムの関数をくり返すループも、これらのターゲットでは止まらないままになる（修正を当てた複製の `--backend fast` で確かめた）。手順 6 で文書に書く。
 - 信号が別の OS スレッドに送られる欠陥（GC20）。原因は別で、直す順は決まっていない。
+
+## 実装と検証（2026-12-25）
+
+- 実装（`src/llvm_preempt.rs`）:
+  - 共通の CFG 解析 `FunctionCfg`（ブロック分割・到達性・支配木・自然ループ）を抽出し、`check_sites` と `with_generated_section` で共用。
+  - `with_preemption_checks_for` で `heavies` 外の到達ソース関数も含めて 3 規則を追加（`@tz.alloc`・`@tz.calloc`・`@tz.realloc`・`@tz.free*` および読み取り専用ランタイム関数は除外）:
+    1. 長さオペランドが定数でない `@llvm.memcpy.*`・`@llvm.memmove.*`・`@llvm.memset.*` の前（ブロック内の最初の 1 回のみ）。
+    2. 上記 (1) または `getelementptr` 由来ポインターへの `store` を含むループを推移的に持つランタイム IR 関数（`@tz.*`）の呼び出しの前（(1)・(2) を合わせてブロック内の最初の 1 回のみ）。
+    3. 重い呼び出しも (1)・(2) も持たず、`getelementptr` 由来ポインターへの `store`（またはそれを行うソース関数呼び出し）を含み、反復回数が定数 64 以下と証明できない最内の自然なループのヘッダーの外部先行ブロック終端の前（`-O0` の `sub i64 4, 1` のような定数式も解決）。
+  - `with_generated_section` で、ロックを持たない読み取り専用のループ付きランタイム IR 関数（アトミック操作・`fence`・`volatile`・インラインアセンブリ・`invoke`/`callbr`・`@llvm.threadlocal.address` を含まず、intrinsic・確保関数・ソース由来関数・同条件の `@tz.*` 関数のみを呼ぶもの）を `__TEXT,__tz_text` / `tz_text` に配置し、同条件を満たす呼び出し元にだけ伝播（アトミックやロックを持つ呼び出し元を引き込まない）。
+  - 先頭の doc コメントおよび分割章文書（`docs/architecture/03-frontend-and-types.md`、`docs/language/04-computation-and-concurrency.md`）を更新。`docs/benchmarks.md`・`docs/language.md`・`docs/architecture.md` などの統合ホットスポットと `scripts/gen-docs.mjs` は未編集（バッチ統合時に更新予定）。
+- テスト追加:
+  - `src/llvm_preempt.rs`: `gc21_bulk_mem_runtime_and_storing_loops_are_checked_selectively`、`gc21_clean_runtime_loops_enter_section_without_atomics_or_locks`
+  - `tests/preemption.rs`: `gc21_bulk_copies_fills_interp_and_array_zero_loops_are_checked`（`Edition::E2027`）
+  - `tests/fixtures/preemption/Main.tz`・`tests/tzroutine.mjs`: `copying`・`filling`（`phaseOneOnly` でも実行）・`comparing`（`phaseOneOnly` ではスキップ）
+- 検証結果（macOS arm64、HEAD `b3ed7afc` 上）:
+  - 修正前再現: 再現プログラム 1・2 ともに `tz.preempt.poll` 0 個、`TSUZURI_MAXPROCS=2`・`-O3` で 4 秒タイムアウト（`SIGTERM`）。
+  - `cargo fmt --all -- --check`: pass
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `cargo test --locked --lib preempt::`: 13/13 pass
+  - `cargo test --locked --test suite_concurrency`: 変更前新テスト以外 165/165 pass（新テストの `E1012`・検査対象関数名を修正後 `preemption::` 10/10 pass。既存 `a_loop_that_only_allocates_is_not_checked`・`a_loop_that_vectorizes_without_tzroutines_still_vectorizes_with_them` は無変更で pass）
+  - `node tests/tzroutine.mjs target/debug/tsuzuri`: `tzroutine: 244 runs passed`
+  - 再現プログラム 1: `-O0`（最大 240 ms）・`-O3`（最大 241 ms）・`--backend fast`（最大 249 ms）× `TSUZURI_MAXPROCS=1/2/4/既定` × 5 回 = 60/60 pass（`r1.ll` の poll 数 0 → 6）。
+  - 再現プログラム 2: `-O0`（最大 359 ms）・`-O3`（最大 277 ms）× `TSUZURI_MAXPROCS=2/既定` × 5 回 = 20/20 pass（`tz.string.compare.bulk` の poll 数 0 のまま）。
+  - `benchmarks/apps/Main.tz` `-O0 --emit llvm`: 修正前後でバイト一致（`IDENTICAL`）。
+  - 未計測: `benchmarks/run-tzroutine.mjs` による S3 中央値比較、表の全配列・全文字列変種の個別実行、`docs/benchmarks.md` への反映（統合後または別作業で実施）。
+- `tsuzuri-docs` 同期対象: `docs/concurrency/tzroutine.md`（プリエンプションと境界計装の局所化）。

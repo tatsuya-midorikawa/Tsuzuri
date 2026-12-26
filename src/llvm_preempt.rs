@@ -12,17 +12,31 @@
 //!   only a closure closes, and a `dyn` dispatcher), after the static `alloca`s of the entry block;
 //! - before the back edge of a loop whose blocks make a *heavy* call: one that stays a call that can
 //!   take long whatever LLVM inlines (the C runtime, an extern function, the C library, inline
-//!   assembly, a recursive function, or a defined function that makes such a call).
+//!   assembly, a recursive function, or a defined function that makes such a call);
+//! - before the first call in a block to `@llvm.memcpy.*`, `@llvm.memmove.*`, or `@llvm.memset.*`
+//!   whose length operand is non-constant, or to a runtime IR function (`@tz.*`, excluding source
+//!   functions and the allocators `@tz.alloc`, `@tz.calloc`, `@tz.realloc`, `@tz.free*`) that
+//!   transitively contains such a call or a loop that stores to a `getelementptr`-derived address
+//!   (GC21);
+//! - before entering an innermost natural loop (at the terminator of each outside predecessor of its
+//!   header) that has no heavy call and no call matching the rule above, yet stores to a
+//!   `getelementptr`-derived address (directly or through a source function it calls), unless its
+//!   trip bound is proved to be a constant `<= 64` (GC21, preserving vectorization of small inner
+//!   loops).
 //!
 //! Everything else stays as it is, because a check there would cost more than the load it costs. A
 //! call that LLVM may inline into a loop that is then free of calls and vectorized (a small function,
 //! a lambda that a loop calls through a constant closure) would bring a check into that loop and cost
-//! its vector loop (S2); a call that only allocates (`malloc`, `realloc`, `free` and the allocators
-//! of `--allocator`) is bounded, and a check beside it in a loop of `Vec.push` grows the function
-//! enough that LLVM stops inlining it (S3: `Array.filter` lost its inlined predicate, +32 %). An entry
-//! check in every recursive function costs a recursion as small as `fib` 9 %; before its recursive
-//! calls, nothing measurable (docs/benchmarks.md). What is left without a check is a loop whose calls
-//! are all light: Phase 2 stops those (D2).
+//! its vector loop (S2); a call that only allocates (`malloc`, `realloc`, `free`, `@tz.realloc`, and
+//! the allocators of `--allocator`) is bounded, and a check beside it in a loop of `Vec.push` grows
+//! the function enough that LLVM stops inlining it (S3: `Array.filter` lost its inlined predicate,
+//! +32 %). Read-only runtime IR loops (such as `String.compare` and `String.find`) get no poll
+//! check either; instead, `with_generated_section` places lock-free, thread-storage-free runtime IR
+//! functions with loops (without atomics, `fence`, `volatile`, inline assembly, or
+//! `@llvm.threadlocal.address`) into the Phase 2 section. An entry check in every recursive function
+//! costs a recursion as small as `fib` 9 %; before its recursive calls, nothing measurable
+//! (docs/benchmarks.md). What is left without a check is a loop whose calls are all light or
+//! read-only runtime IR functions: Phase 2 stops those (D2).
 //!
 //! Loops are found from the text of each function: its blocks, the labels of their terminators,
 //! the dominators, and the natural loop of each back edge (an edge to a block that dominates its
@@ -89,6 +103,215 @@ fn bare(name: &str) -> &str {
     name.strip_prefix('"')
         .and_then(|name| name.strip_suffix('"'))
         .unwrap_or(name)
+}
+
+/// The runtime IR allocators excluded from bulk-loop checks and the Phase 2 section (GC21).
+fn is_allocator(name: &str) -> bool {
+    let name = bare(name);
+    matches!(name, "tz.alloc" | "tz.calloc" | "tz.realloc") || name.starts_with("tz.free")
+}
+
+/// A runtime helper defined in IR (`@tz.*`, excluding source functions and allocators).
+fn is_runtime_ir(name: &str) -> bool {
+    bare(name).starts_with("tz.") && !emitted_from_source(name) && !is_allocator(name)
+}
+
+/// Splits comma-separated LLVM IR operands while respecting nested delimiters.
+fn split_args(text: &str) -> impl Iterator<Item = &str> {
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    let mut iter = text.char_indices().peekable();
+    std::iter::from_fn(move || {
+        if start > text.len() {
+            return None;
+        }
+        for (index, ch) in iter.by_ref() {
+            match ch {
+                '(' | '[' | '{' | '<' => depth += 1,
+                ')' | ']' | '}' | '>' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    let part = text[start..index].trim();
+                    start = index + 1;
+                    return Some(part);
+                }
+                _ => {}
+            }
+        }
+        if start <= text.len() {
+            let part = text[start..].trim();
+            start = text.len() + 1;
+            if !part.is_empty() {
+                return Some(part);
+            }
+        }
+        None
+    })
+}
+
+fn parse_int_literal(text: &str) -> Option<i128> {
+    let trimmed = text.trim();
+    let digits = trimmed.strip_prefix('-').unwrap_or(trimmed);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    trimmed.parse::<i128>().ok()
+}
+
+fn operand_is_int_constant(operand: &str) -> bool {
+    operand
+        .split_whitespace()
+        .last()
+        .and_then(parse_int_literal)
+        .is_some()
+}
+
+fn is_bulk_mem_intrinsic(name: &str) -> bool {
+    name.starts_with("@llvm.memcpy.")
+        || name.starts_with("@llvm.memmove.")
+        || name.starts_with("@llvm.memset.")
+}
+
+/// Whether `line` calls `@llvm.memcpy.*`, `@llvm.memmove.*`, or `@llvm.memset.*` with a
+/// non-constant length operand.
+fn is_non_const_mem_intrinsic(line: &str) -> bool {
+    let body = line.trim_start();
+    if body.starts_with(';') || !body.contains("call ") {
+        return false;
+    }
+    let Some(call) = callable(line, false) else {
+        return false;
+    };
+    if !is_bulk_mem_intrinsic(call.name) {
+        return false;
+    }
+    let args = &line[call.open + 1..call.close];
+    match split_args(args).nth(2) {
+        Some(length) => !operand_is_int_constant(length),
+        None => true,
+    }
+}
+
+/// Whether `line` calls a bulk memory intrinsic with `isvolatile = true`.
+fn is_volatile_mem_intrinsic(line: &str) -> bool {
+    let body = line.trim_start();
+    if body.starts_with(';') || !body.contains("call ") {
+        return false;
+    }
+    let Some(call) = callable(line, false) else {
+        return false;
+    };
+    if !is_bulk_mem_intrinsic(call.name) {
+        return false;
+    }
+    let args = &line[call.open + 1..call.close];
+    split_args(args)
+        .nth(3)
+        .and_then(|operand| operand.split_whitespace().last())
+        .is_some_and(|value| value == "true" || value == "1")
+}
+
+/// The SSA assignment target and instruction text on `line`, stripping any comment.
+fn assignment(line: &str) -> (Option<&str>, &str) {
+    let body = line.split(';').next().unwrap_or_default().trim();
+    match body.split_once(" = ") {
+        Some((lhs, rhs)) if lhs.starts_with('%') => (Some(lhs), rhs),
+        _ => (None, body),
+    }
+}
+
+/// Line indices in `lines[header + 1..close]` that `store` through a `getelementptr`-derived
+/// pointer (propagated across `phi`, `select`, `bitcast`, and `addrspacecast`).
+fn gep_store_lines(lines: &[&str], header: usize, close: usize) -> BTreeSet<usize> {
+    let mut gep_ptrs: BTreeSet<&str> = BTreeSet::new();
+    let mut candidates: Vec<(&str, &str)> = Vec::new();
+    let mut stores: Vec<(usize, &str)> = Vec::new();
+    for (offset, line) in lines[header + 1..close].iter().enumerate() {
+        let index = header + 1 + offset;
+        let (lhs, inst) = assignment(line);
+        if inst.is_empty() {
+            continue;
+        }
+        if let Some(name) = lhs {
+            if inst.starts_with("getelementptr ") {
+                gep_ptrs.insert(name);
+            } else if inst.starts_with("phi ")
+                || inst.starts_with("select ")
+                || inst.starts_with("bitcast ")
+                || inst.starts_with("addrspacecast ")
+            {
+                candidates.push((name, inst));
+            }
+        } else if let Some(rest) = inst.strip_prefix("store ")
+            && let Some(dst) = split_args(rest).nth(1)
+        {
+            stores.push((index, dst));
+        }
+    }
+    if gep_ptrs.is_empty() {
+        return stores
+            .into_iter()
+            .filter(|(_, dst)| {
+                let dst = dst.strip_prefix("ptr ").unwrap_or(dst).trim_start();
+                dst.starts_with("getelementptr")
+            })
+            .map(|(index, _)| index)
+            .collect();
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &(name, inst) in &candidates {
+            if gep_ptrs.contains(name) {
+                continue;
+            }
+            let derived = inst
+                .split(|ch: char| {
+                    !(ch.is_ascii_alphanumeric() || matches!(ch, '%' | '_' | '.' | '$' | '-'))
+                })
+                .any(|token| token.starts_with('%') && gep_ptrs.contains(token));
+            if derived {
+                gep_ptrs.insert(name);
+                changed = true;
+            }
+        }
+    }
+    stores
+        .into_iter()
+        .filter(|(_, dst)| {
+            let dst = dst.strip_prefix("ptr ").unwrap_or(dst).trim_start();
+            if dst.starts_with("getelementptr") {
+                return true;
+            }
+            let token = dst
+                .split(|ch: char| {
+                    !(ch.is_ascii_alphanumeric() || matches!(ch, '%' | '_' | '.' | '$' | '-'))
+                })
+                .next()
+                .unwrap_or("");
+            gep_ptrs.contains(token)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// Checks whether a line in a runtime IR function uses atomics, `fence`, `volatile`, inline
+/// assembly, `invoke`/`callbr`, or `@llvm.threadlocal.address` (disqualifying it from `tz_text`).
+fn has_forbidden_runtime_op(line: &str) -> bool {
+    let body = line.split(';').next().unwrap_or_default().trim();
+    if body.is_empty() {
+        return false;
+    }
+    body.contains("load atomic ")
+        || body.contains("store atomic ")
+        || body.contains("cmpxchg ")
+        || body.contains("atomicrmw ")
+        || body.starts_with("fence ")
+        || body.contains(" volatile ")
+        || is_volatile_mem_intrinsic(line)
+        || body.contains(" asm ")
+        || body.contains("invoke ")
+        || body.contains("callbr ")
+        || body.contains("@llvm.threadlocal.address")
 }
 
 /// The functions whose code is Tsuzuri source: the ones that get checks.
@@ -381,13 +604,507 @@ fn terminator(line: &str) -> bool {
     TERMINATORS.iter().any(|word| instruction.starts_with(word))
 }
 
-/// One block of a function: its first instruction, where its terminator starts, its successors, and
-/// whether it makes a heavy call.
+/// One block of a function: its first instruction, where its terminator starts, and its successors.
 struct Block<'a> {
     start: usize,
     terminator: usize,
     successors: Vec<&'a str>,
-    heavy: bool,
+}
+
+struct NaturalLoop {
+    header: usize,
+    latch: usize,
+    body: BTreeSet<usize>,
+}
+
+/// Parsed blocks, reachability, dominators, and natural loops of one function definition.
+struct FunctionCfg<'a> {
+    names: Vec<&'a str>,
+    blocks: Vec<Block<'a>>,
+    successors: Vec<Vec<usize>>,
+    predecessors: Vec<Vec<usize>>,
+    postorder: Vec<usize>,
+    seen: Vec<bool>,
+    dominator: Vec<usize>,
+}
+
+impl<'a> FunctionCfg<'a> {
+    fn parse(lines: &[&'a str], header: usize, close: usize) -> Option<Self> {
+        let mut names: Vec<&str> = Vec::new();
+        let mut blocks: Vec<Block<'_>> = Vec::new();
+        let mut index = header + 1;
+        let first = lines.get(index).and_then(|line| label_of(line))?;
+        let mut current = Some(first);
+        index += 1;
+        let mut start = index;
+        while index <= close {
+            let label = if index == close {
+                Some("")
+            } else {
+                label_of(lines[index])
+            };
+            if let Some(next) = label {
+                let name = current?;
+                let terminator = (start..index).find(|&line| terminator(lines[line]))?;
+                let successors = lines[terminator..index]
+                    .iter()
+                    .flat_map(|line| targets(line))
+                    .collect();
+                names.push(name);
+                blocks.push(Block {
+                    start,
+                    terminator,
+                    successors,
+                });
+                current = (index != close).then_some(next);
+                start = index + 1;
+            }
+            index += 1;
+        }
+        let id: BTreeMap<&str, usize> = names
+            .iter()
+            .enumerate()
+            .map(|(position, name)| (*name, position))
+            .collect();
+        let successors: Vec<Vec<usize>> = blocks
+            .iter()
+            .map(|block| {
+                block
+                    .successors
+                    .iter()
+                    .filter_map(|name| id.get(name).copied())
+                    .collect()
+            })
+            .collect();
+        let count = blocks.len();
+        // Reverse postorder from the entry block.
+        let mut postorder = Vec::with_capacity(count);
+        let mut seen = vec![false; count];
+        let mut work = vec![(0usize, 0usize)];
+        seen[0] = true;
+        while let Some(&mut (node, ref mut position)) = work.last_mut() {
+            if let Some(&target) = successors[node].get(*position) {
+                *position += 1;
+                if !seen[target] {
+                    seen[target] = true;
+                    work.push((target, 0));
+                }
+            } else {
+                postorder.push(node);
+                work.pop();
+            }
+        }
+        let mut rank = vec![usize::MAX; count];
+        for (position, &node) in postorder.iter().rev().enumerate() {
+            rank[node] = position;
+        }
+        let mut predecessors = vec![Vec::new(); count];
+        for (node, targets) in successors.iter().enumerate() {
+            if seen[node] {
+                for &target in targets {
+                    predecessors[target].push(node);
+                }
+            }
+        }
+        // Cooper, Harvey and Kennedy's iterative dominators.
+        let mut dominator = vec![usize::MAX; count];
+        dominator[0] = 0;
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &node in postorder.iter().rev().skip(1) {
+                let mut new = usize::MAX;
+                for &predecessor in &predecessors[node] {
+                    if dominator[predecessor] == usize::MAX {
+                        continue;
+                    }
+                    new = if new == usize::MAX {
+                        predecessor
+                    } else {
+                        let (mut left, mut right) = (new, predecessor);
+                        while left != right {
+                            while rank[left] > rank[right] {
+                                left = dominator[left];
+                            }
+                            while rank[right] > rank[left] {
+                                right = dominator[right];
+                            }
+                        }
+                        left
+                    };
+                }
+                if new != dominator[node] {
+                    dominator[node] = new;
+                    changed = true;
+                }
+            }
+        }
+        Some(Self {
+            names,
+            blocks,
+            successors,
+            predecessors,
+            postorder,
+            seen,
+            dominator,
+        })
+    }
+
+    fn dominates(&self, ancestor: usize, mut node: usize) -> bool {
+        loop {
+            if node == ancestor {
+                return true;
+            }
+            if node == 0 || self.dominator[node] == usize::MAX {
+                return false;
+            }
+            node = self.dominator[node];
+        }
+    }
+
+    fn natural_loops(&self) -> Vec<NaturalLoop> {
+        let mut loops = Vec::new();
+        for &latch in &self.postorder {
+            for &header in &self.successors[latch] {
+                if !self.dominates(header, latch) {
+                    continue;
+                }
+                // The natural loop: the header and every block that reaches the latch without it.
+                let mut body = BTreeSet::from([header, latch]);
+                let mut work = vec![latch];
+                while let Some(node) = work.pop() {
+                    if node == header {
+                        continue;
+                    }
+                    for &predecessor in &self.predecessors[node] {
+                        if body.insert(predecessor) {
+                            work.push(predecessor);
+                        }
+                    }
+                }
+                loops.push(NaturalLoop {
+                    header,
+                    latch,
+                    body,
+                });
+            }
+        }
+        loops
+    }
+}
+
+/// Resolves constant integer expressions (`add`, `sub`, `mul`) across a function so `-O0` loops
+/// such as `for k in 0 ..< 4` (where the bound is `%v9 = sub i64 4, 1`) are recognized.
+fn int_constants<'a>(lines: &[&'a str], header: usize, close: usize) -> BTreeMap<&'a str, i128> {
+    let mut consts: BTreeMap<&str, i128> = BTreeMap::new();
+    let resolve = |token: &str, map: &BTreeMap<&str, i128>| {
+        let trimmed = token.trim();
+        parse_int_literal(trimmed).or_else(|| map.get(trimmed).copied())
+    };
+    for line in &lines[header + 1..close] {
+        let (Some(name), inst) = assignment(line) else {
+            continue;
+        };
+        let rest = if let Some(r) = inst.strip_prefix("add ") {
+            Some(('+', r))
+        } else if let Some(r) = inst.strip_prefix("sub ") {
+            Some(('-', r))
+        } else {
+            inst.strip_prefix("mul ").map(|r| ('*', r))
+        };
+        let Some((op, mut rest)) = rest else {
+            continue;
+        };
+        while let Some(stripped) = rest
+            .strip_prefix("nuw ")
+            .or_else(|| rest.strip_prefix("nsw "))
+        {
+            rest = stripped;
+        }
+        let Some((_, operands)) = rest.split_once(' ') else {
+            continue;
+        };
+        let mut parts = split_args(operands);
+        let (Some(lhs), Some(rhs)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (resolve(lhs, &consts), resolve(rhs, &consts)) else {
+            continue;
+        };
+        let value = match op {
+            '+' => a.checked_add(b),
+            '-' => a.checked_sub(b),
+            '*' => a.checked_mul(b),
+            _ => None,
+        };
+        if let Some(value) = value {
+            consts.insert(name, value);
+        }
+    }
+    consts
+}
+
+/// Whether a natural loop's trip count is proved to be a constant `<= 64` (counting from a constant
+/// `phi` start with unit `+1` step to a constant exiting `icmp` bound).
+fn is_small_constant_loop(
+    lines: &[&str],
+    cfg: &FunctionCfg<'_>,
+    loop_header: usize,
+    body: &BTreeSet<usize>,
+    consts: &BTreeMap<&str, i128>,
+    icmps: &BTreeMap<&str, (&str, &str, &str)>,
+) -> bool {
+    let resolve = |token: &str| {
+        let trimmed = token.trim();
+        parse_int_literal(trimmed).or_else(|| consts.get(trimmed).copied())
+    };
+    let mut step_ones: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+    for &node in body {
+        let block = &cfg.blocks[node];
+        for line in &lines[block.start..block.terminator] {
+            let (Some(name), inst) = assignment(line) else {
+                continue;
+            };
+            let Some(mut rest) = inst.strip_prefix("add ") else {
+                continue;
+            };
+            while let Some(stripped) = rest
+                .strip_prefix("nuw ")
+                .or_else(|| rest.strip_prefix("nsw "))
+            {
+                rest = stripped;
+            }
+            let Some((ty, operands)) = rest.split_once(' ') else {
+                continue;
+            };
+            let mut parts = split_args(operands);
+            let (Some(lhs), Some(rhs)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            if resolve(rhs) == Some(1) && lhs.starts_with('%') {
+                step_ones.insert(name, (lhs, ty));
+            } else if resolve(lhs) == Some(1) && rhs.starts_with('%') {
+                step_ones.insert(name, (rhs, ty));
+            }
+        }
+    }
+    let header_block = &cfg.blocks[loop_header];
+    let mut ivs: Vec<(&str, &str, i128, u32)> = Vec::new();
+    for line in &lines[header_block.start..header_block.terminator] {
+        let (Some(iv), inst) = assignment(line) else {
+            continue;
+        };
+        let Some((phi_ty, mut remaining)) =
+            inst.strip_prefix("phi ").and_then(|s| s.split_once(' '))
+        else {
+            continue;
+        };
+        let Some(width) = phi_ty
+            .strip_prefix('i')
+            .and_then(|w| w.parse::<u32>().ok())
+            .filter(|&w| (8..=128).contains(&w))
+        else {
+            continue;
+        };
+        let mut start: Option<i128> = None;
+        let mut next_var: Option<&str> = None;
+        let mut ok = true;
+        while let Some(open) = remaining.find('[') {
+            let after = &remaining[open + 1..];
+            let Some(close_bracket) = after.find(']') else {
+                ok = false;
+                break;
+            };
+            let entry = &after[..close_bracket];
+            remaining = &after[close_bracket + 1..];
+            let mut parts = split_args(entry);
+            let (Some(val), Some(pred)) = (parts.next(), parts.next()) else {
+                ok = false;
+                break;
+            };
+            let Some(pred_name) = pred.strip_prefix('%') else {
+                ok = false;
+                break;
+            };
+            let Some(pred_id) = cfg.names.iter().position(|&n| n == pred_name) else {
+                ok = false;
+                break;
+            };
+            if body.contains(&pred_id) {
+                if step_ones.get(val) == Some(&(iv, phi_ty))
+                    && next_var.is_none_or(|prev| prev == val)
+                {
+                    next_var = Some(val);
+                } else {
+                    ok = false;
+                    break;
+                }
+            } else if let Some(value) = resolve(val) {
+                if start.is_none_or(|prev| prev == value) {
+                    start = Some(value);
+                } else {
+                    ok = false;
+                    break;
+                }
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok && let (Some(start), Some(next_var)) = (start, next_var) {
+            ivs.push((iv, next_var, start, width));
+        }
+    }
+    if ivs.is_empty() {
+        return false;
+    }
+    let latches: Vec<usize> = cfg.predecessors[loop_header]
+        .iter()
+        .copied()
+        .filter(|pred| body.contains(pred))
+        .collect();
+    if latches.is_empty() {
+        return false;
+    }
+    for &node in body {
+        // An exit only bounds the loop if it runs on every path to every latch.
+        if !latches.iter().all(|&latch| cfg.dominates(node, latch)) {
+            continue;
+        }
+        let block = &cfg.blocks[node];
+        let (_, term) = assignment(lines[block.terminator]);
+        let Some(rest) = term.strip_prefix("br i1 ") else {
+            continue;
+        };
+        let mut parts = split_args(rest);
+        let (Some(cond), Some(t_part), Some(f_part)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (Some(t_name), Some(f_name)) = (
+            t_part.strip_prefix("label %"),
+            f_part.strip_prefix("label %"),
+        ) else {
+            continue;
+        };
+        let (Some(t_id), Some(f_id)) = (
+            cfg.names.iter().position(|&n| n == t_name),
+            cfg.names.iter().position(|&n| n == f_name),
+        ) else {
+            continue;
+        };
+        let t_in = body.contains(&t_id);
+        let f_in = body.contains(&f_id);
+        if t_in == f_in {
+            continue;
+        }
+        let exit_on_true = f_in;
+        let Some(&(raw_pred, lhs, rhs)) = icmps.get(cond) else {
+            continue;
+        };
+        for &(iv, next_var, start, width) in &ivs {
+            let (pred, var, bound_tok) = if lhs == iv || lhs == next_var {
+                (raw_pred, lhs, rhs)
+            } else if rhs == iv || rhs == next_var {
+                let swapped = match raw_pred {
+                    "slt" => "sgt",
+                    "sle" => "sge",
+                    "sgt" => "slt",
+                    "sge" => "sle",
+                    "ult" => "ugt",
+                    "ule" => "uge",
+                    "ugt" => "ult",
+                    "uge" => "ule",
+                    other => other,
+                };
+                (swapped, rhs, lhs)
+            } else {
+                continue;
+            };
+            let Some(end) = resolve(bound_tok) else {
+                continue;
+            };
+            let smin = if width == 128 {
+                i128::MIN
+            } else {
+                -(1i128 << (width - 1))
+            };
+            let smax = if width == 128 {
+                i128::MAX
+            } else {
+                (1i128 << (width - 1)) - 1
+            };
+            let umax: u128 = if width == 128 {
+                u128::MAX
+            } else {
+                (1u128 << width) - 1
+            };
+            let signed_range = start >= smin && start <= smax && end >= smin && end <= smax;
+            let unsigned_range =
+                start >= 0 && end >= 0 && (start as u128) <= umax && (end as u128) <= umax;
+            let wraps = match (pred, exit_on_true) {
+                ("slt" | "sge", _) => !signed_range || (var == next_var && start >= smax),
+                ("sle", false) | ("sgt", true) => {
+                    !signed_range || end >= smax || (var == next_var && start >= smax)
+                }
+                ("sle", true) | ("sgt", false) => {
+                    !signed_range || (var == next_var && start >= smax)
+                }
+                ("ult" | "uge", _) => {
+                    !unsigned_range || (var == next_var && (start as u128) >= umax)
+                }
+                ("ule", false) | ("ugt", true) => {
+                    !unsigned_range
+                        || (end as u128) >= umax
+                        || (var == next_var && (start as u128) >= umax)
+                }
+                ("ule", true) | ("ugt", false) => {
+                    !unsigned_range || (var == next_var && (start as u128) >= umax)
+                }
+                ("eq", true) | ("ne", false) => {
+                    !(signed_range || unsigned_range)
+                        || (var == next_var
+                            && !(start < smax || (unsigned_range && (start as u128) < umax)))
+                }
+                _ => true,
+            };
+            if wraps {
+                continue;
+            }
+            let Some(base) = (if var == next_var {
+                start.checked_add(1)
+            } else {
+                Some(start)
+            }) else {
+                continue;
+            };
+            if end < base {
+                continue;
+            }
+            let Some(diff) = end.checked_sub(base) else {
+                continue;
+            };
+            let at_header = node == loop_header;
+            let trips = match (pred, exit_on_true) {
+                ("eq", true) | ("ne", false) => Some(diff.saturating_add(1)),
+                ("slt" | "ult", false) | ("sge" | "uge", true) => Some(if at_header {
+                    diff
+                } else {
+                    diff.saturating_add(1)
+                }),
+                ("sle" | "ule", false) | ("sgt" | "ugt", true) => Some(if at_header {
+                    diff.saturating_add(1)
+                } else {
+                    diff.saturating_add(2)
+                }),
+                _ => None,
+            };
+            if trips.is_some_and(|count| count <= 64) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// What the checks of one function are placed by.
@@ -397,6 +1114,11 @@ struct Rules<'r> {
     /// A call to a function of a cycle (checked before the first such call of each block), when the
     /// function itself is in one.
     recursive: Option<&'r dyn Fn(&str) -> bool>,
+    /// A non-constant bulk memory intrinsic or bulk-writing runtime IR call (checked once before
+    /// the first such call of each block, GC21).
+    bulk: &'r dyn Fn(&str) -> bool,
+    /// A call to a source function that stores through a `getelementptr` (GC21).
+    source_gep_store: &'r dyn Fn(&str) -> bool,
     /// A check at the entry.
     entry: bool,
 }
@@ -409,138 +1131,30 @@ fn check_sites(
     close: usize,
     rules: &Rules<'_>,
 ) -> Option<BTreeSet<usize>> {
-    let mut names: Vec<&str> = Vec::new();
-    let mut blocks: Vec<Block<'_>> = Vec::new();
-    let mut index = header + 1;
-    let first = lines.get(index).and_then(|line| label_of(line))?;
-    let mut current = Some(first);
-    index += 1;
-    let mut start = index;
-    while index <= close {
-        let label = if index == close {
-            Some("")
-        } else {
-            label_of(lines[index])
-        };
-        if let Some(next) = label {
-            let name = current?;
-            let terminator = (start..index).find(|&line| terminator(lines[line]))?;
-            let successors = lines[terminator..index]
-                .iter()
-                .flat_map(|line| targets(line))
-                .collect();
-            let heavy = (start..terminator).any(|line| (rules.heavy)(lines[line]));
-            names.push(name);
-            blocks.push(Block {
-                start,
-                terminator,
-                successors,
-                heavy,
-            });
-            current = (index != close).then_some(next);
-            start = index + 1;
-        }
-        index += 1;
-    }
-    let id: BTreeMap<&str, usize> = names
-        .iter()
-        .enumerate()
-        .map(|(position, name)| (*name, position))
-        .collect();
-    let successors: Vec<Vec<usize>> = blocks
-        .iter()
-        .map(|block| {
-            block
-                .successors
-                .iter()
-                .filter_map(|name| id.get(name).copied())
-                .collect()
-        })
-        .collect();
-    let count = blocks.len();
-    // Reverse postorder from the entry block.
-    let mut postorder = Vec::with_capacity(count);
-    let mut seen = vec![false; count];
-    let mut work = vec![(0usize, 0usize)];
-    seen[0] = true;
-    while let Some(&mut (node, ref mut position)) = work.last_mut() {
-        if let Some(&target) = successors[node].get(*position) {
-            *position += 1;
-            if !seen[target] {
-                seen[target] = true;
-                work.push((target, 0));
-            }
-        } else {
-            postorder.push(node);
-            work.pop();
+    let cfg = FunctionCfg::parse(lines, header, close)?;
+    let count = cfg.blocks.len();
+    let mut heavy_block = vec![false; count];
+    let mut bulk_block = vec![false; count];
+    let mut call_gep_store = vec![false; count];
+    for (node, block) in cfg.blocks.iter().enumerate() {
+        for &line in &lines[block.start..block.terminator] {
+            heavy_block[node] |= (rules.heavy)(line);
+            bulk_block[node] |= (rules.bulk)(line);
+            call_gep_store[node] |= (rules.source_gep_store)(line);
         }
     }
-    let mut rank = vec![usize::MAX; count];
-    for (position, &node) in postorder.iter().rev().enumerate() {
-        rank[node] = position;
-    }
-    let mut predecessors = vec![Vec::new(); count];
-    for (node, targets) in successors.iter().enumerate() {
-        if seen[node] {
-            for &target in targets {
-                predecessors[target].push(node);
-            }
-        }
-    }
-    // Cooper, Harvey and Kennedy's iterative dominators.
-    let mut dominator = vec![usize::MAX; count];
-    dominator[0] = 0;
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &node in postorder.iter().rev().skip(1) {
-            let mut new = usize::MAX;
-            for &predecessor in &predecessors[node] {
-                if dominator[predecessor] == usize::MAX {
-                    continue;
-                }
-                new = if new == usize::MAX {
-                    predecessor
-                } else {
-                    let (mut left, mut right) = (new, predecessor);
-                    while left != right {
-                        while rank[left] > rank[right] {
-                            left = dominator[left];
-                        }
-                        while rank[right] > rank[left] {
-                            right = dominator[right];
-                        }
-                    }
-                    left
-                };
-            }
-            if new != dominator[node] {
-                dominator[node] = new;
-                changed = true;
-            }
-        }
-    }
-    let dominates = |ancestor: usize, mut node: usize| loop {
-        if node == ancestor {
-            return true;
-        }
-        if node == 0 || dominator[node] == usize::MAX {
-            return false;
-        }
-        node = dominator[node];
-    };
     let mut sites = BTreeSet::new();
     if rules.entry {
         // A `musttail` call must stay right before its `ret`.
-        let entry = blocks[0].terminator;
+        let entry = cfg.blocks[0].terminator;
         let musttail = lines[entry].trim_start().starts_with("ret")
-            && entry > blocks[0].start
+            && entry > cfg.blocks[0].start
             && lines[entry - 1].contains("musttail call ");
         sites.insert(if musttail { entry - 1 } else { entry });
     }
     if let Some(recursive) = rules.recursive {
-        for (node, block) in blocks.iter().enumerate() {
-            if seen[node]
+        for (node, block) in cfg.blocks.iter().enumerate() {
+            if cfg.seen[node]
                 && let Some(line) =
                     (block.start..block.terminator).find(|&line| recursive(lines[line]))
             {
@@ -548,26 +1162,79 @@ fn check_sites(
             }
         }
     }
-    for latch in postorder.iter().copied() {
-        for &header in &successors[latch] {
-            if !dominates(header, latch) || sites.contains(&blocks[latch].terminator) {
+    // GC21 rule 1 & 2: one poll before the first bulk call in each reachable block.
+    for (node, block) in cfg.blocks.iter().enumerate() {
+        if cfg.seen[node]
+            && bulk_block[node]
+            && let Some(line) =
+                (block.start..block.terminator).find(|&line| (rules.bulk)(lines[line]))
+        {
+            sites.insert(line);
+        }
+    }
+    let loops = cfg.natural_loops();
+    // Existing heavy-call back-edge rule.
+    for natural in &loops {
+        if sites.contains(&cfg.blocks[natural.latch].terminator) {
+            continue;
+        }
+        if natural.body.iter().any(|&node| heavy_block[node]) {
+            sites.insert(cfg.blocks[natural.latch].terminator);
+        }
+    }
+    // GC21 rule 3: innermost natural loops that store to a GEP-derived pointer (directly or via a
+    // called source function), without heavy or bulk calls and without a constant bound <= 64.
+    if !loops.is_empty() {
+        let mut by_header: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for natural in &loops {
+            by_header
+                .entry(natural.header)
+                .or_default()
+                .extend(&natural.body);
+        }
+        let headers: BTreeSet<usize> = by_header.keys().copied().collect();
+        let gep_stores = gep_store_lines(lines, header, close);
+        let consts = int_constants(lines, header, close);
+        let mut icmps: BTreeMap<&str, (&str, &str, &str)> = BTreeMap::new();
+        for line in &lines[header + 1..close] {
+            let (Some(name), inst) = assignment(line) else {
+                continue;
+            };
+            let Some(rest) = inst.strip_prefix("icmp ") else {
+                continue;
+            };
+            let mut ws = rest.splitn(3, ' ');
+            let (Some(pred), Some(_ty), Some(operands)) = (ws.next(), ws.next(), ws.next()) else {
+                continue;
+            };
+            let mut parts = split_args(operands);
+            if let (Some(lhs), Some(rhs)) = (parts.next(), parts.next()) {
+                icmps.insert(name, (pred, lhs, rhs));
+            }
+        }
+        for (loop_header, body) in &by_header {
+            let innermost = !headers
+                .iter()
+                .any(|&other| other != *loop_header && body.contains(&other));
+            if !innermost
+                || body
+                    .iter()
+                    .any(|&node| heavy_block[node] || bulk_block[node])
+            {
                 continue;
             }
-            // The natural loop: the header and every block that reaches the latch without it.
-            let mut body = BTreeSet::from([header, latch]);
-            let mut work = vec![latch];
-            while let Some(node) = work.pop() {
-                if node == header {
-                    continue;
-                }
-                for &predecessor in &predecessors[node] {
-                    if body.insert(predecessor) {
-                        work.push(predecessor);
-                    }
-                }
+            let writes = body.iter().any(|&node| {
+                let block = &cfg.blocks[node];
+                call_gep_store[node]
+                    || (block.start..block.terminator).any(|line| gep_stores.contains(&line))
+            });
+            if !writes || is_small_constant_loop(lines, &cfg, *loop_header, body, &consts, &icmps) {
+                continue;
             }
-            if body.iter().any(|&node| blocks[node].heavy) {
-                sites.insert(blocks[latch].terminator);
+            for &pred in &cfg.predecessors[*loop_header] {
+                if !body.contains(&pred) {
+                    sites.insert(cfg.blocks[pred].terminator);
+                }
             }
         }
     }
@@ -604,6 +1271,81 @@ pub(crate) fn with_preemption_checks_for(
         calls.insert(function.name, found);
     }
     let (cycles, heavies) = classify(&calls);
+    // GC21: transitive bulk-write runtime IR functions (`@tz.*`, excluding source & allocators)
+    // and transitive `getelementptr`-storing source functions.
+    let mut runtime_bulk: BTreeSet<&str> = BTreeSet::new();
+    let mut runtime_callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut source_gep_store: BTreeSet<&str> = BTreeSet::new();
+    let mut source_callers: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut runtime_work: Vec<&str> = Vec::new();
+    let mut source_work: Vec<&str> = Vec::new();
+    for function in &functions {
+        if is_runtime_ir(function.name) {
+            let mut direct_bulk = lines[function.header + 1..function.close]
+                .iter()
+                .any(|line| is_non_const_mem_intrinsic(line));
+            if !direct_bulk {
+                let gep_stores = gep_store_lines(&lines, function.header, function.close);
+                if !gep_stores.is_empty()
+                    && let Some(cfg) = FunctionCfg::parse(&lines, function.header, function.close)
+                {
+                    direct_bulk = cfg.natural_loops().iter().any(|natural| {
+                        natural.body.iter().any(|&node| {
+                            let block = &cfg.blocks[node];
+                            (block.start..block.terminator).any(|line| gep_stores.contains(&line))
+                        })
+                    });
+                }
+            }
+            if direct_bulk && runtime_bulk.insert(function.name) {
+                runtime_work.push(function.name);
+            }
+            if let Some(callees) = calls.get(function.name) {
+                for target in callees {
+                    if let Callee::Defined(name) = target
+                        && is_runtime_ir(name)
+                    {
+                        runtime_callers
+                            .entry(name.as_str())
+                            .or_default()
+                            .push(function.name);
+                    }
+                }
+            }
+        } else if emitted_from_source(function.name) {
+            if !gep_store_lines(&lines, function.header, function.close).is_empty()
+                && source_gep_store.insert(function.name)
+            {
+                source_work.push(function.name);
+            }
+            if let Some(callees) = calls.get(function.name) {
+                for target in callees {
+                    if let Callee::Defined(name) = target
+                        && emitted_from_source(name)
+                    {
+                        source_callers
+                            .entry(name.as_str())
+                            .or_default()
+                            .push(function.name);
+                    }
+                }
+            }
+        }
+    }
+    while let Some(name) = runtime_work.pop() {
+        for &caller in runtime_callers.get(name).into_iter().flatten() {
+            if runtime_bulk.insert(caller) {
+                runtime_work.push(caller);
+            }
+        }
+    }
+    while let Some(name) = source_work.pop() {
+        for &caller in source_callers.get(name).into_iter().flatten() {
+            if source_gep_store.insert(caller) {
+                source_work.push(caller);
+            }
+        }
+    }
     let heavy = |line: &str| match callee(line, &defined) {
         None | Some(Callee::Light) => false,
         Some(Callee::Defined(name)) => heavies.contains(&name),
@@ -613,23 +1355,41 @@ pub(crate) fn with_preemption_checks_for(
         Some(Callee::Defined(name)) => cycles.contains(&name),
         _ => false,
     };
+    let bulk = |line: &str| {
+        if is_non_const_mem_intrinsic(line) {
+            return true;
+        }
+        matches!(
+            callee(line, &defined),
+            Some(Callee::Defined(name)) if runtime_bulk.contains(name.as_str())
+        )
+    };
+    let calls_source_gep_store = |line: &str| {
+        matches!(
+            callee(line, &defined),
+            Some(Callee::Defined(name)) if source_gep_store.contains(name.as_str())
+        )
+    };
     let mut sites = BTreeSet::new();
     let thread_bound = thread_bound(&lines, &functions);
     for function in &functions {
         if !emitted_from_source(function.name)
             || reachable.is_some_and(|targets| !targets.contains(function.name))
-            || !heavies.contains(function.name)
             || lines[function.header].contains(" memory(")
         {
             continue;
         }
-        let force_entry = always_entry.contains(function.name);
+        let is_heavy = heavies.contains(function.name);
+        let force_entry = is_heavy && always_entry.contains(function.name);
         let rules = Rules {
             heavy: &heavy,
-            recursive: (!force_entry && cycles.contains(function.name))
+            recursive: (is_heavy && !force_entry && cycles.contains(function.name))
                 .then_some(&recursive as &dyn Fn(&str) -> bool),
-            entry: force_entry
-                || (opaque.contains(function.name) && !cycles.contains(function.name)),
+            bulk: &bulk,
+            source_gep_store: &calls_source_gep_store,
+            entry: is_heavy
+                && (force_entry
+                    || (opaque.contains(function.name) && !cycles.contains(function.name))),
         };
         if let Some(found) = check_sites(&lines, function.header, function.close, &rules) {
             sites.extend(found);
@@ -865,9 +1625,13 @@ pub(crate) fn with_thread_storage_noinline(ir: String) -> String {
 /// function into any of its callers, with a loop that has no calls (a `dyn` slot, the drop of an
 /// environment or a `dyn` value, which run a method or a `Drop.drop`). A function that reads thread
 /// storage (`@llvm.threadlocal.address`) stays in `.text`, and so do the callers that only it joins
-/// to the source (it is `noinline`, `with_preemption_checks`), and the runtime's other functions in
-/// IR. None of these functions holds a runtime lock: the runtime calls the generated code after it
-/// lets go of its locks.
+/// to the source (it is `noinline`, `with_preemption_checks`). Lock-free, thread-storage-free runtime
+/// IR functions (`@tz.*`, excluding source and allocators) that contain a loop and have no atomics,
+/// `fence`, `volatile`, inline assembly, or `@llvm.threadlocal.address` — and call only intrinsics,
+/// allocators, source functions, or other such runtime functions — also go into the section so Phase 2
+/// stops read-only runtime loops (such as `String.compare` and `String.find`) without polling
+/// overhead (GC21). None of these functions holds a runtime lock: the runtime calls the generated code
+/// after it lets go of its locks.
 pub(super) const MACH_O_SECTION: &str = "__TEXT,__tz_text,regular,pure_instructions";
 pub(super) const ELF_SECTION: &str = "tz_text";
 
@@ -883,13 +1647,61 @@ pub(crate) fn with_generated_section(
     let lines: Vec<&str> = ir.split_inclusive('\n').collect();
     let functions = definitions(&lines);
     let defined: BTreeSet<&str> = functions.iter().map(|function| function.name).collect();
+    let index_of: BTreeMap<&str, usize> = functions
+        .iter()
+        .enumerate()
+        .map(|(id, function)| (function.name, id))
+        .collect();
     let mut callers: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     let mut thread_bound = vec![false; functions.len()];
+    let mut clean_runtime = vec![false; functions.len()];
+    let mut runtime_deps: Vec<Vec<usize>> = vec![Vec::new(); functions.len()];
     for (id, function) in functions.iter().enumerate() {
+        let mut runtime_ok = is_runtime_ir(function.name);
         for line in &lines[function.header + 1..function.close] {
             thread_bound[id] |= line.contains("@llvm.threadlocal.address");
-            if let Some(Callee::Defined(name)) = callee(line, &defined) {
-                callers.entry(name).or_default().push(id);
+            if runtime_ok && has_forbidden_runtime_op(line) {
+                runtime_ok = false;
+            }
+            if let Some(target) = callee(line, &defined) {
+                match target {
+                    Callee::Defined(name) => {
+                        if runtime_ok && !emitted_from_source(&name) && !is_allocator(&name) {
+                            if is_runtime_ir(&name)
+                                && let Some(&dep) = index_of.get(name.as_str())
+                            {
+                                runtime_deps[id].push(dep);
+                            } else {
+                                runtime_ok = false;
+                            }
+                        }
+                        callers.entry(name).or_default().push(id);
+                    }
+                    Callee::Light => {
+                        // Indirect calls (`%fn(...)`) are `Light` for Phase 1, but disallowed for
+                        // clean runtime IR functions (GC21 condition 4).
+                        if runtime_ok
+                            && callable(line, false).is_some_and(|call| call.name.starts_with('%'))
+                        {
+                            runtime_ok = false;
+                        }
+                    }
+                    Callee::Heavy => {
+                        runtime_ok = false;
+                    }
+                }
+            }
+        }
+        clean_runtime[id] = runtime_ok && !thread_bound[id];
+    }
+    // Greatest fixed point: drop any runtime function that reaches a non-clean runtime function.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for id in 0..functions.len() {
+            if clean_runtime[id] && runtime_deps[id].iter().any(|&dep| !clean_runtime[dep]) {
+                clean_runtime[id] = false;
+                changed = true;
             }
         }
     }
@@ -905,6 +1717,27 @@ pub(crate) fn with_generated_section(
             if !inside[caller] && !thread_bound[caller] {
                 inside[caller] = true;
                 work.push(caller);
+            }
+        }
+    }
+    // GC21: seed looping clean runtime IR functions and propagate only through clean runtime
+    // callers so a lock-holding or atomic caller is never pulled into the section.
+    let mut runtime_work: Vec<usize> = (0..functions.len())
+        .filter(|&id| {
+            !inside[id]
+                && clean_runtime[id]
+                && FunctionCfg::parse(&lines, functions[id].header, functions[id].close)
+                    .is_some_and(|cfg| !cfg.natural_loops().is_empty())
+        })
+        .collect();
+    for &id in &runtime_work {
+        inside[id] = true;
+    }
+    while let Some(id) = runtime_work.pop() {
+        for &caller in callers.get(functions[id].name).into_iter().flatten() {
+            if !inside[caller] && clean_runtime[caller] {
+                inside[caller] = true;
+                runtime_work.push(caller);
             }
         }
     }
@@ -1347,6 +2180,333 @@ define internal i64 @tz.fn.M.run(i64 %arg0) nounwind {\nentry:\n  call i32 @tsuz
                 ),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn gc21_bulk_mem_runtime_and_storing_loops_are_checked_selectively() {
+        let ir = "\
+define internal void @tz.bulk.leaf(ptr %d, ptr %s, i64 %n) nounwind {\n\
+entry:\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 %n, i1 false)\n\
+  ret void\n\
+}\n\
+define internal void @tz.bulk.wrap(ptr %d, ptr %s, i64 %n) nounwind {\n\
+entry:\n\
+  call void @tz.bulk.leaf(ptr %d, ptr %s, i64 %n)\n\
+  ret void\n\
+}\n\
+define internal void @tz.bulk.storeloop(ptr %d, i64 %n) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n\
+  %done = icmp eq i64 %i, %n\n\
+  br i1 %done, label %exit, label %body\n\
+body:\n\
+  %p = getelementptr inbounds i64, ptr %d, i64 %i\n\
+  store i64 0, ptr %p\n\
+  %next = add nsw i64 %i, 1\n\
+  br label %loop\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal i32 @tz.readonly.loop(ptr %s, i64 %n) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n\
+  %done = icmp eq i64 %i, %n\n\
+  br i1 %done, label %exit, label %body\n\
+body:\n\
+  %p = getelementptr inbounds i8, ptr %s, i64 %i\n\
+  %v = load i8, ptr %p\n\
+  %next = add nsw i64 %i, 1\n\
+  br label %loop\n\
+exit:\n\
+  ret i32 0\n\
+}\n\
+define internal ptr @tz.realloc(ptr %p, i64 %n) nounwind {\n\
+entry:\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr %p, ptr %p, i64 %n, i1 false)\n\
+  ret ptr %p\n\
+}\n\
+define internal void @tz.fn.M.row1(ptr %d, ptr %s, i64 %n) nounwind {\n\
+entry:\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 %n, i1 false)\n\
+  call void @llvm.memset.p0.i64(ptr %d, i8 0, i64 %n, i1 false)\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.row2(ptr %d, ptr %s, i64 %n) nounwind {\n\
+entry:\n\
+  call void @tz.bulk.wrap(ptr %d, ptr %s, i64 %n)\n\
+  call void @tz.bulk.storeloop(ptr %d, i64 %n)\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.row3(ptr %d, i64 %n) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n\
+  %cond = icmp slt i64 %i, %n\n\
+  br i1 %cond, label %body, label %exit\n\
+body:\n\
+  %p = getelementptr inbounds i64, ptr %d, i64 %i\n\
+  store i64 0, ptr %p\n\
+  %next = add nsw i64 %i, 1\n\
+  br label %loop\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.put(ptr %d, i64 %i) nounwind {\n\
+entry:\n\
+  %p = getelementptr inbounds i64, ptr %d, i64 %i\n\
+  store i64 0, ptr %p\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.row3_via_src(ptr %d, i64 %n) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n\
+  %cond = icmp slt i64 %i, %n\n\
+  br i1 %cond, label %body, label %exit\n\
+body:\n\
+  call void @tz.fn.M.put(ptr %d, i64 %i)\n\
+  %next = add nsw i64 %i, 1\n\
+  br label %loop\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.const_copy(ptr %d, ptr %s) nounwind {\n\
+entry:\n\
+  call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 64, i1 false)\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.small_loop(ptr %d) nounwind {\n\
+entry:\n\
+  %bound = sub i64 4, 1\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i64 [ 0, %entry ], [ %next, %latch ]\n\
+  %p = getelementptr inbounds i64, ptr %d, i64 %i\n\
+  store i64 0, ptr %p\n\
+  %done = icmp eq i64 %i, %bound\n\
+  br i1 %done, label %exit, label %latch\n\
+latch:\n\
+  %next = add nsw i64 %i, 1\n\
+  br label %loop\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.loop65(ptr %d) nounwind {\n\
+entry:\n\
+  %bound = sub i64 65, 1\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i64 [ 0, %entry ], [ %next, %latch ]\n\
+  %p = getelementptr inbounds i64, ptr %d, i64 %i\n\
+  store i64 0, ptr %p\n\
+  %done = icmp eq i64 %i, %bound\n\
+  br i1 %done, label %exit, label %latch\n\
+latch:\n\
+  %next = add nsw i64 %i, 1\n\
+  br label %loop\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.wrap_i8_signed(ptr %d) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i8 [ 120, %entry ], [ %next, %latch ]\n\
+  %p = getelementptr inbounds i64, ptr %d, i64 0\n\
+  store i64 0, ptr %p\n\
+  %cont = icmp sle i8 %i, 127\n\
+  br i1 %cont, label %latch, label %exit\n\
+latch:\n\
+  %next = add i8 %i, 1\n\
+  br label %loop\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.wrap_i8_unsigned(ptr %d) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i8 [ 250, %entry ], [ %next, %latch ]\n\
+  %p = getelementptr inbounds i64, ptr %d, i64 0\n\
+  store i64 0, ptr %p\n\
+  %cont = icmp ule i8 %i, 255\n\
+  br i1 %cont, label %latch, label %exit\n\
+latch:\n\
+  %next = add i8 %i, 1\n\
+  br label %loop\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.full_i128(ptr %d) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i128 [ -170141183460469231731687303715884105728, %entry ], [ %next, %latch ]\n\
+  %p = getelementptr inbounds i64, ptr %d, i64 0\n\
+  store i64 0, ptr %p\n\
+  %done = icmp eq i128 %i, 170141183460469231731687303715884105727\n\
+  br i1 %done, label %exit, label %latch\n\
+latch:\n\
+  %next = add nsw i128 %i, 1\n\
+  br label %loop\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.fn.M.cond_early_exit(ptr %d, i1 %gate, i64 %n) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i64 [ 0, %entry ], [ %next, %latch ]\n\
+  %p = getelementptr inbounds i64, ptr %d, i64 %i\n\
+  store i64 0, ptr %p\n\
+  br i1 %gate, label %early, label %latch\n\
+early:\n\
+  %stop = icmp eq i64 %i, 10\n\
+  br i1 %stop, label %exit, label %latch\n\
+latch:\n\
+  %next = add nsw i64 %i, 1\n\
+  %cont = icmp slt i64 %next, %n\n\
+  br i1 %cont, label %loop, label %exit\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal ptr @tz.fn.M.calls_realloc(ptr %p, i64 %n) nounwind {\n\
+entry:\n\
+  %q = call ptr @tz.realloc(ptr %p, i64 %n)\n\
+  ret ptr %q\n\
+}\n\
+define internal i32 @tz.fn.M.calls_readonly(ptr %s, i64 %n) nounwind {\n\
+entry:\n\
+  %r = call i32 @tz.readonly.loop(ptr %s, i64 %n)\n\
+  ret i32 %r\n\
+}\n\
+";
+        assert_eq!(
+            checks(ir, &[]),
+            [
+                "@tz.fn.M.row1 call void @llvm.memcpy.p0.p0.i64(ptr %d, ptr %s, i64 %n, i1 false)",
+                "@tz.fn.M.row2 call void @tz.bulk.wrap(ptr %d, ptr %s, i64 %n)",
+                "@tz.fn.M.row3 br label %loop",
+                "@tz.fn.M.row3_via_src br label %loop",
+                "@tz.fn.M.loop65 br label %loop",
+                "@tz.fn.M.wrap_i8_signed br label %loop",
+                "@tz.fn.M.wrap_i8_unsigned br label %loop",
+                "@tz.fn.M.full_i128 br label %loop",
+                "@tz.fn.M.cond_early_exit br label %loop",
+            ]
+        );
+    }
+
+    #[test]
+    fn gc21_clean_runtime_loops_enter_section_without_atomics_or_locks() {
+        let ir = "\
+define internal i32 @tz.string.cmp.bulk(ptr %s, i64 %n) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %i = phi i64 [ 0, %entry ], [ %next, %body ]\n\
+  %done = icmp eq i64 %i, %n\n\
+  br i1 %done, label %exit, label %body\n\
+body:\n\
+  %p = getelementptr inbounds i8, ptr %s, i64 %i\n\
+  %v = load i8, ptr %p\n\
+  %next = add nsw i64 %i, 1\n\
+  br label %loop\n\
+exit:\n\
+  ret i32 0\n\
+}\n\
+define internal i32 @tz.string.cmp(ptr %s, i64 %n) nounwind {\n\
+entry:\n\
+  %r = call i32 @tz.string.cmp.bulk(ptr %s, i64 %n)\n\
+  ret i32 %r\n\
+}\n\
+define internal i32 @tz.spin.atomic(ptr %p) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %v = load atomic i32, ptr %p acquire, align 4\n\
+  %again = icmp eq i32 %v, 0\n\
+  br i1 %again, label %loop, label %exit\n\
+exit:\n\
+  %r = call i32 @tz.string.cmp.bulk(ptr %p, i64 4)\n\
+  ret i32 %r\n\
+}\n\
+define internal void @tz.spin.fence(ptr %p) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  fence seq_cst\n\
+  br i1 true, label %loop, label %exit\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.spin.indirect(ptr %cb) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  call void %cb()\n\
+  br i1 true, label %loop, label %exit\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.spin.volatile(ptr %p) nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  %v = load volatile i8, ptr %p\n\
+  br i1 true, label %loop, label %exit\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.spin.asm() nounwind {\n\
+entry:\n\
+  br label %loop\n\
+loop:\n\
+  call void asm sideeffect \"\", \"\"()\n\
+  br i1 true, label %loop, label %exit\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.spin.tls(ptr %p) nounwind {\n\
+entry:\n\
+  %t = call ptr @llvm.threadlocal.address.p0(ptr @tls)\n\
+  br label %loop\n\
+loop:\n\
+  br i1 true, label %loop, label %exit\n\
+exit:\n\
+  ret void\n\
+}\n\
+define internal void @tz.straight(ptr %s) nounwind {\n\
+entry:\n\
+  ret void\n\
+}\n\
+@tls = internal thread_local global i64 0\n\
+";
+        let elf = with_generated_section(ir.to_owned(), false, &BTreeSet::new());
+        for inside in [
+            "@tz.string.cmp.bulk(ptr %s, i64 %n) nounwind section \"tz_text\" {\n",
+            "@tz.string.cmp(ptr %s, i64 %n) nounwind section \"tz_text\" {\n",
+        ] {
+            assert!(elf.contains(inside), "expected inside: {inside}\n{elf}");
+        }
+        for outside in [
+            "@tz.spin.atomic(ptr %p) nounwind {\n",
+            "@tz.spin.fence(ptr %p) nounwind {\n",
+            "@tz.spin.indirect(ptr %cb) nounwind {\n",
+            "@tz.spin.volatile(ptr %p) nounwind {\n",
+            "@tz.spin.asm() nounwind {\n",
+            "@tz.spin.tls(ptr %p) nounwind {\n",
+            "@tz.straight(ptr %s) nounwind {\n",
+        ] {
+            assert!(elf.contains(outside), "expected outside: {outside}\n{elf}");
         }
     }
 }
