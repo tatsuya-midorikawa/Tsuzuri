@@ -1028,3 +1028,68 @@ export def drop_objc_in_tzroutine :: i64 -> i64 = \n ->
         assert!(saw_specialized, "expected @tz.specialized.* in IR");
     }
 }
+
+#[test]
+fn gc21_bulk_copies_fills_interp_and_array_zero_loops_are_checked() {
+    let source = r#"
+def copy_it :: ref [i64] -> [i64]
+fn copy_it xs = Array.copy xs
+
+def clone_it :: ref Vec<i64> -> Vec<i64>
+fn clone_it xs = Vec.clone xs
+
+def fill_it :: ref mut [i64..] -> i64 -> unit
+fn fill_it xs n = Array.fill 0 n 3i64 xs
+
+def create_it :: i64 -> [i64]
+fn create_it n = Array.create n 0i64
+
+def interp_it :: ref string -> ref string -> string
+fn interp_it a b = $"{a}-{b}"
+
+def zero_it :: i64 -> [i64]
+fn zero_it n =
+    let mut arr = Array.create n 0i64
+    for i in 0i64 ..< n do
+        arr[i] = 0
+    arr
+
+export def go :: i64 -> i64
+fn go n =
+    let a = String.repeat 10 "a"
+    let b = String.repeat 10 "b"
+    tzroutine {
+        let mut arr = create_it n
+        let _copied = copy_it (ref arr)
+        fill_it (ref mut arr) n
+        let _zeroed = zero_it n
+        let vec = Vec.of_array arr
+        let _cloned = clone_it (ref vec)
+        let _text = interp_it (ref a) (ref b)
+        ()
+    }
+    n
+"#;
+    let module = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::E2027)
+        .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    let ir = llvm::emit(&module, llvm::Entry::Library).unwrap();
+    let has_poll = |needle: &str| -> bool {
+        let header = ir
+            .lines()
+            .find(|line| line.starts_with("define ") && line.contains(needle))
+            .unwrap_or_else(|| panic!("no {needle} in\n{ir}"));
+        let start = ir.find(header).unwrap();
+        let end = start + ir[start..].find("\n}\n").unwrap();
+        ir[start..end].contains(POLL)
+    };
+    for needle in [
+        "@tz.fn.Array.copy.",
+        "@tz.fn.$builtin.Vec.clone.",
+        "@tz.fn.$builtin.Array.__fill.",
+        "@tz.fn.Array.create.",
+        "@tz.fn.Main.interp_it(",
+        "@tz.fn.Main.zero_it(",
+    ] {
+        assert!(has_poll(needle), "missing poll in {needle}");
+    }
+}

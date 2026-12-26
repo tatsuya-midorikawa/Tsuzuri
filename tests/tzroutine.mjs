@@ -825,6 +825,9 @@ $"{sum} {trapped}"
       drop_spin: "drop_spin: 1\n",
       closure_spin: "closure_spin: 1\n",
       after_call: "after_call: ok\n",
+      copying: "copying: ticks=50\n",
+      filling: "filling: ticks=50\n",
+      comparing: "comparing: ticks=50\n",
     };
     // Every signal frame of Linux aarch64 with SME has a ZA record, which the runtime does not save.
     let sme = false;
@@ -846,7 +849,7 @@ $"{sum} {trapped}"
       for (const name of Object.keys(expected)) {
         // Windows and Linux aarch64 with SME have the checks of Phase 1 only: a loop without calls
         // keeps its P there.
-        if (["tight", "inlined", "scope_spin", "dyn_spin", "drop_spin", "closure_spin", "after_call"].includes(name) && phaseOneOnly) continue;
+        if (["tight", "inlined", "scope_spin", "dyn_spin", "drop_spin", "closure_spin", "after_call", "comparing"].includes(name) && phaseOneOnly) continue;
         for (const procs of ["1", "4"]) {
           const run = spawnSync(executable, [name], { cwd: fixture, encoding: "utf8", timeout: 120_000, env: { ...process.env, TSUZURI_MAXPROCS: procs } });
           assert.equal(run.status, 0, `preemption ${name} ${optimization} P${procs}: ${run.signal ?? ""}\n${run.stdout}\n${run.stderr}`);
