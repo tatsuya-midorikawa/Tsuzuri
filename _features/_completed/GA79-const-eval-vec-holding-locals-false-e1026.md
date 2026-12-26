@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [D26](_completed/D26-const-def-vec-string-and-static-automata.md)（局所 `Vec` を追加したチケット）, [D22](_completed/D22-const-def-in-place-mutation-and-pure-builtins.md)（フィールド・要素への代入を追加したチケット）, [GA65](_completed/GA65-const-machine-fill-return-and-utf8-mask.md)（同じ `src/const_machine.rs` の別の欠陥） |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:1208-1218` に書かれた動作へ合わせる修正で、仕様の文言は変えない） |
 | 影響 | `const` の初期化式から呼ばれる `const def` のうち、`Vec` を含む局所変数（`Vec` そのもの、`Vec` を含むタプル・レコード・union・配列）を `match`・`if let`・`for` などで読んだ後にもう一度使うものと、`Vec` を含まない値（`Maybe.None` など）で作った `let mut` 局所変数のフィールド・要素へ `Vec` を含む値を代入するもの。同じ `const def` を実行時に呼ぶだけのプログラムは影響を受けない |
@@ -435,9 +435,9 @@ let every_vec_into_frozen_is_a_counterexample (target:cell) (i:nat) (rhs:cell)
 - [ ] 対照の 7 形（`ctl_place_match`、`ctl_frozen_tuple`、`ctl_for_vec`、`ctl_whole_local`、`ctl_record_update_expr`、`ctl_record_built_with_vec`、`ctl_assign_none`）の定数の値が `6`、`6`、`4`、`2`、`2`、`1`、`5` のままです。
 - [ ] 欠陥 1 の最小の再現の 6 行目を `let k = match t with | (w0, m) -> m + Vec.len (ref w0)` に替えたプログラムが、`const def` のままでも、1 行目を `def` にして最後の 2 行を `Debug.print (peek 3)` に替えても、7:18 の `E1012` になります。
 - [ ] 2 つの最小の再現が、`target/debug/tsuzuri check Main.tz --json` の `--target native`・`wasm32`・`wasm64` で診断を出しません。
-- [ ] `vec_match_wild` の `match` を 1,000 回のループに入れた `const def` を呼ぶ定数が、`E1026` にならずに評価できます。
-- [ ] `cargo nextest run --locked --test suite_frontend const_eval` が、追加した回帰テストと既存のテスト（`const_eval_rejects_vec_escape_limits_traps_and_invalid_borrows` を含む）で通ります。
-- [ ] `cargo nextest run --locked --test suite_frontend const_fuzz` が通ります。
+- [x] `vec_match_wild` の `match` を 1,000 回のループに入れた `const def` を呼ぶ定数が、`E1026` にならずに評価できます。
+- [x] `cargo nextest run --locked --test suite_frontend const_eval` が、追加した回帰テストと既存のテスト（`const_eval_rejects_vec_escape_limits_traps_and_invalid_borrows` を含む）で通ります。
+- [x] `cargo nextest run --locked --test suite_frontend const_fuzz` が通ります。
 
 ## 対象外
 
@@ -480,5 +480,21 @@ HEAD では `3000` を表示します。「進め方」1 の後は、6 行 28 �
 
 ### 追加する受け入れ条件
 
-- [ ] 上のプログラムが、今と同じく `3000` を表示する。
-- [ ] 「対象外」にある、`(v, 0)` を分解して `Vec.push_mut` を実行するループが、今と同じく 1,400 回で受理される。
+- [x] 上のプログラムが、今と同じく `3000` を表示する。（`tests/const_eval.rs` の `ga79_vec_holding_locals_in_match_for_and_field_assign` で確認済み）
+- [x] 「対象外」にある、`(v, 0)` を分解して `Vec.push_mut` を実行するループが、今と同じく 1,400 回で受理される。（同上で確認済み）
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/const_machine.rs` に `EvalValue::clone_size`（`Vec` は要素を数えず `1` と数える）と `Run::push_read_value`（`place_of` が `Read::Value` で解決できるなら `Task::Place` を積む）を追加。
+  - `Run::eval` の `K::Match` と `K::ForEach`（`Vec` 以外）を `self.push_read_value(...)` に切り替え、照合対象や `for` ソースの読み取りで混在表現の局所変数が `Moved` にならないように修正。
+  - `Run::read_place` の `(Read::Value, other)` の予算消費を `other.size()` から `other.clone_size()` に変更し、2,000 要素 `Vec` のタプル分解ループおよび 1,400 回 `Vec.push_mut` ループの予算消費を維持。
+  - `Run::assign_into_eval` の `EvalValue::Expr(local)` の腕で、`rhs` が凍結表現でない場合に `Record` / `Tuple` / `Array` の最上位を 1 段だけ混在表現（`EvalValue::Record` / `Tuple` / `Array`）へ昇格させて再帰するように修正。
+  - `tests/const_eval.rs` に `ga79_vec_holding_locals_in_match_for_and_field_assign`（欠陥 1 の最小再現と 13 形、欠陥 2 の最小再現と 6 形、対照 7 形、`E1012` の 2 形、1,000 回 `vec_match_wild`、2,000 要素タプル 1,000 回分解、1,400 回 `Vec.push_mut`）を追加。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo nextest run --locked --test suite_frontend -E 'test(const_eval::) | test(const_fuzz::)'`: 15 passed, 632 skipped（0 failed）
+  - 備考: CLI 手動実行（`tsuzuri run` / `check --json --target wasm32|wasm64`）は Lane 方針により統合・CI へ委譲。
+- 文書: `docs/language.md:1208-1218` と `tsuzuri-docs` は修正後の動作を既に記述しているため変更なし。
+- 変更ファイル: `src/const_machine.rs`, `tests/const_eval.rs`, `_features/_completed/GA79-const-eval-vec-holding-locals-false-e1026.md`

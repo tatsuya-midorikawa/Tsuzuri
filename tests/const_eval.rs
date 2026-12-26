@@ -1242,3 +1242,346 @@ def main :: unit -> i32 = \() ->
         analyze("const X: i64 = if true then return 5 else 1\nX\n").expect_err("top-level return");
     assert_eq!(err.code, "E1026", "{err:?}");
 }
+
+#[test]
+fn ga79_vec_holding_locals_in_match_for_and_field_assign() {
+    let inspect_cases = [
+        (
+            "peek_minimal",
+            r#"
+    let t = (v, 5)
+    let k = match t with | (_, m) -> m
+    let (w, _) = t
+    k + Vec.len (ref w)"#,
+            6u128,
+        ),
+        (
+            "tuple_match_twice",
+            r#"
+    let t = (v, 5)
+    let k = match t with | (_, m) -> m
+    let k2 = match t with | (_, m) -> m + 1
+    k + k2"#,
+            11,
+        ),
+        (
+            "record_match",
+            r#"
+    let b = Box { items: v, tag: 5 }
+    let k = match b with | Box { tag: m } -> m
+    k + Vec.len (ref b.items)"#,
+            6,
+        ),
+        (
+            "maybe_match",
+            r#"
+    let mv: Maybe<Vec<i64>> = Maybe.Some v
+    let k = match mv with | Maybe.Some _ -> 1 | Maybe.None -> 0
+    let k2 = match mv with | Maybe.Some x -> Vec.len (ref x) | Maybe.None -> 0
+    k + k2"#,
+            2,
+        ),
+        (
+            "vec_match_wild",
+            r#"
+    let k = match v with | _ -> 5
+    k + Vec.len (ref v)"#,
+            6,
+        ),
+        (
+            "if_let",
+            r#"
+    let mv: Maybe<Vec<i64>> = Maybe.Some v
+    let k = if let Maybe.Some _ = mv then 1 else 0
+    let k2 = match mv with | Maybe.Some x -> Vec.len (ref x) | Maybe.None -> 0
+    k + k2"#,
+            2,
+        ),
+        (
+            "loop_match",
+            r#"
+    let t = (v, 5)
+    let mut s = 0
+    for _ in 0 ..< 3 do
+        s = s + (match t with | (_, m) -> m)
+    s"#,
+            15,
+        ),
+        (
+            "for_array_of_vec",
+            r#"
+    let a = [v]
+    let mut s = 0
+    for x in a do
+        s = s + Vec.len (ref x)
+    s + a.length"#,
+            2,
+        ),
+        (
+            "guard_fail",
+            r#"
+    let t = (v, 5)
+    let k = match t with
+            | (_, m) when m > 100 -> 1
+            | _ -> 2
+    let (w, _) = t
+    k + Vec.len (ref w)"#,
+            3,
+        ),
+        (
+            "let_wild",
+            r#"
+    let t = (v, 5)
+    let (_, m) = t
+    let (w, _) = t
+    m + Vec.len (ref w)"#,
+            6,
+        ),
+        (
+            "let_else",
+            r#"
+    let mv: Maybe<Vec<i64>> = Maybe.Some v
+    let Maybe.Some _ = mv else return 0
+    let k2 = match mv with | Maybe.Some x -> Vec.len (ref x) | Maybe.None -> 0
+    k2 + 1"#,
+            2,
+        ),
+        (
+            "while_let",
+            r#"
+    let mv: Maybe<Vec<i64>> = Maybe.Some v
+    let mut i = 0
+    while let Maybe.Some _ = mv do
+        i = i + 1
+        if i >= 2 then break else ()
+    let k2 = match mv with | Maybe.Some x -> Vec.len (ref x) | Maybe.None -> 0
+    i + k2"#,
+            3,
+        ),
+        (
+            "arm_reads_local",
+            r#"
+    let b = Box { items: v, tag: 5 }
+    match b with
+    | Box { tag: m } -> m + Vec.len (ref b.items)"#,
+            6,
+        ),
+        (
+            "arm_mutates_local",
+            r#"
+    let k = match v with | _ -> { Vec.push_mut 9 (ref mut v); 5 }
+    k + Vec.len (ref v)"#,
+            7,
+        ),
+        (
+            "ctl_place_match",
+            r#"
+    let b = Box { items: v, tag: 5 }
+    let k = match b.tag with | m -> m
+    k + Vec.len (ref b.items)"#,
+            6,
+        ),
+        (
+            "ctl_frozen_tuple",
+            r#"
+    let t = (n, 5)
+    let k = match t with | (_, m) -> m
+    let (w, _) = t
+    k + w - 2"#,
+            6,
+        ),
+        (
+            "ctl_for_vec",
+            r#"
+    let mut s = 0
+    for x in v do
+        s = s + x
+    s + Vec.len (ref v)"#,
+            4,
+        ),
+    ];
+    for (name, body, expected) in inspect_cases {
+        let source = format!(
+            "record Box {{ items: Vec<i64>, tag: i64 }}\nconst def f :: i64 -> i64\nfn f n =\n    let mut v: Vec<i64> = Vec.empty()\n    Vec.push_mut n (ref mut v)\n{body}\nconst C: i64 = f 3\nC\n"
+        );
+        assert_eq!(entry_int(&source, Edition::E2028), expected, "{name}");
+    }
+
+    let assign_cases = [
+        (
+            "fill_minimal",
+            r#"
+    let mut h = Holder { slot: Maybe.None, n: 1 }
+    h.slot = Maybe.Some v
+    match h.slot with
+    | Maybe.Some w -> Vec.len (ref w) + h.n
+    | Maybe.None -> 0"#,
+            2u128,
+        ),
+        (
+            "array_elem",
+            r#"
+    let mut a: [Maybe<Vec<i64>>] = new [Maybe<Vec<i64>>](2, \_ -> Maybe.None)
+    a[1] = Maybe.Some v
+    match a[1] with
+    | Maybe.Some w -> Vec.len (ref w) + a.length
+    | Maybe.None -> 0"#,
+            3,
+        ),
+        (
+            "vec_element_record",
+            r#"
+    let mut hs: Vec<Holder> = Vec.empty()
+    Vec.push_mut (Holder { slot: Maybe.None, n: 1 }) (ref mut hs)
+    hs[0].slot = Maybe.Some v
+    match hs[0].slot with
+    | Maybe.Some w -> Vec.len (ref w) + hs[0].n
+    | Maybe.None -> 0"#,
+            2,
+        ),
+        (
+            "nested_field",
+            r#"
+    let mut g = Outer { inner: Holder { slot: Maybe.None, n: 1 }, k: 7 }
+    g.inner.slot = Maybe.Some v
+    match g.inner.slot with
+    | Maybe.Some w -> Vec.len (ref w) + g.inner.n
+    | Maybe.None -> 0"#,
+            2,
+        ),
+        (
+            "fixed_array_elem",
+            r#"
+    let mut fa: [Maybe<Vec<i64>>; 2] = FixedArray.init (\_ -> Maybe.None)
+    fa[0] = Maybe.Some v
+    match fa[0] with
+    | Maybe.Some w -> Vec.len (ref w) + 2
+    | Maybe.None -> 0"#,
+            3,
+        ),
+        (
+            "array_2d",
+            r#"
+    let mut g: [[Maybe<Vec<i64>>]] = new [[Maybe<Vec<i64>>]](2, \_ -> new [Maybe<Vec<i64>>](2, \_ -> Maybe.None))
+    g[1][0] = Maybe.Some v
+    match g[1][0] with
+    | Maybe.Some w -> Vec.len (ref w) + g.length
+    | Maybe.None -> 0"#,
+            3,
+        ),
+        (
+            "array_of_record",
+            r#"
+    let mut hs: [Holder] = new [Holder](2, \_ -> Holder { slot: Maybe.None, n: 1 })
+    hs[1].slot = Maybe.Some v
+    match hs[1].slot with
+    | Maybe.Some w -> Vec.len (ref w) + hs[0].n
+    | Maybe.None -> 0"#,
+            2,
+        ),
+        (
+            "ctl_whole_local",
+            r#"
+    let mut m: Maybe<Vec<i64>> = Maybe.None
+    m = Maybe.Some v
+    match m with
+    | Maybe.Some w -> Vec.len (ref w) + 1
+    | Maybe.None -> 0"#,
+            2,
+        ),
+        (
+            "ctl_record_update_expr",
+            r#"
+    let h = Holder { slot: Maybe.None, n: 1 }
+    let h2 = { h with slot = Maybe.Some v }
+    match h2.slot with
+    | Maybe.Some w -> Vec.len (ref w) + h2.n
+    | Maybe.None -> 0"#,
+            2,
+        ),
+        (
+            "ctl_record_built_with_vec",
+            r#"
+    let mut u: Vec<i64> = Vec.empty()
+    let mut h = Holder { slot: Maybe.Some v, n: 1 }
+    h.slot = Maybe.Some u
+    match h.slot with
+    | Maybe.Some w -> Vec.len (ref w) + h.n
+    | Maybe.None -> 0"#,
+            1,
+        ),
+        (
+            "ctl_assign_none",
+            r#"
+    let mut h = Holder { slot: Maybe.None, n: 1 }
+    h.slot = Maybe.None
+    h.n = 4
+    match h.slot with
+    | Maybe.Some w -> Vec.len (ref w) + h.n
+    | Maybe.None -> h.n + Vec.len (ref v)"#,
+            5,
+        ),
+    ];
+    for (name, body, expected) in assign_cases {
+        let source = format!(
+            "record Holder {{ slot: Maybe<Vec<i64>>, n: i64 }}\nrecord Outer {{ inner: Holder, k: i64 }}\nconst def fill :: i64 -> i64\nfn fill n =\n    let mut v: Vec<i64> = Vec.empty()\n    Vec.push_mut n (ref mut v)\n{body}\nconst C: i64 = fill 3\nC\n"
+        );
+        assert_eq!(entry_int(&source, Edition::E2028), expected, "{name}");
+    }
+
+    // Patterns that move the `Vec` out still reject subsequent reads with E1012.
+    for prefix in ["const def", "def"] {
+        let source = format!(
+            "{prefix} peek :: i64 -> i64\nfn peek n =\n    let mut v: Vec<i64> = Vec.empty()\n    Vec.push_mut n (ref mut v)\n    let t = (v, 5)\n    let k = match t with | (w0, m) -> m + Vec.len (ref w0)\n    let (w, _) = t\n    k + Vec.len (ref w)\npeek 3\n"
+        );
+        let err = analyze_with_edition(&source, Edition::E2028).expect_err(prefix);
+        assert_eq!(err.code, "E1012", "{prefix}: {err:?}");
+    }
+
+    // Matching a Vec-holding local 1,000 times and destructuring a tuple holding a 2,000-element
+    // Vec both stay within the evaluation budget (shallow Rc clone cost).
+    let loop_wild = r#"
+const def f :: i64 -> i64
+fn f n =
+    let mut v: Vec<i64> = Vec.empty()
+    Vec.push_mut n (ref mut v)
+    let mut s = 0
+    for _ in 0 ..< 1000 do
+        s = s + (match v with | _ -> 1)
+    s + Vec.len (ref v)
+const C: i64 = f 3
+C
+"#;
+    assert_eq!(entry_int(loop_wild, Edition::E2028), 1001);
+
+    let big_tuple = r#"
+const def run :: i64 -> i64 = \n ->
+    let mut v: Vec<i64> = Vec.empty()
+    for i in 0 ..< 2000 do Vec.push_mut i (ref mut v)
+    let mut state = (v, 0i64)
+    for _ in 0 ..< n do
+        let (acc, count) = state
+        state = (acc, count + 1)
+    let (acc, count) = state
+    count + Vec.len (ref acc)
+const TOTAL: i64 = run 1000
+TOTAL
+"#;
+    assert_eq!(entry_int(big_tuple, Edition::E2028), 3000);
+
+    let push_1400 = r#"
+const def run :: i64 -> i64 = \n ->
+    let mut v: Vec<i64> = Vec.empty()
+    let mut state = (v, 0i64)
+    for i in 0 ..< n do
+        let (acc0, j) = state
+        let mut acc = acc0
+        Vec.push_mut i (ref mut acc)
+        state = (acc, j + 1)
+    let (acc, j) = state
+    j + Vec.len (ref acc)
+const TOTAL: i64 = run 1400
+TOTAL
+"#;
+    assert_eq!(entry_int(push_1400, Edition::E2028), 2800);
+}

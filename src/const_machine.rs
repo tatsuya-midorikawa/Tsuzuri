@@ -133,6 +133,22 @@ impl EvalValue {
         }
     }
 
+    /// Nodes copied by `Clone`: a `Vec` clone only increments its `Rc` count.
+    fn clone_size(&self) -> usize {
+        match self {
+            Self::Expr(v) => v.size,
+            Self::Vec(_) => 1,
+            Self::Tuple { items, .. } | Self::Array { items, .. } => {
+                1 + items.iter().map(Self::clone_size).sum::<usize>()
+            }
+            Self::Record { fields, .. } => {
+                1 + fields.iter().map(|(_, v)| v.clone_size()).sum::<usize>()
+            }
+            Self::Construct { payload, .. } => 1 + payload.as_deref().map_or(0, Self::clone_size),
+            Self::Moved => 0,
+        }
+    }
+
     fn relabel(self, template: &TypedExpr) -> Self {
         match self {
             Self::Expr(v) => Self::Expr(Box::new((*v).relabel(template))),
@@ -778,12 +794,12 @@ impl<'a> Run<'a, '_> {
                     }
                 } else {
                     self.tasks.push(Task::EachStart(expression));
-                    self.tasks.push(Task::Eval(source));
+                    self.push_read_value(source);
                 }
             }
             K::Match(m) => {
                 self.tasks.push(Task::Subject(expression));
-                self.tasks.push(Task::Eval(&m.value));
+                self.push_read_value(&m.value);
             }
             K::Break | K::Continue => {
                 return self.jump(matches!(expression.kind, K::Break), expression);
@@ -2035,6 +2051,20 @@ impl<'a> Run<'a, '_> {
         }
     }
 
+    /// Schedules reading `expression` without moving a local or its sub-places when possible.
+    fn push_read_value(&mut self, expression: &'a TypedExpr) {
+        if let Some((_, steps, Read::Value)) = Self::place_of(expression) {
+            self.tasks.push(Task::Place(expression));
+            for step in steps.iter().rev() {
+                if let Step::Index(index) = step {
+                    self.tasks.push(Task::Eval(bound_inner(index)));
+                }
+            }
+        } else {
+            self.tasks.push(Task::Eval(expression));
+        }
+    }
+
     /// A field, element, length, or tag. A local is read in place, so that an element of a big
     /// array does not copy the array; any other base is evaluated whole first.
     fn eval_projection(&mut self, expression: &'a TypedExpr) -> Result<(), Diagnostic> {
@@ -2305,7 +2335,7 @@ impl<'a> Run<'a, '_> {
                         (EvalValue::Vec(cv.clone()).relabel(expression), 0)
                     }
                     (Read::Value, other) => {
-                        let size = other.size();
+                        let size = other.clone_size();
                         if size > budget {
                             return Err(limit(span));
                         }
@@ -2610,6 +2640,56 @@ impl<'a> Run<'a, '_> {
         };
         match slot {
             EvalValue::Expr(local) => {
+                if !matches!(rhs, EvalValue::Expr(_)) {
+                    if !matches!(
+                        local.expr.kind,
+                        TypedExprKind::Record(_)
+                            | TypedExprKind::Tuple(_)
+                            | TypedExprKind::Array(_)
+                    ) {
+                        return Err(unsupported(target_span));
+                    }
+                    let EvalValue::Expr(local) = std::mem::replace(slot, EvalValue::Moved) else {
+                        unreachable!()
+                    };
+                    let depth = local.depth;
+                    *slot = match local.expr.kind {
+                        TypedExprKind::Record(fields) => EvalValue::Record {
+                            fields: fields
+                                .into_iter()
+                                .map(|(index, value)| {
+                                    (index, EvalValue::expr(Value::measured(value)))
+                                })
+                                .collect(),
+                            depth,
+                        },
+                        TypedExprKind::Tuple(items) => EvalValue::Tuple {
+                            items: items
+                                .into_iter()
+                                .map(|value| EvalValue::expr(Value::measured(value)))
+                                .collect(),
+                            depth,
+                        },
+                        TypedExprKind::Array(items) => EvalValue::Array {
+                            items: items
+                                .into_iter()
+                                .map(|value| EvalValue::expr(Value::measured(value)))
+                                .collect(),
+                            depth,
+                        },
+                        _ => unreachable!(),
+                    };
+                    return Self::assign_into_eval(
+                        slot,
+                        steps,
+                        indices,
+                        rhs,
+                        types,
+                        target_span,
+                        budget,
+                        extra_cost,
+                    );
+                }
                 let rhs = rhs.into_frozen(target_span)?;
                 let mut current = &mut local.expr;
                 for (step_idx, step) in steps.iter().enumerate() {
