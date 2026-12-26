@@ -100,6 +100,39 @@ static ssize_t tz_test_write(int descriptor, const void *data, size_t size) {
 }
 #define read tz_test_read
 #define write tz_test_write
+
+// GC98: fires once right after pipe/pipe2 succeeds, before os.c sets FD_CLOEXEC with fcntl on macOS.
+static void (*_Atomic tz_test_after_pipe)(void);
+static atomic_int tz_test_child_started;
+
+static void tz_test_pipe_fire(void) {
+    void (*step)(void) = atomic_exchange(&tz_test_after_pipe, NULL);
+    if (step != NULL) step();
+}
+
+static int tz_test_pipe(int ends[2]) {
+    int result = pipe(ends);
+    if (result == 0) tz_test_pipe_fire();
+    return result;
+}
+#define pipe tz_test_pipe
+
+#if defined(__linux__)
+static int tz_test_pipe2(int ends[2], int flags) {
+    int result = pipe2(ends, flags);
+    if (result == 0) tz_test_pipe_fire();
+    return result;
+}
+#define pipe2 tz_test_pipe2
+#endif
+
+static int tz_test_posix_spawnp(pid_t *child, const char *file, const posix_spawn_file_actions_t *actions,
+                                const posix_spawnattr_t *attributes, char *const argv[], char *const envp[]) {
+    int result = posix_spawnp(child, file, actions, attributes, argv, envp);
+    atomic_store(&tz_test_child_started, 1);
+    return result;
+}
+#define posix_spawnp tz_test_posix_spawnp
 #endif
 
 #define TZ_OS_IO_CHUNK ((size_t)7)
@@ -218,6 +251,29 @@ static void expect_bytes(const char *name, const unsigned char *expected, size_t
 
 static char chunks_fifo_path[2304];
 static unsigned char chunks_fifo_payload[10000];
+
+// GC98: concurrent Process.run holder launched inside the first pipe/pipe2 window.
+static const char *overlap_exe;
+static char overlap_args[2368];
+static int64_t overlap_args_len;
+static pthread_t overlap_thread;
+static atomic_int overlap_done;
+static int64_t overlap_status;
+static struct tz_os_buffer overlap_output;
+
+static void *overlap_holder(void *unused) {
+    (void)unused;
+    overlap_status = tsuzuri_os_spawn(&overlap_output, bytes(overlap_exe), (int64_t)strlen(overlap_exe),
+                                      (const unsigned char *)overlap_args, overlap_args_len, bytes(""), 0);
+    atomic_store(&overlap_done, 1);
+    return NULL;
+}
+
+static void spawn_holder_after_pipe(void) {
+    atomic_store(&tz_test_child_started, 0);
+    CHECK(pthread_create(&overlap_thread, NULL, overlap_holder, NULL) == 0);
+    while (!atomic_load(&tz_test_child_started)) sched_yield();
+}
 
 static void *write_chunks_fifo(void *unused) {
     (void)unused;
@@ -535,6 +591,43 @@ int main(int argc, char **argv) {
         if (write(STDERR_FILENO, "err", 3) != 3) return 14;
         return 0;
     }
+    if (argc == 2 && strcmp(argv[1], "--spawn-cat") == 0) {
+        unsigned char buf[64];
+        for (;;) {
+            ssize_t got = read(STDIN_FILENO, buf, sizeof buf);
+            if (got == 0) return 0;
+            if (got < 0) {
+                if (errno == EINTR) continue;
+                return 20;
+            }
+            ssize_t put = 0;
+            while (put < got) {
+                ssize_t step = write(STDOUT_FILENO, buf + put, (size_t)(got - put));
+                if (step < 0) {
+                    if (errno == EINTR) continue;
+                    return 21;
+                }
+                put += step;
+            }
+        }
+    }
+    if (argc == 3 && strcmp(argv[1], "--hold-child") == 0) {
+        int fd = open(argv[2], O_RDWR);
+        if (fd < 0) return 30;
+        struct pollfd waiting = {fd, POLLIN, 0};
+        int ready = 0;
+        do {
+            ready = poll(&waiting, 1, 5000);
+        } while (ready < 0 && errno == EINTR);
+        if (ready <= 0) {
+            close(fd);
+            return 99;
+        }
+        unsigned char byte = 0;
+        ssize_t got = read(fd, &byte, 1);
+        close(fd);
+        return got == 1 && byte == 'R' ? 0 : 31;
+    }
 #endif
     if (argc != 2 || strlen(argv[1]) >= sizeof directory) {
         fprintf(stderr, "usage: os_runtime <scratch directory>\n");
@@ -746,6 +839,57 @@ int main(int argc, char **argv) {
         CHECK(close(unmarked[0]) == 0 && close(unmarked[1]) == 0);
 #endif
         CHECK(tz_os_files == NULL && tz_os_files_open == 0 && tz_os_file_capacity == 0);
+    }
+
+    // GC98: spawning a second child between pipe/pipe2 and fcntl(FD_CLOEXEC) must not leak the first
+    // child's stdin pipe to the second child (Linux uses pipe2(O_CLOEXEC); macOS uses POSIX_SPAWN_CLOEXEC_DEFAULT).
+    stage = "spawn_pipe_overlap";
+    fprintf(stderr, "os_runtime: %s\n", stage);
+    {
+        const char *hold_fifo = path_of("gc98-hold.fifo");
+        unlink(hold_fifo);
+        CHECK(mkfifo(hold_fifo, 0600) == 0);
+        overlap_exe = argv[0];
+        const char *flag = "--hold-child";
+        size_t flag_len = strlen(flag);
+        size_t fifo_len = strlen(hold_fifo);
+        CHECK(flag_len + 1 + fifo_len + 1 <= sizeof overlap_args);
+        memcpy(overlap_args, flag, flag_len + 1);
+        memcpy(overlap_args + flag_len + 1, hold_fifo, fifo_len + 1);
+        overlap_args_len = (int64_t)(flag_len + 1 + fifo_len + 1);
+        atomic_store(&overlap_done, 0);
+        atomic_store(&tz_test_after_pipe, spawn_holder_after_pipe);
+
+        const char cat_args[] = "--spawn-cat";
+        struct tz_os_buffer cat_out;
+        int64_t cat_status = tsuzuri_os_spawn(&cat_out, bytes(argv[0]), (int64_t)strlen(argv[0]),
+                                              (const unsigned char *)cat_args, (int64_t)sizeof cat_args,
+                                              bytes("hi"), 2);
+        CHECK(atomic_load(&tz_test_after_pipe) == NULL);
+        // The holder must still be waiting on the FIFO when the first call returns; otherwise the
+        // first call waited for the holder to exit because the holder inherited its pipe.
+        int holder_still_running = !atomic_load(&overlap_done);
+        int release_fd = open(hold_fifo, O_RDWR);
+        CHECK(release_fd >= 0);
+        CHECK(write(release_fd, "R", 1) == 1);
+        CHECK(pthread_join(overlap_thread, NULL) == 0);
+        CHECK(close(release_fd) == 0);
+        CHECK(unlink(hold_fifo) == 0);
+
+        CHECK(holder_still_running);
+        CHECK_STATUS(cat_status, 0);
+        CHECK(cat_out.length == 26 && memcmp(cat_out.data + 24, "hi", 2) == 0);
+        uint32_t cat_code = (uint32_t)cat_out.data[0] | ((uint32_t)cat_out.data[1] << 8)
+            | ((uint32_t)cat_out.data[2] << 16) | ((uint32_t)cat_out.data[3] << 24);
+        CHECK(cat_code == 0);
+        tsuzuri_free(cat_out.data);
+
+        CHECK_STATUS(overlap_status, 0);
+        CHECK(overlap_output.length >= 24);
+        uint32_t hold_code = (uint32_t)overlap_output.data[0] | ((uint32_t)overlap_output.data[1] << 8)
+            | ((uint32_t)overlap_output.data[2] << 16) | ((uint32_t)overlap_output.data[3] << 24);
+        CHECK(hold_code == 0);
+        tsuzuri_free(overlap_output.data);
     }
 
     // GA23: whole-file read/write and handle writes split requests at TZ_OS_IO_CHUNK so no single
