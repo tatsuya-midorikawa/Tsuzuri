@@ -490,3 +490,58 @@ def main :: unit -> i32 = \() ->
     )
     .unwrap();
 }
+
+/// GC35 C: calling a function value obtained through a runtime handle (`Channel.try_recv`,
+/// `Anchor.read_shared`, `Anchor.read`) is rejected under effect attributes.
+#[test]
+fn calls_of_functions_from_channels_and_anchors_are_rejected() {
+    for (label, source) in [
+        (
+            "Channel.try_recv Owned.Function",
+            r#"@no_trap
+def run_next :: ref Channel<Owned.Function<i64, i64>> -> i64 = \queue ->
+    match Channel.try_recv queue with
+    | Channel.Item work -> Owned.call (ref work) 1
+    | _ -> 0
+def main :: unit -> i32 = \() -> 0
+"#,
+        ),
+        (
+            "Anchor.read_shared function field",
+            r#"record Button { run: i64 -> i64 }
+@no_trap
+def click :: i64 -> Result<i64, Anchor.Error> = \key ->
+    Anchor.read_shared (\(b: ref Button) -> b.run 1) key
+def main :: unit -> i32 = \() -> 0
+"#,
+        ),
+        (
+            "Anchor.read function value under @no_trap",
+            r#"record Button { run: i64 -> i64 }
+@no_trap
+def click :: i64 -> Result<i64, Anchor.Error> = \key ->
+    Anchor.read (\(b: ref Button) -> b.run 1) key
+def main :: unit -> i32 = \() -> 0
+"#,
+        ),
+        (
+            "Anchor.read function value under @terminates",
+            r#"record Button { run: i64 -> i64 }
+@terminates
+def click :: i64 -> Result<i64, Anchor.Error> = \key ->
+    Anchor.read (\(b: ref Button) -> b.run 1) key
+def main :: unit -> i32 = \() -> 0
+"#,
+        ),
+    ] {
+        let err = tsuzuri::analyze_current(source)
+            .expect_err(&format!("{label}: expected E1031\n{source}"));
+        assert_eq!(err.code, "E1031", "{label}: {}", err.message);
+        assert_eq!(
+            err.kind,
+            Some("effect_unknown_callee"),
+            "{label}: {}",
+            err.message
+        );
+    }
+}

@@ -189,6 +189,9 @@ pub enum Unknown {
     /// It takes a function value and reaches a call of a function or task value that its caller
     /// can choose.
     ValueCall,
+    /// It drops a value behind a reference whose type hides values that may have a user `Drop`
+    /// (GC35 / D-75).
+    HiddenDrop,
 }
 
 impl Unknown {
@@ -197,6 +200,7 @@ impl Unknown {
             Unknown::Dyn => "dyn",
             Unknown::Unresolved => "unresolved",
             Unknown::ValueCall => "value_call",
+            Unknown::HiddenDrop => "hidden_drop",
         }
     }
 }
@@ -222,6 +226,9 @@ pub struct Summary {
     /// The parameters (bit `i` for `parameters[i]`, captures first) that the function calls as
     /// functions; their effects are checked where the function is called (Phase 6).
     pub calls_params: u64,
+    /// Whether the function drops an owned parameter whose type hides values that may carry a user
+    /// `Drop` (checked directly on this function without propagating to callers; GC35 / D-75).
+    pub drops_params: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -322,13 +329,16 @@ pub struct FunctionEffects {
     references: Vec<Vec<Reference>>,
     /// The function that the `cycle` source of `diverge` in each function refers to.
     cycle_targets: BTreeMap<usize, usize>,
+    /// Earliest owned-parameter span whose type may hide a user `Drop` (GC35).
+    drops_param_spans: Vec<Option<Span>>,
     empty: Summary,
 }
 
-const BITS: usize = 19;
+const BITS: usize = 20;
 const DYN: usize = 16;
 const UNRESOLVED: usize = 17;
 const VALUE_CALL: usize = 18;
+const HIDDEN_DROP: usize = 19;
 
 /// What an edge to a function carries to the function that refers to it (W19, M09). The edge of a
 /// function value that goes straight to `Routine.with_locked_thread` (or to
@@ -1316,6 +1326,8 @@ struct Local {
     param_calls: u64,
     /// The references to attributed functions, with what uses them (resolved after the scan).
     references: Vec<(usize, Span, Consumer)>,
+    /// Earliest owned parameter span whose type hides values that may carry a user `Drop` (GC35).
+    drops_param: Option<Span>,
     /// The uses of each immutable local.
     alias_uses: BTreeMap<usize, Vec<Consumer>>,
     sites: Vec<Site>,
@@ -1429,6 +1441,7 @@ struct State<'a> {
     options: Options,
     copy_sites: Vec<Vec<&'a CopySite>>,
     drops: BTreeMap<Type, Vec<usize>>,
+    hidden_drops: BTreeMap<Type, bool>,
     open: BTreeMap<Type, bool>,
     calls_itself: BTreeMap<Type, bool>,
     nodes: usize,
@@ -1470,34 +1483,58 @@ impl State<'_> {
         }
         let types = self.module.types();
         let found = std::cell::RefCell::new(Vec::new());
-        types.stored_all_closed(
-            ty,
-            |part| {
-                if part.has_user_drop(&types) {
-                    if let Some(&id) = self.module.user_drops.get(part) {
-                        found.borrow_mut().push(id);
-                    } else {
-                        // A Drop type without a specialized `Drop.drop` still runs user code.
-                        found.borrow_mut().push(usize::MAX);
+        let mut pending = vec![ty.clone()];
+        let mut seen = BTreeSet::new();
+        while let Some(current) = pending.pop() {
+            if !seen.insert(current.clone()) {
+                continue;
+            }
+            let hidden = std::cell::RefCell::new(Vec::new());
+            types.stored_all_closed(
+                &current,
+                |part| {
+                    hidden
+                        .borrow_mut()
+                        .extend(hidden_handle_args(part, &types).iter().cloned());
+                    if part.has_user_drop(&types) {
+                        if let Some(&id) = self.module.user_drops.get(part) {
+                            found.borrow_mut().push(id);
+                        } else {
+                            // A Drop type without a specialized `Drop.drop` still runs user code.
+                            found.borrow_mut().push(usize::MAX);
+                        }
                     }
-                }
-                true
-            },
-            |part| {
-                matches!(
-                    part,
-                    Type::Shared(
-                        _,
-                        crate::check::SharedKind::RcWeak | crate::check::SharedKind::ArcWeak
+                    true
+                },
+                |part| {
+                    matches!(
+                        part,
+                        Type::Shared(
+                            _,
+                            crate::check::SharedKind::RcWeak | crate::check::SharedKind::ArcWeak
+                        )
                     )
-                )
-            },
-        );
+                },
+            );
+            pending.extend(hidden.into_inner());
+        }
         let mut found = found.into_inner();
         found.sort_unstable();
         found.dedup();
         self.drops.insert(ty.clone(), found.clone());
         found
+    }
+
+    fn has_hidden_drop(&mut self, ty: &Type) -> bool {
+        if self.module.user_drops.is_empty() {
+            return false;
+        }
+        if let Some(&hidden) = self.hidden_drops.get(ty) {
+            return hidden;
+        }
+        let hidden = has_opaque_drop_part(ty, &self.module.types());
+        self.hidden_drops.insert(ty.clone(), hidden);
+        hidden
     }
 }
 
@@ -1629,14 +1666,135 @@ fn argument<'a>(
     }
 }
 
+/// For std handles that keep values of their type argument in a runtime block or table rather than
+/// a record field, returns those payload types so effect checking follows them (GC35 B).
+fn hidden_handle_args<'a>(ty: &'a Type, types: &TypeContext<'_>) -> &'a [Type] {
+    let Type::Record(id, args) = ty else {
+        return &[];
+    };
+    let record = &types.records[*id];
+    if record.origin == ModuleOrigin::Std
+        && matches!(
+            record.name.as_str(),
+            "Channel.Channel"
+                | "SendOnly.SendOnly"
+                | "ReceiveOnly.ReceiveOnly"
+                | "DataChannel.Sender"
+                | "DataChannel.Receiver"
+                | "Anchor.Shared"
+        )
+    {
+        args
+    } else {
+        &[]
+    }
+}
+
+fn is_opaque_drop_part(ty: &Type, types: &TypeContext<'_>) -> bool {
+    matches!(ty, Type::Function(..) | Type::Dyn(_) | Type::Once(_))
+        || ty.is_owned_function(types)
+        || matches!(ty, Type::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std
+        && matches!(
+            types.records[*id].name.as_str(),
+            "Seq.Seq" | "Timer.Timer" | "Context.AfterFunc"
+        ))
+}
+
+fn has_opaque_drop_part(ty: &Type, types: &TypeContext<'_>) -> bool {
+    let mut pending = vec![ty.clone()];
+    let mut seen = BTreeSet::new();
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let hidden = std::cell::RefCell::new(Vec::new());
+        let hit = !types.stored_all_closed(
+            &current,
+            |part| {
+                hidden
+                    .borrow_mut()
+                    .extend(hidden_handle_args(part, types).iter().cloned());
+                !is_opaque_drop_part(part, types)
+            },
+            |part| {
+                matches!(
+                    part,
+                    Type::Shared(
+                        _,
+                        crate::check::SharedKind::RcWeak | crate::check::SharedKind::ArcWeak
+                    )
+                )
+            },
+        );
+        if hit {
+            return true;
+        }
+        pending.extend(hidden.into_inner());
+    }
+    false
+}
+
+/// Whether dropping a value of `ty` can execute a user `Drop` implementation directly or through
+/// an opaque value such as a closure, `dyn`, `Once`, `Owned.Function`, `Seq`, `Timer`,
+/// `Context.AfterFunc`, or a runtime handle (`Channel`, `DataChannel`, `Anchor.Shared`) (GC35 D2).
+pub(crate) fn has_hidden_or_user_drop(ty: &Type, types: &TypeContext<'_>) -> bool {
+    let mut pending = vec![ty.clone()];
+    let mut seen = BTreeSet::new();
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let hidden = std::cell::RefCell::new(Vec::new());
+        let hit = !types.stored_all_closed(
+            &current,
+            |part| {
+                hidden
+                    .borrow_mut()
+                    .extend(hidden_handle_args(part, types).iter().cloned());
+                !part.has_user_drop(types) && !is_opaque_drop_part(part, types)
+            },
+            |part| {
+                matches!(
+                    part,
+                    Type::Shared(
+                        _,
+                        crate::check::SharedKind::RcWeak | crate::check::SharedKind::ArcWeak
+                    )
+                )
+            },
+        );
+        if hit {
+            return true;
+        }
+        pending.extend(hidden.into_inner());
+    }
+    false
+}
+
 /// Whether a value of this type can carry a function or task value into the function.
 fn open_type(ty: &Type, types: &TypeContext<'_>) -> bool {
-    types.reaches_with_views(ty, |part| {
-        matches!(part, Type::Function(..) | Type::Dyn(_) | Type::Once(_))
-            || part.is_owned_function(types)
-            || matches!(part, Type::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std
-                && types.records[*id].name == "Seq.Seq")
-    })
+    let mut pending = vec![ty.clone()];
+    let mut seen = BTreeSet::new();
+    while let Some(current) = pending.pop() {
+        if !seen.insert(current.clone()) {
+            continue;
+        }
+        let hidden = std::cell::RefCell::new(Vec::new());
+        let hit = types.reaches_with_views(&current, |part| {
+            hidden
+                .borrow_mut()
+                .extend(hidden_handle_args(part, types).iter().cloned());
+            matches!(part, Type::Function(..) | Type::Dyn(_) | Type::Once(_))
+                || part.is_owned_function(types)
+                || matches!(part, Type::Record(id, _) if types.records[*id].origin == ModuleOrigin::Std
+                    && types.records[*id].name == "Seq.Seq")
+        });
+        if hit {
+            return true;
+        }
+        pending.extend(hidden.into_inner());
+    }
+    false
 }
 
 /// Collects the canonical callable types reachable directly from `root` without stepping inside
@@ -2046,6 +2204,12 @@ impl<'s, 'a> Scan<'s, 'a> {
         }
     }
 
+    fn hidden_drop(&mut self, ty: &Type, span: Span) {
+        if !self.state.module.user_drops.is_empty() && self.state.has_hidden_drop(ty) {
+            self.unknown(HIDDEN_DROP, span, "hidden-drop");
+        }
+    }
+
     fn call_site(
         &mut self,
         callee: usize,
@@ -2181,6 +2345,14 @@ impl<'s, 'a> Scan<'s, 'a> {
                 };
                 if user_drops {
                     self.user_drop(&parameter.ty, span);
+                    if self.state.has_hidden_drop(&parameter.ty)
+                        && self
+                            .local
+                            .drops_param
+                            .is_none_or(|first| position(span) < position(first))
+                    {
+                        self.local.drops_param = Some(span);
+                    }
                 }
                 // M01: an owned Objective-C object is released here unless the body moves it
                 // on. A wrapper of `ObjC.upcast_owned` only hands its argument on.
@@ -2433,14 +2605,38 @@ impl<'s, 'a> Scan<'s, 'a> {
                     Builtin::VecClearMut
                         | Builtin::VecTruncateMut
                         | Builtin::VecSetUnchecked
+                        | Builtin::ArrayWrite
                         | Builtin::AnchorRead
                         | Builtin::AnchorReadShared
                 ) && let Some(element) = instance.types.first()
                 {
                     if !self.state.module.user_drops.is_empty() {
                         self.user_drop(element, span);
+                        self.hidden_drop(element, span);
                     }
                     self.objc_release(element, span);
+                }
+                if instance.builtin == Builtin::AnchorReleaseShared
+                    && !self.state.module.user_drops.is_empty()
+                {
+                    self.source(Effect::UserDrop, span, "user-drop");
+                    let mut ids: Vec<usize> =
+                        self.state.module.user_drops.values().copied().collect();
+                    ids.sort_unstable();
+                    ids.dedup();
+                    for id in ids {
+                        self.local.edges.push((id, span, CARRY_ALL));
+                    }
+                }
+                if matches!(
+                    instance.builtin,
+                    Builtin::AnchorRead | Builtin::AnchorReadShared | Builtin::AnchorUpdate
+                ) && instance
+                    .types
+                    .first()
+                    .is_some_and(|element| self.state.is_open(element))
+                {
+                    self.unknown(UNRESOLVED, span, "anchor-callback");
                 }
                 if matches!(instance.builtin, Builtin::VecAtUnchecked | Builtin::VecGet)
                     && let Some(element) = instance.types.first()
@@ -2667,6 +2863,25 @@ impl<'s, 'a> Scan<'s, 'a> {
                 // as the emitter writes it without its check; the call does nothing else. PR15: nor
                 // can a `Bytes` word load or store.
                 let module = self.state.module;
+                if !module.user_drops.is_empty()
+                    && let Some(builtin) = crate::kg::sites::called_builtin(module, callee)
+                    && !matches!(
+                        builtin,
+                        Builtin::VecGet
+                            | Builtin::VecClone
+                            | Builtin::RcShare
+                            | Builtin::ArcShare
+                            | Builtin::VecAtUnchecked
+                            | Builtin::AnchorRead
+                            | Builtin::AnchorReadShared
+                            | Builtin::AnchorUpdate
+                    )
+                    && arguments
+                        .iter()
+                        .any(|arg| matches!(arg.ty, Type::Reference(..)))
+                {
+                    self.hidden_drop(&expression.ty, span);
+                }
                 if crate::kg::sites::called_builtin(module, callee) == Some(Builtin::ArcNewCyclic)
                     && self.state.is_open(&expression.ty)
                 {
@@ -2941,10 +3156,14 @@ impl<'s, 'a> Scan<'s, 'a> {
                     self.source(Effect::Alloc, span, "select");
                 }
                 // What `recv _` receives is dropped by the select: its type is in no expression.
+                // Any received item whose type hides a user `Drop` may drop behind a reference.
                 if !self.state.module.user_drops.is_empty() {
                     for arm in &wait.arms {
-                        if arm.send.is_none() && arm.field.is_none() {
-                            self.user_drop(&arm.item, span);
+                        if arm.send.is_none() {
+                            if arm.field.is_none() {
+                                self.user_drop(&arm.item, span);
+                            }
+                            self.hidden_drop(&arm.item, span);
                         }
                     }
                 }
@@ -3270,9 +3489,14 @@ impl<'s, 'a> Scan<'s, 'a> {
                 ));
                 true
             }
+            K::Assign(place, _) => {
+                if !matches!(place.kind, K::Local(_)) {
+                    self.hidden_drop(&place.ty, span);
+                }
+                false
+            }
             K::Dereference(_)
             | K::ReferenceOperand(_)
-            | K::Assign(..)
             | K::Cast(_)
             | K::SaturatingIndex(_)
             | K::FromEnd { .. }
@@ -3545,6 +3769,7 @@ fn summarize_roots(
         calls: vec![Vec::new(); count],
         references: vec![Vec::new(); count],
         cycle_targets: BTreeMap::new(),
+        drops_param_spans: vec![None; count],
         empty: Summary::default(),
     };
     let roots: Vec<usize> = match (given, options.scope) {
@@ -3573,6 +3798,7 @@ fn summarize_roots(
         options,
         copy_sites,
         drops: BTreeMap::new(),
+        hidden_drops: BTreeMap::new(),
         open: BTreeMap::new(),
         calls_itself: BTreeMap::new(),
         nodes: 0,
@@ -3704,8 +3930,8 @@ fn summarize_roots(
                 let mut callee_bits = bits[&callee];
                 callee_bits.0 &= !confined;
                 if !open[callee] {
-                    // A closed callee only calls the function values that its own reach creates.
-                    callee_bits.0 &= !(1 << VALUE_CALL);
+                    // A closed callee only calls or drops hidden values created in its own reach.
+                    callee_bits.0 &= !((1 << VALUE_CALL) | (1 << HIDDEN_DROP));
                 }
                 union.0 |= callee_bits.0;
             }
@@ -3713,7 +3939,7 @@ fn summarize_roots(
         for &id in &component {
             let mut own = union;
             if !open[id] {
-                own.0 &= !(1 << VALUE_CALL);
+                own.0 &= !((1 << VALUE_CALL) | (1 << HIDDEN_DROP));
             }
             bits.insert(id, union);
             let unknown = if union.contains(DYN) {
@@ -3722,6 +3948,8 @@ fn summarize_roots(
                 Some(Unknown::Unresolved)
             } else if own.contains(VALUE_CALL) {
                 Some(Unknown::ValueCall)
+            } else if own.contains(HIDDEN_DROP) {
+                Some(Unknown::HiddenDrop)
             } else {
                 None
             };
@@ -3729,7 +3957,9 @@ fn summarize_roots(
                 effects: union.effects().intersection(options.computed),
                 unknown,
                 calls_params: if open[id] { locals[&id].param_calls } else { 0 },
+                drops_params: locals[&id].drops_param.is_some(),
             };
+            result.drops_param_spans[id] = locals[&id].drops_param;
             result.reached[id] = true;
             result.locals[id] = locals[&id].bits.effects().intersection(options.computed);
         }
@@ -3753,7 +3983,7 @@ fn summarize_roots(
                     .filter(|(callee, _, _)| {
                         !members.contains(callee)
                             && bits[callee].contains(index)
-                            && (index != VALUE_CALL || open[*callee])
+                            && (!matches!(index, VALUE_CALL | HIDDEN_DROP) || open[*callee])
                     })
                     .min_by_key(|(_, span, _)| position(*span))
                 {
@@ -3923,6 +4153,9 @@ fn roots(module: &CheckedModule) -> Vec<usize> {
                 pending.extend(expression.children());
             }
         }
+    }
+    if !roots.is_empty() && !module.user_drops.is_empty() {
+        roots.extend(module.user_drops.values().copied());
     }
     roots.into_iter().collect()
 }
@@ -4218,6 +4451,7 @@ fn unknown_phrase(unknown: Unknown) -> &'static str {
         Unknown::Dyn => "uses dynamic dispatch ('dyn')",
         Unknown::Unresolved => "contains an expression that is not resolved",
         Unknown::ValueCall => "runs a function value that its caller can choose",
+        Unknown::HiddenDrop => "drops a value whose Drop is not known",
     }
 }
 
@@ -4457,17 +4691,46 @@ impl Report<'_> {
         )
     }
 
+    fn hidden_drop_offender(&self, kind: EffectKind) -> Option<String> {
+        if self.module.user_drops.is_empty() {
+            return None;
+        }
+        let bad = forbidden(kind);
+        let mut drops: Vec<(&Type, usize)> = self
+            .module
+            .user_drops
+            .iter()
+            .map(|(ty, &id)| (ty, id))
+            .collect();
+        drops.sort_by_key(|(_, id)| *id);
+        drops.into_iter().find_map(|(ty, id)| {
+            let summary = self.effects.summary(id);
+            let violates = summary.effects.intersects(bad)
+                || matches!(
+                    summary.unknown,
+                    Some(Unknown::Dyn | Unknown::Unresolved | Unknown::ValueCall)
+                );
+            violates.then(|| ty.display_with(&self.module.types()))
+        })
+    }
+
     /// The `E1031` of attribute `kind` on function `id`, or `None` when the summary keeps it.
     fn check(&self, id: usize, kind: EffectKind) -> Option<Diagnostic> {
         let summary = self.effects.summary(id);
         let forbidden = forbidden(kind).intersection(summary.effects);
         let mut candidates: Vec<usize> = forbidden.iter().map(bit).collect();
+        let drop_offender = (summary.unknown == Some(Unknown::HiddenDrop) || summary.drops_params)
+            .then(|| self.hidden_drop_offender(kind))
+            .flatten();
         match summary.unknown {
             Some(Unknown::Dyn) => candidates.push(DYN),
             Some(Unknown::Unresolved) => candidates.push(UNRESOLVED),
             Some(Unknown::ValueCall) => candidates.push(VALUE_CALL),
-            None => {}
+            Some(Unknown::HiddenDrop) if drop_offender.is_some() => candidates.push(HIDDEN_DROP),
+            Some(Unknown::HiddenDrop) | None => {}
         }
+        let param_drop_span = (summary.drops_params && drop_offender.is_some())
+            .then(|| self.effects.drops_param_spans[id].unwrap_or(self.module.functions[id].span));
         let index = candidates.into_iter().min_by_key(|&index| {
             self.effects
                 .witness_bit(id, index)
@@ -4475,9 +4738,26 @@ impl Report<'_> {
                     Witness::Direct { span, .. } | Witness::Via { span, .. } => position(*span),
                 })
                 .unwrap_or((usize::MAX, usize::MAX, usize::MAX))
-        })?;
+        });
         let name = declared_name(&self.module.functions[id]);
         let attribute = kind.name();
+        let Some(index) = index else {
+            let span = param_drop_span?;
+            let drop_ty = drop_offender?;
+            let mut diagnostic = Diagnostic::of(
+                DiagnosticKind::EffectUnknownCallee,
+                format!(
+                    "'{name}' is marked '@{attribute}' but it drops a value that may hold '{drop_ty}', whose Drop violates '@{attribute}'; borrow it or remove the attribute"
+                ),
+                span,
+            )
+            .with_help("borrow the parameter or remove the attribute");
+            if let Some(at) = self.attribute_span(id, kind) {
+                diagnostic =
+                    diagnostic.related(RelatedRole::RequiredBy, "required by this attribute", at);
+            }
+            return Some(diagnostic);
+        };
         let Explained {
             span,
             callee,
@@ -4497,6 +4777,15 @@ impl Report<'_> {
                     unknown_phrase(unknown)
                 ),
                 "pass a named function or remove the attribute".to_owned(),
+            )
+        } else if index == HIDDEN_DROP {
+            let drop_ty = drop_offender?;
+            (
+                DiagnosticKind::EffectUnknownCallee,
+                format!(
+                    "'{name}' is marked '@{attribute}' but it drops a value that may hold '{drop_ty}', whose Drop violates '@{attribute}'; remove the drop or remove the attribute"
+                ),
+                "remove the drop or remove the attribute".to_owned(),
             )
         } else if index == bit(Effect::Extern) {
             let host = shown(self.module, last);
@@ -4670,16 +4959,45 @@ impl Report<'_> {
         let summary = self.effects.summary(function);
         let attribute = kind.name();
         if let Some(unknown) = summary.unknown {
+            if unknown == Unknown::HiddenDrop {
+                if let Some(drop_ty) = self.hidden_drop_offender(kind) {
+                    return Some(
+                        Diagnostic::of(
+                            DiagnosticKind::EffectUnknownCallee,
+                            format!(
+                                "'{name}' is marked '@{attribute}' but it drops a value that may hold '{drop_ty}', whose Drop violates '@{attribute}'; remove the drop or remove the attribute"
+                            ),
+                            span,
+                        )
+                        .with_help("remove the drop or remove the attribute"),
+                    );
+                }
+            } else {
+                return Some(
+                    Diagnostic::of(
+                        DiagnosticKind::EffectUnknownCallee,
+                        format!(
+                            "'{name}' is marked '@{attribute}' but it {}; pass a named function or remove the attribute",
+                            unknown_phrase(unknown)
+                        ),
+                        span,
+                    )
+                    .with_help("pass a named function or remove the attribute"),
+                );
+            }
+        }
+        if summary.drops_params
+            && let Some(drop_ty) = self.hidden_drop_offender(kind)
+        {
             return Some(
                 Diagnostic::of(
                     DiagnosticKind::EffectUnknownCallee,
                     format!(
-                        "'{name}' is marked '@{attribute}' but it {}; pass a named function or remove the attribute",
-                        unknown_phrase(unknown)
+                        "'{name}' is marked '@{attribute}' but it drops a value that may hold '{drop_ty}', whose Drop violates '@{attribute}'; borrow it or remove the attribute"
                     ),
                     span,
                 )
-                .with_help("pass a named function or remove the attribute"),
+                .with_help("borrow the parameter or remove the attribute"),
             );
         }
         let effect = forbidden(kind)
@@ -4794,6 +5112,7 @@ pub fn validate_trusted(
         calls: Vec::new(),
         references: Vec::new(),
         cycle_targets: BTreeMap::new(),
+        drops_param_spans: Vec::new(),
         empty: Summary::default(),
     };
     let base = effects.unwrap_or(&empty);
@@ -4929,6 +5248,7 @@ pub(crate) fn impurities(
         options,
         copy_sites: vec![Vec::new(); count],
         drops: BTreeMap::new(),
+        hidden_drops: BTreeMap::new(),
         open: BTreeMap::new(),
         calls_itself: BTreeMap::new(),
         nodes: 0,
@@ -5210,7 +5530,10 @@ impl FusionEffects {
             return !forbidden.contains(Effect::Diverge);
         }
         let summary = &self.summaries[fn_id];
-        if summary.unknown.is_none() && summary.calls_params == 0 {
+        let effective_unknown = summary
+            .unknown
+            .filter(|unknown| !matches!(unknown, Unknown::HiddenDrop));
+        if effective_unknown.is_none() && summary.calls_params == 0 {
             active_fns.remove(&fn_id);
             return !summary.effects.intersects(forbidden);
         }

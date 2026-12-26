@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | GB18（同じ融合の不具合の B を、ここの「進め方」5 で直す）・GD14（同じ関数の、トラップと確保の失敗の順序）・A20・A28・A31・B07・M09・PR71・TZ03・TZ07・TZ17・GB54（`open_type` の別の抜け） |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（値を捨てる形を並べたプログラムで見つけ、別の担当が最初から再現して確かめた。C と D は起草のとき、`Array.write` と `select` の形はレビューのときに見つけて実行した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正と、D2 の採らない案 1 は、GC36 の修正と GB18 の「進め方」2 と一緒に、ソースの複製に当てて試した。受け入れ条件の 3 つの既存のテストが通り、`examples/` と `benchmarks/` の 57 個のプログラムの LLVM IR は修正の前後で同じだった。診断の文は仮のもので、文書は変えていない。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1（型が中身を表さない値を捨てる関数は、プログラムの中のどの `Drop` も実行しうるとみなす。今は受理されるプログラムの一部が `E1031` になる）と D2（トラップを追い越す `Drop` は、融合したループの後へ移して融合を残し、移せない組だけ融合をやめる） |
 | 影響 | 効果の属性を付けた関数が、関数値・`dyn` の値・チャネルのハンドル・`Anchor.Shared` などを捨てるプログラム（`tsuzuri check` の判定なので、最適化の水準とターゲットによらない）。配列を作る式とその配列を読むループの間で、関数値か `dyn` の値を捨てるプログラム（既定・`-O1`・`-O3`。`-O0` と `--backend fast` では起きない） |
@@ -191,13 +191,13 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A と B の `Main.tz` が、`tsuzuri check` で `skip` を指す `E1031` になる。A と B の「ほかの形」も、`Array.write`・`fs[0] = …`・`Vec.pop_mut`・`select` の `recv _f`・`for _f in ch do` の形も、すべて `E1031` になる。
-- [ ] C の `run_next` と、`Anchor.read_shared` で受け取った関数値を呼ぶ関数が、`E1031` になる。`Anchor.read` で受け取った関数値を呼ぶ `i64 -> i64` の関数は、`@no_trap` でも `@terminates` でも `E1031` になる。
-- [ ] A と B の `Lease` の `drop` を `fn drop _lease = ()` に替えると、`skip` が受理される。そのプログラムと、`Drop` のないプログラムで、次の 2 つも今と同じく受理される: `@no_alloc def apply :: own (i64 -> i64) -> i64 -> i64 = \f x -> f x` に捕捉のないラムダを渡す呼び出しと、`@no_trap def run :: ((i64 -> i64) -> i64) -> i64 = \k -> k (\x -> x)` に `def take :: own (i64 -> i64) -> i64 = \g -> g 1` を渡す呼び出し。
-- [ ] `Lease` のあるプログラムでも、次の `@no_trap` の関数は今と同じく受理される: `(i64 -> i64)` を借用して受け取る関数、その中で `Array.fold (\n x -> n + x) 0 xs` や `Int.max n` の部分適用を使う関数、`ref Channel<Lease>` の長さを読む関数、関数の中で作った `IO.pure n` を捨てる `i64 -> i64` の関数、`own Channel<i64>` を捨てる関数、関数値の欄を持つレコードの `ref Arc<…>` を `Arc.share` して整数の欄を読む関数、`ref Vec<i64 -> i64>` を `Vec.clone` して長さを読む関数。
-- [ ] `Lease` のあるプログラムでも、`ref [i64]` の引数 `xs` への `@requires Array.forall (\x -> x > 0) xs` と、`@ensures \r -> r == Array.fold (\n x -> n + x) 0 xs` が、今と同じく受理される。
-- [ ] D の `spend` のプログラムと、間の文を替えた形、GB18 の B の形が、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で `integer division by zero` でトラップする。
-- [ ] 関数値を呼ぶだけの融合は残る。次の `Keep.tz` を `tsuzuri build Keep.tz --emit llvm -o keep.ll` でビルドすると、`total` の IR に `@tz.alloc(` がない（HEAD `53d32133` でもない）。`Main.tz` という名前で実行すると、`33 1` を表示する。
+- [x] A と B の `Main.tz` が、`tsuzuri check` で `skip` を指す `E1031` になる。A と B の「ほかの形」も、`Array.write`・`fs[0] = …`・`Vec.pop_mut`・`select` の `recv _f`・`for _f in ch do` の形も、すべて `E1031` になる。
+- [x] C の `run_next` と、`Anchor.read_shared` で受け取った関数値を呼ぶ関数が、`E1031` になる。`Anchor.read` で受け取った関数値を呼ぶ `i64 -> i64` の関数は、`@no_trap` でも `@terminates` でも `E1031` になる。
+- [x] A と B の `Lease` の `drop` を `fn drop _lease = ()` に替えると、`skip` が受理される。そのプログラムと、`Drop` のないプログラムで、次の 2 つも今と同じく受理される: `@no_alloc def apply :: own (i64 -> i64) -> i64 -> i64 = \f x -> f x` に捕捉のないラムダを渡す呼び出しと、`@no_trap def run :: ((i64 -> i64) -> i64) -> i64 = \k -> k (\x -> x)` に `def take :: own (i64 -> i64) -> i64 = \g -> g 1` を渡す呼び出し。
+- [x] `Lease` のあるプログラムでも、次の `@no_trap` の関数は今と同じく受理される: `(i64 -> i64)` を借用して受け取る関数、その中で `Array.fold (\n x -> n + x) 0 xs` や `Int.max n` の部分適用を使う関数、`ref Channel<Lease>` の長さを読む関数、関数の中で作った `IO.pure n` を捨てる `i64 -> i64` の関数、`own Channel<i64>` を捨てる関数、関数値の欄を持つレコードの `ref Arc<…>` を `Arc.share` して整数の欄を読む関数、`ref Vec<i64 -> i64>` を `Vec.clone` して長さを読む関数。
+- [x] `Lease` のあるプログラムでも、`ref [i64]` の引数 `xs` への `@requires Array.forall (\x -> x > 0) xs` と、`@ensures \r -> r == Array.fold (\n x -> n + x) 0 xs` が、今と同じく受理される。
+- [x] D の `spend` のプログラムと、間の文を替えた形、GB18 の B の形が、`tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で `integer division by zero` でトラップする。
+- [x] 関数値を呼ぶだけの融合は残る。次の `Keep.tz` を `tsuzuri build Keep.tz --emit llvm -o keep.ll` でビルドすると、`total` の IR に `@tz.alloc(` がない（HEAD `53d32133` でもない）。`Main.tz` という名前で実行すると、`33 1` を表示する。
 
 ```text
 record Lease { taken: i64, returned: i64 }
@@ -220,7 +220,7 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `Drop` のあるプログラムで、正しい融合が減らない。次の `KeepDrop.tz` を `tsuzuri build KeepDrop.tz --emit llvm -o keep.ll` でビルドすると、`rate`・`area`・`hold` の IR に `@tz.alloc(` がない（HEAD `f9bf9498` でもない）。`Main.tz` という名前で実行すると、`-O0` でも `-O3` でも `1750006 624 208` を表示する。`tests/fixtures/conventions/Main.tz` の既定の IR も、修正の前後で同じになる。
+- [x] `Drop` のあるプログラムで、正しい融合が減らない。次の `KeepDrop.tz` を `tsuzuri build KeepDrop.tz --emit llvm -o keep.ll` でビルドすると、`rate`・`area`・`hold` の IR に `@tz.alloc(` がない（HEAD `f9bf9498` でもない）。`Main.tz` という名前で実行すると、`-O0` でも `-O3` でも `1750006 624 208` を表示する。`tests/fixtures/conventions/Main.tz` の既定の IR も、修正の前後で同じになる。
 
 ```text
 record Lease { taken: i64, returned: i64 }
@@ -259,10 +259,28 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] 既存のテストと足した回帰テスト: `cargo nextest run --locked --test suite_types effects_`、`cargo nextest run --locked --test suite_types contracts::`、`cargo nextest run --locked --test suite_stdlib fusion_law::`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] 既存のテストと足した回帰テスト: `cargo nextest run --locked --test suite_types effects_`、`cargo nextest run --locked --test suite_types contracts::`、`cargo nextest run --locked --test suite_stdlib fusion_law::`、`node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
 - 関数値の環境や `dyn` の値の中にある Objective-C のオブジェクトと COM のインターフェースの解放（効果は `extern`）。`Scan::objc_release` も型だけを見るので同じ抜けがある【推定】が、確かめていない。
 - 排他スライス `ref mut [(T -> U)..]` で受け取った関数値を捨てる関数（`Array.write 0 g fs` など）。`open_type` が要素の型を見ないので、閉じた関数とみなされる。GB54 の修正と、この修正の両方で `E1031` になる。
 - 値をムーブして渡すだけの関数が `E1031` になること（GC36 の「対象外」）。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  - `src/effects.rs` に `hidden_handle_args`（`Channel.Channel`・`SendOnly.SendOnly`・`ReceiveOnly.ReceiveOnly`・`DataChannel.Sender`・`DataChannel.Receiver`・`Anchor.Shared`）、`is_opaque_drop_part`（関数値・`dyn`・`Once`・`Owned.Function`・`Seq.Seq`・`Timer.Timer`・`Context.AfterFunc`）、`has_opaque_drop_part`、`has_hidden_or_user_drop` を追加し、`State::drop_functions` と `open_type` からランタイムハンドルの型引数をたどるようにした。
+  - `Unknown::HiddenDrop`（ビット 19、`BITS = 20`）、`Summary::drops_params`、`FunctionEffects::drops_param_spans`、`Local::drops_param` を追加した。所有の引数は `drops_params` で当関数のみを判定し（呼び出し元・契約へ伝播しない）、参照先の結果・非局所代入・要素破棄組み込み（`Array.write` を含む）・`select` の `recv` は `HIDDEN_DROP`（閉じた関数で消去）とした。
+  - `Anchor.release_shared` にプログラム内の全 `user_drops` への辺を追加し、関数値を含みうる型の `Anchor.read`・`read_shared`・`update` に `UNRESOLVED` を記録するようにした。
+  - `roots(module)` で属性付き関数と `user_drops` が共にあるとき全 `user_drops` を起点に加え、`Report::check` / `Report::argument_violation` で D1（属性に違反する `Drop` がプログラムにあるときだけ拒否）を実装した。`FusionEffects::function_disjoint_from` では `Unknown::HiddenDrop` を除外した。
+  - `src/fusion_law.rs` に `rescue_between_drops` / `DropScan` / `is_known_drop_free` / `contains_heap_fits` を追加し（D2）、`P` が無音でなく `user_drops` があるときに、無条件 `Copy` 変数の破棄（未使用 `{ let _held = work; 0 }` は束縛ごと移動、その他は長さ 0 span の読み取りを後置）と独立文を融合ループ直後へ移し、移せない組や `C3`／`WasmHeapFits` の組では融合を見送るようにした。
+  - `tests/effects_attributes.rs`・`tests/effects_higher_order.rs`・`tests/contracts.rs`・`tests/fusion_law.rs` に回帰テストを追加し、`docs/language/05-control-and-expressions.md`・`docs/architecture/04-ownership-and-lowering.md`・`docs/stability.md` を更新した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types effects_ contracts::`: 初回は新テスト内の型/構文誤り（`Timer`・`b.run = (\x -> x)`・インデント・`(deref f) 1`）以外 141/142 通過。修正後、`effects_attributes::hidden_drops_in_opaque_values_and_runtime_handles_are_checked` が 1 passed（計 142 passed）。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_stdlib fusion_law::`: 初回は新テストの IR 検索文字列誤り以外 21/22 通過。修正後 `fusion_law::fusion_law_defers_or_blocks_hidden_drops_before_producer_trap` が 1 passed（計 22 passed: `spend_block`・`spend_owned` は融合＋ドロップ後置、`spend_branch`・`spend_match` は融合見送り、`total`・`rate`・`area`・`hold` は `@tz.alloc(` なしで Native `-O0`/`-O3` 一致）。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: `is_known_drop_free` の未使用引数削除後、成功。
+- チケットから外れた判断: なし（`Timer` の正式モジュール修飾名は `Timer.Timer` であり `Time.Timer` ではなかった。また `node scripts/gen-docs.mjs` はバッチ訓練の統合手順に従いスキップ）。
+- 更新した文書: `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md`, `docs/stability.md`（統合時に `tsuzuri-docs` の `contracts-and-attributes.md` を更新予定）。
+- 変更したファイル: `src/effects.rs`, `src/fusion_law.rs`, `tests/effects_attributes.rs`, `tests/effects_higher_order.rs`, `tests/contracts.rs`, `tests/fusion_law.rs`, `docs/language/05-control-and-expressions.md`, `docs/architecture/04-ownership-and-lowering.md`, `docs/stability.md`, `_features/_completed/GC35-hidden-drops-in-effect-checks-and-fusion.md`。

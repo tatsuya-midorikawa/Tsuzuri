@@ -2085,6 +2085,209 @@ impl<'a> FusionCtx<'a> {
         }
     }
 
+    /// Inspects `between_bindings` for values whose drop may execute a user `Drop` before `P`
+    /// traps (GC35 D2). Moves unconditional Copy-local drops or whole statements unused by `K` and
+    /// later intervening bindings to `deferred_drops` (emitted immediately after the fused loop);
+    /// returns `None` when a hazard cannot be safely moved.
+    #[allow(clippy::too_many_arguments)]
+    fn rescue_between_drops(
+        &mut self,
+        between_bindings: &mut Vec<(Local, TypedExpr)>,
+        k_body: &TypedExpr,
+        tail_bindings: &[(Local, TypedExpr)],
+        result: Option<&TypedExpr>,
+        alias_refs: &BTreeMap<usize, &TypedExpr>,
+        allow_move: bool,
+    ) -> Option<Vec<(Local, TypedExpr)>> {
+        if between_bindings.is_empty() {
+            return Some(Vec::new());
+        }
+        let module = self.module;
+        let types = module.types();
+        let mut known_pure = BTreeSet::new();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (&id, &init) in alias_refs {
+                if !known_pure.contains(&id) && is_known_drop_free(init, &known_pure, &types) {
+                    known_pure.insert(id);
+                    changed = true;
+                }
+            }
+        }
+        let mut k_reads = BTreeSet::new();
+        collect_locals(k_body, &mut k_reads);
+        let k_mutated = collect_mutated(k_body);
+        let mut tail_reads = BTreeSet::new();
+        for (_, e) in tail_bindings {
+            collect_locals(e, &mut tail_reads);
+        }
+        if let Some(res) = result {
+            collect_locals(res, &mut tail_reads);
+        }
+
+        let original = std::mem::take(between_bindings);
+        let per_reads: Vec<BTreeSet<usize>> = original
+            .iter()
+            .map(|(_, e)| {
+                let mut r = BTreeSet::new();
+                collect_locals(e, &mut r);
+                r
+            })
+            .collect();
+        let per_mutated: Vec<BTreeSet<usize>> =
+            original.iter().map(|(_, e)| collect_mutated(e)).collect();
+        let mut later_between_read_counts: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut later_between_mut_counts: BTreeMap<usize, usize> = BTreeMap::new();
+        for reads in &per_reads {
+            for &id in reads {
+                *later_between_read_counts.entry(id).or_insert(0) += 1;
+            }
+        }
+        for mutated in &per_mutated {
+            for &id in mutated {
+                *later_between_mut_counts.entry(id).or_insert(0) += 1;
+            }
+        }
+        let mut kept: Vec<(Local, TypedExpr)> = Vec::with_capacity(original.len());
+        let mut deferred: Vec<(Local, TypedExpr)> = Vec::new();
+        for idx in 0..original.len() {
+            for &id in &per_reads[idx] {
+                if let Some(count) = later_between_read_counts.get_mut(&id) {
+                    *count -= 1;
+                    if *count == 0 {
+                        later_between_read_counts.remove(&id);
+                    }
+                }
+            }
+            for &id in &per_mutated[idx] {
+                if let Some(count) = later_between_mut_counts.get_mut(&id) {
+                    *count -= 1;
+                    if *count == 0 {
+                        later_between_mut_counts.remove(&id);
+                    }
+                }
+            }
+
+            let (local, mut expr) = original[idx].clone();
+            let mut hazard = DropScan {
+                module,
+                types: &types,
+                known_pure: &known_pure,
+                k_reads: &k_reads,
+                tail_reads: &tail_reads,
+                later_between_reads: &later_between_read_counts,
+                k_mutated: &k_mutated,
+                later_between_mutated: &later_between_mut_counts,
+                inner_bound: BTreeSet::new(),
+                copy_locals: Vec::new(),
+                unmovable: false,
+            };
+            hazard.visit(&expr, DropDest::Keep, false);
+            if hazard.copy_locals.is_empty() && !hazard.unmovable {
+                if !local.mutable && is_known_drop_free(&expr, &known_pure, &types) {
+                    known_pure.insert(local.id);
+                }
+                kept.push((local, expr));
+                continue;
+            }
+            if !allow_move {
+                return None;
+            }
+            let mut moved_whole = false;
+            if !hazard.unmovable && !hazard.copy_locals.is_empty() {
+                // Rescue 1: copy locals dropped unconditionally. When the statement is a `Block`
+                // containing unused `let _held = vid` bindings, lift those bindings directly so no
+                // extra clone is introduced; otherwise append a zero-length-span read after the
+                // fused loop so `last_use.rs` treats the earlier read as a refcount-bumping clone.
+                let mut moved_ids: BTreeSet<usize> = BTreeSet::new();
+                if let TypedExprKind::Block { bindings, result } = &mut expr.kind {
+                    let mut used_in_block = vec![false; bindings.len()];
+                    let mut seen_locals = BTreeSet::new();
+                    collect_locals(result, &mut seen_locals);
+                    for bind_idx in (0..bindings.len()).rev() {
+                        used_in_block[bind_idx] = seen_locals.contains(&bindings[bind_idx].0.id);
+                        collect_locals(&bindings[bind_idx].1, &mut seen_locals);
+                    }
+                    let mut remaining = Vec::with_capacity(bindings.len());
+                    for bind_idx in 0..bindings.len() {
+                        let (bl, binit) = &bindings[bind_idx];
+                        if !used_in_block[bind_idx]
+                            && let TypedExprKind::Local(vid) = binit.kind
+                            && hazard.copy_locals.iter().any(|&(cid, _, _)| cid == vid)
+                        {
+                            let zspan = Span {
+                                start: binit.span.start,
+                                end: binit.span.start,
+                                source: binit.span.source,
+                            };
+                            deferred.push((
+                                bl.clone(),
+                                TypedExpr {
+                                    kind: TypedExprKind::Local(vid),
+                                    ty: binit.ty.clone(),
+                                    span: zspan,
+                                },
+                            ));
+                            moved_ids.insert(vid);
+                            continue;
+                        }
+                        remaining.push((bl.clone(), binit.clone()));
+                    }
+                    *bindings = remaining;
+                    if bindings.is_empty() {
+                        let unwrapped = (**result).clone();
+                        expr = unwrapped;
+                    }
+                }
+                let mut seen_extra = BTreeSet::new();
+                for (vid, vty, vspan) in hazard.copy_locals {
+                    if !moved_ids.contains(&vid) && seen_extra.insert(vid) {
+                        let zspan = Span {
+                            start: vspan.start,
+                            end: vspan.start,
+                            source: vspan.source,
+                        };
+                        let drop_local = self.fresh_local("$fuse_drop", vty.clone(), false, zspan);
+                        deferred.push((
+                            drop_local,
+                            TypedExpr {
+                                kind: TypedExprKind::Local(vid),
+                                ty: vty,
+                                span: zspan,
+                            },
+                        ));
+                    }
+                }
+                if !local.mutable && is_known_drop_free(&expr, &known_pure, &types) {
+                    known_pure.insert(local.id);
+                }
+                kept.push((local, expr));
+                continue;
+            }
+            // Rescue 2: whole statement unused by `K` and later intervening bindings, with no
+            // read/write conflict against them.
+            let expr_reads = &per_reads[idx];
+            let expr_mutated = &per_mutated[idx];
+            let k_or_later_reads =
+                |id: usize| k_reads.contains(&id) || later_between_read_counts.contains_key(&id);
+            let k_or_later_mutated =
+                |id: usize| k_mutated.contains(&id) || later_between_mut_counts.contains_key(&id);
+            let conflicts = k_or_later_reads(local.id)
+                || expr_reads.iter().any(|&id| k_or_later_mutated(id))
+                || expr_mutated.iter().any(|&id| k_or_later_reads(id));
+            if !conflicts {
+                deferred.push((local, expr));
+                moved_whole = true;
+            }
+            if !moved_whole {
+                return None;
+            }
+        }
+        *between_bindings = kept;
+        Some(deferred)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn try_execute_fusion(
         &mut self,
@@ -2530,6 +2733,28 @@ impl<'a> FusionCtx<'a> {
             return None;
         }
 
+        // GC35 D2: when P may trap and the program has user `Drop` implementations, ensure
+        // intervening statements cannot run a `Drop` before P's trap by rescuing movable drops
+        // to just after the fused loop (or aborting fusion when unmovable).
+        let mut deferred_drops: Vec<(Local, TypedExpr)> = Vec::new();
+        if !p_is_silent && !self.module.user_drops.is_empty() {
+            let has_heap_fits = plan
+                .between_bindings
+                .iter()
+                .any(|(_, e)| contains_heap_fits(e, self.module));
+            let allow_move = !has_heap_fits && !matches!(plan.consumer, Consumer::NewArray { .. });
+            let mut between_for_rescue = plan.between_bindings.clone();
+            deferred_drops = self.rescue_between_drops(
+                &mut between_for_rescue,
+                plan.consumer.body_expr(),
+                &plan.tail_bindings,
+                plan.result.as_ref(),
+                &alias_refs,
+                allow_move,
+            )?;
+            plan.between_bindings = between_for_rescue;
+        }
+
         // All checks passed! Construct the fused expression.
         let mut out_bindings: Vec<(Local, TypedExpr)> = outer_prefix.to_vec();
         let mut trailing_heap_checks: Vec<TypedExpr> = Vec::new();
@@ -2575,6 +2800,9 @@ impl<'a> FusionCtx<'a> {
                 });
                 let len_replacement = n_expr_for_replace.unwrap_or_else(|| n_ref.clone());
                 for (_, e) in &mut plan.between_bindings {
+                    replace_length_of(e, t_id, &len_replacement);
+                }
+                for (_, e) in &mut deferred_drops {
                     replace_length_of(e, t_id, &len_replacement);
                 }
                 for (_, e) in &mut plan.tail_bindings {
@@ -2898,9 +3126,10 @@ impl<'a> FusionCtx<'a> {
         };
 
         trailing_heap_checks.extend(deferred_between_checks);
-        if !trailing_heap_checks.is_empty() {
+        if !deferred_drops.is_empty() || !trailing_heap_checks.is_empty() {
             if let Some(c_local) = plan.consumer_binding_local {
                 out_bindings.push((c_local, fused_expr));
+                out_bindings.extend(deferred_drops);
                 for check in trailing_heap_checks {
                     let u = self.fresh_local("$fuse_wf2", Type::Unit, false, block_span);
                     out_bindings.push((u, check));
@@ -2923,6 +3152,7 @@ impl<'a> FusionCtx<'a> {
                 let res_local =
                     self.fresh_local("$fuse_res", fused_expr.ty.clone(), false, block_span);
                 out_bindings.push((res_local.clone(), fused_expr));
+                out_bindings.extend(deferred_drops);
                 for check in trailing_heap_checks {
                     let u = self.fresh_local("$fuse_wf2", Type::Unit, false, block_span);
                     out_bindings.push((u, check));
@@ -3896,6 +4126,292 @@ fn pushes_only_at_tail(expr: &TypedExpr, module: &CheckedModule) -> bool {
         }
         _ => false,
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DropDest {
+    Read,
+    Keep,
+    Drop,
+}
+
+fn is_known_drop_free(
+    expr: &TypedExpr,
+    known_pure: &BTreeSet<usize>,
+    types: &TypeContext<'_>,
+) -> bool {
+    if !crate::check::effects::has_hidden_or_user_drop(&expr.ty, types) {
+        return true;
+    }
+    match &expr.kind {
+        TypedExprKind::Function(_) | TypedExprKind::Lambda(_) => true,
+        TypedExprKind::Closure(_, captures) => captures
+            .iter()
+            .all(|capture| is_known_drop_free(capture, known_pure, types)),
+        TypedExprKind::Record(fields) => fields
+            .iter()
+            .all(|(_, value)| is_known_drop_free(value, known_pure, types)),
+        TypedExprKind::Tuple(items) | TypedExprKind::Array(items) | TypedExprKind::List(items) => {
+            items
+                .iter()
+                .all(|item| is_known_drop_free(item, known_pure, types))
+        }
+        TypedExprKind::Construct { payload, .. } => payload
+            .as_deref()
+            .is_none_or(|item| is_known_drop_free(item, known_pure, types)),
+        TypedExprKind::Local(id) => known_pure.contains(id),
+        TypedExprKind::Cast(inner)
+        | TypedExprKind::Borrow(inner, _)
+        | TypedExprKind::BorrowOperand(inner)
+        | TypedExprKind::ReferenceOperand(inner) => is_known_drop_free(inner, known_pure, types),
+        _ => false,
+    }
+}
+
+struct DropScan<'a> {
+    module: &'a CheckedModule,
+    types: &'a TypeContext<'a>,
+    known_pure: &'a BTreeSet<usize>,
+    k_reads: &'a BTreeSet<usize>,
+    tail_reads: &'a BTreeSet<usize>,
+    later_between_reads: &'a BTreeMap<usize, usize>,
+    k_mutated: &'a BTreeSet<usize>,
+    later_between_mutated: &'a BTreeMap<usize, usize>,
+    inner_bound: BTreeSet<usize>,
+    copy_locals: Vec<(usize, Type, Span)>,
+    unmovable: bool,
+}
+
+impl DropScan<'_> {
+    fn visit(&mut self, expr: &TypedExpr, dest: DropDest, in_branch: bool) {
+        use TypedExprKind as K;
+        if self.unmovable {
+            return;
+        }
+        // Check leaf/dropped value hazards at `DropDest::Drop`.
+        if dest == DropDest::Drop
+            && crate::check::effects::has_hidden_or_user_drop(&expr.ty, self.types)
+            && !is_known_drop_free(expr, self.known_pure, self.types)
+        {
+            match &expr.kind {
+                K::Block { bindings, result } => {
+                    for (local, init) in bindings {
+                        self.visit(init, DropDest::Drop, in_branch);
+                        self.inner_bound.insert(local.id);
+                    }
+                    self.visit(result, DropDest::Drop, in_branch);
+                    return;
+                }
+                K::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                } => {
+                    self.visit(condition, DropDest::Read, in_branch);
+                    self.visit(then_branch, DropDest::Drop, true);
+                    self.visit(else_branch, DropDest::Drop, true);
+                    return;
+                }
+                K::Match(m) => {
+                    self.visit(&m.value, DropDest::Drop, in_branch);
+                    for arm in &m.arms {
+                        for alt in &arm.alternatives {
+                            for (_, init) in &alt.bindings {
+                                self.visit(init, DropDest::Drop, true);
+                            }
+                        }
+                        if let Some(guard) = &arm.guard {
+                            self.visit(guard, DropDest::Read, true);
+                        }
+                        self.visit(&arm.body, DropDest::Drop, true);
+                    }
+                    return;
+                }
+                K::Field(..) | K::Index(..) if expr.ty.is_copy(self.types) => {
+                    // Reading a Copy field or element produces a copy, not the last owner.
+                    let _ = expr.try_for_each_child(&mut |child| {
+                        self.visit(child, DropDest::Read, in_branch);
+                        Ok(())
+                    });
+                    return;
+                }
+                K::Local(id) if expr.ty.is_copy(self.types) => {
+                    if self.k_reads.contains(id)
+                        || self.later_between_reads.contains_key(id)
+                        || self.tail_reads.contains(id)
+                    {
+                        return;
+                    }
+                    if !in_branch
+                        && !self.inner_bound.contains(id)
+                        && !self.k_mutated.contains(id)
+                        && !self.later_between_mutated.contains_key(id)
+                    {
+                        self.copy_locals.push((*id, expr.ty.clone(), expr.span));
+                    } else {
+                        self.unmovable = true;
+                    }
+                    return;
+                }
+                _ => {
+                    self.unmovable = true;
+                    return;
+                }
+            }
+        }
+        match &expr.kind {
+            K::Block { bindings, result } => {
+                for (local, init) in bindings {
+                    self.visit(init, DropDest::Drop, in_branch);
+                    self.inner_bound.insert(local.id);
+                }
+                self.visit(result, dest, in_branch);
+            }
+            K::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.visit(condition, DropDest::Read, in_branch);
+                self.visit(then_branch, dest, true);
+                self.visit(else_branch, dest, true);
+            }
+            K::Match(m) => {
+                self.visit(&m.value, DropDest::Drop, in_branch);
+                for arm in &m.arms {
+                    for alt in &arm.alternatives {
+                        for step in &alt.steps {
+                            self.visit(step.expression(), DropDest::Read, true);
+                        }
+                        for (_, init) in &alt.bindings {
+                            self.visit(init, DropDest::Drop, true);
+                        }
+                    }
+                    if let Some(guard) = &arm.guard {
+                        self.visit(guard, DropDest::Read, true);
+                    }
+                    self.visit(&arm.body, dest, true);
+                }
+            }
+            K::Call(callee, args) => {
+                if let Some((builtin, types, _)) = match_builtin_call(expr, self.module)
+                    && matches!(
+                        builtin,
+                        Builtin::VecClearMut
+                            | Builtin::VecTruncateMut
+                            | Builtin::VecSetUnchecked
+                            | Builtin::ArrayWrite
+                            | Builtin::AnchorRead
+                            | Builtin::AnchorReadShared
+                            | Builtin::AnchorReleaseShared
+                    )
+                    && (builtin == Builtin::AnchorReleaseShared
+                        || types.first().is_some_and(|elem| {
+                            crate::check::effects::has_hidden_or_user_drop(elem, self.types)
+                        }))
+                {
+                    self.unmovable = true;
+                    return;
+                }
+                self.visit(callee, DropDest::Read, in_branch);
+                for arg in args {
+                    let arg_dest = if matches!(arg.ty, Type::Reference(..)) {
+                        DropDest::Read
+                    } else {
+                        DropDest::Drop
+                    };
+                    self.visit(arg, arg_dest, in_branch);
+                }
+            }
+            K::Binary(BinaryOp::Pipe, left, right) => {
+                let left_dest = if matches!(left.ty, Type::Reference(..)) {
+                    DropDest::Read
+                } else {
+                    DropDest::Drop
+                };
+                self.visit(left, left_dest, in_branch);
+                self.visit(right, DropDest::Read, in_branch);
+            }
+            K::Assign(place, value) => {
+                if !matches!(place.kind, K::Local(_))
+                    && crate::check::effects::has_hidden_or_user_drop(&place.ty, self.types)
+                {
+                    self.unmovable = true;
+                    return;
+                }
+                let val_dest = if matches!(place.kind, K::Local(_)) {
+                    DropDest::Keep
+                } else {
+                    DropDest::Drop
+                };
+                self.visit(place, DropDest::Read, in_branch);
+                self.visit(value, val_dest, in_branch);
+            }
+            K::Borrow(inner, _)
+            | K::BorrowOperand(inner)
+            | K::ReferenceOperand(inner)
+            | K::Dereference(inner)
+            | K::Field(inner, _)
+            | K::Length(inner)
+            | K::StringLength(inner)
+            | K::Cast(inner)
+            | K::Unary(_, inner) => {
+                self.visit(inner, DropDest::Read, in_branch);
+            }
+            K::Index(array, index) => {
+                self.visit(array, DropDest::Read, in_branch);
+                self.visit(index, DropDest::Read, in_branch);
+            }
+            K::Record(fields) => {
+                for (_, value) in fields {
+                    self.visit(value, dest, in_branch);
+                }
+            }
+            K::Tuple(items) | K::Array(items) | K::List(items) => {
+                for item in items {
+                    self.visit(item, dest, in_branch);
+                }
+            }
+            K::Construct {
+                payload: Some(item),
+                ..
+            } => {
+                self.visit(item, dest, in_branch);
+            }
+            K::Closure(_, captures) => {
+                for capture in captures {
+                    self.visit(capture, dest, in_branch);
+                }
+            }
+            K::SelectWait(_) => {
+                self.unmovable = true;
+            }
+            K::Local(_) | K::Lambda(_) | K::Function(_) => {}
+            _ => {
+                let _ = expr.try_for_each_child(&mut |child| {
+                    self.visit(child, DropDest::Drop, true);
+                    Ok(())
+                });
+            }
+        }
+    }
+}
+
+fn contains_heap_fits(expr: &TypedExpr, module: &CheckedModule) -> bool {
+    if matches!(
+        match_builtin_call(expr, module),
+        Some((Builtin::WasmHeapFits, _, _))
+    ) {
+        return true;
+    }
+    let mut found = false;
+    let _ = expr.try_for_each_child(&mut |child| {
+        if contains_heap_fits(child, module) {
+            found = true;
+        }
+        Ok(())
+    });
+    found
 }
 
 fn strip_heap_checks(expr: &mut TypedExpr, module: &CheckedModule) {
