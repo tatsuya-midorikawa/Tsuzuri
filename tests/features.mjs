@@ -3623,6 +3623,8 @@ const suites = {
       // GC55: capturing callbacks passed to dyn methods keep heap envs, and partial applications clone drop captures.
       ["view_repro_tag", [3n], 1n], ["view_repro_scale", [3n], 19n],
       ["view_twice_lambda", [3n], 38n], ["view_partial_line", [3n], 19n],
+      // GD06 (D-75): dyn methods defer the first stage until all declared arguments are supplied.
+      ["gd06_stage_order", [0n], 101111221n],
       ["view_generic_scale", [3n], 19n], ["view_scale_mut", [3n], 19n],
       ["view_scale_own", [3n], 19n],
       ["view_tag_once", [3n], 26n], ["view_tag_array", [3n], 27n],

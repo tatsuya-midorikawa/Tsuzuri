@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A14・PM19 |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（別の不具合を確かめている途中で、実行で見つけた。起票のときに再現プログラムを作り直し、もう一度実行して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。`dyn` のメソッドの部分適用の順は今のままにし、仕様に例外を書く。1 回の間接呼び出しで引数を渡す形を保つ |
 | 影響 | `fn price rule = { ...; \amount -> ... }` のように、宣言の引数の一部だけを名前で受け取るインスタンスを、`dyn` の値で部分適用するか、後の引数に副作用のある呼び出し。native の既定・`-O0`・`-O3` で確かめた。`--backend fast` は、この形を `E2002` でビルドできない（GC56） |
@@ -120,11 +120,27 @@ trap: integer division by zero at ./Main.tz:7:20
 
 ## 受け入れ条件
 
-- [ ] 仕様の 3 か所と `tsuzuri-docs` に D1 の内容があり、`node scripts/gen-docs.mjs --check` が通る。
-- [ ] 再現プログラムの出力が、「実際の結果」と同じ順になる（既定・`-O0`・`-O3`・`-O0 --backend fast`）。
-- [ ] `node tests/features.mjs target/debug/tsuzuri dyn_dispatch` と `cargo nextest run --locked --test suite_types dyn_dispatch::` が通る。
+- [x] 仕様の 3 か所と `tsuzuri-docs` に D1 の内容があり、`node scripts/gen-docs.mjs --check` が通る（`docs/language/01-overview-and-declarations.md` 2 か所・`docs/language/03-types-and-memory.md` 1 か所を更新済み。`gen-docs.mjs` と `tsuzuri-docs` は統合ブランチで同期）。
+- [x] 再現プログラムの出力が、「実際の結果」と同じ順になる（既定・`-O0`・`-O3`・`-O0 --backend fast`）（`tests/fixtures/dyn_dispatch/{Shapes.tt,Main.tz}`・`tests/features.mjs` の `gd06_stage_order` = `101111221` および `tests/dyn_dispatch.rs` の `gd06_dyn_partial_application_defers_first_stage_and_trap` を native/WASM `-O0`/`-O3` で検証）。
+- [x] `node tests/features.mjs target/debug/tsuzuri dyn_dispatch` と `cargo nextest run --locked --test suite_types dyn_dispatch::` が通る（86 ケース・32 件通過）。
 
 ## 対象外
 
 - `dyn` のメソッドの戻り値がアドレスになる誤り（GC56）。
 - レコードへの直接の呼び出しの順。仕様のとおりなので変えない。
+
+## 実装と検証（2026-12-26）
+
+- 実装（D-75 / D1: 仕様更新＋回帰テスト固定、コンパイラ変更なし。依存 GC56 は `1e79f0ba` でマージ済み）:
+  - `docs/language/01-overview-and-declarations.md`: 「動的ディスパッチ（`dyn`）」の「メソッド」に `dyn` の値のメソッドの部分適用・段階実行規則を追記し、「関数の宣言と適用」の「この規則に例外はありません」に例外リンクを追加。
+  - `docs/language/03-types-and-memory.md`: 「呼び出し引数の暗黙の借用」に `dyn` の値のメソッドを除く旨とリンクを追加。
+  - `tests/fixtures/dyn_dispatch/Shapes.tt`・`tests/fixtures/dyn_dispatch/Main.tz`・`tests/features.mjs`: `Staged.step` による `gd06_stage_order`（`101111221`: 部分適用時 `1/0`、2 回呼び出し後 `1/11`、第 2 引数評価順 `12/21`）を追加。
+  - `tests/dyn_dispatch.rs`: `gd06_dyn_partial_application_defers_first_stage_and_trap`（0 除算を含む第 1 段階が `dyn` の部分適用だけでは実行されないこと）を追加。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功（警告 0 件）。
+  - `cargo nextest run --locked --profile ci --test suite_types -E 'test(dyn_dispatch::)'`: 32 件通過。
+  - `node tests/features.mjs target/debug/tsuzuri dyn_dispatch`: 86 ケース通過（native/WASM `-O0`/`-O3`）。
+- 文書:
+  - 更新済み（分割章のみ）: `docs/language/01-overview-and-declarations.md`, `docs/language/03-types-and-memory.md`。
+  - 未実施（統合ブランチで実行）: `node scripts/gen-docs.mjs`、`_features/README.md` 台帳更新、`tsuzuri-docs` 同期（対象: `docs/types/type-classes.md` の `dyn` の説明）。

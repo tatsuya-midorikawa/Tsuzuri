@@ -1923,3 +1923,45 @@ test "rule_step alias" =
         }
     }
 }
+
+#[test]
+fn gd06_dyn_partial_application_defers_first_stage_and_trap() {
+    let source = r#"
+class Rule<'a> {
+    def price :: ref 'a -> i64 -> i64
+}
+record Discount { percent: i64 }
+instance Rule<Discount> {
+    fn price rule =
+        let rest = 100 / rule.percent
+        \amount -> amount * rest
+}
+def defer_trap :: i64 -> i64 = \percent ->
+    let zero: dyn Rule = Dyn.of (Discount { percent: percent })
+    let _h = Rule.price (ref zero)
+    7
+test "gd06 partial dyn does not run first stage" =
+    assert (defer_trap 0 == 7)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}",
+                report.results[0].failure
+            );
+        }
+    }
+}
