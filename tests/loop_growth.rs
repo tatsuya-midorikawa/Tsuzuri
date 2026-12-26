@@ -502,7 +502,9 @@ fn the_statistic_counts_what_the_stops_count() {
             .unwrap()
             .iteration_loans
             .as_slice(),
-        &[180, 716, 720, 724, 728]
+        // PR97: unguarded arms skip guard-only `alias_source` projections (saving 2 loans per
+        // `Op{j}` payload per place: 40 on iteration 0, 200 on iterations 1..4).
+        &[140, 516, 520, 524, 528]
     );
 
     let sm = tsuzuri::analyze_with_edition(&state_machine(16, 72, 6, 2), Edition::E2027).unwrap();
