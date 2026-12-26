@@ -807,3 +807,74 @@ test \"gb48\" =
         err.message
     );
 }
+
+#[test]
+fn gd58_bigint_type_name_matches_bigint_with_aliases_and_public_decls() {
+    use tsuzuri::analyze_current;
+    let assert_same_ir = |lower_src: &str, upper_src: &str| {
+        let a = analyze_current(lower_src)
+            .unwrap_or_else(|e| panic!("lower {}: {}\n{lower_src}", e.code, e.message));
+        let b = analyze_current(upper_src)
+            .unwrap_or_else(|e| panic!("upper {}: {}\n{upper_src}", e.code, e.message));
+        for wasm in [false, true] {
+            assert_eq!(
+                llvm::emit_target(&a, llvm::Entry::Library, wasm).unwrap(),
+                llvm::emit_target(&b, llvm::Entry::Library, wasm).unwrap(),
+                "wasm={wasm}\n{lower_src}"
+            );
+        }
+    };
+    let lower = "\
+type Meters = i64
+type Big = bigint
+record Boxed { value: bigint }
+union Wrap = Num of bigint | Empty
+def next :: bigint -> bigint = \\x -> x + 1n
+def opt :: Maybe<bigint> -> i64 = \\m -> match m with | Some b -> (match b with | 2n -> 1 | _ -> 0) | None -> 0
+def arr :: [bigint] -> i64 = \\xs -> xs.length
+def id<'a> :: 'a -> 'a = \\x -> x
+def use_all :: unit -> i64 = \\() ->
+    let b: bigint = 2
+    let c: Big = id::<bigint> b
+    let w = Wrap.Num c
+    let bx = Boxed { value: next c }
+    match w with
+    | Wrap.Num n -> (if n == 2n && bx.value == 3n then opt (Some b) + arr [b] else 0)
+    | Wrap.Empty -> 0
+";
+    let upper = lower.replace("bigint", "BigInt");
+    assert_same_ir(lower, &upper);
+    // Without aliases, public decls with `bigint` also succeed.
+    analyze_current(
+        "record Boxed { value: bigint }\nunion Wrap = Num of bigint\ndef next :: bigint -> bigint = \\x -> x + 1n\n",
+    )
+    .unwrap();
+    // Unknown names and private leaks keep their diagnostics.
+    rejects("type Missing = Unknown", "E1004");
+    rejects(
+        "private record Secret { x: i64 }\ndef leak :: Secret -> i64 = \\s -> s.x",
+        "E1022",
+    );
+}
+
+#[test]
+fn gd58_oversized_radix_literal_rejects_linearly_and_bigint_accepts_hex() {
+    use tsuzuri::analyze_current;
+    let huge = format!("let _x = 0x{}\n0\n", "f".repeat(100_000));
+    let err = analyze_current(&huge).expect_err("oversized hex literal must fail");
+    assert_eq!(err.code, "E1009", "{}", err.message);
+    analyze_current("let _b: BigInt = 0x100000000000000000000000000000000\n0\n")
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+}
+
+#[test]
+fn gb48_deferred_pure_alias_rejects_misplaced_inner_contract() {
+    use tsuzuri::analyze_current;
+    let bad = "type P = pure (i64 -> i64)\ndef make :: i64 -> P = \\a -> \\b ->\n    @requires a > 0\n    b\n0\n";
+    let err = analyze_current(bad).expect_err("inner lambda contract must fail");
+    assert_eq!(err.code, "E1033", "{}", err.message);
+    assert_eq!(err.kind, Some("contract_misplaced"), "{err:?}");
+
+    let ok = "type P = pure (i64 -> i64)\ndef make :: i64 -> P = \\a ->\n    @requires a > 0\n    \\b -> b\n0\n";
+    analyze_current(ok).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+}

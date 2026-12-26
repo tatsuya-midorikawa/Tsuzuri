@@ -797,6 +797,96 @@ pub fn float_literal(text: &str, ty: &Type, span: Span) -> Result<String, Diagno
     })
 }
 
+fn div_by_2_decimal(buf: &mut Vec<u8>) {
+    let mut rem = 0u8;
+    let mut write = 0usize;
+    for i in 0..buf.len() {
+        let cur = rem * 10 + buf[i];
+        let q = cur / 2;
+        rem = cur % 2;
+        if write > 0 || q > 0 {
+            buf[write] = q;
+            write += 1;
+        }
+    }
+    buf.truncate(write);
+}
+
+/// NL02 / GD58: verifies that an unsuffixed base-10 integer literal `(-)?digits` (already checked
+/// to be in finite range of `ty`) can be represented in `ty` without rounding.
+pub fn ensure_exact_integer_digits_in_float(
+    digits: &str,
+    negative: bool,
+    ty: &Type,
+    span: Span,
+) -> Result<(), Diagnostic> {
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return Ok(());
+    }
+    if let Ok(mag) = digits.parse::<u128>() {
+        return ensure_exact_integer_in_float(mag, negative, ty, span);
+    }
+    let sign = if negative { "-" } else { "" };
+    match ty {
+        Type::Binary(bits) => {
+            let (prec_bits, suffix) = match bits {
+                16 => (11u32, "hf"),
+                32 => (24, "f"),
+                64 => (53, "lf"),
+                128 => (113, "qf"),
+                _ => unreachable!("binary float width checked"),
+            };
+            let mut buf: Vec<u8> = digits.bytes().map(|b| b - b'0').collect();
+            while buf.last().is_some_and(|d| d % 2 == 0) {
+                div_by_2_decimal(&mut buf);
+            }
+            let mut sig_bits = 0u32;
+            while !buf.is_empty() {
+                div_by_2_decimal(&mut buf);
+                sig_bits += 1;
+                if sig_bits > prec_bits {
+                    return Err(Diagnostic::of(
+                        DiagnosticKind::FloatLiteralInexact,
+                        format!(
+                            "integer literal '{sign}{digits}' cannot be represented in f{bits} without rounding"
+                        ),
+                        span,
+                    )
+                    .with_help(format!(
+                        "write '{sign}{digits}{suffix}' to round explicitly, or use a wider numeric type"
+                    )));
+                }
+            }
+            Ok(())
+        }
+        Type::Decimal(bits) => {
+            let (prec_digits, _, _, _) = decimal_format(*bits);
+            let suffix = match bits {
+                32 => "hm",
+                64 => "m",
+                128 => "qm",
+                _ => unreachable!("decimal float width checked"),
+            };
+            let trimmed = digits.trim_end_matches('0');
+            if trimmed.len() > prec_digits {
+                return Err(Diagnostic::of(
+                    DiagnosticKind::FloatLiteralInexact,
+                    format!(
+                        "integer literal '{sign}{digits}' cannot be represented in d{bits} without rounding"
+                    ),
+                    span,
+                )
+                .with_help(format!(
+                    "write '{sign}{digits}{suffix}' to round explicitly, or use a wider decimal type"
+                )));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// NL02 (D-71): verifies that an unsuffixed integer literal `(-)?mag` (already checked to be in
 /// finite range of `ty`) can be represented in `ty` (`Type::Binary` or `Type::Decimal`) without
 /// rounding.
@@ -935,6 +1025,49 @@ fn decimal_literal(text: &str, bits: u16, span: Span) -> Result<u128, Diagnostic
             (biased << coefficient_bits) | coefficient
         },
     )
+}
+
+/// Converts an unsuffixed wide integer literal's digits (`0x...`, `0b...`, or decimal) to decimal
+/// when it fits within 21,000 significant bits (above IEEE binary128/decimal128 limits). Returns
+/// `None` in O(N) time for larger radix literals so type checking can reject them without
+/// quadratic conversion (GD58).
+pub fn wide_radix_to_decimal(digits: &str) -> Option<String> {
+    let (radix, bits_per_digit, raw) = if let Some(hex) = digits.strip_prefix("0x") {
+        (16u64, 4usize, hex)
+    } else if let Some(bin) = digits.strip_prefix("0b") {
+        (2u64, 1usize, bin)
+    } else {
+        return Some(digits.to_owned());
+    };
+    let trimmed = raw.trim_start_matches('0');
+    if trimmed.is_empty() {
+        return Some("0".to_owned());
+    }
+    if trimmed.len().saturating_mul(bits_per_digit) > 21_000 {
+        return None;
+    }
+    let mut limbs: Vec<u64> = Vec::new();
+    for ch in trimmed.chars() {
+        let mut carry = u64::from(ch.to_digit(radix as u32)?);
+        for limb in &mut limbs {
+            let value = *limb * radix + carry;
+            *limb = value % 1_000_000_000;
+            carry = value / 1_000_000_000;
+        }
+        while carry > 0 {
+            limbs.push(carry % 1_000_000_000);
+            carry /= 1_000_000_000;
+        }
+    }
+    let Some((&head, rest)) = limbs.split_last() else {
+        return Some("0".to_owned());
+    };
+    let mut out = format!("{head}");
+    for &limb in rest.iter().rev() {
+        use std::fmt::Write;
+        let _ = write!(out, "{limb:09}");
+    }
+    Some(out)
 }
 
 #[cfg(test)]

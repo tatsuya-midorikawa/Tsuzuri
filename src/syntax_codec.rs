@@ -2348,6 +2348,10 @@ impl Wire for ExprKind {
                 out.tag("ExprKind", 1);
                 digits.put(out)
             }
+            WideInteger(digits) => {
+                out.tag("ExprKind", 63);
+                digits.put(out)
+            }
             Float(text, suffix) => {
                 out.tag("ExprKind", 2);
                 text.put(out)?;
@@ -2911,7 +2915,8 @@ impl Wire for ExprKind {
             62 => variant(input, |input| {
                 Ok(OptionalPipe(Box::get(input)?, Box::get(input)?))
             }),
-            63..=u8::MAX => Err(Invalid),
+            63 => variant(input, |input| Ok(WideInteger(Box::<str>::get(input)?))),
+            64..=u8::MAX => Err(Invalid),
         }
     }
 }
@@ -4084,6 +4089,9 @@ mod tests {
                 Box::new(body.clone()),
                 Box::new(body.clone()),
             )),
+            made(ExprKind::WideInteger(
+                "340282366920938463463374607431768211456".into(),
+            )),
             made(ExprKind::OptionalPipe(
                 Box::new(body.clone()),
                 Box::new(body.clone()),
@@ -4114,7 +4122,7 @@ mod tests {
             ("Kind", 2),
             ("TypeExprKind", 21),
             ("StringLiteral", 2),
-            ("ExprKind", 63),
+            ("ExprKind", 64),
             ("IndexComponent", 3),
             ("SelectHead", 3),
             ("PatternKind", 16),

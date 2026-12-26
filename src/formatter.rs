@@ -1527,6 +1527,7 @@ impl Canonical {
                 }
             }
             Integer(..)
+            | WideInteger(_)
             | BigInt(_)
             | Float(..)
             | String(_)

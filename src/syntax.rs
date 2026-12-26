@@ -935,6 +935,7 @@ impl Program {
                 ExprKind::Interpolated(interp) => interp.holes.iter().any(|h| in_expr(&h.value)),
                 ExprKind::Return(val) => val.as_deref().is_some_and(in_expr),
                 ExprKind::Integer(..)
+                | ExprKind::WideInteger(_)
                 | ExprKind::BigInt(_)
                 | ExprKind::Float(..)
                 | ExprKind::String(_)
@@ -2695,6 +2696,7 @@ impl Expr {
                 }
             }
             Integer(..)
+            | WideInteger(_)
             | BigInt(_)
             | Float(..)
             | String(_)
@@ -2910,6 +2912,7 @@ impl Expr {
                 }
             }
             Integer(..)
+            | WideInteger(_)
             | BigInt(_)
             | Float(..)
             | String(_)
@@ -2932,6 +2935,8 @@ impl Expr {
 #[derive(Clone, Debug)]
 pub enum ExprKind {
     Integer(u128, Option<String>),
+    /// An unsuffixed integer literal >= `2^128`, stored as base-10 digits (GD58).
+    WideInteger(Box<str>),
     /// `123I`: a bigint literal's digits, with any `0x`/`0b` prefix.
     BigInt(Box<str>),
     Float(String, Option<String>),
