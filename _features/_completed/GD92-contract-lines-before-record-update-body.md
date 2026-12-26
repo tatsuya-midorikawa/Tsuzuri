@@ -7,9 +7,9 @@
 | 優先度 | P2（誤ったコードは生成されず、コンパイルエラーになる。レコード更新を丸括弧で囲むか `let` で束縛すれば回避できる） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 関連 | [A21](A21-contracts-requires-ensures.md)（契約の行の構文。`{ }` の本体を対象外にした）, [C05](C05-record-update-syntax.md)（レコード更新の構文）, [GA80](../GA80-parenthesized-pattern-nested-negative-literal.md)（構文解析が有効なプログラムを拒否する別の不具合）, [GD03](../GD03-prove-pipes-tuple-equality-pattern-parameters.md)（C で、引数を分解パターンや `_` で書いた関数の契約の行を受理する）, [GD49](GD49-brace-first-indented-body-ends-early.md)（次の行が `{ … }` で始まる本体の終わりの判定を、`body_expression_inner` などの 3 か所で直す）。どちらも `contract_clauses` は変えないので、どの順に直してもよい。GD49 との組み合わせで要る確認は「対象外」に書く |
-| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 関連 | [A21](A21-contracts-requires-ensures.md)（契約の行の構文。`{ }` の本体を対象外にした）, [C05](C05-record-update-syntax.md)（レコード更新の構文）, [GA80](GA80-parenthesized-pattern-nested-negative-literal.md)（構文解析が有効なプログラムを拒否する別の不具合）, [GD03](../GD03-prove-pipes-tuple-equality-pattern-parameters.md)（C で、引数を分解パターンや `_` で書いた関数の契約の行を受理する）, [GD49](GD49-brace-first-indented-body-ends-early.md)（次の行が `{ … }` で始まる本体の終わりの判定を、`body_expression_inner` などの 3 か所で直す）。どちらも `contract_clauses` は変えないので、どの順に直してもよい。GD49 との組み合わせで要る確認は「対象外」に書く |
+| 親 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（`tsuzuri prove` の Lean 4・F* のモデルと比べるプログラムを書く途中で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md` 4568 行目が認める契約の書き方を受理する修正。言語仕様と診断コードは変えず、今受理されるプログラムの意味も変えない） |
@@ -150,7 +150,7 @@ $ tsuzuri check Main.tz
 - 契約の行の次の行がブロック `{ ... }` で、その後の同じ列に文が続く本体は、`E1033` のままにします。GD49 の修正の後は、契約の行がなければ、この形はインデントの本体になります。
 - ラムダの引数を分解パターンか `_` で書いた関数（`\(a, b) ->`、`\_ p ->`）の契約の行が `E1033` になる件は、[GD03](../GD03-prove-pipes-tuple-equality-pattern-parameters.md) の C で扱います。原因は `explicit_lambda`（`src/parse_control.rs:763-768`）です。
 - 契約のほかの不具合のうち、`prove` が契約の条件の除算とパターンの束縛を誤って翻訳する件は [GA66](GA66-prove-smt-contract-div-and-pattern-bind.md)、`prove` がジェネリック関数を報告なしに検査しない件は [GB06](GB06-prove-skips-generic-and-active-pattern-contracts.md)、反例の表示に SMT-LIB の項が出る件は [GD09](../GD09-prove-counterexample-values-and-precondition-traps.md) で扱います。
-- 構文解析のほかの不具合のうち、`match !e` などを `match!` と読む件は [GD94](../GD94-space-before-bang-read-as-computation-keyword.md)、`tsuzuri fmt` が受理される配置を拒否する件は [GC38](../GC38-fmt-refuses-accepted-layouts.md)、丸括弧の先頭の前置演算子の後ろに空白を入れる件は [GC51](../GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
+- 構文解析のほかの不具合のうち、`match !e` などを `match!` と読む件は [GD94](GD94-space-before-bang-read-as-computation-keyword.md)、`tsuzuri fmt` が受理される配置を拒否する件は [GC38](../GC38-fmt-refuses-accepted-layouts.md)、丸括弧の先頭の前置演算子の後ろに空白を入れる件は [GC51](../GC51-fmt-prefix-operator-in-parentheses.md) で扱います。
 
 ## 実装と検証（2026-12-26）
 

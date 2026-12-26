@@ -7,9 +7,9 @@
 | 優先度 | P2（`1 / 2.0`・`2 * 3.5`・`if c then 0 else 0.5` のような数値のコードがコンパイルエラーになる。ただし、拒否はコンパイル時に起きて誤ったコードは生成されず、`1.0` と書くか型注釈を付ければ回避できる） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | [NL02](NL02-unsuffixed-numeric-inference-symmetry-and-exactness.md)（サフィックス省略の対称推論を入れたチケット。型の決まった隣がある形だけを扱い、この形が残った）, [W44](W44-literal-constraint-error-location.md)（`no instance for Float<i32>` の文言を別のチケットの候補とした）, [A40](A40-reference-operands.md)（演算子の被演算子に参照を書けるようにしたチケット。その試行の経路 `a40_binary_inner` が、二項演算の検査順を同じ条件で決める） |
-| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 親 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 承認済み（2026-12-24、D-75）: 小数リテラルを含むグループは、メンバーの記述順によらず浮動小数点型（文脈がなければ `f64`）にし、グループの整数リテラルをその型の値にする。`tests/specs.rs` の `let x = 2 ** 0.5` の期待を変え、規則 `TYP-028` を足す |

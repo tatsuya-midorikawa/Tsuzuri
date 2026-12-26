@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
-| 関連 | [E01](E01-visibility.md)（`private`）, [E03](E03-hierarchical-modules.md)（階層モジュールとキー）, [E21](E21-own-union-beside-subdirectory-module.md)（同じ配置での `Union.Case` の解決。`case_path` だけを直した）, [M02](M02-objc-typed-message-send.md)（`objc_class`）, [W26](W26-com-objects-in-tsuzuri.md)（自分の `I.Methods` を同じ検索で見つける）, [GD87](../GD87-module-key-collision-between-path-and-namespace.md)（同じファイルの `canonical` の不具合。「対象外」を参照）, [GB46](../GB46-private-case-hides-own-active-pattern.md)（同じファイルの `case` が返す `E1022` のために、自分のアクティブパターンが見つからない不具合。「対象外」を参照） |
+| 関連 | [E01](E01-visibility.md)（`private`）, [E03](E03-hierarchical-modules.md)（階層モジュールとキー）, [E21](E21-own-union-beside-subdirectory-module.md)（同じ配置での `Union.Case` の解決。`case_path` だけを直した）, [M02](M02-objc-typed-message-send.md)（`objc_class`）, [W26](W26-com-objects-in-tsuzuri.md)（自分の `I.Methods` を同じ検索で見つける）, [GD87](GD87-module-key-collision-between-path-and-namespace.md)（同じファイルの `canonical` の不具合。「対象外」を参照）, [GB46](GB46-private-case-hides-own-active-pattern.md)（同じファイルの `case` が返す `E1022` のために、自分のアクティブパターンが見つからない不具合。「対象外」を参照） |
 | 親 | [PW15](../../_perfs/_completed/PW15-wave15-p1-borrow-checker-syntax-computations-and-incremental.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -264,7 +264,7 @@ let cex_private_bypass ()
 3. **`objc_class`（`:1414-1425`）を直します。**
    - `:1414` の検索にも `own_key` を使います。
    - `:1418` の `categories.get(path)` は、`self.canonical(module, path)` の結果で引きます。`searchable_path` に渡す名前と返す名前も、その結果にします。公開かどうかの検査と `in_sight_module` は残します。これで `Shop::Vault.Extras.description` と、`using Shop` を書いた `Vault.Extras.description` が通ります（MOD-002: "A public member MUST be reachable as `Module.member` from another module."）。
-   - [GD87](../GD87-module-key-collision-between-path-and-namespace.md) を先に直したときは、`canonical` の代わりに、GD87 が足す `declaration_key` で引きます。
+   - [GD87](GD87-module-key-collision-between-path-and-namespace.md) を先に直したときは、`canonical` の代わりに、GD87 が足す `declaration_key` で引きます。
 4. **同じ形の検索が残っていないことを確かめます。** `rg -n 'format!\("\{(module|requester)\}\.\{' src/check src/check.rs src/const_type_expr.rs` の各行で、名前の側に `.` を含む文字列が渡らないことを見ます。言語サーバーの `ModuleNames::resolve`（`src/lsp.rs`）は、`.` を含むパスに `None` を返すので変えません。
 5. **テストを足します。**
    - `tests/visibility.rs`（`suite_frontend` の `visibility` モジュール）: `rejects_private_names_from_other_modules`（`:192`）の隣に、再現 1 と V1〜V7 の拒否を足します。`analyze_modules` に `Shop.tz`・`Shop/Vault.tz`・`Main.tz` を渡し、コードと位置を確かめます。V1 と V4 の `namespace`・`using` は、`analyze_modules` の既定の名前空間が空であることに合わせて書きます。
@@ -312,9 +312,9 @@ let cex_private_bypass ()
 
 ## 対象外
 
-- `canonical` がモジュール `A` の `B.x` とモジュール `A::B` の `x` を同じ名前 `A.B.x` にする不具合は、[GD87](../GD87-module-key-collision-between-path-and-namespace.md) で直します。このチケットの不具合は `canonical` を通る前に起きるので、片方の修正でもう片方は直りません。どちらを先に直してもかまいません。表のキーをモジュールと宣言名の組に変える変更も含めません。
-- ほかのモジュールの `private` な case と同じ名前の、自分のアクティブパターンが `E1022` になる不具合は、[GB46](../GB46-private-case-hides-own-active-pattern.md) が `src/control.rs` の `pattern_case` で直します。無修飾の名前だけを扱い、`active_pattern` は変えないので、直す順序は問いません。
-- 型別名の右辺に書いた定数名が使う側のモジュールで解決される不具合は [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md)、括弧付きの長さの中の `Config.SIZE` の不具合は [GC33](../GC33-type-level-constant-expressions-rejected.md) で直します。
+- `canonical` がモジュール `A` の `B.x` とモジュール `A::B` の `x` を同じ名前 `A.B.x` にする不具合は、[GD87](GD87-module-key-collision-between-path-and-namespace.md) で直します。このチケットの不具合は `canonical` を通る前に起きるので、片方の修正でもう片方は直りません。どちらを先に直してもかまいません。表のキーをモジュールと宣言名の組に変える変更も含めません。
+- ほかのモジュールの `private` な case と同じ名前の、自分のアクティブパターンが `E1022` になる不具合は、[GB46](GB46-private-case-hides-own-active-pattern.md) が `src/control.rs` の `pattern_case` で直します。無修飾の名前だけを扱い、`active_pattern` は変えないので、直す順序は問いません。
+- 型別名の右辺に書いた定数名が使う側のモジュールで解決される不具合は [GD82](GD82-type-alias-length-constant-resolved-in-using-module.md)、括弧付きの長さの中の `Config.SIZE` の不具合は [GC33](GC33-type-level-constant-expressions-rejected.md) で直します。
 - `E1004`（`unknown record, union, or type alias 'Vault.Secret'`）に `Shop::Vault.Secret` の候補を表示する改善は含めません。
 
 ## 実装と検証（2026-12-25）

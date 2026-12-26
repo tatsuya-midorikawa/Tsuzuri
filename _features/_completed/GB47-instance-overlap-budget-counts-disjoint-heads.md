@@ -7,9 +7,9 @@
 | 優先度 | P2（`Iter`・`Map`・`Set` を使うプログラムでは、自作のイテレーターが 17 個で拒否される。診断は `std/Vec.tz` を指すので、利用者は原因を見つけられない。上限に届かない大きさでは起きない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | D08・C19・A14・NC19・PB08 |
-| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 親 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと照合するプログラムの列挙で B を見つけ、別の担当が最初から再現した。A は、その担当が B を確かめる途中で見つけ、起草のときに再現し直した。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様に書かれた数え方に合わせる修正で、上限の 1024 は変えない） |

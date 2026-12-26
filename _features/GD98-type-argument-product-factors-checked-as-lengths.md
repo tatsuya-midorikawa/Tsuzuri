@@ -8,7 +8,7 @@
 | 規模 | S |
 | 依存 | – |
 | 後続 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
-| 関連 | [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの長さと、積を読む腕を追加したチケット）, [D15](_completed/D15-fixed-point-decimal-primitives.md)（`fix64<S>` のスケール）, [GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md)（括弧付きの長さを持つ型別名に同じ形の積を渡すと、別名のパラメーターが置き換わらない欠陥を直す）, [GC33](GC33-type-level-constant-expressions-rejected.md)（型の中の定数式の欠陥を直す。`resolve_length` と `resolve_fixed_scale` の最後にある式全体の検査を前提にする）, [GD82](_completed/GD82-type-alias-length-constant-resolved-in-using-module.md)（型別名の右辺に書いた積の因子を、宣言元の定数の値に置き換える。置き換えた因子も `resolve_length` の `Tuple` の腕を通る）。どれも、先に直す順序の制約はない |
+| 関連 | [A45](_completed/A45-fixed-array-const-expr-length-and-byte-limit.md)（括弧付きの長さと、積を読む腕を追加したチケット）, [D15](_completed/D15-fixed-point-decimal-primitives.md)（`fix64<S>` のスケール）, [GD85](_completed/GD85-type-alias-parenthesized-length-parameter-substitution.md)（括弧付きの長さを持つ型別名に同じ形の積を渡すと、別名のパラメーターが置き換わらない欠陥を直す）, [GC33](_completed/GC33-type-level-constant-expressions-rejected.md)（型の中の定数式の欠陥を直す。`resolve_length` と `resolve_fixed_scale` の最後にある式全体の検査を前提にする）, [GD82](_completed/GD82-type-alias-length-constant-resolved-in-using-module.md)（型別名の右辺に書いた積の因子を、宣言元の定数の値に置き換える。置き換えた因子も `resolve_length` の `Tuple` の腕を通る）。どれも、先に直す順序の制約はない |
 | 親 | [PW24](../_perfs/PW24-wave24-p3-frontend-syntax-types-const-and-borrow-refinements.md) |
 | 状態 | todo |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
@@ -113,7 +113,7 @@ Q1〜Q12 の結果は、修正の後も変わってはいけません。
 | Q11 | P2 の型を `Row<(TWO * Foo.X)>` にする（`Foo` はない） | `E1002`（`unknown constant 'Foo.X'; a length is …`） |
 | Q12 | P8 の型を `fix64<(TWO * [i64])>` にする | `E1003`（`invalid scale for fix64<S>; …`） |
 
-Q6 の定数を負の値 `Lib.NEG2`・`Lib.NEG3` にした `Row<(Lib.NEG2 * Lib.NEG3)>` も、`E1005`（`constant 'Lib.NEG2' …`）で拒否されます。この形では `+ 0` を付ける回避策が使えません。式の中の修飾した定数名が `E1002` になるためです（[GC33](GC33-type-level-constant-expressions-rejected.md) の C）。
+Q6 の定数を負の値 `Lib.NEG2`・`Lib.NEG3` にした `Row<(Lib.NEG2 * Lib.NEG3)>` も、`E1005`（`constant 'Lib.NEG2' …`）で拒否されます。この形では `+ 0` を付ける回避策が使えません。式の中の修飾した定数名が `E1002` になるためです（[GC33](_completed/GC33-type-level-constant-expressions-rejected.md) の C）。
 
 ### 形式モデルでの反例
 
@@ -147,7 +147,7 @@ let product_sound (a b:int) : Lemma (LOk? (impl_product a b) ==> impl_product a 
 2. **`resolve_fixed_scale` も同じ方法で分けます**。`Named` の腕の `I64(val)`（`:11550-11561`）、`Length` の腕（`:11526-11537`）、`Tuple` の腕（`:11602-11612`）、`check_immediate_trap`（`:11623`）の後の範囲の検査が対象です。
 3. **次の方法は取りません**。
    - 因子の変換に `resolve_const_arg` を使う方法。この関数は宣言のない名前を認めないので、Q3 が `E1002` になります。型を因子に書いた Q9 と Q12 のコードも変わります。
-   - 構文解析で、名前だけの積を `ConstExpr` として読む方法。型引数の位置では、`(A * B)` がタプル型か長さの積かは、型の宣言を見るまで決まりません。[GC33](GC33-type-level-constant-expressions-rejected.md) の C を直す前にこの方法を取ると、Q6 も `E1002` になります。
+   - 構文解析で、名前だけの積を `ConstExpr` として読む方法。型引数の位置では、`(A * B)` がタプル型か長さの積かは、型の宣言を見るまで決まりません。[GC33](_completed/GC33-type-level-constant-expressions-rejected.md) の C を直す前にこの方法を取ると、Q6 も `E1002` になります。
 4. **範囲を超える長さが受理されないことを確かめます**。決まった値の積は、式全体の検査（`:11491-11512`）が検査します。R3 と Q4 のように、呼び出しで値が決まる積は、`validate_evaluated_lengths`（`src/const_type_expr.rs:1136-1248`）が検査します。Q4 の引数を `(0 - 2), 3` にすると、今も `E1005`（`fixed array length evaluates to -6, …`）になります。
 5. **テストを足します**。
    - `tests/fixed_arrays.rs`（`tests/suite_stdlib.rs` の `mod fixed_arrays`）の `integer_constants_name_lengths`（`:941`）の隣に、新しいテストを置きます。再現プログラムと P1〜P7 は、積を値のリテラルに書き換えたプログラム（P1 は `Grid<0>`、P5 は戻り値を `Row<6>`、P6 と P7 は `Row<0>`）と `llvm::emit_target`（`llvm::Entry::Console`）の結果が一致することを、`wasm` が `false` と `true` の両方で確かめます。今のコンパイラでも、積に `+ 0` を付けたプログラムとリテラルのプログラムの IR は、`build --emit llvm` の `-O0` で、ネイティブ（macOS arm64）と wasm32 のどちらも一致しました。R1〜R3 と Q7〜Q11 は、コードとメッセージ全体を比べます。Q1〜Q5 は、受理されることを確かめます。Q6 は `tsuzuri::analyze_modules` で 2 つのモジュールを渡します。
@@ -165,8 +165,8 @@ let product_sound (a b:int) : Lemma (LOk? (impl_product a b) ==> impl_product a 
 
 ## 対象外
 
-- 括弧付きの長さを持つ型別名（`type Padded<const N: i64> = [ubyte; (N + 4)]`）に `Padded<(A * B)>` を渡すと、別名のパラメーターが置き換わらない欠陥。[GD85](GD85-type-alias-parenthesized-length-parameter-substitution.md) で扱います。GD85 は `src/const_type_expr.rs` の置き換えを直し、`resolve_length` を変えません。
-- 式の中の修飾した定数名と、選ばれない分岐のトラップ。[GC33](GC33-type-level-constant-expressions-rejected.md) の C と B で扱います。
+- 括弧付きの長さを持つ型別名（`type Padded<const N: i64> = [ubyte; (N + 4)]`）に `Padded<(A * B)>` を渡すと、別名のパラメーターが置き換わらない欠陥。[GD85](_completed/GD85-type-alias-parenthesized-length-parameter-substitution.md) で扱います。GD85 は `src/const_type_expr.rs` の置き換えを直し、`resolve_length` を変えません。
+- 式の中の修飾した定数名と、選ばれない分岐のトラップ。[GC33](_completed/GC33-type-level-constant-expressions-rejected.md) の C と B で扱います。
 - 型の中の定数式の比較。[GC24](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md) と [GD79](GD79-type-level-comparison-operand-sort.md) で扱います。
 - 丸括弧で始まる型引数を 2 回読む構文解析の時間。[PR94](../_perfs/PR94-exponential-parenthesized-type-arguments.md) で扱います。PR94 の後も、名前だけの積は `Tuple` のままです。
 - `Simd.alignr` のオフセットの短絡評価。[GD97](GD97-simd-alignr-offset-folder-evaluates-both-operands.md) で扱います。

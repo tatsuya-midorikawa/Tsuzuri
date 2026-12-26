@@ -7,9 +7,9 @@
 | 優先度 | P2（`def` なら受理される関数の名前が、`pure` を付けただけで拒否される。`Array.init` の形（下の `plain`）を除き、ラムダで包むと避けられる。誤った値は出ない） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A19・A12・F09・F15・PR42・PR71 |
-| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 親 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの反例を調べる途中で、`def` と `pure def` だけが違うプログラムの出力を比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が使えると書いているコールバックを受理する修正で、言語の意味も文書の約束も変えない） |

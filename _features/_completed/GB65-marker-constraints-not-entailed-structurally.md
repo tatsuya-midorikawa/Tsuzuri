@@ -7,9 +7,9 @@
 | 優先度 | P2（`Copy<'a>` を要求する std の関数を、ジェネリックなインスタンスのメソッドから呼ぶだけで起きる。多くは制約を書き足せば避けられるが、避けられない形もある。コンパイル時に拒否されるので、誤った結果にはならない） |
 | 規模 | M |
 | 依存 | – |
-| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A06・F10 |
-| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 親 | [PW19](../../_perfs/_completed/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 状態 | done |
 | 起票 | 2026-12-23（ジェネリクスの特殊化を Lean 4 のモデルと比べる途中で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（文脈の制約から必ず成り立つ制約を認める修正で、受理するプログラムが増えるだけである） |
