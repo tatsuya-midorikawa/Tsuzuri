@@ -205,6 +205,7 @@ impl Classes {
             assign_instances: Vec::new(),
             assign_heads: BTreeMap::new(),
             iterator_instances: Vec::new(),
+            iterator_heads: BTreeMap::new(),
             operator_instances: Vec::new(),
             operator_heads: BTreeMap::new(),
             oei_classes: BTreeSet::new(),
@@ -1651,7 +1652,7 @@ impl Classes {
         let mut heads: BTreeMap<(usize, Option<HeadKey>), Vec<usize>> = BTreeMap::new();
         for (index, instance) in self.instances.iter().enumerate() {
             heads
-                .entry((instance.class, head_constructor(&instance.head)))
+                .entry((instance.class, overlap_head(&instance.head)))
                 .or_default()
                 .push(index);
         }
@@ -1790,7 +1791,7 @@ impl Classes {
                         module,
                         &instance.class,
                     )?;
-                    let key = head_constructor(&ty);
+                    let key = overlap_head(&ty);
                     let candidates: Vec<usize> = if key.is_some() {
                         [key, None]
                             .iter()
@@ -1982,7 +1983,7 @@ impl Classes {
                             &mut overlap_pairs,
                         )?;
                     }
-                    let lookup = key.filter(|_| !ty.contains_error());
+                    let lookup = head_constructor(&ty).filter(|_| !ty.contains_error());
                     if is_borrowed_arith {
                         let right_opt = (!is_neg).then(|| ty.clone());
                         self.insert_operator_template(OperatorInstanceTemplate {
@@ -2632,7 +2633,24 @@ impl Classes {
             &instance.class,
         )?;
 
-        for prev in &self.iterator_instances {
+        let self_key = overlap_head(&self_ty);
+        let candidates: Vec<usize> = if self_key.is_some() {
+            [self_key, None]
+                .iter()
+                .filter_map(|key| self.iterator_heads.get(key))
+                .flatten()
+                .copied()
+                .collect()
+        } else {
+            self.iterator_heads
+                .values()
+                .flat_map(|indices| indices.iter().copied())
+                .collect()
+        };
+        for prev in candidates
+            .into_iter()
+            .map(|idx| &self.iterator_instances[idx])
+        {
             *overlap_pairs += 1;
             if *overlap_pairs > 1024 {
                 return Err(Diagnostic::of(
@@ -2770,6 +2788,7 @@ impl Classes {
             methods.push((default_step_fn, vec![item_ty.clone(), self_ty.clone()]));
         }
 
+        let iterator_index = self.iterator_instances.len();
         self.iterator_instances.push(IteratorInstanceTemplate {
             self_ty: self_ty.clone(),
             item_ty: item_ty.clone(),
@@ -2778,9 +2797,13 @@ impl Classes {
             span: instance.class.span,
             origin: current_origin,
         });
+        self.iterator_heads
+            .entry(self_key)
+            .or_default()
+            .push(iterator_index);
         let head = Type::Tuple(vec![self_ty, item_ty]);
-        let key = head_constructor(&head);
-        let lookup = key.filter(|_| !head.contains_error());
+        let key = overlap_head(&head);
+        let lookup = head_constructor(&head).filter(|_| !head.contains_error());
         self.instances.push(InstanceTemplate {
             class: class_id,
             head,
