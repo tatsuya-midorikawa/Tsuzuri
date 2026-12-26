@@ -2072,6 +2072,52 @@ def main :: unit -> i32 = \\() ->
     assert.ok(!existsSync(join(cwd, "pwned")), "an argument is never run as shell code");
   }
 
+  // GC98: overlapping Process.run calls must neither kill the process with SIGPIPE nor leak SIG_IGN to children.
+  const processOverlap = program("process_overlap", `
+def run_script :: own string -> i64 -> i32 = \\script size ->
+    let! ran = Process.run "sh" ["-c", script] (Array.create size 10uy)
+    match ran with
+    | Result.Ok output -> output.code
+    | Result.Error _ -> -1
+
+def main :: unit -> i32 = \\() ->
+    let first = Job.spawn (Owned.function (\\() -> run_script "sleep 0.2" 0))
+    let! _ = Time.msleep 100
+    let second = run_script "sleep 0.4; exec 0<&-; sleep 0.2" 300000
+    do! IO.puts $"first {Job.wait first}, second {second}"
+    0
+`);
+  const processSigpipeInherit = program("process_sigpipe_inherit", `
+def probe :: unit -> string = \\() ->
+    let! ran = Process.run "bash" ["-c", "yes | head -n 1 >/dev/null; printf %s \${PIPESTATUS[0]}"] []
+    Result.get (Os.decode (Result.get ran).stdout)
+
+def sleep_for :: own string -> bool = \\seconds ->
+    let! ran = Process.run "sleep" [seconds] []
+    Result.is_ok ran
+
+def main :: unit -> i32 = \\() ->
+    do! IO.puts $"alone: {probe ()}"
+    let first = Job.spawn (Owned.function (\\() -> sleep_for "0.4"))
+    let! _ = Time.msleep 100
+    do! IO.puts $"during another call: {probe ()}"
+    let second = Job.spawn (Owned.function (\\() -> sleep_for "0.6"))
+    let _ = Job.wait first
+    let _ = Job.wait second
+    do! IO.puts $"after both calls: {probe ()}"
+    0
+`);
+  for (const optimization of optimizations) {
+    assert.deepEqual(lines(run(processOverlap(optimization), scratch("process_overlap", optimization))), [
+      "first 0, second 0",
+    ]);
+    assert.deepEqual(lines(run(processSigpipeInherit(optimization), scratch("process_sigpipe_inherit", optimization))), [
+      "alone: 141",
+      "during another call: 141",
+      "after both calls: 141",
+    ]);
+  }
+
   // 18. The same programs on the WASI host (--wasm-host wasi), run by Node's WASI with the case directory preopened as /work.
   // Native and WASI runs of one program must agree on every result except the system's own error codes.
   const wasiHost = resolve("tests/os-wasi-host.mjs");

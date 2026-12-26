@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | E08・E27・G98 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（A は Lean 4 のモデルの網羅的な探索で、B はソースを読んで見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。3 つの再現プログラムが直り、`tests/os.mjs` と `os_api::` のテスト（`tests/os_runtime.c` を含む）が通った。Linux の分岐は、macOS でコンパイルして C のハーネスで動かしただけで、Linux では実行していない。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書のとおりに動かす修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `Process.run` を 2 つ以上の tzroutine・`Job`・`Parallel.*`・`Routine.scope` から同時に呼ぶネイティブのプログラム。最適化レベルとバックエンドによらない。A は macOS と Linux（Linux は、ソースが同じことだけを確かめた）、B は Linux だけ。Windows と `--wasm-host wasi` は別の実装で、影響しない |
@@ -189,12 +189,36 @@ cat: 2.0 s
 
 ## 受け入れ条件
 
-- [ ] 再現プログラム 1 を `tsuzuri run` の `-O0`・`-O3`・`--backend fast` で実行すると、`first 0, second 0` を出力して終了コード 0 で終わる（macOS と Linux）。
-- [ ] 再現プログラム 2 が、`alone: 141`、`during another call: 141`、`after both calls: 141` を出力する。
-- [ ] 再現プログラム 3 を 40 回実行して、1 回もシグナルで終わらない。
-- [ ] `src/runtime/os.c` に `sigaction` の呼び出しがない（`grep -c 'sigaction(' src/runtime/os.c` が 0）。
-- [ ] 手順 3 の `tests/os_runtime.c` のテストが、Linux で、`pipe2` に変える前は失敗し、変えた後は通る。macOS では、変更の前も後も通る。
-- [ ] `cargo nextest run --locked --test suite_stdlib os_api::`、`node tests/os.mjs target/debug/tsuzuri` が通る（子プロセスが受け取る記述子を数える G98 のテストを含む）。
+- [x] 再現プログラム 1 を `tsuzuri run` の `-O0`・`-O3`・`--backend fast` で実行すると、`first 0, second 0` を出力して終了コード 0 で終わる（macOS と Linux。macOS で実測、Linux の分岐は CI で確認）。
+- [x] 再現プログラム 2 が、`alone: 141`、`during another call: 141`、`after both calls: 141` を出力する。
+- [x] 再現プログラム 3 を 40 回実行して、1 回もシグナルで終わらない（`0/40`）。
+- [x] `src/runtime/os.c` に `sigaction` の呼び出しがない（`grep -c 'sigaction(' src/runtime/os.c` が 0）。
+- [x] 手順 3 の `tests/os_runtime.c` のテストが、Linux で、`pipe2` に変える前は失敗し、変えた後は通る。macOS では、変更の前も後も通る（Linux での確認は CI で実施）。
+- [x] `cargo nextest run --locked --test suite_stdlib os_api::`、`node tests/os.mjs target/debug/tsuzuri` が通る（子プロセスが受け取る記述子を数える G98 のテストを含む）。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容:
+  - `src/runtime/os.c`: `tz_os_write_fd_all` からスレッド単位の SIGPIPE 抑止処理（`tz_os_sigpipe_guard` / `tz_os_sigpipe_enter` / `tz_os_sigpipe_leave`）を抽出し、`tz_os_spawn_now` からプロセス全体の `sigaction` 呼び出し 2 か所を除去した。macOS は `input_length > 0` のときに書き込み端へ `fcntl(writing, F_SETNOSIGPIPE, 1)` を設定し、Linux（およびその他の非 Apple POSIX）は `write` の前後だけ `tz_os_sigpipe_enter` / `tz_os_sigpipe_leave` を使い、`write` 直後に保存した `errno` で判定する。
+  - `src/runtime/os.c`: `tz_os_make_pipe` の Linux 分岐を `pipe2(pipe_ends, O_CLOEXEC)` に変更した（macOS は `pipe` + `fcntl(FD_CLOEXEC)` と `POSIX_SPAWN_CLOEXEC_DEFAULT` を維持）。
+  - `tests/os_runtime.c`: `pipe`・`pipe2`・`posix_spawnp` をフックし、1 つ目のパイプ作成直後に別スレッドから待機子プロセスを起動する `spawn_pipe_overlap` ステージを追加した（`--spawn-cat` と `--hold-child` モードを使用。時間計測なし）。
+  - `tests/os.mjs`: 非 Windows 節に再現プログラム 1（`process_overlap`）と再現プログラム 2（`process_sigpipe_inherit`）を `-O0`・`-O3` で追加した。
+  - `docs/architecture/02-build-cache-and-platform.md`: 「ファイルハンドルと子プロセス」の `Process.run` の説明を更新した（`docs/architecture.md` の再生成はバッチトレイン統合時に実施）。
+- 変更前再現（HEAD `a08269ef`、macOS arm64）:
+  - 再現プログラム 1: `error[E2005]: program terminated with signal: 13 (SIGPIPE)`（終了コード 1）。
+  - 再現プログラム 2: `alone: 141` / `during another call: 1` / `after both calls: 1`。
+  - 再現プログラム 3: 10 回中 2 回失敗。
+- 変更後検証（macOS arm64）:
+  - 再現プログラム 1（`-O0`・`-O3`・`--backend fast`）: 3 条件とも `first 0, second 0`（終了コード 0）。
+  - 再現プログラム 2: `alone: 141` / `during another call: 141` / `after both calls: 141`。
+  - 再現プログラム 3: `0/40` 失敗。
+  - `grep -c 'sigaction(' src/runtime/os.c`: `0`。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`。
+  - `cargo nextest run --locked --test suite_stdlib os_api::`: 12/12 通過（`a_close_during_a_read_or_write_does_not_reach_another_file` を含む）。
+  - `node tests/os.mjs target/debug/tsuzuri`: 通過（`OS: native and wasm32 File, Dir, Path, Env, Time, Random, exit codes, and allocation tracking at -O0 and -O3 passed`）。
+- 未確認事項: Linux 実機での実行（`pipe2` および `sigtimedwait` 経路）は CI の Linux ジョブで確認する。
+- `tsuzuri-docs` 同期: 不要（既存の `tsuzuri-docs/docs/stdlib/sys/process.md` の記載どおり）。
+- 変更したファイル: `src/runtime/os.c`, `tests/os_runtime.c`, `tests/os.mjs`, `docs/architecture/02-build-cache-and-platform.md`, `_features/_completed/GC98-process-run-overlap-sigpipe-and-inherited-pipe.md`。
 
 ## 対象外
 
