@@ -474,6 +474,45 @@ export def rule_pass_capturing :: i64 -> i64 = \p ->
     let f = Shapes.Rule.pass (ref rule) (\n -> n * p + k)
     f 3
 
+// GD06 (D-75): a dyn method runs all stages only once the declared arguments are supplied.
+record StageRule { rate: i64 }
+
+instance Shapes.Staged<StageRule> {
+    fn step rule log =
+        let old = Atomic.load log
+        Atomic.store log (old * 10 + 1)
+        let r = rule.rate
+        \amount -> amount * r
+}
+
+def stage_second :: ref Atomic<i64> -> i64 -> i64 = \log n ->
+    let old = Atomic.load log
+    Atomic.store log (old * 10 + 2)
+    n
+
+export def gd06_stage_order :: i64 -> i64 = \_ ->
+    let rec_log = Atomic.create 0i64
+    let dyn_log = Atomic.create 0i64
+    let plain = StageRule { rate: 10 }
+    let boxed: dyn Shapes.Staged = Dyn.of (StageRule { rate: 10 })
+    let rf = Shapes.Staged.step (ref plain) (ref rec_log)
+    let df = Shapes.Staged.step (ref boxed) (ref dyn_log)
+    let r1 = Atomic.load (ref rec_log)
+    let d1 = Atomic.load (ref dyn_log)
+    let _ = rf 1
+    let _ = rf 2
+    let _ = df 1
+    let _ = df 2
+    let r2 = Atomic.load (ref rec_log)
+    let d2 = Atomic.load (ref dyn_log)
+    Atomic.store (ref rec_log) 0
+    Atomic.store (ref dyn_log) 0
+    let _ = Shapes.Staged.step (ref plain) (ref rec_log) (stage_second (ref rec_log) 1)
+    let _ = Shapes.Staged.step (ref boxed) (ref dyn_log) (stage_second (ref dyn_log) 1)
+    let r3 = Atomic.load (ref rec_log)
+    let d3 = Atomic.load (ref dyn_log)
+    r1 * 100000000 + d1 * 10000000 + r2 * 1000000 + d2 * 10000 + r3 * 100 + d3
+
 // native only: the exports below spawn a tzroutine, which WebAssembly runs only with --wasm-feature jspi.
 
 // A29: a tzroutine sends a Send dyn value through an unbuffered channel, and the caller receives it.

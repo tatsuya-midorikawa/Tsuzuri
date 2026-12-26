@@ -37,3 +37,7 @@ class View<'a> {
 class Host<'a> {
     def tag_dyn :: ref 'a -> own dyn (View, Copy) -> i64 -> i64
 }
+
+class Staged<'a> {
+    def step :: ref 'a -> ref Atomic<i64> -> i64 -> i64
+}
