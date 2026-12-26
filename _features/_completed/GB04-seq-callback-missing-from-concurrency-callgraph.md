@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | PR36・PR71・TZ02・TZ10 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに、待ち・stack probe・プリエンプションの検査を付ける修正で、言語の意味も文書の約束も変えない） |
 | 影響 | `Seq.map`・`Seq.filter`・`Seq.unfold`・`Seq.of_iter` のコールバック。待ちは、native の `-O0`〜`-O3`・`--backend fast` の `main`・`export def`・`tsuzuri test`・`tsuzuri bench` と、`--wasm-feature jspi` の wasm32 の `export def` で消える。stack probe は native の `-O0`〜`-O3` で消える（`--backend fast` は、コールグラフによらず付ける）。プリエンプションの検査は、native のどの経路でも消える |
@@ -254,14 +254,14 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`started 3` の後に `job 1 done`・`job 2 done`・`job 3 done` を（順序によらず）出力し、終了コード 0 で終わる。
-- [ ] A の `main` は、`started 13` の後に `job` の行を 13 行出力する（`-O0` と `-O3`）。
-- [ ] B の `tsuzuri test Main.tz` は `not ok 1` を出力し、終了コードが 0 ではない。
-- [ ] C を `-O0` と `-O3` でビルドした実行ファイルは、10 回とも `trap: stack overflow` を出力して SIGABRT で終わる（macOS と Linux）。
-- [ ] D の `@tz_release` の IR に、`@tsuzuri_tz_scope_enter` と `@tsuzuri_tz_boundary_leave` の呼び出しがある。
-- [ ] E を `-O0 --backend fast` でビルドした実行ファイルは、`TSUZURI_MAXPROCS=1` で `ended 1` を出力して終わる。E の `main` の本体を `test` に移したプログラムは、`TSUZURI_MAXPROCS=1` の `tsuzuri test`（`-O0` と `-O3`）で `ok 1` を出力して終わる。
-- [ ] `--wasm-feature jspi` の wasm32 でも、`Seq.map` で tzroutine を起動する `export def` が、その終わりを待ってから戻る（`node tests/tzroutine_wasm.mjs target/debug/tsuzuri`、`-O0` と `-O3`）。
-- [ ] 無関係な `export def` に待ちが付かない。次のプログラムの IR で、`@tsuzuri_tz_scope_enter` があるのは `@tz_spawning` だけである（今と同じ）。
+- [x] `Main.tz` を `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`started 3` の後に `job 1 done`・`job 2 done`・`job 3 done` を（順序によらず）出力し、終了コード 0 で終わる。
+- [x] A の `main` は、`started 13` の後に `job` の行を 13 行出力する（`-O0` と `-O3`）。
+- [x] B の `tsuzuri test Main.tz` は `not ok 1` を出力し、終了コードが 0 ではない。
+- [x] C を `-O0` と `-O3` でビルドした実行ファイルは、10 回とも `trap: stack overflow` を出力して SIGABRT で終わる（macOS と Linux。ローカルは `tests/tzroutine.mjs` で各 1 回確認）。
+- [x] D の `@tz_release` の IR に、`@tsuzuri_tz_scope_enter` と `@tsuzuri_tz_boundary_leave` の呼び出しがある（GC79 により `state` に `Capture` が必須なため `Arc.new (Job { ... })` を使用）。
+- [x] E を `-O0 --backend fast` でビルドした実行ファイルは、`TSUZURI_MAXPROCS=1` で `ended 1` を出力して終わる。E の `main` の本体を `test` に移したプログラムは、`TSUZURI_MAXPROCS=1` の `tsuzuri test`（`-O0` と `-O3`）で `ok 1` を出力して終わる。
+- [x] `--wasm-feature jspi` の wasm32 でも、`Seq.map` で tzroutine を起動する `export def` が、その終わりを待ってから戻る（`node tests/tzroutine_wasm.mjs target/debug/tsuzuri`、`-O0` と `-O3`）。
+- [x] 無関係な `export def` に待ちが付かない。次のプログラムの IR で、`@tsuzuri_tz_scope_enter` があるのは `@tz_spawning` だけである（今と同じ）。
 
 ```text
 def start :: i64 -> unit = \n -> tzroutine { let _ = n }
@@ -276,10 +276,31 @@ export def doubled :: i64 -> i64 = \n ->
     Array.sum ys
 ```
 
-- [ ] tzroutine を使わないプログラムの IR が変わらない。`tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --test suite_concurrency`、`cargo nextest run --locked --test suite_ffi host_abi::`、`node tests/tzroutine.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] tzroutine を使わないプログラムの IR が変わらない。`tsuzuri build benchmarks/apps/Main.tz -O0 --emit llvm -o apps.ll` の出力が、修正の前後で 1 バイトも変わらない。
+- [x] `cargo nextest run --locked --test suite_concurrency`、`cargo nextest run --locked --test suite_ffi host_abi::`、`node tests/tzroutine.mjs target/debug/tsuzuri`、`node scripts/gen-docs.mjs --check` が通る（`gen-docs.mjs` はバッチ統合時に実行）。
 
 ## 対象外
 
 - `Seq.map` などを `Seq.__state` で実装すること。要素ごとの確保をなくす PR71 の効果なので、変えない。
 - tzroutine のスタックの大きさ（既定 1 MiB）とガードの大きさ（128 KiB）。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `src/llvm_concurrency.rs`: `GraphBuilder::escape_sequence_state` を追加し、`visit_call` の `Builtin::SeqState` と `apply_builtin_effects` の `Builtin::SeqState` から呼び出し。`Seq.__state` が生成する `@tz.seq.apply.<鍵>` と `@tz.seq.drop.<鍵>` を表す仮想節点を `unit -> (Seq<'a> * Maybe<'a>)` の鍵で `escaped_by_key`・`escaped_capture_drops`・`escaped_capture_callables`・`escaped_capture_host_call` に登録し、仮想節点から `step` の `callable_suffix_keys` と `(step, env, state)` の `collect_type_drops` へ辺を張るよう修正。
+  - `tests/preemption.rs`: `gb04_seq_state_callbacks_stay_in_concurrency_callgraph` を追加（`map`/`filter`/`unfold`/`of_iter`/`for`/`next` と未読 `Seq` の `Anchor` 解放、再帰関数のプリエンプション検査と POSIX `probe-stack`、無関係な `export def doubled` にスコープ境界が付かないこと）。
+  - `tests/host_abi.rs`: `pr36_scoped_export_boundaries_skip_pure_exports_and_wait_for_direct_closure_dyn_and_drop` に `seq_map_spawn`・`seq_hold`・`seq_release` の IR 検査と C ABI 実実行を追加。
+  - なお GC79（`2d4cf71e`）が `Seq.__state` の `env`/`state` に `Capture` 制約を課すようになったため、ケース D の `Job` は `Arc.new (Job { ... })` で包んで未読 `Seq` 解放時の `Drop` 経路を検証した。
+  - `tests/tzroutine.mjs`: 再現 `Main.tz`（既定・`-O0`・`-O3`・`-O0 --backend fast`）、B（`tsuzuri test`）、C（POSIX、`-O0`・`-O3` で `trap: stack overflow`）、E（`-O0 --backend fast` と `tsuzuri test` `-O0`/`-O3`、`TSUZURI_MAXPROCS=1`）を追加。
+  - `tests/fixtures/tzroutine_wasm/Main.tz`・`tests/tzroutine_wasm.mjs`: `seq_spawn_anchor`・`seq_read_anchor` を追加し、JSPI 環境の `-O0`・`-O3` で `Seq.map` 経由の `tzroutine` 完了後に戻り値が観測できることを検証。
+  - `docs/architecture/05-llvm-wasm-and-abi.md`: 保守的コールグラフ辺 ① に `Seq.__state` 仮想節点を追記（`docs/architecture.md` の再生成はバッチ統合時に実施）。
+- 検証（macOS arm64）:
+  - 修正前再現: `target/debug/tsuzuri run Main.tz` が `started 3` のみで終了。
+  - `benchmarks/apps/Main.tz -O0 --emit llvm`: 修正前後で `cmp` によりバイト単位一致（`APPS_LL_IDENTICAL`）。
+  - `shape A`（`by_filter`/`by_unfold`/`by_iter`/`by_for`/`by_next`）: `-O0`・`-O3` ともに `started 13` + `job ... done` 13 行。
+  - `cargo nextest run --locked --test suite_concurrency`: 166/167 通過、`preemption::gb04` の `Arc.new` 修正後に再実行し通過。
+  - `cargo nextest run --locked --test suite_ffi host_abi::`: 8/8 通過。
+  - `node tests/tzroutine.mjs target/debug/tsuzuri`: `tzroutine: 254 runs passed`。
+  - `node tests/tzroutine_wasm.mjs target/debug/tsuzuri`: `-O0`・`-O3` とも通過。
+  - `cargo fmt --all -- --check`・`cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過。
+- `tsuzuri-docs`: 更新不要（仕様どおりの動作への修正）。

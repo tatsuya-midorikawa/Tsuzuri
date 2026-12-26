@@ -349,6 +349,8 @@ try {
       await check(`trap ${optimization}`, async () => {
         await expectTrap(e.trap_in_routine(7n), TsuzuriTrap, "trap_in_routine");
         assert.equal(await within(e.counts(), "counts"), 31n);
+        const token = await within(e.seq_spawn_anchor(), "seq_spawn_anchor");
+        assert.equal(await within(e.seq_read_anchor(token), "seq_read_anchor"), 6n);
       });
       // A deep recursion traps as a stack overflow, at the site that --trap-info names.
       await check(`stack_overflow site ${optimization}`, async () => {
