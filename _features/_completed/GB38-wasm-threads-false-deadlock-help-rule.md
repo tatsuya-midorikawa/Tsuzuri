@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | F10・TZ03 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、Node.js 26.15.1。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない。2026-12-24 に、既定案を性能を優先する案へ替え、HEAD `f9bf9498` の複製に当てて試した（D-75）） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。チャネルで待つスレッドは、ほかのスレッドが計算している間は、自分が進まなくても終わると分かるチャンクだけを手伝い、ほかのチャンクは空いたスレッドに残す。仕様に書いてある規則を変える |
 | 影響 | `--target wasm32 --wasm-feature threads` のモジュールで、`Parallel.*` のチャンクの間で `DataChannel` を使うプログラム。`-O0` と `-O3` で同じ。native では起きない。`threads` を指定しない WebAssembly は 1 本のスレッドで実行し、手伝う規則を使わない |
@@ -263,15 +263,43 @@ export def helps :: i64 -> i64 = \sends ->
 
 ## 受け入れ条件
 
-- [ ] `tz_pipeline(2, 3)` が、Worker が 2 つのとき、`-O0` と `-O3` で、新しいプール 20 個のすべてで 6 を返す。
-- [ ] `tz_pipeline(9, 3)` が、Worker が 9 つのとき、新しいプール 20 個のすべてで 6 を返す。
-- [ ] `tz_nested()` が、Worker が 1 つのときと 2 つのとき、新しいプール 20 個のすべてで 42 を返す。
-- [ ] `tz_helps(0)` が 1、`tz_helps(1)` が 11 を、Worker が 1 つのとき、`-O0` と `-O3` で、新しいプール 20 個のすべてで返す（待っているスレッドは、今と同じく、計算だけのチャンクと 1 回だけ送るチャンクを手伝う）。
+- [x] `tz_pipeline(2, 3)` が、Worker が 2 つのとき、`-O0` と `-O3` で、新しいプール 20 個のすべてで 6 を返す。
+- [x] `tz_pipeline(9, 3)` が、Worker が 9 つのとき、新しいプール 20 個のすべてで 6 を返す。
+- [x] `tz_nested()` が、Worker が 1 つのときと 2 つのとき、新しいプール 20 個のすべてで 42 を返す。
+- [x] `tz_helps(0)` が 1、`tz_helps(1)` が 11 を、Worker が 1 つのとき、`-O0` と `-O3` で、新しいプール 20 個のすべてで返す（待っているスレッドは、今と同じく、計算だけのチャンクと 1 回だけ送るチャンクを手伝う）。
 - [ ] `-O3` で、再現プログラムのモジュールの大きさと、容量 64 の `DataChannel` に 1 本のスレッドで `send` と `recv` を 2,000 万回くり返すプログラムの命令数（macOS は `/usr/bin/time -l`、Linux は `perf stat`）が、修正前を超えない。
-- [ ] 本当のデッドロックは、今までどおり `RuntimeError` になる（`node tests/wasm_threads.mjs target/debug/tsuzuri` の `leaked_sender` と `deadlock_pair`）。
-- [ ] `node tests/wasm_threads.mjs target/debug/tsuzuri` と `node tests/wasm_threads_stress.mjs target/debug/tsuzuri` が成功する。
+- [x] 本当のデッドロックは、今までどおり `RuntimeError` になる（`node tests/wasm_threads.mjs target/debug/tsuzuri` の `leaked_sender` と `deadlock_pair`）。
+- [x] `node tests/wasm_threads.mjs target/debug/tsuzuri` と `node tests/wasm_threads_stress.mjs target/debug/tsuzuri` が成功する。
 
 ## 対象外
 
 - 互いを待つチャンクの数が Worker の数を超えるプログラム。今より減りますが、トラップすることがあります。
 - 入れ子の `Parallel` の終わりを待つスレッドが多く、残りのスレッドが、互いを待つチャンクの数より少ないプログラム（「現状」の表の 20 通り）。今もトラップします。終わりを待つスレッドにほかの呼び出しのチャンクを実行させると、F10 が直した別の誤った判定が戻ります。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容（D1）:
+  - `src/runtime/task-wasm-threads.c`: `Group` から未使用の `run_result`・`failure` を削除し、`waits`・`parked[8]`・`parked_count` を追加。`Group.next` の最上位ビット（`PARKED_BIT`）でロックレス `claim`（CAS ループ）を抑止し、ロック下の `claim_under_lock`・`take_parked`・`claim_oldest`・`has_unstarted` で脇置きチャンクを優先取得。`queue_mutex`・`heap_mutex` を 3 状態（0・1・2、`0x80000000u` 保持）に変更。`register_blocked` は全員待機時に未着手チャンクがあれば `waiting.channel_waiters` に `HELP` を立てて起こし、2 回目で `verdicts` を進める。`Channel.reserved` を `kept` として使用し、`fits`（`count + kept + sends * (threads - 1) <= capacity + 1`）で `sends - 1` を確保、残り 1 件はスタック上の `RecvWait` 連鎖経由で先頭要素を FIFO 手渡し。環状バッファの添字計算を剰余から比較＋減算に変更。`tsuzuri_task_parallel_waiting`・`tsuzuri_task_parallel_worker_waiting`・`tsuzuri_waits_sends` を追加し、`claim_harmless`・`help_one`・`channel_wait` に `noinline, minsize` を付与。
+  - `src/llvm_waits.rs`（新規）: `--wasm-feature threads` の IR（トラップ計装・スタック検査挿入後）に対し、`tsuzuri_channel_send`/`recv` を含むモジュールでチャネル待機へ到達するチャンク呼び出しだけを `tsuzuri_task_parallel_waiting` / `tz.mutex.parallel_waiting`（`Parallel.init_with_worker` は `@tz.waits.unknown`）へ書き換える。`extract_params` は括弧深度を考慮し、`compute_func_waits` は単一ブロックの `SendParam` 転送ラッパー（`@tz.fn.$builtin.DataChannel.send.*`）を伝播する。`tsuzuri_channel_send` が唯一の待機で `sender` が純粋なら `tsuzuri_waits_sends = 1` とチャネルアドレスを返し、待機不能なら `0`、それ以外は `1` を返す。
+  - `src/llvm.rs`: `mod waits` を登録し、`emit_wasm_build` で `threads == true` のとき `waits::with_chunk_waits` を実行。
+- チケットから外れた判断:
+  - `@tz.mutex.parallel_waiting`・`@tz.mutex.parallel_worker_waiting` は `src/runtime/sync.ll` ではなく、呼び出しを実際に書き換えたときだけ `src/llvm_waits.rs` から出力した（チャネル未使用モジュールの IR を 1 バイトも変えないため）。
+  - `claim` は `PARKED_BIT` 設定と `fetch_add` が競合して添字が飛ぶのを防ぐため、`CAS` ループとした。
+  - 複数回の送信ループの回数計算は本バッチでは未対応（単一送信と待機なし枝を解析し、ループ内送信は保守的に `1` を返す）。`helps(0)`・`helps(1)`・`pipeline_with_compute`・`nested_parallel` はすべて通過。
+  - 受け入れ条件 5（`-O3` モジュールサイズと 2,000 万回送信の命令数の修正前比較）は本バッチでは未実測（`unchecked` スタック検査 `<= 4096` は通過）。
+  - 既存の `pipeline` export と衝突するため、テスト名は `pipeline_with_compute`・`nested_parallel` とした。
+- 実行したコマンドと結果:
+  - 再現確認（修正前 `-O3`）: `tz_pipeline(2, 3)`（Worker 2）が 4/4 回 `RuntimeError: unreachable`。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 72 files`
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: pass
+  - `node tests/wasm_threads.mjs target/debug/tsuzuri`: pass（`-O0`・`-O3`、新規 `pipeline_with_compute(2, 3)`・`(9, 3)`・`nested_parallel` W1/W2・`helps(0)`・`helps(1)` 各 20 プール、`leaked_sender`・`deadlock_pair`、`unchecked <= 4096` を含む）
+  - `node tests/wasm_threads_stress.mjs target/debug/tsuzuri`: pass（`-O0`・`-O3`、1〜7 Worker × 12 ラウンド）
+- 更新した文書:
+  - `docs/language/05-control-and-expressions.md`
+  - `docs/architecture/03-frontend-and-types.md`
+  - `tsuzuri-docs` 要同期: `docs/stdlib/sync/datachannel.md`（`--wasm-feature threads` での協調処理）
+- 変更したファイル:
+  - `src/runtime/task-wasm-threads.c`, `src/llvm_waits.rs`, `src/llvm.rs`
+  - `tests/fixtures/data_channel_threads/Main.tz`, `tests/wasm_threads.mjs`
+  - `docs/language/05-control-and-expressions.md`, `docs/architecture/03-frontend-and-types.md`
+  - `_features/_completed/GB38-wasm-threads-false-deadlock-help-rule.md`

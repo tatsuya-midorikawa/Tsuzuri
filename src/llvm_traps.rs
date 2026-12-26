@@ -595,7 +595,9 @@ pub(super) fn instrument_with(
             "@tsuzuri_test_count",
             "@tsuzuri_test_run",
             "@tsuzuri_task_parallel",
+            "@tsuzuri_task_parallel_waiting",
             "@tsuzuri_task_parallel_worker",
+            "@tsuzuri_task_parallel_worker_waiting",
             "@tsuzuri_mutex_lock",
             "@tsuzuri_mutex_unlock",
             "@tsuzuri_mutex_parallel_ok",
@@ -615,6 +617,7 @@ pub(super) fn instrument_with(
             !external.contains(*name)
                 && !name.starts_with("@__")
                 && !name.starts_with("@tz.parallel.chunk.")
+                && !name.starts_with("@tz.waits.")
                 && !name.starts_with("@tz.domain.thunk.")
                 // TZ02: the tzroutine runtime calls these as `void (*)(void *)`.
                 && !name.starts_with("@tz.tzroutine.start.")
