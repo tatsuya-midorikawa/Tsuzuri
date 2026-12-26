@@ -627,7 +627,15 @@ impl Parser<'_> {
                 }
             }
         }
-        let result = result.unwrap_or(self.make(ExprKind::Unit, self.current().span, 1)?);
+        let result = result.unwrap_or(self.make(
+            ExprKind::Unit,
+            Span {
+                start: self.previous_end,
+                end: self.previous_end,
+                source: start.source,
+            },
+            1,
+        )?);
         let depth = bindings
             .iter()
             .map(Binding::depth)

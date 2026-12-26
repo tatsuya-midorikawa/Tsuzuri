@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | G13・G22 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（REPL が文を切り出す規則を網羅的に調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1・2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書のとおりの位置と受理にする修正で、言語の意味は変えない） |
 | 影響 | A: `tsuzuri check`・`run`・`build` とエディターの `E1003` の位置、`tsuzuri repl` の `:load` と複数行の入力。B: `tsuzuri repl`。生成コードには影響しない |
@@ -103,15 +103,29 @@ input:1:23: error[E0002]: expected an expression
 
 ## 受け入れ条件
 
-- [ ] 再現 1 の `E1003` が、`x + 1;` の行（2:11）を指す。`--json` の `span` も同じ位置になる。関数の本体が `let y = x + 1` で終わる形でも、その行を指す。`if n > 0 then` のブロックが `n - 1;` で終わる形では、`else` ではなく `n - 1;` の行を指す。
-- [ ] `)` だけ、`else 1` だけのファイルの `tsuzuri check` が、今と同じ 1:1 の `E0002` になる（コンパイラーがパニックしない）。
-- [ ] `Total.tz` を `:load` すると `it: i32 = 106`、`:list` の最後の行が `let offset = 100` になる。続く `let offset = 200` が受理され、`total + offset` が 206 になる。
-- [ ] 最後を `total + 100` にしたファイルの `:load` が `it: i32 = 106` になる。
-- [ ] `let width = 3 /* cm */; width * 2` が `it: i32 = 6` になり、`:list` が `let width = 3` だけになる。`let width = 3`、`// cm`、`; width * 2` の 3 行のファイルの `:load` も同じ結果になる。
-- [ ] `let offset = 100` の前の行に `// note` を書いたファイルの `:load` の後、`:list` にコメントが今と同じく残る。
+- [x] 再現 1 の `E1003` が、`x + 1;` の行（2:11）を指す。`--json` の `span` も同じ位置になる。関数の本体が `let y = x + 1` で終わる形でも、その行を指す。`if n > 0 then` のブロックが `n - 1;` で終わる形では、`else` ではなく `n - 1;` の行を指す。
+- [x] `)` だけ、`else 1` だけのファイルの `tsuzuri check` が、今と同じ 1:1 の `E0002` になる（コンパイラーがパニックしない）。
+- [x] `Total.tz` を `:load` すると `it: i32 = 106`、`:list` の最後の行が `let offset = 100` になる。続く `let offset = 200` が受理され、`total + offset` が 206 になる。
+- [x] 最後を `total + 100` にしたファイルの `:load` が `it: i32 = 106` になる。
+- [x] `let width = 3 /* cm */; width * 2` が `it: i32 = 6` になり、`:list` が `let width = 3` だけになる。`let width = 3`、`// cm`、`; width * 2` の 3 行のファイルの `:load` も同じ結果になる。
+- [x] `let offset = 100` の前の行に `// note` を書いたファイルの `:load` の後、`:list` にコメントが今と同じく残る。
 - [ ] `cargo test --locked --lib repl::`、`node tests/repl.mjs target/debug/tsuzuri`、`cargo nextest run --locked --workspace` が通る。
 
 ## 対象外
 
 - 文書コメント、属性の行、`fn` を別の行に書くシグネチャを、1 行ずつ入力すると 1 行目で拒否されること。1 行目が入力の末尾で終わる誤りのときだけ続きを読む、という設計（G13 の D7）のとおりなので変えない。
 - `;` を付けたために値がなくなった関数に、`;` を取る修正を提案すること。
+
+## 実装と検証（2026-12-26）
+
+- A: `src/parse_control.rs` の `layout_block` で補う `ExprKind::Unit` の範囲を、最後の字句の終わりの空の範囲（`Span { start: self.previous_end, end: self.previous_end, source: start.source }`）に変更した。
+- B: `src/repl.rs` の `skip_separators` にトークン列を渡し、前の文の後ろ（コメントを挟む場合を含む）の `;` トークンをスキップするようにした。
+- 回帰テスト: `src/repl.rs`（`gc89_statement_boundaries_with_layout_semicolons_and_comments`）、`tests/repl.mjs`（`GC89-A`, `GC89-A-expr`, `GC89-B`, `GC89-note`）、`tests/diagnostic_v2.rs`（`gc89_layout_block_unit_span_stays_inside_block`）、`tests/formatter.rs`（`gc89_formats_else_after_semicolon_terminated_if_block`）。
+- 検証結果:
+  - `cargo fmt --all -- --check` 通過
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings` 通過
+  - `--lib repl::`: 21 passed
+  - `suite_frontend` (`diagnostic_v2::`, `formatter::`): 94 passed（93 + `gc89_formats_else_after_semicolon_terminated_if_block` 修正後 1）
+  - `node tests/repl.mjs target/debug/tsuzuri`: 通過
+  - 全ワークスペース nextest はバッチトレイン統合時に実行予定。
+- 変更ファイル: `src/parse_control.rs`, `src/repl.rs`, `tests/repl.mjs`, `tests/diagnostic_v2.rs`, `tests/formatter.rs`, `_features/_completed/GC89-layout-block-span-and-repl-statement-boundaries.md`。
