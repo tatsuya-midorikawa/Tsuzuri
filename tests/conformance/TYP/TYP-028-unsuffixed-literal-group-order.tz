@@ -1,0 +1,7 @@
+let xs = [1, 2.5]
+let half = 1 / 2.0
+// An f64 group: 1 is 1.0 and the division gives 0.5; an integer division would give 0.
+xs[0] + half
+
+// rule: TYP-028
+// expect: stdout "1.5\n"

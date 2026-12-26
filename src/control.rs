@@ -1159,11 +1159,22 @@ impl Checker<'_> {
         let subject = self.match_subject(&matched, span);
         let mut checked = Vec::new();
         let mut result = expected.cloned();
-        let has_guiding_arm = expected.is_none()
-            && match_origin != Some(MatchOrigin::LetElse)
+        let expected_is_infer =
+            expected.is_some_and(|ty| matches!(self.inference.resolve(ty), Type::Infer(_)));
+        let has_non_literal_arm = match_origin != Some(MatchOrigin::LetElse)
             && arms
                 .iter()
                 .any(|arm| !Checker::untyped_numeric_tree(&arm.body));
+        let has_float_literal_arm = !has_non_literal_arm
+            && match_origin != Some(MatchOrigin::LetElse)
+            && arms
+                .iter()
+                .all(|arm| Checker::untyped_numeric_tree(&arm.body))
+            && arms
+                .iter()
+                .any(|arm| Checker::tree_has_float_literal(&arm.body));
+        let has_guiding_arm = (expected.is_none() && has_non_literal_arm)
+            || ((expected.is_none() || expected_is_infer) && has_float_literal_arm);
         let mut deferred_arms = Vec::new();
         let mut first_typed_span: Option<Span> = None;
         for (arm_index, arm) in arms.iter().enumerate() {
@@ -1346,11 +1357,18 @@ impl Checker<'_> {
             let guard = guard_result?;
             let arm_soft = if arm_index == 0 { soft } else { None };
             let is_let_else_fallback = match_origin == Some(MatchOrigin::LetElse) && arm_index == 1;
-            if result.is_none()
-                && has_guiding_arm
-                && !is_let_else_fallback
-                && Checker::untyped_numeric_tree(&arm.body)
-            {
+            let defer_result_ready = result.is_none()
+                || (has_float_literal_arm
+                    && result
+                        .as_ref()
+                        .is_some_and(|ty| matches!(self.inference.resolve(ty), Type::Infer(_))));
+            let should_defer_body = if has_float_literal_arm {
+                Checker::untyped_numeric_tree(&arm.body)
+                    && !Checker::tree_has_float_literal(&arm.body)
+            } else {
+                Checker::untyped_numeric_tree(&arm.body)
+            };
+            if defer_result_ready && has_guiding_arm && !is_let_else_fallback && should_defer_body {
                 self.scopes.pop();
                 deferred_arms.push((arm_index, arm_soft, wrapped));
                 checked.push(TypedMatchArm {
