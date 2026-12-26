@@ -82,6 +82,7 @@ fn print_tokens(source: &str, hints: &mut Hints, edition: Edition) -> Result<Str
             tokens.get(index + 1).map(|next| &next.token),
             hints,
         );
+        let mut emitted_newline = false;
         let mut comments = false;
         for trivia in &retained.leading {
             match trivia.kind {
@@ -95,6 +96,7 @@ fn print_tokens(source: &str, hints: &mut Hints, edition: Edition) -> Result<Str
                     if let Some(original) = line_indent(source, trivia.span.start) {
                         set_indent(&mut pending, layout.comment_indent(original));
                     }
+                    emitted_newline |= pending.contains(['\r', '\n']);
                     output.push_str(&pending);
                     pending.clear();
                     output.push_str(&trivia.text);
@@ -115,21 +117,27 @@ fn print_tokens(source: &str, hints: &mut Hints, edition: Edition) -> Result<Str
                 )
                 .to_owned();
             }
+            emitted_newline |= pending.contains(['\r', '\n']);
             output.push_str(&pending);
             pending.clear();
+            let token_indent = output
+                .rsplit(['\r', '\n'])
+                .next()
+                .unwrap_or("")
+                .bytes()
+                .take_while(|byte| *byte == b' ')
+                .count();
             layout.token(
                 source,
                 &retained.token,
+                tokens.get(index + 1).map(|next| &next.token),
                 column(&output, output.len()),
-                output
-                    .rsplit(['\r', '\n'])
-                    .next()
-                    .unwrap_or("")
-                    .bytes()
-                    .take_while(|byte| *byte == b' ')
-                    .count(),
+                token_indent,
                 hints,
             );
+            if emitted_newline {
+                layout.previous_indent = token_indent;
+            }
             let raw = &source[retained.token.span.start..retained.token.span.end];
             if matches!(
                 retained.token.kind,
@@ -442,6 +450,13 @@ fn canonicalize(mut program: Program) -> (String, Hints) {
     // The `dyn` types repeat types already in the tree (A14); declaration starts are positions.
     program.dyn_types.clear();
     program.declaration_starts.clear();
+    canonical.hints.aligned_firsts = program
+        .aligned_statements
+        .iter()
+        .map(|&(_, first)| first)
+        .collect();
+    canonical.hints.aligned_statements = program.aligned_statements.iter().copied().collect();
+    program.aligned_statements.clear();
     program.noncanonical.clear();
     for attribute in &mut program.cpu_attributes {
         canonical.ident(&mut attribute.function);
@@ -507,6 +522,13 @@ struct Hints {
     heads: BTreeMap<usize, usize>,
     else_owners: BTreeMap<usize, (usize, usize)>,
     arm_owners: BTreeMap<usize, usize>,
+    /// GC38: maps each arm key (`|` start for `match`/`try`/`match!`, head start for `select`)
+    /// to `(first_arm_key, owner_end)`.
+    arm_first: BTreeMap<usize, (usize, usize)>,
+    /// GC38: maps `later_stmt_start -> first_stmt_start` for statements aligned with an earlier
+    /// block sibling.
+    aligned_statements: BTreeMap<usize, usize>,
+    aligned_firsts: BTreeSet<usize>,
     body_owners: BTreeMap<usize, usize>,
     /// The names that follow the `and` of a local `let rec` group (B09): that `and` is a statement
     /// of its block, not a top-level declaration.
@@ -565,6 +587,8 @@ struct Layout {
     delimiters: Vec<Delimiter>,
     closing: BTreeMap<usize, usize>,
     anchors: BTreeMap<usize, (usize, usize)>,
+    inline_arm_columns: BTreeMap<usize, (usize, usize)>,
+    aligned_first_columns: BTreeMap<usize, usize>,
     previous_indent: usize,
     type_index: usize,
     type_end: usize,
@@ -600,6 +624,8 @@ impl Layout {
             delimiters: Vec::new(),
             closing,
             anchors: BTreeMap::new(),
+            inline_arm_columns: BTreeMap::new(),
+            aligned_first_columns: BTreeMap::new(),
             previous_indent: 0,
             type_index: 0,
             type_end: 0,
@@ -665,13 +691,22 @@ impl Layout {
             self.levels.truncate(1);
             return Some(0);
         }
+        let inline_arm = if token.kind == TokenKind::Pipe {
+            hints
+                .arm_first
+                .get(&token.span.start)
+                .or_else(|| next.and_then(|next| hints.arm_first.get(&next.span.start)))
+                .and_then(|(first, _)| self.inline_arm_columns.get(first).copied())
+        } else {
+            None
+        };
         let owner = if matches!(token.kind, TokenKind::Else | TokenKind::Elif) {
             hints
                 .else_owners
                 .range(..=token.span.start)
-                .next_back()
-                .and_then(|(_, (end, owner))| (token.span.start <= *end).then_some(*owner))
-        } else if token.kind == TokenKind::Pipe {
+                .rev()
+                .find_map(|(_, (end, owner))| (token.span.start <= *end).then_some(*owner))
+        } else if token.kind == TokenKind::Pipe && inline_arm.is_none() {
             next.and_then(|next| hints.arm_owners.get(&next.span.start).copied())
                 .filter(|owner| {
                     self.anchors.get(owner).is_some_and(|(_, original_column)| {
@@ -681,11 +716,13 @@ impl Layout {
         } else {
             None
         };
-        let forced = owner
-            .and_then(|owner| {
-                self.anchors
-                    .get(&owner)
-                    .map(|(indent, _)| (*indent, hints.ends[&owner]))
+        let forced = inline_arm
+            .or_else(|| {
+                owner.and_then(|owner| {
+                    self.anchors
+                        .get(&owner)
+                        .map(|(indent, _)| (*indent, hints.ends[&owner]))
+                })
             })
             .or_else(|| {
                 hints
@@ -738,6 +775,13 @@ impl Layout {
         while self.levels.len() > 1 && self.levels.last().unwrap().original > original {
             self.levels.pop();
         }
+        let forced = forced.or_else(|| {
+            hints
+                .aligned_statements
+                .get(&token.span.start)
+                .and_then(|first| self.aligned_first_columns.get(first).copied())
+                .map(|col| (col, self.levels.last().unwrap().end))
+        });
         if let Some((formatted, end)) = forced {
             self.levels.push(Indent {
                 original,
@@ -771,6 +815,7 @@ impl Layout {
         &mut self,
         source: &str,
         token: &Token,
+        next: Option<&Token>,
         formatted_column: usize,
         indent: usize,
         hints: &Hints,
@@ -792,6 +837,30 @@ impl Layout {
                 }
             }
         }
+        if token.kind == TokenKind::Pipe && formatted_column != indent {
+            let entry = hints
+                .arm_first
+                .get(&token.span.start)
+                .map(|&value| (token.span.start, value))
+                .or_else(|| {
+                    next.and_then(|next| {
+                        hints
+                            .arm_first
+                            .get(&next.span.start)
+                            .map(|&value| (next.span.start, value))
+                    })
+                });
+            if let Some((key, (first, end))) = entry
+                && key == first
+            {
+                self.inline_arm_columns
+                    .insert(first, (formatted_column, end));
+            }
+        }
+        if hints.aligned_firsts.contains(&token.span.start) {
+            self.aligned_first_columns
+                .insert(token.span.start, formatted_column);
+        }
         match token.kind {
             TokenKind::LeftParen
             | TokenKind::LeftBracket
@@ -811,7 +880,6 @@ impl Layout {
             }
             _ => {}
         }
-        self.previous_indent = indent;
     }
 }
 
@@ -966,14 +1034,23 @@ fn spacing(
     {
         return " ";
     }
-    // A hole's expression sits directly between the braces of `$"a{x}b"`.
+    // A hole's expression sits directly between the braces of `$"a{x}b"`, except when it begins
+    // with `{`, which needs a space so it is not read as an escaped `{{` (GC38).
     if matches!(current.kind, InterpolationMiddle(_) | InterpolationEnd(_))
         || matches!(
             previous.kind,
             InterpolationStart(_) | InterpolationMiddle(_)
         )
     {
-        return "";
+        return if matches!(
+            previous.kind,
+            InterpolationStart(_) | InterpolationMiddle(_)
+        ) && current.kind == LeftBrace
+        {
+            " "
+        } else {
+            ""
+        };
     }
     if matches!(
         current.kind,
@@ -1028,7 +1105,9 @@ fn spacing(
             Minus | Plus | Ampersand | Star | DoubleStar | Bang | Tilde | TripleTilde | Caret
         )
     {
-        return if matches!(previous.kind, Minus | Plus) {
+        return if matches!(previous.kind, Minus | Plus)
+            || (previous.kind == Tilde && current.kind == Tilde)
+        {
             separated
         } else if current.kind == Mut {
             " "
@@ -1202,9 +1281,9 @@ impl Canonical {
                 .insert(then_branch.span.start, expression.span.start);
             // An else-less `if` synthesizes a `unit` else branch with `then_branch.span`; it owns
             // no `else` or `elif` token and must not overwrite an enclosing `if`'s `else_owners`.
-            if else_branch.span.start >= then_branch.span.end {
+            if else_branch.span.start > then_branch.span.start {
                 self.hints.else_owners.insert(
-                    then_branch.span.end,
+                    then_branch.span.start,
                     (else_branch.span.start, expression.span.start),
                 );
                 self.hints
@@ -1221,7 +1300,7 @@ impl Canonical {
                 .insert(if_let.then_branch.span.start, expression.span.start);
             if if_let.has_else {
                 self.hints.else_owners.insert(
-                    if_let.then_branch.span.end,
+                    if_let.then_branch.span.start,
                     (if_let.else_branch.span.start, expression.span.start),
                 );
                 self.hints
@@ -1233,18 +1312,37 @@ impl Canonical {
             self.hints
                 .heads
                 .insert(expression.span.start, value.span.start);
-            for arm in arms {
+            if let Some(first) = arms.first() {
+                for arm in arms {
+                    self.hints
+                        .arm_owners
+                        .insert(arm.pattern.span.start, expression.span.start);
+                    self.hints
+                        .arm_first
+                        .insert(arm.span.start, (first.span.start, expression.span.end));
+                }
+            }
+        }
+        if let ExprKind::Try(handled) = &expression.kind
+            && let Some(first) = handled.arms.first()
+        {
+            for arm in &handled.arms {
                 self.hints
-                    .arm_owners
-                    .insert(arm.pattern.span.start, expression.span.start);
+                    .arm_first
+                    .insert(arm.span.start, (first.span.start, expression.span.end));
             }
         }
         // A select's arms line up like a match's (TZ04); an arm starts at its head word.
         if let ExprKind::Select(arms) = &expression.kind {
-            for arm in arms {
-                self.hints
-                    .arm_owners
-                    .insert(arm.span.start, expression.span.start);
+            if let Some(first) = arms.first() {
+                for arm in arms {
+                    self.hints
+                        .arm_owners
+                        .insert(arm.span.start, expression.span.start);
+                    self.hints
+                        .arm_first
+                        .insert(arm.span.start, (first.span.start, expression.span.end));
+                }
             }
         }
         if matches!(
@@ -1676,6 +1774,15 @@ impl Canonical {
             self.hints.ends.insert(first.span.start, block.span.end);
         }
         for statement in &block.statements {
+            if let ComputationStatementKind::Match(_, arms) = &statement.kind
+                && let Some(first) = arms.first()
+            {
+                for arm in arms {
+                    self.hints
+                        .arm_first
+                        .insert(arm.span.start, (first.span.start, statement.span.end));
+                }
+            }
             if let ComputationStatementKind::If(condition, yes, Some(no)) = &statement.kind {
                 self.hints
                     .heads

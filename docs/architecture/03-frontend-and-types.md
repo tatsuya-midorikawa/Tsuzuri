@@ -323,7 +323,7 @@ LLVM コード生成（`llvm_display.rs`）では、すべてのプレースホ�
 
 ### 文字列補間の編集支援と検証
 
-VS Code 向け TextMate 文法では、`string.interpolated.tsuzuri`、`meta.embedded.interpolation.tsuzuri`、および `constant.other.format-spec.tsuzuri` の各スコープが付与されます（`vsc/syntaxes/tsuzuri.tmLanguage.json`）。LSP はプレースホルダの内部の式を型および定義のインデックスに含め、固定文字列片や書式指定の位置では不要なコード補完を抑止します。フォーマッタはプレースホルダの式の前後に余分な空白を挿入しません。
+VS Code 向け TextMate 文法では、`string.interpolated.tsuzuri`、`meta.embedded.interpolation.tsuzuri`、および `constant.other.format-spec.tsuzuri` の各スコープが付与されます（`vsc/syntaxes/tsuzuri.tmLanguage.json`）。LSP はプレースホルダの内部の式を型および定義のインデックスに含め、固定文字列片や書式指定の位置では不要なコード補完を抑止します。フォーマッタはプレースホルダの式の前後に余分な空白を挿入しません（ただし `{` で始まる式の前はエスケープの `{{` を避けるため空白を 1 つ残します）。
 検証は `cargo test --locked --test string_interpolation` および `cargo build --release --locked && node tests/features.mjs target/release/tsuzuri string_interpolation` で実施されます。後者は書式仕様、パディング、および `Format` インスタンスの動作を、独立した JavaScript 参照実装およびネイティブ／WASM の `-O0`／`-O3` 出力と照合します。`tests/lsp.rs` および `vsc/src/test/grammar.test.ts` がエディタ連携機能を担保しています。
 
 ### 関数シグネチャの制約行

@@ -489,6 +489,8 @@ struct Parser<'a> {
     pending_statement: Option<ComputationStatement>,
     /// Every `dyn` type parsed so far, for `Program::dyn_types` (A14).
     dyn_types: Vec<TypeExpr>,
+    /// Block statements indented deeper than their block's first statement (GC38).
+    aligned_statements: Vec<(usize, usize)>,
     /// Whether an anonymous union type or a type test pattern was parsed, for
     /// `Program::uses_anonymous_unions` (A24). Only `own_type_ahead` parses
     /// speculatively, on a probe that it drops (`probe`), so the flag never comes from text that
@@ -592,6 +594,7 @@ impl<'a> Parser<'a> {
             exception_arms: false,
             pending_statement: None,
             dyn_types: Vec::new(),
+            aligned_statements: Vec::new(),
             uses_anonymous_unions: false,
             contract_site: None,
             method_body: false,
@@ -646,6 +649,7 @@ impl<'a> Parser<'a> {
             exception_arms: self.exception_arms,
             pending_statement: None,
             dyn_types: Vec::new(),
+            aligned_statements: Vec::new(),
             uses_anonymous_unions: self.uses_anonymous_unions,
             contract_site: self.contract_site,
             method_body: self.method_body,
@@ -662,6 +666,7 @@ impl<'a> Parser<'a> {
             let (made, carried) = probes.get();
             let records = probe.noncanonical.len()
                 + probe.dyn_types.len()
+                + probe.aligned_statements.len()
                 + probe.active_patterns.len()
                 + probe.site_contracts.len()
                 + usize::from(probe.pending_statement.is_some());
@@ -866,6 +871,7 @@ impl Parser<'_> {
             noncanonical: Vec::new(),
             aliases: Vec::new(),
             declaration_starts: Vec::new(),
+            aligned_statements: Vec::new(),
         };
         let mut signatures: BTreeMap<String, (SignatureDecl, Vec<Ident>)> = BTreeMap::new();
         let mut definitions: Vec<Definition> = Vec::new();
@@ -2175,6 +2181,7 @@ impl Parser<'_> {
         program.active_patterns.extend(self.other_active_patterns);
         program.noncanonical = self.noncanonical;
         program.dyn_types = self.dyn_types;
+        program.aligned_statements = self.aligned_statements;
         program.uses_anonymous_unions = self.uses_anonymous_unions;
         Ok(program)
     }
@@ -5075,7 +5082,16 @@ impl Parser<'_> {
     ) -> Result<Expr, Diagnostic> {
         let mut bindings = Vec::new();
         let mut depth = 0;
+        let mut first_statement: Option<Span> = first.as_ref().map(|expr| expr.span);
         let result = loop {
+            if first.is_none() && !self.at(&TokenKind::RightBrace) {
+                let stmt_start = self.current().span;
+                if let Some(first_span) = first_statement {
+                    self.record_aligned_statement(first_span, stmt_start);
+                } else {
+                    first_statement = Some(stmt_start);
+                }
+            }
             let checked = first.is_none() && self.checked_attribute();
             let member = first.is_none() && self.continues_group(bindings.last());
             if first.is_none() && (member || self.eat(&TokenKind::Let)) {
@@ -6076,9 +6092,16 @@ impl Parser<'_> {
         let start = self.current().span;
         let mut statements = Vec::new();
         let mut depth = 0;
+        let mut first_statement: Option<Span> = None;
         while !self.computation_end(indent) {
             if indent.is_some() && !self.at(&TokenKind::And) {
                 self.check_ended_inline_body()?;
+            }
+            let stmt_start = self.current().span;
+            if let Some(first_span) = first_statement {
+                self.record_aligned_statement(first_span, stmt_start);
+            } else {
+                first_statement = Some(stmt_start);
             }
             let statement = self.computation_statement(ends_recursive_group(&statements))?;
             let pending = self.pending_statement.take();

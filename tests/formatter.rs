@@ -1518,3 +1518,215 @@ def run :: i64 -> unit = \\n ->
         .formatted;
     assert_eq!(formatted, source);
 }
+
+#[test]
+fn gc38_formats_accepted_interpolation_arm_and_block_layouts() {
+    let check_stable = |source: &str, expected: &str| {
+        let once = format_source("Main.tz", source, SourceKind::Code)
+            .unwrap_or_else(|err| panic!("{source}\n{}: {}", err.code, err.message))
+            .formatted;
+        assert_eq!(once, expected, "{source}");
+        let twice = format_source("Main.tz", &once, SourceKind::Code)
+            .unwrap()
+            .formatted;
+        assert_eq!(twice, once, "{once}");
+        assert_eq!(
+            ast_fingerprint(parser::parse(source).unwrap()),
+            ast_fingerprint(parser::parse(&once).unwrap()),
+            "{source}"
+        );
+    };
+
+    // A: `{` at start of interpolation placeholder keeps one leading space.
+    let interp_update = "record P { x: i64, y: i64 }\ndef main :: unit -> i32 = \\() ->\n    let p = P { x: 1, y: 2 }\n    do! IO.puts $\"moved: { { p with x = 10 }.x }\"\n    0\n";
+    let interp_update_expected = "record P { x: i64, y: i64 }\ndef main :: unit -> i32 = \\() ->\n    let p = P { x: 1, y: 2 }\n    do! IO.puts $\"moved: { { p with x = 10 }.x}\"\n    0\n";
+    check_stable(interp_update, interp_update_expected);
+
+    let interp_block = "def main :: unit -> i32 = \\() ->\n    do! IO.puts $\"block: { { let a = 20; a + 1 } }\"\n    0\n";
+    let interp_block_expected = "def main :: unit -> i32 = \\() ->\n    do! IO.puts $\"block: { { let a = 20; a + 1 }}\"\n    0\n";
+    check_stable(interp_block, interp_block_expected);
+
+    // B: arms aligned with an inline first `|` across match, guards, \match, try, select, match!.
+    let match_inline = "def name :: i64 -> string = \\n ->\n    match n with | 0 -> \"zero\"\n                 | _ -> \"many\"\n";
+    check_stable(match_inline, match_inline);
+    let match_messy =
+        "def name::i64->string=\\n ->\n  match n with |0->\"zero\"\n               |_->\"many\"\n";
+    check_stable(match_messy, match_inline);
+
+    let multi_inline = "\
+def clamp :: i64 -> i64 = \\x -> | x < 0 -> 0
+                                | x > 9 -> 9
+                                | otherwise -> x
+
+def flip :: i64 -> i64 = \\match | 0 -> 1
+                                | _ -> 0
+
+def add :: i64 -> i64 -> Result<i64, 'E> = \\x y ->
+    try @checked x + y with | e is OverflowException -> e
+                            | e -> e
+
+def main :: unit -> i32 = \\() ->
+    let a: Channel<i64> = Channel.make 1
+    let b: Channel<i64> = Channel.make 1
+    Channel.send b 5
+    let got = select | recv x from a -> x
+                     | recv y from b -> y
+    do! IO.puts $\"{clamp 12} {flip 0} {Result.is_ok (add 1 2)} {got |> Maybe.or 0}\"
+    0
+";
+    check_stable(multi_inline, multi_inline);
+
+    let match_bang = "\
+def f :: Maybe<i64> -> Maybe<i64> = \\m -> Maybe {
+    match! m with | 1 -> return 10
+                  | _ -> return 20
+}
+";
+    check_stable(match_bang, match_bang);
+
+    // C.1: statement deeper than block start but shallower than preceding loop body.
+    let c1_layout = "\
+def total :: i64 -> i64 = \\n ->
+    let mut sum = 0
+    for i in 1 ..= n do
+            sum += i
+        sum += 100
+    sum
+";
+    let c1_layout_expected = "\
+def total :: i64 -> i64 = \\n ->
+    let mut sum = 0
+    for i in 1 ..= n do
+        sum += i
+    sum += 100
+    sum
+";
+    check_stable(c1_layout, c1_layout_expected);
+
+    let c1_comp = "\
+def total :: i64 -> Maybe<i64> = \\n -> Maybe {
+    let mut sum = 0
+    for i in 1 ..= n do
+            sum += i
+        sum += 100
+    return sum
+}
+";
+    let c1_comp_expected = "\
+def total :: i64 -> Maybe<i64> = \\n -> Maybe {
+    let mut sum = 0
+    for i in 1 ..= n do
+        sum += i
+    sum += 100
+    return sum
+}
+";
+    check_stable(c1_comp, c1_comp_expected);
+
+    let c1_brace = "\
+def total :: i64 -> i64 = \\n -> {
+    let mut sum = 0;
+    for i in 1 ..= n do
+            sum += i
+        sum += 100
+    sum
+}
+";
+    let c1_brace_expected = "\
+def total :: i64 -> i64 = \\n -> {
+    let mut sum = 0;
+    for i in 1 ..= n do
+        sum += i
+    sum += 100
+    sum
+}
+";
+    check_stable(c1_brace, c1_brace_expected);
+
+    // C.2: multiline block comment before `do` and `->`.
+    let c2 = "\
+def main :: unit -> i32 = \\() ->
+    let mut sum = 0
+    for i in 1 ..= 3 /* both
+ends */ do
+        sum += i
+    do! IO.puts $\"sum = {sum}\"
+    0
+";
+    check_stable(c2, c2);
+
+    // C.3: `else` / `elif` indented past `if` after a `let`-terminated branch (and `if let`).
+    let c3 = "\
+def pick :: bool -> i64 = \\c ->
+    let mut r = 0
+    if c then
+        r = 1
+        let _seen = r
+      else
+        r = 2
+    r
+";
+    let c3_expected = "\
+def pick :: bool -> i64 = \\c ->
+    let mut r = 0
+    if c then
+        r = 1
+        let _seen = r
+    else
+        r = 2
+    r
+";
+    check_stable(c3, c3_expected);
+
+    let c3_elif = "\
+def pick :: bool -> i64 = \\c ->
+    let mut r = 0
+    if c then
+        r = 1
+        let _seen = r
+      elif false then
+        r = 3
+      else
+        r = 2
+    r
+";
+    let c3_elif_expected = "\
+def pick :: bool -> i64 = \\c ->
+    let mut r = 0
+    if c then
+        r = 1
+        let _seen = r
+    elif false then
+        r = 3
+    else
+        r = 2
+    r
+";
+    check_stable(c3_elif, c3_elif_expected);
+
+    let c3_if_let = "\
+def pick :: Maybe<i64> -> i64 = \\m ->
+    let mut r = 0
+    if let Some v = m then
+        r = v
+        let _seen = r
+      else
+        r = 2
+    r
+";
+    let c3_if_let_expected = "\
+def pick :: Maybe<i64> -> i64 = \\m ->
+    let mut r = 0
+    if let Some v = m then
+        r = v
+        let _seen = r
+    else
+        r = 2
+    r
+";
+    check_stable(c3_if_let, c3_if_let_expected);
+
+    // C.4: consecutive prefix `~` keeps written whitespace so it never merges into `~~~`.
+    let c4 = "let n = 5\nlet _s = $\"{~ ~ ~n}\"\n";
+    check_stable(c4, c4);
+}

@@ -374,6 +374,9 @@ pub struct Program {
     /// included), in source order: a signature and its separate definition count apart. The
     /// REPL splits an input there (G13).
     pub declaration_starts: Vec<usize>,
+    /// Pairs `(statement_start, first_statement_start)` for block statements indented deeper than
+    /// the block's first statement when both sit at line start (GC38).
+    pub aligned_statements: Vec<(usize, usize)>,
 }
 
 impl Program {

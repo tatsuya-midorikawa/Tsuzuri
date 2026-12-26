@@ -4,6 +4,7 @@ use super::*;
 pub(super) struct SpeculativeRecords {
     noncanonical: Vec<Noncanonical>,
     dyn_types: Vec<TypeExpr>,
+    aligned_statements: Vec<(usize, usize)>,
     pending_window_borrows: Vec<(Span, bool)>,
     uses_anonymous_unions: bool,
 }
@@ -41,6 +42,7 @@ struct ParserCheckpoint {
     noncanonical: Vec<Noncanonical>,
     noncanonical_replace: usize,
     dyn_types: Vec<TypeExpr>,
+    aligned_statements: Vec<(usize, usize)>,
     pending_window_borrows: Vec<(Span, bool)>,
     pipe_topics_len: usize,
     site_contracts: Vec<ContractClause>,
@@ -530,6 +532,7 @@ impl Parser<'_> {
         let start = self.current().span;
         let mut bindings = Vec::new();
         let mut result: Option<Expr> = None;
+        let mut first_statement: Option<Span> = None;
         loop {
             // An `and` that follows a `let rec` binding is its next member, not a top-level `and`.
             let member = result.is_none() && self.continues_group(bindings.last());
@@ -564,6 +567,12 @@ impl Parser<'_> {
             }
             if !member {
                 self.check_ended_inline_body()?;
+            }
+            let stmt_start = self.current().span;
+            if let Some(first) = first_statement {
+                self.record_aligned_statement(first, stmt_start);
+            } else {
+                first_statement = Some(stmt_start);
             }
             if let Some(value) = result.take() {
                 bindings.push(Binding {
@@ -1425,6 +1434,29 @@ impl Parser<'_> {
             .chars()
             .take_while(|character| *character == ' ' || *character == '\t')
             .count()
+    }
+
+    /// GC38: records `(later, first)` when both block statements start lines and `later` is
+    /// indented deeper than `first`, so the formatter aligns `later` with `first`.
+    pub(super) fn record_aligned_statement(&mut self, first: Span, later: Span) {
+        let at_line_start = |offset: usize| -> Option<usize> {
+            let line = self.source[..offset]
+                .rfind(['\n', '\r'])
+                .map_or(0, |index| index + 1);
+            let prefix = self.source[line..offset]
+                .strip_prefix('\u{feff}')
+                .unwrap_or(&self.source[line..offset]);
+            prefix
+                .bytes()
+                .all(|byte| matches!(byte, b' ' | b'\t' | b'\x0b' | b'\x0c'))
+                .then_some(prefix.len())
+        };
+        if let (Some(first_col), Some(later_col)) =
+            (at_line_start(first.start), at_line_start(later.start))
+            && later_col > first_col
+        {
+            self.aligned_statements.push((later.start, first.start));
+        }
     }
 
     /// `pattern is Kind` in a handler arm matches an exception of that kind:
@@ -2313,6 +2345,7 @@ impl Parser<'_> {
             noncanonical: std::mem::take(&mut self.noncanonical),
             noncanonical_replace: std::mem::replace(&mut self.noncanonical_replace, 0),
             dyn_types: std::mem::take(&mut self.dyn_types),
+            aligned_statements: std::mem::take(&mut self.aligned_statements),
             pending_window_borrows: std::mem::take(&mut self.pending_window_borrows),
             pipe_topics_len: self.pipe_topics.len(),
             site_contracts: std::mem::take(&mut self.site_contracts),
@@ -2348,6 +2381,7 @@ impl Parser<'_> {
         self.noncanonical.clear();
         self.noncanonical_replace = 0;
         self.dyn_types.clear();
+        self.aligned_statements.clear();
         self.pending_window_borrows.clear();
         self.pipe_topics.truncate(checkpoint.pipe_topics_len);
         self.site_contracts.clear();
@@ -2359,6 +2393,7 @@ impl Parser<'_> {
         self.noncanonical = checkpoint.noncanonical;
         self.noncanonical_replace = checkpoint.noncanonical_replace;
         self.dyn_types = checkpoint.dyn_types;
+        self.aligned_statements = checkpoint.aligned_statements;
         self.pending_window_borrows = checkpoint.pending_window_borrows;
         self.pipe_topics.truncate(checkpoint.pipe_topics_len);
         self.site_contracts = checkpoint.site_contracts;
@@ -2375,6 +2410,7 @@ impl Parser<'_> {
         SpeculativeRecords {
             noncanonical: std::mem::take(&mut self.noncanonical),
             dyn_types: std::mem::take(&mut self.dyn_types),
+            aligned_statements: std::mem::take(&mut self.aligned_statements),
             pending_window_borrows: std::mem::take(&mut self.pending_window_borrows),
             uses_anonymous_unions,
         }
@@ -2400,6 +2436,11 @@ impl Parser<'_> {
                     .any(|existing| existing.span == ty.span)
             {
                 self.dyn_types.push(ty);
+            }
+        }
+        for pair in records.aligned_statements {
+            if !dedup || !self.aligned_statements.contains(&pair) {
+                self.aligned_statements.push(pair);
             }
         }
         for borrow in records.pending_window_borrows {
