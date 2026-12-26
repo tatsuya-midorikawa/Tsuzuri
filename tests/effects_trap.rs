@@ -389,6 +389,109 @@ fn slices_ranges_and_lengths() {
 }
 
 #[test]
+fn vec_capacity_requires_non_negative_proof() {
+    let trap_current = |source: &str| {
+        let error = tsuzuri::analyze_current(&format!(
+            "@no_trap\n{source}\ndef main :: unit -> i32 = \\() -> 0\n"
+        ))
+        .expect_err(&format!("expected E1031:\n{source}"));
+        assert_eq!(error.code, "E1031", "{source}\n{}", error.message);
+        assert_eq!(
+            error.kind,
+            Some("effect_trap_in_no_trap"),
+            "{source}\n{}",
+            error.message
+        );
+    };
+    let no_trap_current = |source: &str| {
+        tsuzuri::analyze_current(&format!("{source}\ndef main :: unit -> i32 = \\() -> 0\n"))
+            .unwrap_or_else(|error| panic!("{source}\n{}: {}", error.code, error.message));
+    };
+
+    for source in [
+        "def room :: i64 -> i64 = \\n ->\n    let v: Vec<i32> = Vec.with_cap (n - 10)\n    Vec.cap (ref v)",
+        "def room :: i64 -> i64 = \\n ->\n    let v: Vec<i32> = Vec.empty() |> Vec.reserve (n - 10)\n    Vec.cap (ref v)",
+        "def room :: i64 -> i64 = \\n ->\n    let mut v: Vec<i32> = Vec.empty()\n    Vec.reserve_mut (n - 10) (ref mut v)\n    Vec.cap (ref v)",
+        "def room :: i64 -> i64 = \\n ->\n    let q: PriorityQueue<i64, i64> = PriorityQueue.with_cap (n - 10)\n    PriorityQueue.len (ref q)",
+        "def room :: i64 -> i64 = \\n ->\n    let a: Arena<i64> = Arena.with_cap (n - 10)\n    Arena.len (ref a)",
+        "def room :: i64 -> i64 = \\n ->\n    let v: Vec<i32> = (n - 10) |> Vec.with_cap\n    Vec.cap (ref v)",
+        "def room :: unit -> i64 = \\() ->\n    let v: Vec<i32> = Vec.with_cap (-1)\n    Vec.cap (ref v)",
+        "def room :: ref [|i64|] -> i64 = \\sizes ->\n    let vs: [|Vec<i32>|] = sizes |> List.map Vec.with_cap\n    vs.length",
+        "def room :: i64 -> i64 = \\n ->\n    let mut k = n\n    let mut v: Vec<i32> = Vec.empty()\n    Vec.reserve_mut k ({ k = 0; ref mut v })\n    Vec.cap (ref v)",
+    ] {
+        trap_current(source);
+    }
+    let zst_err = tsuzuri::analyze_current(
+        "record Empty { }\n@no_trap\ndef room :: ref [Empty] -> i64 = \\xs ->\n    let v: Vec<i32> = Vec.with_cap (xs.length + 1)\n    Vec.cap (ref v)\ndef main :: unit -> i32 = \\() -> 0\n",
+    )
+    .expect_err("expected E1031 for ZST length sum");
+    assert_eq!(zst_err.code, "E1031", "{}", zst_err.message);
+    assert_eq!(
+        zst_err.kind,
+        Some("effect_trap_in_no_trap"),
+        "{}",
+        zst_err.message
+    );
+
+    // Proven non-negative capacities, std helpers, and non-capacity growing ops stay accepted.
+    no_trap_current(
+        r#"@no_trap
+def of_length :: ref [i64] -> i64 = \xs ->
+    let v: Vec<i64> = Vec.with_cap (xs.length + 1)
+    Vec.cap (ref v)
+
+@no_trap
+def guarded :: i64 -> i64 = \n ->
+    let size = if n > 10 then n - 10 else 0
+    let v: Vec<i32> = Vec.empty() |> Vec.reserve size
+    Vec.cap (ref v)
+
+@no_trap
+def checked :: i64 -> i64 = \n ->
+    if n >= 0 then
+        let v: Vec<i32> = Vec.with_cap n
+        Vec.cap (ref v)
+    else 0
+
+@no_trap
+def cut :: ref [|i64|] -> [|i64|] = \xs -> xs |> List.truncate 2
+
+@no_trap
+def small :: ref [|i64|] -> [|i64|] = \xs -> xs |> List.take_while (\x -> x < 3)
+
+@no_trap
+def literals_and_sums :: ref [i64] -> ref [i64] -> ref Vec<i64> -> i64 = \a b v ->
+    let mut out: Vec<i64> = Vec.with_cap (a.length + b.length)
+    Vec.reserve_mut 8 (ref mut out)
+    let p: Vec<i64> = a.length |> Vec.with_cap
+    let q: Vec<i64> = Vec.with_cap (Vec.len v + 1)
+    Vec.cap (ref out) + Vec.cap (ref p) + Vec.cap (ref q)
+
+@no_trap
+def empty_handles :: unit -> i64 = \() ->
+    let q: PriorityQueue<i64, i64> = PriorityQueue.empty()
+    let a: Arena<i64> = Arena.empty()
+    PriorityQueue.len (ref q) + Arena.len (ref a)
+
+@no_trap
+def std_and_push :: ref [|i64|] -> ref Vec<i64> -> i64 = \xs v ->
+    let mut out: Vec<i64> = Vec.clone v
+    Vec.push_mut 1 (ref mut out)
+    let mapped = xs |> List.map (\x -> x + 1)
+    mapped.length + Vec.len (ref out)
+"#,
+    );
+
+    // `@no_alloc` still rejects `Vec.with_cap 8`.
+    let alloc_err = tsuzuri::analyze_current(
+        "@no_alloc\ndef room :: unit -> i64 = \\() ->\n    let v: Vec<i32> = Vec.with_cap 8\n    Vec.cap (ref v)\ndef main :: unit -> i32 = \\() -> 0\n",
+    )
+    .unwrap_err();
+    assert_eq!(alloc_err.code, "E1031", "{}", alloc_err.message);
+    assert_eq!(alloc_err.kind, Some("effect_alloc_in_no_alloc"));
+}
+
+#[test]
 fn checked_arithmetic_and_assertions_trap() {
     trap(
         "def f :: i64 -> i64 -> i64 = \\a b -> @checked (a + b)",

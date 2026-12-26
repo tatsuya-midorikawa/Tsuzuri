@@ -883,6 +883,12 @@ impl RangeFacts {
         self.proven.contains(&address(slice))
     }
 
+    /// Whether the capacity argument `capacity` of `Vec.with_cap`, `Vec.reserve`, or
+    /// `Vec.reserve_mut` is proven non-negative at its evaluation point (GB90).
+    pub(crate) fn capacity_non_negative(&self, capacity: &TypedExpr) -> bool {
+        self.proven.contains(&address(capacity))
+    }
+
     /// The array that the slice argument of `Simd.load`/`Simd.store` lends whole, when its length
     /// cannot change here: a shared borrow of an array, a reference or an exclusive slice local, or
     /// the whole exclusive slice that `ref mut xs` makes of one (F19).
@@ -1744,6 +1750,7 @@ impl Scan {
                 if simd_access(module, callee, arguments.len()).is_some()
                     || bytes_access(module, callee, arguments.len()).is_some()
                     || vec_at_access(module, callee, arguments.len()).is_some()
+                    || vec_capacity_call(module, callee, arguments.len()).is_some()
                 {
                     self.indexes = true;
                 }
@@ -1757,13 +1764,17 @@ impl Scan {
                     }
                 }
             }
-            TypedExprKind::Binary(BinaryOp::Pipe, argument, _)
+            TypedExprKind::Binary(BinaryOp::Pipe, argument, callee) => {
+                if vec_capacity_call(module, callee, 1) == Some(Builtin::VecWithCapacity) {
+                    self.indexes = true;
+                }
                 if matches!(argument.kind, TypedExprKind::Local(_))
                     && matches!(argument.ty, Type::Reference(_, true))
-                    && !argument.ty.is_view() =>
-            {
-                self.mutate(argument);
-                self.lend(argument);
+                    && !argument.ty.is_view()
+                {
+                    self.mutate(argument);
+                    self.lend(argument);
+                }
             }
             TypedExprKind::Slice { start, end, .. } if start.is_some() || end.is_some() => {
                 self.indexes = true;
@@ -2479,6 +2490,34 @@ pub(crate) fn vec_at_access<'a>(
     (instance.builtin == Builtin::VecAt)
         .then(|| instance.types.first())
         .flatten()
+}
+
+/// Whether `callee` with `count` supplied arguments calls `Vec.with_cap`, `Vec.reserve`,
+/// `Vec.__reserve_mut`, or std `Vec.reserve_mut` (including partial application of the two-argument
+/// forms), returning the corresponding `Builtin` (GB90).
+pub(crate) fn vec_capacity_call(
+    module: &CheckedModule,
+    callee: &TypedExpr,
+    count: usize,
+) -> Option<Builtin> {
+    if let Some(builtin) = crate::kg::sites::called_builtin(module, callee) {
+        return match builtin {
+            Builtin::VecWithCapacity if count == 1 => Some(builtin),
+            Builtin::VecReserve | Builtin::VecReserveMut if matches!(count, 1 | 2) => Some(builtin),
+            _ => None,
+        };
+    }
+    if matches!(count, 1 | 2)
+        && let TypedExprKind::Function(FunctionRef::User(id)) = callee.kind
+        && let Some(function) = module.functions.get(id)
+        && function.origin.module == ModuleOrigin::Std
+        && function.module == "Vec"
+        && function.parameters.len() == 2
+        && function.name.split(".$mono.").next() == Some("reserve_mut")
+    {
+        return Some(Builtin::VecReserveMut);
+    }
+    None
 }
 
 #[cfg(test)]

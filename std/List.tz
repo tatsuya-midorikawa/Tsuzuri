@@ -186,7 +186,7 @@ def try_exactly_one :: Copy<'a> => ref [|'a|] -> Maybe<'a> = \values -> if value
 /// The first `count` elements; `count` is in `0 .. values.length`. The walk stops after `count` elements, however long
 /// `values` is.
 private def prefix :: Copy<'a> => own i64 -> ref [|'a|] -> [|'a|] = \count values ->
-    let mut taken = Vec.with_cap count
+    let mut taken = Vec.with_cap (if count > 0 then count else 0)
     let mut index = 0
     for value in values do
         if index == count then break

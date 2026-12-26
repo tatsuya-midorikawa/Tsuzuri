@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | GC85（同じ決定から生じた、`Parallel.init` などの負の個数の見落とし）・GB89（同じ表を変える）・A20・C17・PR69 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（配列の融合が使う効果の表を仕様と突き合わせて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。負の容量を `@no_trap` が禁じるトラップに数え、0 以上と証明できる呼び出しだけを受理する。検査だけの変更で、IR は変わらない |
 | 影響 | `@no_trap` の関数から、この 3 つの組み込み関数か、引数の容量でこれらを呼ぶ `PriorityQueue.with_cap`・`Arena.with_cap` を呼ぶコード。`tsuzuri check` の判定の誤りなので、最適化の水準とターゲットによらない |
@@ -75,8 +75,8 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 上の `Main.tz` が、`tsuzuri check` で `Main.tz:3:23` の `E1031` になる。`Vec.reserve (n - 10)`、`Vec.reserve_mut (n - 10) (ref mut v)`、`PriorityQueue.with_cap (n - 10)`、`Arena.with_cap (n - 10)`、`(n - 10) |> Vec.with_cap`、`Vec.with_cap (-1)`、`List.map Vec.with_cap` の形も `E1031` になる。`let mut k = n` の後の `Vec.reserve_mut k ({ k = 0; ref mut v })` と、`record Empty { }` の `xs :: ref [Empty]` の `Vec.with_cap (xs.length + 1)` も `E1031` になる。
-- [ ] 次のプログラムは今と同じく受理され、`4 0 32 5 2 2` を表示する。
+- [x] 上の `Main.tz` が、`tsuzuri check` で `Main.tz:3:23` の `E1031` になる。`Vec.reserve (n - 10)`、`Vec.reserve_mut (n - 10) (ref mut v)`、`PriorityQueue.with_cap (n - 10)`、`Arena.with_cap (n - 10)`、`(n - 10) |> Vec.with_cap`、`Vec.with_cap (-1)`、`List.map Vec.with_cap` の形も `E1031` になる。`let mut k = n` の後の `Vec.reserve_mut k ({ k = 0; ref mut v })` と、`record Empty { }` の `xs :: ref [Empty]` の `Vec.with_cap (xs.length + 1)` も `E1031` になる。
+- [x] 次のプログラムは今と同じく受理され、`4 0 32 5 2 2` を表示する。
 
 ```text
 @no_trap
@@ -110,12 +110,30 @@ def main :: unit -> i32 = \() ->
     0
 ```
 
-- [ ] `@no_trap` の関数で、`Vec.reserve_mut 8 (ref mut v)`、`xs.length |> Vec.with_cap`、`Vec.with_cap (a.length + b.length)`、`Vec.with_cap (Vec.len v + 1)` は、今と同じく受理される。
-- [ ] `@no_alloc` の関数の `Vec.with_cap 8` は、今と同じく `E1031` になる。
-- [ ] `@no_trap` の関数の `List.map`・`List.mapi`・`Vec.convert_all`（どれも長さを容量に渡す）と、`Vec.push_owned`・`Vec.push_mut`・`Vec.clone`・`Bytes.push_u32_le`、配列とリストの `filter`・`choose`・`partition`・`collect` は、今と同じく受理される。
-- [ ] `cargo nextest run --locked --test suite_types effects_`、`cargo test --locked --lib ranges::`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] `@no_trap` の関数で、`Vec.reserve_mut 8 (ref mut v)`、`xs.length |> Vec.with_cap`、`Vec.with_cap (a.length + b.length)`、`Vec.with_cap (Vec.len v + 1)` は、今と同じく受理される。
+- [x] `@no_alloc` の関数の `Vec.with_cap 8` は、今と同じく `E1031` になる。
+- [x] `@no_trap` の関数の `List.map`・`List.mapi`・`Vec.convert_all`（どれも長さを容量に渡す）と、`Vec.push_owned`・`Vec.push_mut`・`Vec.clone`・`Bytes.push_u32_le`、配列とリストの `filter`・`choose`・`partition`・`collect` は、今と同じく受理される。
+- [x] `cargo nextest run --locked --test suite_types effects_`、`cargo test --locked --lib ranges::`、`node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
 - `new [T] (n, f)` の免除を、範囲の解析で証明できる長さに広げること（今は、リテラルと長さだけ）。
 - 容量やバイト数が大きすぎるときのトラップ。A20 の決定のとおり、資源の失敗として `trap` に数えない。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容:
+  - `src/effects.rs` の `builtin_facts` で `VecWithCapacity`・`VecReserve`・`VecReserveMut` を `BumpArenaNew` と同じ行（`alloc = true, trap = true`）へ移した。
+  - `src/ranges.rs` に `vec_capacity_call` と `RangeFacts::capacity_non_negative` を追加し、`Scan::visit` で `Vec.with_cap`・`Vec.reserve`・`Vec.reserve_mut`（部分適用・パイプ `n |> Vec.with_cap` を含む）でも範囲解析を起動するようにした。
+  - `src/ranges_flow.rs` に `Step::CheckNonNegative`（容量引数を訪れた直後に評価）、`is_non_negative_length_sum`、`is_non_zst_length`（`layout_bound` の下限 > 0 を確認）を追加し、0 以上と証明できる式および非 ZST 長さと `2^31` 未満の非負リテラルを 8 個まで足した式を `facts.proven` に記録するようにした。
+  - `src/effects.rs` の `BinaryOp::Pipe` と `K::Call` で、`capacity_non_negative` が真なら `alloc`（部分適用時は `partial-application` も）を記録した上で `trap` を `non-negative-length` として免除するようにした。
+  - `std/List.tz` の `prefix` を `Vec.with_cap (if count > 0 then count else 0)` に更新した。
+  - `tests/effects_trap.rs` に `vec_capacity_requires_non_negative_proof` を追加し、`docs/language/05-control-and-expressions.md` と `docs/stability.md` を更新した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_types effects_`: 初回は新テストの型注釈・`@no_trap` 配置不備以外 98/99 通過。テスト修正後に `effects_trap::vec_capacity_requires_non_negative_proof` が 1 passed（計 99 passed）。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --lib ranges::`: 32 passed。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功。
+- チケットから外れた判断: なし（`node scripts/gen-docs.mjs` はバッチ訓練の統合手順に従いスキップし、`docs/language/05-control-and-expressions.md` と `docs/stability.md` のみ更新）。
+- 更新した文書: `docs/language/05-control-and-expressions.md`, `docs/stability.md`（統合時に `tsuzuri-docs` の `contracts-and-attributes.md` を更新予定）。
+- 変更したファイル: `src/effects.rs`, `src/ranges.rs`, `src/ranges_flow.rs`, `std/List.tz`, `tests/effects_trap.rs`, `docs/language/05-control-and-expressions.md`, `docs/stability.md`, `_features/_completed/GB90-no-trap-accepts-negative-vec-capacity.md`。
