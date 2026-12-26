@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | B10・G13 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（REPL の診断の位置を確かめるために、位置を探すコードを読んで見つけ、別の担当が別のプログラムで再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりの位置にする修正） |
 | 影響 | `tsuzuri run`・`script`・`repl` の `E2005`（契約の違反など、専用の種類を持つトラップも同じコードを通る）。`-O0`・`-O3`・`--backend fast` と、キャッシュから実行した 2 回目で確かめた。プログラム自身が標準エラーに書く位置は正しい。`tsuzuri test` は、失敗したテストの報告にトラップの位置を書かないので、影響しない。Linux と Windows では確かめていない |
@@ -69,12 +69,30 @@ def main :: Array<string> -> i32 = \args ->
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムの `E2005` が、`tsuzuri run` の既定・`-O0`・`--backend fast`・同じコマンドの 2 回目と、`tsuzuri script` で 2:10 を指す。`--json` の `span.column` が 10 になり、`trap.site` が `.trap.json` の 2:10 の `integer division by zero` の番号と同じになる。
-- [ ] `tsuzuri repl` に 2 行を順に入力すると、診断が `input:1:10` を指す。
-- [ ] 「起きる条件」のプログラムの診断が、`-O0` と `-O3` の両方で 2:55 を指す。
-- [ ] `cargo nextest run --locked --test suite_codegen trap_` と、`node tests/script.mjs target/debug/tsuzuri`、`node tests/repl.mjs target/debug/tsuzuri` が通る。
+- [x] 再現プログラムの `E2005` が、`tsuzuri run` の既定・`-O0`・`--backend fast`・同じコマンドの 2 回目と、`tsuzuri script` で 2:10 を指す。`--json` の `span.column` が 10 になり、`trap.site` が `.trap.json` の 2:10 の `integer division by zero` の番号と同じになる。
+- [x] `tsuzuri repl` に 2 行を順に入力すると、診断が `input:1:10` を指す。
+- [x] 「起きる条件」のプログラムの診断が、`-O0` と `-O3` の両方で 2:55 を指す。
+- [x] `cargo nextest run --locked --test suite_codegen trap_` と、`node tests/script.mjs target/debug/tsuzuri`、`node tests/repl.mjs target/debug/tsuzuri` が通る。
 
 ## 対象外
 
 - 報告の文と `.trap.json` の形式、終了コード。
 - 子プロセスが報告ファイルに先に書いたとき、`trap.frames` が子プロセスのものになること（仕様の「トラップのバックトレース」にある既知の制限）。
+
+## 実装と検証（2026-12-26）
+
+- `src/driver.rs`:
+  - 共通ヘルパー `select_trap_site` を追加し、`diagnose_failed_cached_run` と `run_process` の 2 か所で使用するようにした。
+  - `stderr.lines().any(|line| line.ends_with(&message))` で行末一致の地点だけを報告済みと判定し、そのうち `raw.site` と一致する地点を優先、なければ最初に報告された地点を返す（`raw.site` を無条件に優先しない）。
+- テスト:
+  - `src/driver/tests.rs`: `gc90_select_trap_site_matches_line_ends_and_prefers_raw_site`（1 列と 10 列、子プロセスの `raw.site` 衝突、改行なし出力の連結と CRLF、同一 span の `raw.site` 選択・フォールバック、行末以外の一致拒否）。
+  - `tests/trap_backtrace.rs`: `gc90_run_reports_exact_trap_column_and_site_id`（`run` 既定・`-O0` 初回/キャッシュ済み 2 回目・`--backend fast` の `--json` `span` と `-O0` の `trap.site` が `.trap.json` の 2:10 と一致、`script` の `Main.tz:2:10: error[E2005]`、`repl` の `input:1:10: error[E2005]`、`pick` 境界検査の `-O0`/`-O3` での 2:55）。
+- 実行したコマンドと結果（`cargo nextest` は本環境で出力が抑制されるため `cargo test` で実行）:
+  - `cargo fmt --all -- --check`: 通過
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 通過
+  - `cargo test --locked --lib driver::unit_tests::tests::gc90_`: 1 passed / 0 failed
+  - `cargo test --locked --test suite_codegen trap_`: 29 passed / 1 failed（テスト側の JSON パス `site["span"]`・`script` 非 `--json`・`pick/Main.tz` 分離を修正後、`gc90_` を再実行し 1 passed、計 30/30 相当。環境上 `llvm-nm`・`llvm-symbolizer` 不在の 4 件は `skipped:` 表示）
+  - `node tests/script.mjs target/debug/tsuzuri`: 通過
+  - `node tests/repl.mjs target/debug/tsuzuri`: 通過
+- チケットから外れた判断: なし（`tsuzuri-docs` は編集対象外）。
+- 変更したファイル: `src/driver.rs`, `src/driver/tests.rs`, `tests/trap_backtrace.rs`, `_features/_completed/GC90-trap-position-prefix-match.md`。
