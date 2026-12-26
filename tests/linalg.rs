@@ -1239,3 +1239,123 @@ test "svd_convergence_exhaustive_3x3_0_to_2" =
 "#,
     );
 }
+
+#[test]
+fn cholesky_solve_batched_vector_rhs() {
+    run_tz_test(
+        r#"using std
+
+def shape_numel :: ref [i64] -> i64 = \sh ->
+    let mut p = 1i64
+    for d in sh do p = p * d
+    p
+
+def make_lower_and_spd :: ref [i64] -> own i64 -> (Tensor<f64> * Tensor<f64>) = \batch n ->
+    let bcount = shape_numel batch
+    let l_sh = Array.append batch [n, n]
+    let total = bcount * n * n
+    let l_data = new [f64](total, \idx ->
+        let b = if n == 0 then 0 else idx / (n * n)
+        let rem = if n == 0 then 0 else idx % (n * n)
+        let r = if n == 0 then 0 else rem / n
+        let c = if n == 0 then 0 else rem % n
+        if r == c then 2.0 + ((b + r) % 3) as f64 * 0.5
+        elif r > c then 0.25 * ((b + r + c) % 3 + 1) as f64
+        else 0.0)
+    let a_data = new [f64](total, \idx ->
+        let b = if n == 0 then 0 else idx / (n * n)
+        let rem = if n == 0 then 0 else idx % (n * n)
+        let r = if n == 0 then 0 else rem / n
+        let c = if n == 0 then 0 else rem % n
+        let base = b * n * n
+        let mut s = 0.0
+        for k in 0i64 ..< n do
+            s = s + l_data[base + r * n + k] * l_data[base + c * n + k]
+        s)
+    (Tensor.of_array (Array.copy (ref l_sh)) l_data, Tensor.of_array l_sh a_data)
+
+def check_cholesky_vs_solve :: ref Tensor.View<f64> -> ref Tensor.View<f64> -> ref Tensor.View<f64> -> unit = \vl va vb ->
+    match (Linalg.cholesky_solve vl vb, Linalg.solve va vb) with
+    | (Result.Ok c, Result.Ok s) ->
+        let vc = Tensor.view (ref c)
+        let vs = Tensor.view (ref s)
+        assert (Tensor.shape (ref vc) == Tensor.shape (ref vs))
+        let ca = Tensor.as_array (ref c)
+        let sa = Tensor.as_array (ref s)
+        assert (ca.length == sa.length)
+        for i in 0i64 ..< ca.length do
+            assert (Math.abs (ca[i] - sa[i]) <= 1e-9)
+    | (Result.Error _, Result.Error _) -> ()
+    | _ -> assert false
+
+test "cholesky_solve_repro_and_singular_batch" =
+    let l = Tensor.of_array [2, 2, 2] [1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 2.0]
+    let a = Tensor.of_array [2, 2, 2] [1.0, 0.0, 0.0, 1.0, 4.0, 0.0, 0.0, 4.0]
+    let b = Tensor.of_array [2] [4.0, 8.0]
+    let col = Tensor.of_array [2, 1] [4.0, 8.0]
+    let vl = Tensor.view (ref l)
+    let va = Tensor.view (ref a)
+    let vb = Tensor.view (ref b)
+    let vcol = Tensor.view (ref col)
+    match Linalg.solve (ref va) (ref vb) with
+    | Result.Ok t ->
+        let vt = Tensor.view (ref t)
+        assert (Tensor.shape (ref vt) == [2, 2])
+        assert (Tensor.as_array (ref t) == [4.0, 8.0, 1.0, 2.0])
+    | Result.Error _ -> assert false
+    match Linalg.cholesky_solve (ref vl) (ref vcol) with
+    | Result.Ok t ->
+        let vt = Tensor.view (ref t)
+        assert (Tensor.shape (ref vt) == [2, 2, 1])
+        assert (Tensor.as_array (ref t) == [4.0, 8.0, 1.0, 2.0])
+    | Result.Error _ -> assert false
+    match Linalg.cholesky_solve (ref vl) (ref vb) with
+    | Result.Ok t ->
+        let vt = Tensor.view (ref t)
+        assert (Tensor.shape (ref vt) == [2, 2])
+        assert (Tensor.as_array (ref t) == [4.0, 8.0, 1.0, 2.0])
+    | Result.Error _ -> assert false
+    let one = Tensor.of_array [1, 2, 2] [2.0, 0.0, 0.0, 2.0]
+    let vone = Tensor.view (ref one)
+    match Linalg.cholesky_solve (ref vone) (ref vb) with
+    | Result.Ok t ->
+        let vt = Tensor.view (ref t)
+        assert (Tensor.shape (ref vt) == [1, 2])
+        assert (Tensor.as_array (ref t) == [1.0, 2.0])
+    | Result.Error _ -> assert false
+
+    let sing_l = Tensor.of_array [2, 2, 2] [1.0, 0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0]
+    let vsing_l = Tensor.view (ref sing_l)
+    match Linalg.cholesky_solve (ref vsing_l) (ref vb) with
+    | Result.Error Linalg.Error.SingularMatrix -> ()
+    | _ -> assert false
+
+test "cholesky_solve_matches_solve_1080_shapes" =
+    let batches: [[i64]] = [[], [1], [2], [3], [0], [1, 2], [2, 2], [2, 3], [3, 1]]
+    for bi in 0i64 ..< batches.length do
+        let batch = ref batches[bi]
+        for n in 0i64 ..= 3i64 do
+            let (lt, at) = make_lower_and_spd batch n
+            let vl = Tensor.view (ref lt)
+            let va = Tensor.view (ref at)
+            let b_vec = Tensor.init [n] (\i -> (i + 1) as f64 * 0.5)
+            let vb_vec = Tensor.view (ref b_vec)
+            check_cholesky_vs_solve (ref vl) (ref va) (ref vb_vec)
+            let b_bad = Tensor.init [n + 1] (\i -> (i + 1) as f64 * 0.5)
+            let vb_bad = Tensor.view (ref b_bad)
+            check_cholesky_vs_solve (ref vl) (ref va) (ref vb_bad)
+            let b_scalar = Tensor.of_array [] [1.0]
+            let vb_scalar = Tensor.view (ref b_scalar)
+            check_cholesky_vs_solve (ref vl) (ref va) (ref vb_scalar)
+            for rbi in 0i64 ..< batches.length do
+                let rbatch = ref batches[rbi]
+                for k in 0i64 ..= 2i64 do
+                    let rsh = Array.append rbatch [n, k]
+                    let rnum = shape_numel (ref rsh)
+                    let rdata = new [f64](rnum, \i -> ((i % 7) + 1) as f64 * 0.25)
+                    let rt = Tensor.of_array rsh rdata
+                    let vrt = Tensor.view (ref rt)
+                    check_cholesky_vs_solve (ref vl) (ref va) (ref vrt)
+"#,
+    );
+}
