@@ -197,7 +197,13 @@ fn check_graph(
             next += 1;
         }
         if component.len() > 1 || graph[root].contains(&root) {
+            let has_user = component
+                .iter()
+                .any(|&id| functions[id].origin.module == ModuleOrigin::User);
             for id in component {
+                if has_user && functions[id].origin.module == ModuleOrigin::Std {
+                    continue;
+                }
                 if requires_rec(id) {
                     let subject = crate::check::effects::display_name(functions, id);
                     let what = if let Some(rest) = subject.strip_prefix("the ") {

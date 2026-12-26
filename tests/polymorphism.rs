@@ -1818,3 +1818,210 @@ def main :: unit -> i32 = \() ->
         assert_eq!(err.code, "E1027", "{label}: {}", err.message);
     }
 }
+
+#[test]
+fn gc37_std_functions_in_user_instance_cycles_do_not_require_rec() {
+    // Reproducers: Palette (Array.contains) and recursive Tree (Array.equal).
+    accepts(
+        r#"record Palette { colours: [i64] }
+instance Eq<Palette> {
+    fn rec eq left right = Array.contains left.colours[0] (ref right.colours)
+    fn rec ne left right = not (Eq.eq left right)
+}
+def main :: unit -> i32 = \() ->
+    let a = Palette { colours: [1, 2] }
+    do! IO.puts $"{a == a}"
+    0
+"#,
+    );
+    accepts(
+        r#"union Tree = Leaf of i64 | Node of [Tree]
+instance Eq<Tree> {
+    fn rec eq left right =
+        match (left, right) with
+        | (Leaf a, Leaf b) -> a == b
+        | (Node a, Node b) -> Array.equal a b
+        | _ -> false
+    fn rec ne left right = not (Eq.eq left right)
+}
+def main :: unit -> i32 = \() ->
+    let a = Node [Leaf 1, Node [Leaf 2]]
+    do! IO.puts $"{a == a}"
+    0
+"#,
+    );
+
+    // Every std function in the GC37 table called from a `fn rec` instance.
+    for (label, body) in [
+        (
+            "Array.contains",
+            "Array.contains left.v (ref [left.v, right.v])",
+        ),
+        (
+            "Array.index_of",
+            "match Array.index_of (ref left.v) (ref [right.v]) with | Some _ -> true | None -> false",
+        ),
+        ("Array.equal", "Array.equal (ref [left.v]) (ref [right.v])"),
+        (
+            "Array.distinct",
+            "(Array.distinct (ref [left.v, right.v])).length == 1",
+        ),
+        ("List.contains", "List.contains left.v (ref [|right.v|])"),
+        (
+            "Vec.contains",
+            "let v = Vec.of_array [right.v]\n        Vec.contains left.v (ref v)",
+        ),
+        (
+            "Set.contains",
+            "let s = Set.singleton right.v\n        Set.contains left.v (ref s)",
+        ),
+        (
+            "Map.has",
+            "let m = Map.singleton right.v 1i64\n        Map.has left.v (ref m)",
+        ),
+        (
+            "HashSet.contains",
+            "let s = HashSet.insert right.v (HashSet.empty())\n        HashSet.contains left.v (ref s)",
+        ),
+        (
+            "HashMap.has",
+            "let m = HashMap.insert right.v 1i64 (HashMap.empty())\n        HashMap.has left.v (ref m)",
+        ),
+    ] {
+        let src = format!(
+            "record Item {{ v: i64 }} deriving (Ord, Hash)\n\
+             instance Eq<Item> {{\n\
+                 fn rec eq left right =\n\
+                     {body}\n\
+                 fn rec ne left right = not (Eq.eq left right)\n\
+             }}\n\
+             def main :: unit -> i32 = \\() -> 0\n"
+        );
+        accepts(&src);
+        let _ = label;
+    }
+
+    for (label, src) in [
+        (
+            "Ord.lt/Array.sort",
+            r#"record Key { v: i64 } deriving (Eq)
+instance Ord<Key> {
+    fn rec lt left right = (Array.sort (ref [deref left, deref right])).length == 2
+    fn rec le left right = left.v <= right.v
+    fn rec gt left right = left.v > right.v
+    fn rec ge left right = left.v >= right.v
+}
+"#,
+        ),
+        (
+            "Ord.gt/Array.max",
+            r#"record Key { v: i64 } deriving (Eq)
+instance Ord<Key> {
+    fn rec lt left right = left.v < right.v
+    fn rec le left right = left.v <= right.v
+    fn rec gt left right = (Array.max (ref [deref left, deref right])).v > 0
+    fn rec ge left right = left.v >= right.v
+}
+"#,
+        ),
+        (
+            "Ord/Set.contains",
+            r#"record Key { v: i64 } deriving (Eq)
+instance Ord<Key> {
+    fn rec lt left right =
+        let s = Set.singleton (deref right)
+        Set.contains (deref left) (ref s)
+    fn rec le left right = left.v <= right.v
+    fn rec gt left right = left.v > right.v
+    fn rec ge left right = left.v >= right.v
+}
+"#,
+        ),
+        (
+            "Hash/Array.distinct",
+            r#"record Tag { v: i64 } deriving (Eq)
+instance Hash<Tag> {
+    fn rec hash x = (Array.distinct (ref [deref x])).length as i64u
+}
+"#,
+        ),
+        (
+            "Hash/HashSet.contains",
+            r#"record Tag { v: i64 } deriving (Eq)
+instance Hash<Tag> {
+    fn rec hash x =
+        let s = HashSet.insert (deref x) (HashSet.empty())
+        if HashSet.contains (deref x) (ref s) then 1i64u else 0i64u
+}
+"#,
+        ),
+        (
+            "Display/Debug.print",
+            r#"record Note { v: i64 }
+instance Display<Note> {
+    fn rec display x =
+        Debug.print x
+        "n"
+}
+"#,
+        ),
+        (
+            "Display/Debug.trace",
+            r#"record Note { v: i64 }
+instance Display<Note> {
+    fn rec display x =
+        let _y = Debug.trace (deref x)
+        "n"
+}
+"#,
+        ),
+        (
+            "Display/IO.puts",
+            r#"record Note { v: i64 }
+instance Display<Note> {
+    fn rec display x =
+        let _ = IO.puts (deref x)
+        "n"
+}
+"#,
+        ),
+    ] {
+        let result = analyze_modules(&[("Main.tz", src)]);
+        assert!(result.is_ok(), "{label}: {:?}", result.err());
+    }
+
+    // Missing `rec` on user instance still reports E1019 pointing at Main.tz.
+    let err = analyze_modules(&[(
+        "Main.tz",
+        r#"record Palette { colours: [i64] }
+instance Eq<Palette> {
+    fn eq left right = Array.contains left.colours[0] (ref right.colours)
+    fn ne left right = not (Eq.eq left right)
+}
+def main :: unit -> i32 = \() -> 0
+"#,
+    )])
+    .unwrap_err();
+    assert_eq!(err.code, "E1019", "{}", err.message);
+    assert!(
+        !err.message.contains("Array."),
+        "expected user instance error, got {}",
+        err.message
+    );
+
+    // A user helper with a class constraint called from an instance without `rec` still reports E1019.
+    let err = analyze_modules(&[(
+        "Main.tz",
+        r#"def user_has :: Eq<'a> => ref 'a -> ref 'a -> bool = \a b -> Eq.eq a b
+record Wrap { v: i64 }
+instance Eq<Wrap> {
+    fn rec eq left right = user_has left right
+    fn rec ne left right = not (Eq.eq left right)
+}
+def main :: unit -> i32 = \() -> 0
+"#,
+    )])
+    .unwrap_err();
+    assert_eq!(err.code, "E1019", "{}", err.message);
+    assert!(err.message.contains("user_has"), "{}", err.message);
+}

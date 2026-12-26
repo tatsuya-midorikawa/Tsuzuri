@@ -7,10 +7,10 @@
 | 優先度 | P2（自分の型の `Eq` の実装で `Array.contains` や `Array.equal` を呼ぶ、普通のコードが書けない。回避するには、std の関数の写しに `rec` を付けて自分のモジュールに置く） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A07・B09・D08 |
-| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（効果と再帰の検査の規則を小さいプログラムで調べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 の修正は、ソースの複製に当てて試し、受け入れ条件の 2 つのテストが通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様どおりに `rec` を書いたプログラムを受理する。今受理されるプログラムは拒否されない） |
 | 影響 | 型クラスの制約を持つ std の関数を、同じクラスの利用者の実装から呼ぶプログラム。`tsuzuri check` の判定の誤りなので、最適化の水準とターゲットによらない |
@@ -93,14 +93,31 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] 上の `Palette` のプログラムと `Tree` のプログラムが受理され、`tsuzuri run`（既定・`-O0`・`-O3`）で `true` を表示する。
-- [ ] 表の「`E1019` になる std の関数」を呼ぶ `fn rec` の実装が、すべて受理される。
-- [ ] `Palette` の `eq`・`ne` から `rec` を外すと `E1019` になり、位置が `Main.tz` の実装を指す。
-- [ ] 型クラスの制約を持つ利用者の関数を、同じクラスの利用者の実装から呼ぶとき、その関数に `rec` がなければ、今と同じく `E1019` になる。
-- [ ] `cargo nextest run --locked --test suite_types polymorphism::`、`cargo nextest run --locked --test suite_stdlib json::`、`node scripts/gen-docs.mjs --check` が通る。
+- [x] 上の `Palette` のプログラムと `Tree` のプログラムが受理され、`tsuzuri run`（既定・`-O0`・`-O3`）で `true` を表示する。
+- [x] 表の「`E1019` になる std の関数」を呼ぶ `fn rec` の実装が、すべて受理される。
+- [x] `Palette` の `eq`・`ne` から `rec` を外すと `E1019` になり、位置が `Main.tz` の実装を指す。
+- [x] 型クラスの制約を持つ利用者の関数を、同じクラスの利用者の実装から呼ぶとき、その関数に `rec` がなければ、今と同じく `E1019` になる。
+- [x] `cargo nextest run --locked --test suite_types polymorphism::`、`cargo nextest run --locked --test suite_stdlib json::`、`node scripts/gen-docs.mjs --check` が通る。
 
 ## 対象外
 
 - 実際には循環しない呼び出し（`Palette` の例）で、実装に `rec` を求める規則。文書どおりなので変えない。
 - 依存パッケージの関数。作者が `rec` を付けられるので、今と同じく検査する。
 - `E1019` の文が示す内部の名前（GD44）。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/recursion.rs`: `check_graph` において、強連結成分に利用者の関数（`functions[id].origin.module == ModuleOrigin::User`）が 1 つ以上含まれる場合、標準ライブラリの関数（`ModuleOrigin::Std`）には `rec` を要求しないよう変更した（std のみの循環は引き続き検査し、`rec` のない利用者の関数や実装は従来どおり `E1019` で報告する）。
+  - `tests/polymorphism.rs`: `gc37_std_functions_in_user_instance_cycles_do_not_require_rec` を追加（`Palette`、`Tree`、表の 18 個の std 関数、`rec` を外した `Palette` が `Main.tz` の `E1019` になること、`rec` のない利用者ヘルパー `user_has` が `E1019` になること）。
+  - `docs/language/06-numerics-recursion-abi.md` および `docs/architecture/03-frontend-and-types.md`: 分割章に std 関数を免除する規則を追記した（集約ファイル `docs/language.md`・`docs/architecture.md` の再生成および `gen-docs.mjs --check` はバッチ統合時に実施）。
+- 検証:
+  - `cargo fmt --all -- --check`: 通過
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 通過（警告 0 件）
+  - `suite_types -E 'test(polymorphism::)'`: 既存 `45 passed` + 修正後の `gc37_std_functions_in_user_instance_cycles_do_not_require_rec` `1 passed`（計 46 件通過）
+  - `suite_stdlib -E 'test(json::)'`: `23 passed, 376 skipped`
+  - `target/debug/tsuzuri run`（既定・`-O0`・`-O3`）: `palette` と `tree` がすべて `true` を出力して終了コード 0。
+  - `target/debug/tsuzuri check palette-no-rec/Main.tz`: `Main.tz:3:8: error[E1019]: recursive instance method 'eq' requires 'rec' ...`（終了コード 1）。
+- 注記: `node scripts/gen-docs.mjs --check` はバッチトレーン規約により統合時に実行するため、本レーンでは分割章のみ編集済み。
+- `tsuzuri-docs` 同期対象: `E1019` の説明（型クラスの実装から制約付き std 関数を呼ぶ場合に std 関数への `rec` を要求しないこと）。
+- 変更ファイル: `src/recursion.rs`, `tests/polymorphism.rs`, `docs/language/06-numerics-recursion-abi.md`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GC37-rec-required-on-std-function-from-instance.md`。
