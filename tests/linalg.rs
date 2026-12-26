@@ -1359,3 +1359,187 @@ test "cholesky_solve_matches_solve_1080_shapes" =
 "#,
     );
 }
+
+#[test]
+fn einsum_ellipsis_different_ranks() {
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+
+    let suite = r#"using std
+
+test "einsum ellipsis table across native and wasm32" =
+    let points = Tensor.of_array [3, 2] [1i64, 2, 3, 4, 5, 6]
+    let row = Tensor.of_array [1, 2] [10i64, 1]
+    let dir = Tensor.of_array [2] [10i64, 1]
+
+    match Linalg.einsum "...i,...i->..." [Tensor.view (ref points), Tensor.view (ref row)] with
+    | Result.Ok t -> assert (Tensor.as_array (ref t) == [12i64, 34, 56])
+    | Result.Error _ -> assert false
+    match Linalg.einsum "...i,...i->..." [Tensor.view (ref points), Tensor.view (ref dir)] with
+    | Result.Ok t -> assert (Tensor.as_array (ref t) == [12i64, 34, 56])
+    | Result.Error _ -> assert false
+
+    match Linalg.einsum "...i,...i" [Tensor.view (ref points), Tensor.view (ref dir)] with
+    | Result.Ok t -> assert (Tensor.as_array (ref t) == [12i64, 34, 56])
+    | Result.Error _ -> assert false
+
+    match Linalg.einsum "...i,...i->" [Tensor.view (ref points), Tensor.view (ref dir)] with
+    | Result.Ok t -> assert (Tensor.as_array (ref t) == [102i64])
+    | Result.Error _ -> assert false
+
+    let scalar2 = Tensor.of_array [] [2i64]
+    match Linalg.einsum "...,...->..." [Tensor.view (ref points), Tensor.view (ref scalar2)] with
+    | Result.Ok t -> assert (Tensor.as_array (ref t) == [2i64, 4, 6, 8, 10, 12])
+    | Result.Error _ -> assert false
+
+    let ones32 = Tensor.of_array [3, 2] [1i64, 1, 1, 1, 1, 1]
+    let ones3 = Tensor.of_array [3] [1i64, 1, 1]
+    match Linalg.einsum "i...,i...->..." [Tensor.view (ref ones32), Tensor.view (ref ones3)] with
+    | Result.Ok t -> assert (Tensor.as_array (ref t) == [3i64, 3])
+    | Result.Error _ -> assert false
+
+    let i_pts = Tensor.of_array [3, 2] [1i64, 2, 3, 4, 5, 6]
+    let i_dir = Tensor.of_array [3] [1i64, 1, 1]
+    match Linalg.einsum "i...,i...->..." [Tensor.view (ref i_pts), Tensor.view (ref i_dir)] with
+    | Result.Ok t -> assert (Tensor.as_array (ref t) == [9i64, 12])
+    | Result.Error _ -> assert false
+
+    let ma = Tensor.of_array [2, 2, 2] [1i64, 2, 3, 4, 5, 6, 7, 8]
+    let mb = Tensor.of_array [2, 2] [2i64, 0, 1, 3]
+    let vma = Tensor.view (ref ma)
+    let vmb = Tensor.view (ref mb)
+    match (Linalg.einsum "...ij,...jk->...ik" [Tensor.view (ref ma), Tensor.view (ref mb)], Linalg.matmul (ref vma) (ref vmb)) with
+    | (Result.Ok e_res, Result.Ok m_res) ->
+        let ve = Tensor.view (ref e_res)
+        let vm = Tensor.view (ref m_res)
+        assert (Tensor.shape (ref ve) == Tensor.shape (ref vm))
+        assert (Tensor.as_array (ref e_res) == Tensor.as_array (ref m_res))
+    | _ -> assert false
+
+    match Linalg.einsum_path "...i,...i->..." [[3i64, 2], [2i64]] with
+    | Result.Ok path -> assert (path == [(0i64, 1i64)])
+    | Result.Error _ -> assert false
+
+    let ca = Tensor.of_array [2, 1] [Complex.of 1.0 2.0, Complex.of 3.0 4.0]
+    let cb = Tensor.of_array [1] [Complex.of 2.0 (-1.0)]
+    match Linalg.einsum_complex "...i,...i->..." [Tensor.view (ref ca), Tensor.view (ref cb)] with
+    | Result.Ok t ->
+        let xs = Tensor.as_array (ref t)
+        assert (xs.length == 2)
+        assert (xs[0].re == 4.0 && xs[0].im == 3.0)
+        assert (xs[1].re == 10.0 && xs[1].im == 5.0)
+    | Result.Error _ -> assert false
+
+    // Incompatible broadcast still returns InvalidEinsum
+    let bad = Tensor.of_array [2, 2] [1i64, 2, 3, 4]
+    match Linalg.einsum "...i,...i->..." [Tensor.view (ref points), Tensor.view (ref bad)] with
+    | Result.Error (Linalg.Error.InvalidEinsum _) -> ()
+    | _ -> assert false
+"#;
+
+    let module = tsuzuri::analyze(suite).unwrap();
+    for (target, optimization) in [
+        (Target::Native, 0),
+        (Target::Native, 3),
+        (Target::Wasm32, 0),
+        (Target::Wasm32, 3),
+    ] {
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target,
+                optimization,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{target:?} -O{optimization}: {}: {}",
+                error.code, error.message
+            )
+        });
+        assert_eq!(report.results.len(), 1);
+        for result in &report.results {
+            assert!(
+                result.failure.is_none(),
+                "{target:?} -O{optimization} {}: {:?}",
+                result.case.name,
+                result.failure
+            );
+        }
+    }
+
+    run_tz_test(
+        r#"using std
+
+def shape_numel :: ref [i64] -> i64 = \sh ->
+    let mut p = 1i64
+    for d in sh do p = p * d
+    p
+
+def pad_left_ones :: own i64 -> ref [i64] -> [i64] = \target_len sh ->
+    let pad = target_len - sh.length
+    new [i64](target_len, \i -> if i < pad then 1i64 else sh[i - pad])
+
+def make_tensor :: own [i64] -> own i64 -> Tensor<i64> = \sh seed ->
+    let n = shape_numel (ref sh)
+    let data = new [i64](n, \i -> ((i * 7 + seed * 3) % 11) - 5)
+    Tensor.of_array sh data
+
+def check_padded_match :: ref string -> own [i64] -> own [i64] -> own [i64] -> own [i64] -> own i64 -> unit = \spec ea eb ta tb seed ->
+    let max_e = if ea.length >= eb.length then ea.length else eb.length
+    let ea_pad = pad_left_ones max_e (ref ea)
+    let eb_pad = pad_left_ones max_e (ref eb)
+    let sh_a = Array.append (ref ea) (ref ta)
+    let sh_b = Array.append (ref eb) (ref tb)
+    let sh_ap = Array.append (ref ea_pad) (ref ta)
+    let sh_bp = Array.append (ref eb_pad) (ref tb)
+    let a = make_tensor sh_a seed
+    let b = make_tensor sh_b (seed + 1)
+    let ap = make_tensor sh_ap seed
+    let bp = make_tensor sh_bp (seed + 1)
+    match (Linalg.einsum spec [Tensor.view (ref a), Tensor.view (ref b)], Linalg.einsum spec [Tensor.view (ref ap), Tensor.view (ref bp)]) with
+    | (Result.Ok r1, Result.Ok r2) ->
+        let v1 = Tensor.view (ref r1)
+        let v2 = Tensor.view (ref r2)
+        assert (Tensor.shape (ref v1) == Tensor.shape (ref v2))
+        assert (Tensor.as_array (ref r1) == Tensor.as_array (ref r2))
+    | (Result.Error _, Result.Error _) -> ()
+    | _ -> assert false
+
+def check_padded_match_mid :: ref string -> own [i64] -> own [i64] -> own i64 -> unit = \spec ea eb seed ->
+    let max_e = if ea.length >= eb.length then ea.length else eb.length
+    let ea_pad = pad_left_ones max_e (ref ea)
+    let eb_pad = pad_left_ones max_e (ref eb)
+    let tail_a = Array.append (ref ea) [2i64]
+    let tail_ap = Array.append (ref ea_pad) [2i64]
+    let sh_a = Array.append [2i64] (ref tail_a)
+    let sh_b = Array.append (ref eb) [2i64]
+    let sh_ap = Array.append [2i64] (ref tail_ap)
+    let sh_bp = Array.append (ref eb_pad) [2i64]
+    let a = make_tensor sh_a seed
+    let b = make_tensor sh_b (seed + 1)
+    let ap = make_tensor sh_ap seed
+    let bp = make_tensor sh_bp (seed + 1)
+    match (Linalg.einsum spec [Tensor.view (ref a), Tensor.view (ref b)], Linalg.einsum spec [Tensor.view (ref ap), Tensor.view (ref bp)]) with
+    | (Result.Ok r1, Result.Ok r2) ->
+        let v1 = Tensor.view (ref r1)
+        let v2 = Tensor.view (ref r2)
+        assert (Tensor.shape (ref v1) == Tensor.shape (ref v2))
+        assert (Tensor.as_array (ref r1) == Tensor.as_array (ref r2))
+    | (Result.Error _, Result.Error _) -> ()
+    | _ -> assert false
+
+test "einsum ellipsis 144 shape pairs match left-padded shapes" =
+    let shapes: [[i64]] = [[], [1], [2], [3], [0], [1, 2], [2, 1], [2, 2], [3, 2], [2, 3], [1, 1], [2, 1, 3]]
+    for i in 0i64 ..< shapes.length do
+        for j in 0i64 ..< shapes.length do
+            let ea = Array.copy (ref shapes[i])
+            let eb = Array.copy (ref shapes[j])
+            let seed = i * 13 + j
+            check_padded_match "...ij,...jk->...ik" (Array.copy (ref ea)) (Array.copy (ref eb)) [2, 2] [2, 2] seed
+            check_padded_match "...ij,...jk->ik" (Array.copy (ref ea)) (Array.copy (ref eb)) [2, 2] [2, 2] seed
+            check_padded_match "...ii,...i->...i" (Array.copy (ref ea)) (Array.copy (ref eb)) [2, 2] [2] seed
+            check_padded_match_mid "i...j,...j->i..." ea eb seed
+"#,
+    );
+}
