@@ -3434,6 +3434,7 @@ pub(in crate::check) fn synthesize_com_methods_records(
             field_targets: Vec::new(),
             size: None,
             recursive: Default::default(),
+            facts: Default::default(),
         });
         rec_ids.push((qualified.clone(), rec_id));
     }

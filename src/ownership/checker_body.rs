@@ -534,6 +534,10 @@ impl<'a, 'run> Checker<'a, 'run> {
     }
 
     pub(in crate::ownership) fn is_copy(&self, ty: &Type) -> bool {
+        if matches!(ty, Type::Record(_, arguments) | Type::Union(_, arguments) if !arguments.iter().any(Type::contains_var_or_infer))
+        {
+            return ty.is_copy(&self.module.types());
+        }
         if self.module.types().recursive(ty) || ty.is_noncopy_record(&self.module.types()) {
             return false;
         }
@@ -586,6 +590,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 changed
             }
             Type::Record(id, arguments) if !arguments.is_empty() => {
+                if !arguments.iter().any(Type::contains_var_or_infer) {
+                    return false;
+                }
                 let mut changed = false;
                 for ty in self.module.types().record_fields(*id, arguments) {
                     changed |= self.require_copy(&ty);
@@ -593,6 +600,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 changed
             }
             Type::Union(id, arguments) if !arguments.is_empty() => {
+                if !arguments.iter().any(Type::contains_var_or_infer) {
+                    return false;
+                }
                 let mut changed = false;
                 for ty in self
                     .module

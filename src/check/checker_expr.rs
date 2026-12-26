@@ -13408,6 +13408,10 @@ impl<'a> Checker<'a> {
         if self.inference.is_numeric_literal(&ty) {
             return true;
         }
+        if matches!(&ty, Type::Record(_, args) | Type::Union(_, args) if !args.iter().any(Type::contains_var_or_infer))
+        {
+            return ty.is_copy(&self.types);
+        }
         if self.types.recursive(&ty) || ty.is_noncopy_record(&self.types) {
             return false;
         }

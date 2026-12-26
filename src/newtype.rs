@@ -958,6 +958,7 @@ pub(super) fn synthesize_newtype_records(
                 field_targets: Vec::new(),
                 size: None,
                 recursive: Default::default(),
+                facts: Default::default(),
             })
         })();
         match built {
@@ -998,6 +999,7 @@ pub(super) fn synthesize_newtype_records(
                         field_targets: Vec::new(),
                         size: None,
                         recursive: Default::default(),
+                        facts: Default::default(),
                     });
                 }
             }
