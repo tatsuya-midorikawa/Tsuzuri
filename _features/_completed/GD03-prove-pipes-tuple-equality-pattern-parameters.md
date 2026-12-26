@@ -10,7 +10,7 @@
 | 後続 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
 | 関連 | A21 |
 | 親 | [PW20](../_perfs/PW20-wave20-p2-effects-prove-fmt-fix-and-developer-tools.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`tsuzuri prove` の翻訳を Lean 4 のモデルに写すときに、仕様が対応すると書いている形を 1 つずつ実行して見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64、z3 5.5.0。「進め方」1〜3 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が書いている形を受理する修正で、言語の意味も文書の約束も変えない） |
 | 影響 | A と B は `tsuzuri prove` と `--contracts prove`。C は契約の行を読むすべてのコマンド（`check`・`build`・`run`・`test`・`prove`） |
@@ -122,9 +122,9 @@ $ tsuzuri check Main.tz
 
 ## 受け入れ条件
 
-- [ ] A: `Main.piped` が `proved` になる。「ほかの形」の関数は、正しい `@ensures` で `proved`、誤った `@ensures`（`x |> add 5` に `\r -> r == x + 4`）で `counterexample` になる。`def ratio :: i32 -> i32 -> i32 = \d n -> n / d` を使う `x |> ratio d |> add 1` は、除算のトラップの `counterexample` になる。`x |> (\y -> y + 1)` は `unsupported` のままである。
-- [ ] B: `Main.swap` が `proved` になる。`!=`・`<`・入れ子の組の比較も、整数の比較で書いた同じ意味の `@ensures` を付けると `proved` になる。
-- [ ] B: 次の `loose` が `counterexample` になる（`tsuzuri run Main.tz --contracts off` は `program exited with code 7` と報告し、`loose 1 2` は真である）。
+- [x] A: `Main.piped` が `proved` になる。「ほかの形」の関数は、正しい `@ensures` で `proved`、誤った `@ensures`（`x |> add 5` に `\r -> r == x + 4`）で `counterexample` になる。`def ratio :: i32 -> i32 -> i32 = \d n -> n / d` を使う `x |> ratio d |> add 1` は、除算のトラップの `counterexample` になる。`x |> (\y -> y + 1)` は `unsupported` のままである。
+- [x] B: `Main.swap` が `proved` になる。`!=`・`<`・入れ子の組の比較も、整数の比較で書いた同じ意味の `@ensures` を付けると `proved` になる。
+- [x] B: 次の `loose` が `counterexample` になる（`tsuzuri run Main.tz --contracts off` は `program exited with code 7` と報告し、`loose 1 2` は真である）。
 
 ```text
 record Loose { v: i32 }
@@ -141,12 +141,28 @@ def loose :: i32 -> i32 -> bool = \a b ->
 def main :: unit -> i32 = \() -> if loose 1 2 then 7 else 0
 ```
 
-- [ ] C: C のプログラムを `tsuzuri check` が警告なしで受理し、`tsuzuri prove` が 4 つとも `proved` にし、`tsuzuri run` が `trap: contract requires failed at ./Main.tz:16:5` で終わる。`\{ w, h } ->` でも同じように受理される。`tsuzuri test Main.tz --contracts test` は、`second`・`next`・`width` を `ok` にする。
-- [ ] C: `\x when x > 0 ->` の後、`{ }` の本体、`\(a, b) -> \c ->` の後（返すラムダの本体）の契約の行は、`E1033` のままである（最後の形は、返すラムダには書けないという文に変わる）。
-- [ ] C: `width` の `w` の名前をエディターで変えると、宣言・`@ensures` の行・本体の 3 か所が変わる。契約の行も本体も読まない変数には、今と同じ `W1001` が出る。
-- [ ] `cargo nextest run --locked --test suite_types prove:: contracts::` と、`--test suite_ownership parameter_conventions::`、`--test suite_frontend warnings::`、`--test suite_tooling lsp::` が通る。
+- [x] C: C のプログラムを `tsuzuri check` が警告なしで受理し、`tsuzuri prove` が 4 つとも `proved` にし、`tsuzuri run` が `trap: contract requires failed at ./Main.tz:16:5` で終わる。`\{ w, h } ->` でも同じように受理される。`tsuzuri test Main.tz --contracts test` は、`second`・`next`・`width` を `ok` にする。
+- [x] C: `\x when x > 0 ->` の後、`{ }` の本体、`\(a, b) -> \c ->` の後（返すラムダの本体）の契約の行は、`E1033` のままである（最後の形は、返すラムダには書けないという文に変わる）。
+- [x] C: `width` の `w` の名前をエディターで変えると、宣言・`@ensures` の行・本体の 3 か所が変わる。契約の行も本体も読まない変数には、今と同じ `W1001` が出る。
+- [x] `cargo nextest run --locked --test suite_types prove:: contracts::` と、`--test suite_ownership parameter_conventions::`、`--test suite_frontend warnings::`、`--test suite_tooling lsp::` が通る。
 
 ## 対象外
 
 - `(f >> g) x` とラムダの呼び出しの証明（仕様が挙げる「クロージャ」）。
 - 配列・`List`・ペイロードのある union の比較の証明。値そのものが `unsupported` である。
+
+## 実装と検証（2026-12-26）
+
+- A: `src/prove_smt.rs` で `call` を `call` と `call_values`（`(Value, &Type)` 列）に分け、`BinaryOp::Pipe` を `collect_pipe_callee` でユーザー関数および組み込み関数の飽和直接呼び出しとして左辺先行で訳すようにした（ラムダ・クロージャは `a closure call`）。
+- B: `src/prove_smt.rs` に `structural_compare` を追加し、組の比較を `src/llvm_compare.rs` と同じ短絡順で成分ごとの `Eq`/`Ord` メソッド呼び出しとして訳すようにした。`binary` で `Value::Unit` 同士の比較を訳すようにした。
+- C: `src/parse_control.rs` の `explicit_lambda` で `patterns.is_empty()` を外し、`wrap_site_contracts` / `wrap_contract_expr` / `clean_contract_pattern` で契約条件と `@old` オペランド（本体条件の不要名収集から `$old(...)` 内を除外）を `match ref <param> with | <cleaned> -> <expr>` で包むようにした。`src/warnings.rs` で同一宣言位置の使用済み判定を統合し、`src/semantic.rs` で同一宣言位置の定義を統合した。`src/contracts.rs` の `W1009` は生成パラメータを `parameter N` 表記にし、`src/ownership.rs` と `src/ownership/checker_body.rs` で `@ensures` 内の移動後参照に `@old (...)` を案内するようにした。
+- 文書: `docs/language/05-control-and-expressions.md` を更新（`docs/language.md` の再生成と `tsuzuri-docs` の「契約と属性」同期は統合時に実施）。
+- 回帰テスト: `tests/prove.rs`（`proves_pipes_and_tuple_comparisons`）、`tests/contracts.rs`（`contract_lines_work_with_pattern_parameters`）。
+- 検証結果:
+  - `cargo fmt --all -- --check` 通過
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings` 通過
+  - `suite_types` (`prove::`, `contracts::`): 54 passed
+  - `suite_ownership` (`parameter_conventions::`): 71 passed
+  - `suite_frontend` (`warnings::`): 16 passed
+  - `suite_tooling` (`lsp::`): 98 passed
+- 変更ファイル: `src/prove_smt.rs`, `src/parse_control.rs`, `src/warnings.rs`, `src/semantic.rs`, `src/contracts.rs`, `src/ownership.rs`, `src/ownership/checker_body.rs`, `tests/prove.rs`, `tests/contracts.rs`, `docs/language/05-control-and-expressions.md`, `_features/_completed/GD03-prove-pipes-tuple-equality-pattern-parameters.md`。

@@ -1237,3 +1237,140 @@ fn gb06_generic_and_active_pattern_verdicts_with_z3() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+const GD03_PIPES: &str = "\
+def positive :: i32 -> bool = \\n -> n > 0i32
+def add :: i32 -> i32 -> i32 = \\a b -> Int.wrapping_add a b
+def ratio :: i32 -> i32 -> i32 = \\d n -> n / d
+
+def piped :: i32 -> bool = \\x ->
+    @ensures \\r -> r == (x > 0i32)
+    x |> positive
+
+def piped_add :: i32 -> i32 = \\x ->
+    @ensures \\r -> r == Int.wrapping_add x 5i32
+    x |> add 5i32
+
+def piped_chain :: i32 -> i32 = \\x ->
+    @ensures \\r -> r == Int.wrapping_add x 12i32
+    x |> add 5i32 |> add 7i32
+
+def piped_abs :: i32 -> i32 = \\x ->
+    @requires x > -2147483648i32
+    @ensures \\r -> r == Int.abs x
+    x |> Int.abs
+
+def piped_min :: i32 -> i32 = \\x ->
+    @ensures \\r -> r == Int.min 10i32 x
+    x |> Int.min 10i32
+
+def piped_bad :: i32 -> i32 = \\x ->
+    @ensures \\r -> r == Int.wrapping_add x 4i32
+    x |> add 5i32
+
+def piped_div :: i32 -> i32 -> i32 = \\d x ->
+    @ensures \\r -> r == r
+    x |> ratio d |> add 1i32
+
+def piped_req :: i32 -> i32 = \\x ->
+    @requires (x |> ratio 1i32) > 0i32
+    @ensures \\r -> r > 0i32
+    x
+
+def piped_lambda :: i32 -> i32 = \\x ->
+    @ensures \\r -> r == Int.wrapping_add x 1i32
+    x |> (\\y -> Int.wrapping_add y 1i32)
+
+def main :: unit -> i32 = \\() -> 0i32
+";
+
+const GD03_TUPLES: &str = "\
+def swap :: i32 -> i32 -> (i32 * i32) = \\a b ->
+    @ensures \\r -> r == (b, a)
+    (b, a)
+
+def pair_ne :: i32 -> i32 -> bool = \\a b ->
+    @ensures \\r -> r == (a != 1i32 || b != 2i32)
+    (a, b) != (1i32, 2i32)
+
+def pair_lt :: i32 -> i32 -> bool = \\a b ->
+    @ensures \\r -> r == (a < 1i32 || (a == 1i32 && b < 2i32))
+    (a, b) < (1i32, 2i32)
+
+def pair_nested :: i32 -> i32 -> bool = \\a b ->
+    @ensures \\r -> r == (a == 1i32 && b == 2i32)
+    ((a, true), b) == ((1i32, true), 2i32)
+
+def main :: unit -> i32 = \\() -> 0i32
+";
+
+const GD03_LOOSE: &str = "\
+record Loose { v: i32 }
+
+instance Eq<Loose> {
+    fn eq _left _right = true
+    fn ne _left _right = false
+}
+
+def loose :: i32 -> i32 -> bool = \\a b ->
+    @ensures \\r -> r == (a == b)
+    (Loose { v: a }, 0i32) == (Loose { v: b }, 0i32)
+
+def main :: unit -> i32 = \\() -> if loose 1i32 2i32 then 7i32 else 0i32
+";
+
+#[test]
+fn proves_pipes_and_tuple_comparisons() {
+    if !z3() {
+        println!("skipped: z3 not found");
+        return;
+    }
+    let root = project("gd03-pipes", GD03_PIPES);
+    let (code, stdout, stderr) = prove(&[], &root, None);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "proved Main.piped\n\
+         proved Main.piped_add\n\
+         proved Main.piped_chain\n\
+         proved Main.piped_abs\n\
+         proved Main.piped_min\n\
+         counterexample Main.piped_bad\n\
+         counterexample Main.piped_div\n\
+         proved Main.piped_req\n\
+         unsupported Main.piped_lambda (a closure call)\n",
+        "{stderr}"
+    );
+    assert!(stderr.contains("integer division by zero"), "{stderr}");
+    let _ = std::fs::remove_dir_all(root);
+
+    let root = project("gd03-tuples", GD03_TUPLES);
+    let (code, stdout, stderr) = prove(&[], &root, None);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        stdout,
+        "proved Main.swap\n\
+         proved Main.pair_ne\n\
+         proved Main.pair_lt\n\
+         proved Main.pair_nested\n",
+        "{stderr}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+
+    let root = project("gd03-loose", GD03_LOOSE);
+    let (code, stdout, stderr) = prove(&[], &root, None);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    assert_eq!(stdout, "counterexample Main.loose\n", "{stderr}");
+    let run = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+        .args(["run"])
+        .arg(&root)
+        .args(["--contracts", "off"])
+        .output()
+        .unwrap();
+    let run_stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(
+        run_stderr.contains("program exited with code 7"),
+        "{run_stderr}"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

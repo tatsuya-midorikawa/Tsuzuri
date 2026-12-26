@@ -849,8 +849,8 @@ impl Parser<'_> {
         let outer = self.in_routine;
         self.in_routine = false;
         // A21: the innermost lambda of a function's body holds its contract lines, unless it
-        // destructures or guards its parameters.
-        if at_site && guard.is_none() && patterns.is_empty() {
+        // guards its parameters.
+        if at_site && guard.is_none() {
             self.contract_site = Some(self.position);
             self.site_lambdas += 1;
         }
@@ -882,6 +882,9 @@ impl Parser<'_> {
             )?;
         }
         for (name, pattern) in patterns.into_iter().rev() {
+            if at_site {
+                self.wrap_site_contracts(&name, &pattern)?;
+            }
             let value = self.make(ExprKind::Name(name.clone()), name.span, 1)?;
             let span = pattern.span.through(body.span);
             let depth = body.depth.max(pattern.depth) + 1;
@@ -904,6 +907,122 @@ impl Parser<'_> {
         let depth = body.depth + 1;
         self.nesting -= 1;
         self.make(ExprKind::Lambda(parameters, Box::new(body)), span, depth)
+    }
+
+    /// GD03: wraps each contract condition (and each `@old` operand inside it) with
+    /// `match ref <param> with | <pattern> -> <expr>`, stripping annotations and replacing unused
+    /// or result-shadowed bindings with `_` so contract lines can read destructured parameters
+    /// without moving them or introducing unused bindings.
+    fn wrap_site_contracts(&mut self, name: &Ident, pattern: &Pattern) -> Result<(), Diagnostic> {
+        if self.site_contracts.is_empty() {
+            return Ok(());
+        }
+        let mut bound = Vec::new();
+        pattern.bound_names(&mut bound);
+        if bound.is_empty() {
+            return Ok(());
+        }
+        let bound_names: BTreeSet<String> = bound.into_iter().map(|ident| ident.text).collect();
+        let mut clauses = std::mem::take(&mut self.site_contracts);
+        for clause in &mut clauses {
+            let shadowed = clause
+                .kind
+                .is_postcondition()
+                .then(|| clause.binder.as_ref().map(|binder| binder.text.as_str()))
+                .flatten()
+                .filter(|binder| *binder != "_");
+            let mut error = None;
+            clause.condition.visit_mut(&mut |node| {
+                if error.is_some() {
+                    return false;
+                }
+                if let ExprKind::Call(callee, arguments) = &mut node.kind
+                    && matches!(&callee.kind, ExprKind::Name(ident) if ident.text == "$old")
+                    && arguments.len() == 1
+                {
+                    if let Err(err) = self.wrap_contract_expr(
+                        &mut arguments[0],
+                        name,
+                        pattern,
+                        &bound_names,
+                        shadowed,
+                        false,
+                    ) {
+                        error = Some(err);
+                    }
+                    return false;
+                }
+                true
+            });
+            if let Some(err) = error {
+                return Err(err);
+            }
+            self.wrap_contract_expr(
+                &mut clause.condition,
+                name,
+                pattern,
+                &bound_names,
+                shadowed,
+                true,
+            )?;
+        }
+        self.site_contracts = clauses;
+        Ok(())
+    }
+
+    fn wrap_contract_expr(
+        &mut self,
+        expr: &mut Expr,
+        name: &Ident,
+        pattern: &Pattern,
+        bound_names: &BTreeSet<String>,
+        shadowed: Option<&str>,
+        exclude_old: bool,
+    ) -> Result<(), Diagnostic> {
+        let mut initial_bound = BTreeSet::new();
+        if let Some(s) = shadowed {
+            initial_bound.insert(s.to_owned());
+        }
+        let mut used = BTreeSet::new();
+        collect_free_contract_names(expr, bound_names, &initial_bound, exclude_old, &mut used);
+        if used.is_empty() {
+            return Ok(());
+        }
+        let (cleaned, binds) = clean_contract_pattern(pattern, &used);
+        if !binds {
+            return Ok(());
+        }
+        let value = self.make(ExprKind::Name(name.clone()), name.span, 1)?;
+        let borrowed = self.make(
+            ExprKind::Borrow(Box::new(value), false, Notation::Keyword),
+            name.span,
+            2,
+        )?;
+        let span = expr.span;
+        let depth = expr.depth.max(cleaned.depth).max(2) + 1;
+        let body = std::mem::replace(
+            expr,
+            Expr {
+                kind: ExprKind::Unit,
+                span,
+                depth: 1,
+            },
+        );
+        *expr = self.make(
+            ExprKind::Match {
+                value: Box::new(borrowed),
+                arms: vec![MatchArm {
+                    pattern: cleaned,
+                    guard: None,
+                    body,
+                    span,
+                }],
+                origin: MatchOrigin::LambdaDestructuring,
+            },
+            span,
+            depth,
+        )?;
+        Ok(())
     }
 
     pub(super) fn match_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -2403,5 +2522,655 @@ impl Parser<'_> {
             start.through(end.span),
             depth,
         )
+    }
+}
+
+/// GD03: clones `pattern` for a contract condition, stripping type annotations and turning
+/// bindings not in `used` into wildcards. Returns `(pattern, binds_any)`.
+fn clean_contract_pattern(pattern: &Pattern, used: &BTreeSet<String>) -> (Pattern, bool) {
+    use PatternKind::*;
+    let clean_slice = |items: &[Pattern]| -> (Vec<Pattern>, bool) {
+        let mut any = false;
+        let out = items
+            .iter()
+            .map(|item| {
+                let (cleaned, binds) = clean_contract_pattern(item, used);
+                any |= binds;
+                cleaned
+            })
+            .collect();
+        (out, any)
+    };
+    let (kind, binds) = match &pattern.kind {
+        Wildcard | Literal(_) | Argument(_, None) => (pattern.kind.clone(), false),
+        Argument(value, Some(alternative)) => {
+            let (alternative, binds) = clean_contract_pattern(alternative, used);
+            (Argument(value.clone(), Some(Box::new(alternative))), binds)
+        }
+        Binding(name)
+            if !name.text.as_bytes()[0].is_ascii_uppercase() && !name.text.contains(['.', ':']) =>
+        {
+            if used.contains(&name.text) {
+                (Binding(name.clone()), true)
+            } else {
+                (Wildcard, false)
+            }
+        }
+        Binding(_) => (pattern.kind.clone(), false),
+        Apply(name, patterns) => {
+            let (patterns, binds) = clean_slice(patterns);
+            (Apply(name.clone(), patterns), binds)
+        }
+        Tuple(patterns) => {
+            let (patterns, binds) = clean_slice(patterns);
+            (Tuple(patterns), binds)
+        }
+        Array(patterns) => {
+            let (patterns, binds) = clean_slice(patterns);
+            (Array(patterns), binds)
+        }
+        List(patterns) => {
+            let (patterns, binds) = clean_slice(patterns);
+            (List(patterns), binds)
+        }
+        ArrayRest(rest_pat) => {
+            let (prefix, prefix_binds) = clean_slice(&rest_pat.prefix);
+            let (suffix, suffix_binds) = clean_slice(&rest_pat.suffix);
+            let rest = rest_pat
+                .rest
+                .as_ref()
+                .filter(|ident| used.contains(&ident.text))
+                .cloned();
+            let binds = prefix_binds || suffix_binds || rest.is_some();
+            (
+                ArrayRest(Box::new(ArrayRestPattern {
+                    prefix,
+                    rest,
+                    dotdot_span: rest_pat.dotdot_span,
+                    suffix,
+                })),
+                binds,
+            )
+        }
+        Record(name, fields) => {
+            let mut binds = false;
+            let fields = fields
+                .iter()
+                .map(|field| {
+                    let (cleaned, field_binds) = clean_contract_pattern(&field.pattern, used);
+                    binds |= field_binds;
+                    let shorthand = field.shorthand && !matches!(cleaned.kind, Wildcard);
+                    RecordPatternField {
+                        name: field.name.clone(),
+                        pattern: cleaned,
+                        shorthand,
+                    }
+                })
+                .collect();
+            (Record(name.clone(), fields), binds)
+        }
+        Cons(left, right) => {
+            let (left, lb) = clean_contract_pattern(left, used);
+            let (right, rb) = clean_contract_pattern(right, used);
+            (Cons(Box::new(left), Box::new(right)), lb || rb)
+        }
+        Or(left, right) => {
+            let (left, lb) = clean_contract_pattern(left, used);
+            let (right, rb) = clean_contract_pattern(right, used);
+            (Or(Box::new(left), Box::new(right)), lb || rb)
+        }
+        And(left, right) => {
+            let (left, lb) = clean_contract_pattern(left, used);
+            let (right, rb) = clean_contract_pattern(right, used);
+            (And(Box::new(left), Box::new(right)), lb || rb)
+        }
+        As(inner, name) => {
+            let (inner, inner_binds) = clean_contract_pattern(inner, used);
+            if used.contains(&name.text) {
+                (As(Box::new(inner), name.clone()), true)
+            } else {
+                return (inner, inner_binds);
+            }
+        }
+        Annotated(inner, _) => return clean_contract_pattern(inner, used),
+        TypeTest(ty, binder, test_span) => {
+            let binder = binder
+                .as_ref()
+                .filter(|ident| used.contains(&ident.text))
+                .cloned();
+            let binds = binder.is_some();
+            (TypeTest(ty.clone(), binder, *test_span), binds)
+        }
+    };
+    (
+        Pattern {
+            kind,
+            span: pattern.span,
+            depth: pattern.depth,
+        },
+        binds,
+    )
+}
+
+fn add_contract_pattern_names(pattern: &Pattern, bound: &mut BTreeSet<String>) {
+    let mut names = Vec::new();
+    pattern.bound_names(&mut names);
+    for ident in names {
+        bound.insert(ident.text);
+    }
+}
+
+fn add_contract_binding_names(binding: &Binding, bound: &mut BTreeSet<String>) {
+    let mut names = Vec::new();
+    binding.bound_names(&mut names);
+    for ident in names {
+        bound.insert(ident.text);
+    }
+}
+
+fn collect_free_contract_pattern_exprs(
+    pattern: &Pattern,
+    targets: &BTreeSet<String>,
+    bound: &BTreeSet<String>,
+    exclude_old: bool,
+    out: &mut BTreeSet<String>,
+) {
+    use PatternKind::*;
+    match &pattern.kind {
+        Literal(expr) => collect_free_contract_names(expr, targets, bound, exclude_old, out),
+        Argument(expr, alternative) => {
+            collect_free_contract_names(expr, targets, bound, exclude_old, out);
+            if let Some(alt) = alternative {
+                collect_free_contract_pattern_exprs(alt, targets, bound, exclude_old, out);
+            }
+        }
+        Apply(_, patterns) | Tuple(patterns) | Array(patterns) | List(patterns) => {
+            for item in patterns {
+                collect_free_contract_pattern_exprs(item, targets, bound, exclude_old, out);
+            }
+        }
+        ArrayRest(rest_pat) => {
+            for item in rest_pat.prefix.iter().chain(&rest_pat.suffix) {
+                collect_free_contract_pattern_exprs(item, targets, bound, exclude_old, out);
+            }
+        }
+        Record(_, fields) => {
+            for field in fields {
+                collect_free_contract_pattern_exprs(
+                    &field.pattern,
+                    targets,
+                    bound,
+                    exclude_old,
+                    out,
+                );
+            }
+        }
+        Cons(left, right) | And(left, right) | Or(left, right) => {
+            collect_free_contract_pattern_exprs(left, targets, bound, exclude_old, out);
+            collect_free_contract_pattern_exprs(right, targets, bound, exclude_old, out);
+        }
+        As(inner, _) | Annotated(inner, _) => {
+            collect_free_contract_pattern_exprs(inner, targets, bound, exclude_old, out);
+        }
+        Wildcard | Binding(_) | TypeTest(..) => {}
+    }
+}
+
+fn collect_free_contract_range(
+    range: &RangeKey,
+    targets: &BTreeSet<String>,
+    bound: &BTreeSet<String>,
+    exclude_old: bool,
+    out: &mut BTreeSet<String>,
+) {
+    for expr in [
+        range.start.as_deref(),
+        range.end.as_deref(),
+        range.step.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        collect_free_contract_names(expr, targets, bound, exclude_old, out);
+    }
+}
+
+fn collect_free_contract_block(
+    block: &ComputationBlock,
+    targets: &BTreeSet<String>,
+    bound: &BTreeSet<String>,
+    exclude_old: bool,
+    out: &mut BTreeSet<String>,
+) {
+    use ComputationStatementKind::*;
+    let mut inner = bound.clone();
+    for stmt in &block.statements {
+        match &stmt.kind {
+            Let(binding, _) => {
+                collect_free_contract_names(&binding.value, targets, &inner, exclude_old, out);
+                if let Some((pattern, _)) = binding.pattern.as_deref() {
+                    collect_free_contract_pattern_exprs(pattern, targets, &inner, exclude_old, out);
+                }
+                if let Some(let_else) = &binding.else_branch {
+                    collect_free_contract_names(&let_else.body, targets, &inner, exclude_old, out);
+                }
+                add_contract_binding_names(binding, &mut inner);
+            }
+            LetAnd(bindings) => {
+                for binding in bindings {
+                    collect_free_contract_names(&binding.value, targets, &inner, exclude_old, out);
+                    if let Some((pattern, _)) = binding.pattern.as_deref() {
+                        collect_free_contract_pattern_exprs(
+                            pattern,
+                            targets,
+                            &inner,
+                            exclude_old,
+                            out,
+                        );
+                    }
+                    if let Some(let_else) = &binding.else_branch {
+                        collect_free_contract_names(
+                            &let_else.body,
+                            targets,
+                            &inner,
+                            exclude_old,
+                            out,
+                        );
+                    }
+                }
+                for binding in bindings {
+                    add_contract_binding_names(binding, &mut inner);
+                }
+            }
+            Match(value, arms) => {
+                collect_free_contract_names(value, targets, &inner, exclude_old, out);
+                for arm in arms {
+                    collect_free_contract_pattern_exprs(
+                        &arm.pattern,
+                        targets,
+                        &inner,
+                        exclude_old,
+                        out,
+                    );
+                    let mut arm_bound = inner.clone();
+                    add_contract_pattern_names(&arm.pattern, &mut arm_bound);
+                    if let Some(guard) = &arm.guard {
+                        collect_free_contract_names(guard, targets, &arm_bound, exclude_old, out);
+                    }
+                    collect_free_contract_block(&arm.body, targets, &arm_bound, exclude_old, out);
+                }
+            }
+            Do(expr) | Operation(_, expr) | Expression(expr) => {
+                collect_free_contract_names(expr, targets, &inner, exclude_old, out);
+            }
+            If(cond, then_b, else_b) => {
+                collect_free_contract_names(cond, targets, &inner, exclude_old, out);
+                collect_free_contract_block(then_b, targets, &inner, exclude_old, out);
+                if let Some(else_b) = else_b {
+                    collect_free_contract_block(else_b, targets, &inner, exclude_old, out);
+                }
+            }
+            IfLet(il) => {
+                collect_free_contract_names(&il.value, targets, &inner, exclude_old, out);
+                collect_free_contract_pattern_exprs(&il.pattern, targets, &inner, exclude_old, out);
+                let mut then_bound = inner.clone();
+                add_contract_pattern_names(&il.pattern, &mut then_bound);
+                if let Some(guard) = &il.guard {
+                    collect_free_contract_names(guard, targets, &then_bound, exclude_old, out);
+                }
+                collect_free_contract_block(
+                    &il.then_branch,
+                    targets,
+                    &then_bound,
+                    exclude_old,
+                    out,
+                );
+                if let Some(else_b) = &il.else_branch {
+                    collect_free_contract_block(else_b, targets, &inner, exclude_old, out);
+                }
+            }
+            For(pat, source, body) => {
+                collect_free_contract_names(source, targets, &inner, exclude_old, out);
+                collect_free_contract_pattern_exprs(pat, targets, &inner, exclude_old, out);
+                let mut body_bound = inner.clone();
+                add_contract_pattern_names(pat, &mut body_bound);
+                collect_free_contract_block(body, targets, &body_bound, exclude_old, out);
+            }
+            While(cond, body) => {
+                collect_free_contract_names(cond, targets, &inner, exclude_old, out);
+                collect_free_contract_block(body, targets, &inner, exclude_old, out);
+            }
+            WhileLet(wl) => {
+                collect_free_contract_names(&wl.value, targets, &inner, exclude_old, out);
+                collect_free_contract_pattern_exprs(&wl.pattern, targets, &inner, exclude_old, out);
+                let mut body_bound = inner.clone();
+                add_contract_pattern_names(&wl.pattern, &mut body_bound);
+                if let Some(guard) = &wl.guard {
+                    collect_free_contract_names(guard, targets, &body_bound, exclude_old, out);
+                }
+                collect_free_contract_block(&wl.body, targets, &body_bound, exclude_old, out);
+            }
+        }
+    }
+}
+
+fn collect_free_contract_names(
+    expr: &Expr,
+    targets: &BTreeSet<String>,
+    bound: &BTreeSet<String>,
+    exclude_old: bool,
+    out: &mut BTreeSet<String>,
+) {
+    use ExprKind::*;
+    if exclude_old
+        && let Call(callee, arguments) = &expr.kind
+        && matches!(&callee.kind, Name(ident) if ident.text == "$old")
+        && arguments.len() == 1
+    {
+        return;
+    }
+    match &expr.kind {
+        Integer(..)
+        | WideInteger(_)
+        | BigInt(_)
+        | Float(..)
+        | String(_)
+        | ByteString(_)
+        | Char(_)
+        | Utf8Char(_)
+        | Bool(_)
+        | Unit
+        | Break
+        | Continue
+        | Hole(_)
+        | TypeFunction(..)
+        | DynDispatch { .. } => {}
+        Name(ident) | QualifiedFunction(ident) => {
+            if targets.contains(&ident.text) && !bound.contains(&ident.text) {
+                out.insert(ident.text.clone());
+            }
+        }
+        Return(value) => {
+            if let Some(value) = value {
+                collect_free_contract_names(value, targets, bound, exclude_old, out);
+            }
+        }
+        TypeApply(inner, _)
+        | Unary(_, inner)
+        | Routine(inner)
+        | ComputationBoundary(inner)
+        | Checked(inner)
+        | NewLiteral(inner)
+        | Field(inner, _)
+        | OptionalField(inner, _)
+        | FromEnd(inner)
+        | Borrow(inner, _, _)
+        | Dereference(inner, _)
+        | Cast(inner, _) => collect_free_contract_names(inner, targets, bound, exclude_old, out),
+        Binary(_, lhs, rhs)
+        | Index(lhs, rhs)
+        | OptionalIndex(lhs, rhs)
+        | PostfixAt(lhs, rhs)
+        | OptionalPostfixAt(lhs, rhs)
+        | Assign(lhs, rhs)
+        | CompoundAssign {
+            target: lhs,
+            value: rhs,
+            ..
+        }
+        | NewArray(_, lhs, rhs)
+        | NewList(_, lhs, rhs) => {
+            collect_free_contract_names(lhs, targets, bound, exclude_old, out);
+            collect_free_contract_names(rhs, targets, bound, exclude_old, out);
+        }
+        Call(callee, args) => {
+            collect_free_contract_names(callee, targets, bound, exclude_old, out);
+            for arg in args {
+                collect_free_contract_names(arg, targets, bound, exclude_old, out);
+            }
+        }
+        Lambda(params, body) => {
+            let mut inner = bound.clone();
+            for (name, _) in params {
+                if name.text != "_" {
+                    inner.insert(name.text.clone());
+                }
+            }
+            collect_free_contract_names(body, targets, &inner, exclude_old, out);
+        }
+        Select(arms) => {
+            for arm in arms {
+                let mut arm_bound = bound.clone();
+                match &arm.head {
+                    SelectHead::Recv { name, channel } => {
+                        collect_free_contract_names(channel, targets, bound, exclude_old, out);
+                        if name.text != "_" {
+                            arm_bound.insert(name.text.clone());
+                        }
+                    }
+                    SelectHead::Send { value, channel } => {
+                        collect_free_contract_names(value, targets, bound, exclude_old, out);
+                        collect_free_contract_names(channel, targets, bound, exclude_old, out);
+                    }
+                    _ => {}
+                }
+                if let Some(guard) = &arm.guard {
+                    collect_free_contract_names(guard, targets, &arm_bound, exclude_old, out);
+                }
+                collect_free_contract_names(&arm.body, targets, &arm_bound, exclude_old, out);
+            }
+        }
+        Computation(_, block) => {
+            collect_free_contract_block(block, targets, bound, exclude_old, out);
+        }
+        If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            collect_free_contract_names(condition, targets, bound, exclude_old, out);
+            collect_free_contract_names(then_branch, targets, bound, exclude_old, out);
+            collect_free_contract_names(else_branch, targets, bound, exclude_old, out);
+        }
+        IfLet(il) => {
+            collect_free_contract_names(&il.value, targets, bound, exclude_old, out);
+            collect_free_contract_pattern_exprs(&il.pattern, targets, bound, exclude_old, out);
+            let mut then_bound = bound.clone();
+            add_contract_pattern_names(&il.pattern, &mut then_bound);
+            if let Some(guard) = &il.guard {
+                collect_free_contract_names(guard, targets, &then_bound, exclude_old, out);
+            }
+            collect_free_contract_names(&il.then_branch, targets, &then_bound, exclude_old, out);
+            collect_free_contract_names(&il.else_branch, targets, bound, exclude_old, out);
+        }
+        While { condition, body } => {
+            collect_free_contract_names(condition, targets, bound, exclude_old, out);
+            collect_free_contract_names(body, targets, bound, exclude_old, out);
+        }
+        WhileLet(wl) => {
+            collect_free_contract_names(&wl.value, targets, bound, exclude_old, out);
+            collect_free_contract_pattern_exprs(&wl.pattern, targets, bound, exclude_old, out);
+            let mut body_bound = bound.clone();
+            add_contract_pattern_names(&wl.pattern, &mut body_bound);
+            if let Some(guard) = &wl.guard {
+                collect_free_contract_names(guard, targets, &body_bound, exclude_old, out);
+            }
+            collect_free_contract_names(&wl.body, targets, &body_bound, exclude_old, out);
+        }
+        For {
+            pattern,
+            source,
+            body,
+        } => {
+            collect_free_contract_names(source, targets, bound, exclude_old, out);
+            collect_free_contract_pattern_exprs(pattern, targets, bound, exclude_old, out);
+            let mut body_bound = bound.clone();
+            add_contract_pattern_names(pattern, &mut body_bound);
+            collect_free_contract_names(body, targets, &body_bound, exclude_old, out);
+        }
+        Range {
+            start,
+            step,
+            finish,
+            ..
+        } => {
+            collect_free_contract_names(start, targets, bound, exclude_old, out);
+            if let Some(step) = step {
+                collect_free_contract_names(step, targets, bound, exclude_old, out);
+            }
+            collect_free_contract_names(finish, targets, bound, exclude_old, out);
+        }
+        Match { value, arms, .. } => {
+            collect_free_contract_names(value, targets, bound, exclude_old, out);
+            for arm in arms {
+                collect_free_contract_pattern_exprs(&arm.pattern, targets, bound, exclude_old, out);
+                let mut arm_bound = bound.clone();
+                add_contract_pattern_names(&arm.pattern, &mut arm_bound);
+                if let Some(guard) = &arm.guard {
+                    collect_free_contract_names(guard, targets, &arm_bound, exclude_old, out);
+                }
+                collect_free_contract_names(&arm.body, targets, &arm_bound, exclude_old, out);
+            }
+        }
+        Try(t) => {
+            collect_free_contract_names(&t.body, targets, bound, exclude_old, out);
+            for arm in &t.arms {
+                collect_free_contract_pattern_exprs(&arm.pattern, targets, bound, exclude_old, out);
+                let mut arm_bound = bound.clone();
+                add_contract_pattern_names(&arm.pattern, &mut arm_bound);
+                if let Some(guard) = &arm.guard {
+                    collect_free_contract_names(guard, targets, &arm_bound, exclude_old, out);
+                }
+                collect_free_contract_names(&arm.body, targets, &arm_bound, exclude_old, out);
+            }
+            if let Some(finally) = &t.finally {
+                collect_free_contract_names(finally, targets, bound, exclude_old, out);
+            }
+        }
+        Block { bindings, result } => {
+            let mut inner = bound.clone();
+            let mut i = 0;
+            while i < bindings.len() {
+                if bindings[i].recursion == Recursion::Rec {
+                    let start = i;
+                    i += 1;
+                    while i < bindings.len() && bindings[i].recursion == Recursion::And {
+                        i += 1;
+                    }
+                    for binding in &bindings[start..i] {
+                        add_contract_binding_names(binding, &mut inner);
+                    }
+                    for binding in &bindings[start..i] {
+                        collect_free_contract_names(
+                            &binding.value,
+                            targets,
+                            &inner,
+                            exclude_old,
+                            out,
+                        );
+                        if let Some((pattern, _)) = binding.pattern.as_deref() {
+                            collect_free_contract_pattern_exprs(
+                                pattern,
+                                targets,
+                                &inner,
+                                exclude_old,
+                                out,
+                            );
+                        }
+                        if let Some(let_else) = &binding.else_branch {
+                            collect_free_contract_names(
+                                &let_else.body,
+                                targets,
+                                &inner,
+                                exclude_old,
+                                out,
+                            );
+                        }
+                    }
+                } else {
+                    let binding = &bindings[i];
+                    collect_free_contract_names(&binding.value, targets, &inner, exclude_old, out);
+                    if let Some((pattern, _)) = binding.pattern.as_deref() {
+                        collect_free_contract_pattern_exprs(
+                            pattern,
+                            targets,
+                            &inner,
+                            exclude_old,
+                            out,
+                        );
+                    }
+                    if let Some(let_else) = &binding.else_branch {
+                        collect_free_contract_names(
+                            &let_else.body,
+                            targets,
+                            &inner,
+                            exclude_old,
+                            out,
+                        );
+                    }
+                    add_contract_binding_names(binding, &mut inner);
+                    i += 1;
+                }
+            }
+            collect_free_contract_names(result, targets, &inner, exclude_old, out);
+        }
+        Record { fields, .. } => {
+            for field in fields {
+                collect_free_contract_names(&field.value, targets, bound, exclude_old, out);
+            }
+        }
+        RecordUpdate { base, fields } => {
+            collect_free_contract_names(base, targets, bound, exclude_old, out);
+            for field in fields {
+                collect_free_contract_names(&field.value, targets, bound, exclude_old, out);
+            }
+        }
+        Array(items) | List(items) | Tuple(items) => {
+            for item in items {
+                collect_free_contract_names(item, targets, bound, exclude_old, out);
+            }
+        }
+        OptionalPipe(lhs, rhs) => {
+            collect_free_contract_names(lhs, targets, bound, exclude_old, out);
+            let mut rhs_bound = bound.clone();
+            rhs_bound.insert("$".to_owned());
+            collect_free_contract_names(rhs, targets, &rhs_bound, exclude_old, out);
+        }
+        ArenaCyclic(ac) => {
+            collect_free_contract_names(&ac.arena, targets, bound, exclude_old, out);
+            let mut inner = bound.clone();
+            for (name, _, value) in &ac.bindings {
+                collect_free_contract_names(value, targets, &inner, exclude_old, out);
+                if name.text != "_" {
+                    inner.insert(name.text.clone());
+                }
+            }
+            if let Some(result) = &ac.result {
+                collect_free_contract_names(result, targets, &inner, exclude_old, out);
+            }
+        }
+        Slice { value, range, .. } => {
+            collect_free_contract_names(value, targets, bound, exclude_old, out);
+            collect_free_contract_range(range, targets, bound, exclude_old, out);
+        }
+        MultiIndex { value, keys, .. } => {
+            collect_free_contract_names(value, targets, bound, exclude_old, out);
+            for key in keys.iter() {
+                match key {
+                    IndexComponent::Expr(e) => {
+                        collect_free_contract_names(e, targets, bound, exclude_old, out);
+                    }
+                    IndexComponent::Range(r) => {
+                        collect_free_contract_range(r, targets, bound, exclude_old, out);
+                    }
+                    IndexComponent::Whole(_) => {}
+                }
+            }
+        }
+        Interpolated(interp) => {
+            for hole in &interp.holes {
+                collect_free_contract_names(&hole.value, targets, bound, exclude_old, out);
+            }
+        }
     }
 }
