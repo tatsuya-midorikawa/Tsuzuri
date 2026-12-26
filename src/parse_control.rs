@@ -755,7 +755,7 @@ impl Parser<'_> {
         )
     }
 
-    fn for_source(&mut self, pattern: &Pattern) -> Result<Expr, Diagnostic> {
+    pub(super) fn for_source(&mut self, pattern: &Pattern) -> Result<Expr, Diagnostic> {
         if self.eat(&TokenKind::Equal) {
             if !matches!(pattern.kind, PatternKind::Binding(_)) {
                 return Err(Diagnostic::of(

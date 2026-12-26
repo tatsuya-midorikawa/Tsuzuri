@@ -38,7 +38,7 @@ def main :: unit -> i32 = \() ->
 - `if c then a elif d then b else e` is an expression. Conditions are `bool` only.
 - `match v with | p when c -> e | _ -> d` must be exhaustive (E1021). Patterns: literals, `_`, tuples, records `{ x = a }`, cases, lists `[|a|]` and `h :: t`, arrays `[a, b]`, `p | q`, `p as all`.
 - Guard clauses right after `->` match the arguments; `where` holds shared values.
-- `for x in xs do` walks arrays, lists, `Vec`, strings, ranges and `Seq`; `a .. b` / `a ..= b` include `b`, `a ..< b` excludes `b`, `a <.. b` / `a <..< b` exclude `a`. `for i = a to b do` is E0002 with `do!` / `let!`. `while c do`, `break`, `continue`.
+- `for x in xs do` walks arrays, lists, `Vec`, strings, ranges and `Seq`; `a .. b` / `a ..= b` include `b`, `a ..< b` excludes `b`, `a <.. b` / `a <..< b` exclude `a`. `while c do`, `break`, `continue`.
 - `def rec f` recurses (mutual: `and`). Direct self tail calls loop unless taking a borrow (`ref T`) or fn value; bare non-Copy params borrow, so use `own T` to loop.
 ```tsuzuri run=Point%20%7B%20x%3A%201%2C%20y%3A%205%20%7D%20true%20big
 record Point { x: i64, y: i64 } deriving (Eq, Ord, Display)

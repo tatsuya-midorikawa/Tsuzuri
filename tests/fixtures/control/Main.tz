@@ -482,3 +482,15 @@ export def count_steps :: i64 -> i64 = \limit ->
     let steps = Atomic.create 0i64
     count limit (ref steps)
     Atomic.load (ref steps)
+
+export def gc40_counted_total :: i64 =
+    let mut total = 0i64
+    for _i = 5 to 1 do
+        total = total + 100
+    for _i = 254i8u to 255i8u do
+        total = total + 1
+    for _i = 2i8u downto 0i8u do
+        for _j = 1 to 2 do
+            total = total + 10
+    do! IO.pure ()
+    total

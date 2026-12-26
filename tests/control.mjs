@@ -128,6 +128,7 @@ const cases = [
   ["report_seen", [5n], 0n],
   ["report_seen", [50n], 50n],
   ["count_steps", [2n], 2n],
+  ["gc40_counted_total", [], 62n],
   ["recursion_wide", [0], -3n],
   ["recursion_wide", [1], -6n],
   ["recursion_wide", [2], 0n],
