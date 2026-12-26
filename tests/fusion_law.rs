@@ -296,6 +296,22 @@ def map2_mismatch :: ref [i64] -> ref [i64] -> i64 = \xs ys ->
 def drop_intermediate :: ref [i64] -> i64 = \xs ->
     Array.map (\x -> $"{x}") xs |> Array.fold (\acc s -> acc + s.length) 0
 
+def (|Above|_|) :: i64 -> i64 -> bool = \limit value -> value > limit
+
+def active_grade :: ref [i64] -> i64 -> i64 = \limits score ->
+    match score with
+    | Above (limits[1] * 10) -> 2
+    | Above (limits[0] * 10) -> 1
+    | _ -> 0
+
+def active_grade_loop :: unit -> i64 = \() ->
+    let limits = [5]
+    let t = new [i64] (3, \i -> 10 / (1 - i))
+    let mut acc = 0
+    for x in t do
+        acc = acc + active_grade (ref limits) x
+    acc
+
 def ref_mut_consumer :: ref [i64] -> i64 = \xs ->
     let mut acc = 0
     let r = ref mut acc
@@ -330,6 +346,10 @@ test "early exit, drop, traps, and min/max edge cases" =
     Test.equal (ref true) (ref (fmin != fmin))
     let fmax = Array.max (ref [nan, 1.0, 2.0])
     Test.equal (ref true) (ref (fmax != fmax))
+
+    match Domain.run (\() -> active_grade_loop ()) with
+    | Result.Ok _ -> assert false
+    | Result.Error failure -> assert (String.contains "division by zero" failure.message)
 "#;
     let ir = emit_test_ir(source, false, llvm::Allocator::Counting, false);
     let trap_body = fn_body(&ir, "trap_map_exists");
@@ -346,6 +366,11 @@ test "early exit, drop, traps, and min/max edge cases" =
     assert!(
         rmut_body.contains("@tz.alloc(") || rmut_body.contains("@tz.fn.Array.map"),
         "ref mut consumer must NOT fuse:\n{rmut_body}"
+    );
+    let active_body = fn_body(&ir, "active_grade_loop");
+    assert!(
+        active_body.contains("@tz.alloc(") || active_body.contains("alloca [3 x i64]"),
+        "active-pattern index trap must NOT fuse producer with consumer:\n{active_body}"
     );
 
     run_native_modes(source);

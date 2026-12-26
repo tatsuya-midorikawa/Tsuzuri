@@ -2652,10 +2652,25 @@ impl<'s, 'a> Scan<'s, 'a> {
                     pinning_mask = 1;
                     boundary = ctx.pinning_arg;
                 }
+                let active_recognizer = match &callee.kind {
+                    K::Function(FunctionRef::User(id)) | K::Closure(id, _) => self
+                        .state
+                        .module
+                        .functions
+                        .get(*id)
+                        .is_some_and(|function| function.name.starts_with("$active.")),
+                    _ => false,
+                };
                 for (index, value) in arguments.iter().enumerate().rev() {
+                    let pattern = if active_recognizer {
+                        index + 1 == arguments.len() && ctx.pattern
+                    } else {
+                        ctx.pattern
+                    };
                     stack.push(Item::Node(
                         value,
                         Ctx {
+                            pattern,
                             pinning_arg: if index < 64 && (pinning_mask & (1 << index)) != 0 {
                                 boundary
                             } else {
@@ -3033,9 +3048,7 @@ impl<'s, 'a> Scan<'s, 'a> {
                         }
                         _ => None,
                     },
-                    _ if ctx.pattern && matches!(index.kind, K::Int(_)) => {
-                        Some("pattern-projection")
-                    }
+                    _ if ctx.pattern => Some("pattern-projection"),
                     _ if self
                         .facts
                         .as_ref()
@@ -3067,6 +3080,8 @@ impl<'s, 'a> Scan<'s, 'a> {
                 // values` becomes where an exclusive slice is expected (C08): `0..length` is valid.
                 if start.is_none() && end.is_none() {
                     self.exempt(Effect::Trap, span, "whole-view");
+                } else if ctx.pattern {
+                    self.exempt(Effect::Trap, span, "pattern-projection");
                 } else if self
                     .facts
                     .as_ref()
