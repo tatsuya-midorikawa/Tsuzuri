@@ -237,22 +237,63 @@ int main(void) {
   const runtimeCheckSrc = join(root, "pr32_readln.c");
   writeFileSync(runtimeCheckSrc, `#undef NDEBUG
 #include <assert.h>
+#include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(_WIN32)
+#include <pthread.h>
+#endif
 
 struct tz_io_buffer {
     unsigned char *data;
     int64_t length;
 };
+struct tz_trap_hooks {
+    void *(*owner)(void);
+    void (*disown)(void *);
+    void *reserved;
+    void *(*allocate)(size_t);
+    void (*release)(void *);
+};
+extern struct tz_trap_hooks tsuzuri_trap_hooks;
 int32_t tsuzuri_io_read_line(struct tz_io_buffer *output);
 
 static uint64_t live = 0;
 static uint64_t alloc_calls = 0;
 static int64_t last_alloc_size = -1;
+static int trap_armed = 0;
+static jmp_buf trap_env;
+
+static int64_t malloc_live = 0;
+static int64_t malloc_calls = 0;
+static int64_t fail_malloc_on = 0;
+
+void *tz_test_malloc(size_t size) {
+    malloc_calls++;
+    if (fail_malloc_on > 0 && malloc_calls == fail_malloc_on) return NULL;
+    void *p = malloc(size);
+    if (p) malloc_live++;
+    return p;
+}
+
+void tz_test_free(void *pointer) {
+    if (!pointer) return;
+    malloc_live--;
+    assert(malloc_live >= 0);
+    free(pointer);
+}
+
+static void *fail_hook_alloc(size_t size) {
+    (void)size;
+    return NULL;
+}
 
 void *tsuzuri_alloc(int64_t size) {
+    if (size == INT64_MAX && trap_armed) {
+        longjmp(trap_env, 1);
+    }
     assert(size >= 0);
     uint64_t *slot = malloc((size_t)size + 16);
     assert(slot != NULL);
@@ -273,6 +314,22 @@ void tsuzuri_free(void *pointer) {
     free(slot);
 }
 
+#if !defined(_WIN32)
+static void *check_stdin_unlocked(void *unused) {
+    (void)unused;
+    assert(ftrylockfile(stdin) == 0);
+    funlockfile(stdin);
+    return NULL;
+}
+static void assert_stdin_unlocked(void) {
+    pthread_t thread;
+    assert(pthread_create(&thread, NULL, check_stdin_unlocked, NULL) == 0);
+    assert(pthread_join(thread, NULL) == 0);
+}
+#else
+static void assert_stdin_unlocked(void) {}
+#endif
+
 static void expect_line(const unsigned char *expected, int64_t expected_len, uint64_t expected_allocs, int64_t expected_alloc_size) {
     struct tz_io_buffer out = { (unsigned char *)0x1, -1 };
     alloc_calls = 0;
@@ -291,10 +348,11 @@ static void expect_line(const unsigned char *expected, int64_t expected_len, uin
         assert(last_alloc_size == expected_alloc_size);
     }
     tsuzuri_free(out.data);
-    assert(live == 0);
+    assert(live == 0 && malloc_live == 0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    assert(argc == 2);
     unsigned char b1023[1023], b1024[1024], b1025[1025], b1026[1026];
     memset(b1023, 'a', sizeof b1023);
     memset(b1024, 'b', sizeof b1024);
@@ -317,8 +375,8 @@ int main(void) {
     expect_line(b1024, 1024, 1, 1024);
     expect_line(b1024, 1024, 1, 1024);
     expect_line(b1025, 1025, 1, 1025);
-    expect_line(b1026, 1026, 1, 2048);
-    expect_line(huge, (int64_t)huge_len, 11, -1);
+    expect_line(b1026, 1026, 1, 1026);
+    expect_line(huge, (int64_t)huge_len, 1, (int64_t)huge_len);
     /* Stream-position check: fgetc must see the exact first byte after '\\n'. */
     expect_line((const unsigned char *)"line1", 5, 1, 5);
     assert(fgetc(stdin) == 'Z');
@@ -330,10 +388,40 @@ int main(void) {
     alloc_calls = 0;
     assert(tsuzuri_io_read_line(&eof_out) == 1);
     assert(eof_out.data == NULL && eof_out.length == 0 && alloc_calls == 0 && live == 0);
+    /* GD01: growth malloc failure and final tracked-allocate failure must free buffers and unlock stdin. */
+    assert(freopen(argv[1], "rb", stdin) != NULL);
+    malloc_calls = 0;
+    fail_malloc_on = 2;
+    trap_armed = 1;
+    struct tz_io_buffer fail_out = { NULL, 0 };
+    if (setjmp(trap_env) == 0) {
+        (void)tsuzuri_io_read_line(&fail_out);
+        assert(0 && "expected trap on growth malloc failure");
+    }
+    trap_armed = 0;
+    fail_malloc_on = 0;
+    assert(malloc_live == 0 && live == 0);
+    assert_stdin_unlocked();
+
+    assert(freopen(argv[1], "rb", stdin) != NULL);
+    malloc_calls = 0;
+    tsuzuri_trap_hooks.allocate = fail_hook_alloc;
+    trap_armed = 1;
+    if (setjmp(trap_env) == 0) {
+        (void)tsuzuri_io_read_line(&fail_out);
+        assert(0 && "expected trap on final allocate failure");
+    }
+    trap_armed = 0;
+    tsuzuri_trap_hooks.allocate = NULL;
+    assert(malloc_live == 0 && live == 0);
+    assert_stdin_unlocked();
+
     free(huge);
     return 0;
 }
 `);
+  const failInputPath = join(root, "gd01_fail_input.txt");
+  writeFileSync(failInputPath, "q".repeat(10000) + "\n" + "q".repeat(10000) + "\n");
   const hugePayload = Buffer.alloc(1_048_577, "m".charCodeAt(0));
   hugePayload[0] = 0;
   hugePayload[500_000] = 0;
@@ -351,12 +439,59 @@ int main(void) {
     hugePayload, Buffer.from("\r\n"),
     Buffer.from("line1\nZline2\ntail\r"),
   ]);
+  const pthreadFlag = process.platform === "win32" ? [] : ["-pthread"];
   for (const optimization of ["-O0", "-O3"]) {
+    const ioObj = join(root, `gd01_io${optimization}.o`);
     const checkExe = join(root, `pr32_readln${optimization}${exeSuffix}`);
-    execute(clang, ["-std=c11", optimization, ...sanitizerFlags, "src/runtime/io.c", runtimeCheckSrc, ...mathLink, "-o", checkExe]);
-    execute(checkExe, [], { input: runtimeCheckInput });
+    execute(clang, ["-std=c11", optimization, ...sanitizerFlags, "-Dmalloc=tz_test_malloc", "-Dfree=tz_test_free", "-c", "src/runtime/io.c", "-o", ioObj]);
+    execute(clang, ["-std=c11", optimization, ...sanitizerFlags, ...pthreadFlag, ioObj, runtimeCheckSrc, ...mathLink, "-o", checkExe]);
+    execute(checkExe, [failInputPath], { input: runtimeCheckInput });
   }
-  console.log("IO: PR32 readln runtime allocation counts, stream position, NUL/CR/1KiB/>1MiB boundaries passed");
+  console.log("IO: PR32/GD01 readln runtime allocation counts, trap cleanup, stream position, NUL/CR/1KiB/>1MiB boundaries passed");
+
+  // GD01: concurrent IO.gets calls on lines > 1,025 bytes must never split or mix lines.
+  const concurrentGetsDir = mkdtempSync(join(tmpdir(), "tsuzuri-io-gd01-"));
+  try {
+    writeFileSync(join(concurrentGetsDir, "Main.tz"), `
+def worker :: ref i64 -> i64 -> (i64 * i64) = \\_shared _ ->
+    let mut lines = 0
+    let mut mixed = 0
+    let mut more = true
+    while more do
+        let! next = IO.gets ()
+        match next with
+        | Maybe.None -> more = false
+        | Maybe.Some line ->
+            let mut same = true
+            for i in 0 ..< line.length do
+                if line[i] != line[0] then same = false
+            lines += 1
+            if not same then mixed += 1
+    (lines, mixed)
+
+def main :: unit -> i32 = \\() ->
+    let shared = 0
+    let counts = Routine.scope (ref shared) 4 worker
+    let mut lines = 0
+    let mut mixed = 0
+    for (l, m) in counts do
+        lines += l
+        mixed += m
+    do! IO.puts $"{lines} lines, {mixed} mixed"
+    0
+`);
+    const concurrentGetsInput = Buffer.from(
+      Array.from({ length: 3000 }, (_, i) => String.fromCharCode(97 + (i % 26)).repeat(10000) + "\n").join(""),
+    );
+    for (const optimization of ["-O0", "-O3"]) {
+      const exe = join(concurrentGetsDir, `app${optimization}${exeSuffix}`);
+      execute(compiler, ["build", concurrentGetsDir, optimization, "-o", exe]);
+      assert.equal(execute(exe, [], { input: concurrentGetsInput }).stdout, "3000 lines, 0 mixed\n");
+    }
+  } finally {
+    rmSync(concurrentGetsDir, { recursive: true, force: true });
+  }
+  console.log("IO: GD01 concurrent IO.gets over 10,000-byte lines at -O0 and -O3 passed");
 
   writeFileSync(source, `IO {
     for _index in [0, 1, 2, 3, 4, 5, 6, 7, 8] do {

@@ -31,6 +31,7 @@ static void __cdecl tz_io_quiet(const wchar_t *expr, const wchar_t *func, const 
 _invalid_parameter_handler __cdecl _set_thread_local_invalid_parameter_handler(_invalid_parameter_handler);
 #else
 #include <fcntl.h>
+#include <stdlib.h>
 #include <unistd.h>
 #define TZ_IO_API __attribute__((weak, visibility("hidden")))
 #define TZ_IO_LOCK(stream) flockfile(stream)
@@ -54,6 +55,35 @@ static int tz_io_absent(int fd) {
 
 extern void *tsuzuri_alloc(int64_t size);
 extern void tsuzuri_free(void *pointer);
+
+/* GD01: match trap.c / tzroutine.c so final line allocation uses the non-longjmping tracked
+ * allocator inside trap boundaries (allowing malloc'd line buffers to be freed before trapping). */
+#if defined(_WIN32)
+#ifndef TSUZURI_TRAP_HOOKS_DEFINED
+#define TSUZURI_TRAP_HOOKS_DEFINED
+struct tz_trap_hooks {
+    void *(*owner)(void);
+    void (*disown)(void *);
+    void *reserved;
+    void *(*allocate)(size_t);
+    void (*release)(void *);
+};
+__attribute__((selectany)) struct tz_trap_hooks tz_weak_trap_hooks __asm__("tz.weak.tsuzuri_trap_hooks");
+extern struct tz_trap_hooks tsuzuri_trap_hooks __attribute__((weak, alias("tz.weak.tsuzuri_trap_hooks")));
+#endif
+#else
+#ifndef TSUZURI_TRAP_HOOKS_DEFINED
+#define TSUZURI_TRAP_HOOKS_DEFINED
+struct tz_trap_hooks {
+    void *(*owner)(void);
+    void (*disown)(void *);
+    void *reserved;
+    void *(*allocate)(size_t);
+    void (*release)(void *);
+};
+__attribute__((weak, visibility("hidden"))) struct tz_trap_hooks tsuzuri_trap_hooks;
+#endif
+#endif
 
 struct tz_io_buffer {
     unsigned char *data;
@@ -104,6 +134,7 @@ static int32_t tz_io_read_line_inner(struct tz_io_buffer *output) {
     int64_t capacity = (int64_t)(sizeof stack_buf);
     int on_heap = 0;
     int read_error = 0;
+    int alloc_failed = 0;
     int32_t status = 0;
 
     TZ_IO_LOCK(stdin);
@@ -131,43 +162,54 @@ static int32_t tz_io_read_line_inner(struct tz_io_buffer *output) {
         }
         if (length == capacity) {
             if (on_heap && capacity > INT64_MAX / 2) {
-                status = 2;
+                alloc_failed = 1;
                 break;
             }
             int64_t next_capacity = on_heap ? capacity * 2 : 2048;
-            TZ_IO_UNLOCK(stdin);
-            unsigned char *next = tsuzuri_alloc(next_capacity);
+            /* GD01: keep stdin locked for the whole line; grow via non-trapping malloc so a
+             * trap cannot leave stdin locked or mix lines across concurrent readers. */
+            unsigned char *next = (unsigned char *)malloc((size_t)next_capacity);
+            if (!next) {
+                alloc_failed = 1;
+                break;
+            }
             memcpy(next, buf, (size_t)length);
-            if (on_heap) tsuzuri_free(buf);
+            if (on_heap) free(buf);
             buf = next;
             capacity = next_capacity;
             on_heap = 1;
-            TZ_IO_LOCK(stdin);
-            errno = 0;
         }
         buf[length++] = (unsigned char)value;
     }
     TZ_IO_UNLOCK(stdin);
 
+    if (alloc_failed) {
+        if (on_heap) free(buf);
+        (void)tsuzuri_alloc(INT64_MAX);
+        return 2;
+    }
     if (read_error) {
-        if (on_heap) tsuzuri_free(buf);
+        if (on_heap) free(buf);
         return tz_io_absent(0) ? 3 : 2;
     }
     if (status != 0) {
-        if (on_heap) tsuzuri_free(buf);
+        if (on_heap) free(buf);
         return status;
     }
     if (length == 0) {
-        if (on_heap) tsuzuri_free(buf);
+        if (on_heap) free(buf);
         return 0;
     }
-    if (on_heap) {
-        output->data = buf;
-        output->length = length;
-        return 0;
+    unsigned char *result = tsuzuri_trap_hooks.allocate
+        ? (unsigned char *)tsuzuri_trap_hooks.allocate((size_t)length)
+        : (unsigned char *)tsuzuri_alloc(length);
+    if (!result) {
+        if (on_heap) free(buf);
+        (void)tsuzuri_alloc(INT64_MAX);
+        return 2;
     }
-    unsigned char *result = tsuzuri_alloc(length);
-    memcpy(result, stack_buf, (size_t)length);
+    memcpy(result, buf, (size_t)length);
+    if (on_heap) free(buf);
     output->data = result;
     output->length = length;
     return 0;
