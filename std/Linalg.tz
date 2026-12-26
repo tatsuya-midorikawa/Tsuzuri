@@ -1733,6 +1733,13 @@ def einsum_complex :: (Float<'a>, Neg<'a>) => ref string -> ref [Tensor.View<Com
 //           Matrix Power, Norms, Condition Number & Least Squares
 // ============================================================================
 
+// The factor (a power of two) for a vector of length `size` before a reflector is made from it. Entries near the smallest
+// numbers have few bits, so that the normalized vector would not have length 1. Only the direction of the vector counts.
+private def lift :: Elementary<'a> => own 'a -> own 'a -> 'a = \eps size ->
+    let one: 'a = 1i64 as 'a
+    let least: 'a = Math.nextafter (0i64 as 'a) one
+    if size < least / eps / eps then one / eps / eps else one
+
 private def max_abs_slice :: Elementary<'a> => ref ['a] -> 'a = \a ->
     let mut mx = 0i64 as 'a
     for x in a do
@@ -3588,16 +3595,22 @@ private def hessenberg_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a]
     let two: 'a = 2i64 as 'a
     let mut h = Array.copy src
     let mut q = new ['a](n * n, \idx -> if idx / n == idx % n then one else zero)
+    let eps = machine_eps ()
     for k in 0i64 ..< (n - 2) do
         let v_len = n - (k + 1)
         let mut sigma = zero
         for i in 0i64 ..< v_len do
             sigma = Math.hypot sigma h[(k + 1 + i) * n + k]
         if sigma > zero then
-            let x0 = h[(k + 1) * n + k]
+            let up = lift eps sigma
+            if up > one then
+                sigma = zero
+                for i in 0i64 ..< v_len do
+                    sigma = Math.hypot sigma (h[(k + 1 + i) * n + k] * up)
+            let x0 = h[(k + 1) * n + k] * up
             let alpha = if x0 >= zero then zero - sigma else sigma
             let mut v = new ['a](v_len, \i ->
-                if i == 0 then x0 - alpha else h[(k + 1 + i) * n + k])
+                if i == 0 then x0 - alpha else h[(k + 1 + i) * n + k] * up)
             let mut norm_v = zero
             for x in ref v do norm_v = Math.hypot norm_v x
             if norm_v > zero then
@@ -3663,7 +3676,8 @@ private def real_schur_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Resul
                 // Zero tiny subdiagonals across `1 ..= hi`.
                 for i in 1i64 ..= hi do
                     let ref_mag = Math.abs t[(i - 1) * n + (i - 1)] + Math.abs t[i * n + i]
-                    let thresh = if ref_mag > zero then eps * ref_mag else eps
+                    let floor = if ref_mag == zero then eps elif local_iter >= 10 then eps * eps else zero
+                    let thresh = Math.max floor (eps * ref_mag)
                     if Math.abs t[i * n + (i - 1)] <= thresh then
                         Array.write (i * n + (i - 1)) zero (ref mut t)
                 // Find active unreduced block `[lo ..= hi]`.
@@ -3683,11 +3697,13 @@ private def real_schur_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Resul
                     let disc = p_half * p_half + a12 * a21
                     if disc >= zero then
                         // Real eigenvalues: triangularize 2x2 block with real Givens rotation!
-                        let z_rt = if p_half >= zero then p_half + Math.sqrt disc else p_half - Math.sqrt disc
-                        let r_giv = Math.hypot z_rt a21
+                        let z_raw = if p_half >= zero then p_half + Math.sqrt disc else p_half - Math.sqrt disc
+                        let up = lift eps (Math.hypot z_raw a21)
+                        let z_rt = z_raw * up
+                        let r_giv = Math.hypot z_rt (a21 * up)
                         if r_giv > zero then
                             let cs = z_rt / r_giv
-                            let sn = a21 / r_giv
+                            let sn = a21 * up / r_giv
                             for col in lo ..< n do
                                 let r1 = t[lo * n + col]
                                 let r2 = t[hi * n + col]
@@ -3713,25 +3729,39 @@ private def real_schur_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Resul
                 else
                     total_iter = total_iter + 1
                     local_iter = local_iter + 1
-                    // Francis double shift from trailing 2x2 (or LAPACK exceptional shift every 10 local steps).
-                    let mut tr_s = t[(hi - 1) * n + (hi - 1)] + t[hi * n + hi]
-                    let mut det_s = t[(hi - 1) * n + (hi - 1)] * t[hi * n + hi] - t[(hi - 1) * n + hi] * t[hi * n + (hi - 1)]
+                    // The step uses `(T - mid)^2 + rest`: expanding it would cancel when the eigenvalues are close.
+                    let last = t[hi * n + hi]
+                    let gap = half * (t[(hi - 1) * n + (hi - 1)] - last)
+                    let disc = gap * gap + t[(hi - 1) * n + hi] * t[hi * n + (hi - 1)]
+                    let mut mid = last + gap
+                    let mut rest = zero - disc
+                    if disc >= zero then
+                        // Two real eigenvalues: the one closer to `t[hi, hi]`, twice (LAPACK `dlahqr`).
+                        let root = Math.sqrt disc
+                        mid = last + (if gap >= zero then gap - root else gap + root)
+                        rest = zero
+                    // Exceptional shift every 10 local steps.
                     if local_iter % 10 == 0 then
                         let w_ex = Math.abs t[hi * n + (hi - 1)] + Math.abs t[(hi - 1) * n + (hi - 2)]
-                        tr_s = ((3i64 as 'a) / two) * w_ex
-                        det_s = w_ex * w_ex
-                    let h00 = t[lo * n + lo]
-                    let h01 = t[lo * n + (lo + 1)]
+                        mid = (3i64 as 'a) / (4i64 as 'a) * w_ex
+                        rest = (7i64 as 'a) / (16i64 as 'a) * w_ex * w_ex
+                    let d0 = t[lo * n + lo] - mid
+                    let d1 = t[(lo + 1) * n + (lo + 1)] - mid
                     let h10 = t[(lo + 1) * n + lo]
-                    let h11 = t[(lo + 1) * n + (lo + 1)]
-                    let h21 = t[(lo + 2) * n + (lo + 1)]
-                    let mut x = h00 * h00 + h01 * h10 - tr_s * h00 + det_s
-                    let mut y = h10 * (h00 + h11 - tr_s)
-                    let mut z_b = h10 * h21
+                    let mut x = d0 * d0 + rest + t[lo * n + (lo + 1)] * h10
+                    let mut y = h10 * (d0 + d1)
+                    let mut z_b = h10 * t[(lo + 2) * n + (lo + 1)]
                     for k in lo ..= (hi - 1) do
                         let nr = if k < hi - 1 then 3 else 2
                         let mut sigma = Math.hypot x y
                         if nr == 3 then sigma = Math.hypot sigma z_b
+                        let up = lift eps sigma
+                        if up > one then
+                            x = x * up
+                            y = y * up
+                            z_b = z_b * up
+                            sigma = Math.hypot x y
+                            if nr == 3 then sigma = Math.hypot sigma z_b
                         if sigma > zero then
                             let alpha = if x >= zero then zero - sigma else sigma
                             let mut v0 = x - alpha
@@ -3779,6 +3809,42 @@ private def real_schur_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Resul
                             z_b = if k + 3 <= hi then t[(k + 3) * n + k] else zero
             if !ok then Result.Error Error.DidNotConverge
             else Result.Ok (t, q, scale)
+
+// Solves the 2x2 system `m * x = rhs` by elimination with complete pivoting. A pivot smaller than `smin` counts as
+// `smin`, so the result solves a system whose matrix differs by a small multiple of `smin` (LAPACK `dlaln2`).
+private def solve_pair :: (Elementary<'a>, Neg<'a>) => own 'a -> own Complex<'a> -> own Complex<'a> -> own Complex<'a> -> own Complex<'a> -> own Complex<'a> -> own Complex<'a> -> (Complex<'a> * Complex<'a>) = \smin m00 m01 m10 m11 rhs0 rhs1 ->
+    let zero: 'a = 0i64 as 'a
+    let mut top = 0i64
+    let mut top_abs = Complex.abs (ref m00)
+    let a01 = Complex.abs (ref m01)
+    if a01 > top_abs then
+        top = 1i64
+        top_abs = a01
+    let a10 = Complex.abs (ref m10)
+    if a10 > top_abs then
+        top = 2i64
+        top_abs = a10
+    let a11 = Complex.abs (ref m11)
+    if a11 > top_abs then
+        top = 3i64
+        top_abs = a11
+    let (piv, right, below, diag, r_hi, r_lo) = match top with
+        | 0 -> (m00, m01, m10, m11, rhs0, rhs1)
+        | 1 -> (m01, m00, m11, m10, rhs0, rhs1)
+        | 2 -> (m10, m11, m00, m01, rhs1, rhs0)
+        | _ -> (m11, m10, m01, m00, rhs1, rhs0)
+    let first = if top_abs < smin then Complex.of smin zero else piv
+    let factor = Complex.div (ref below) (ref first)
+    let cut = Complex.mul (ref factor) (ref right)
+    let rest = Complex.sub (ref diag) (ref cut)
+    let second = if Complex.abs (ref rest) < smin then Complex.of smin zero else rest
+    let moved = Complex.mul (ref factor) (ref r_hi)
+    let low = Complex.sub (ref r_lo) (ref moved)
+    let y = Complex.div (ref low) (ref second)
+    let part = Complex.mul (ref right) (ref y)
+    let high = Complex.sub (ref r_hi) (ref part)
+    let x = Complex.div (ref high) (ref first)
+    if top == 0 || top == 2 then (x, y) else (y, x)
 
 // Extracts complex eigenvalues and unit-norm right eigenvectors `V` (`A * V = V * diag(w)`) from real Schur `(T, Q)`.
 private def schur_to_eigen :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> ref ['a] -> ([Complex<'a>] * [Complex<'a>]) = \n t q ->
@@ -3848,6 +3914,7 @@ private def schur_to_eigen :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -
             let start_above = if k > 0 && t[k * n + (k - 1)] != zero then k - 2 else k - 1
             let mut cur = start_above
             while cur >= 0 do
+                let solved = cur
                 if cur > 0 && t[cur * n + (cur - 1)] != zero then
                     // 2x2 diagonal block `[cur - 1, cur]`
                     let r0 = cur - 1
@@ -3865,18 +3932,9 @@ private def schur_to_eigen :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -
                     let m01 = Complex.of t[r0 * n + r1] zero
                     let m10 = Complex.of t[r1 * n + r0] zero
                     let m11 = Complex.of (t[r1 * n + r1] - lam.re) (zero - lam.im)
-                    let p_ad = Complex.mul (ref m00) (ref m11)
-                    let p_bc = Complex.mul (ref m01) (ref m10)
-                    let mut det2 = Complex.sub (ref p_ad) (ref p_bc)
-                    if Complex.abs (ref det2) < smin then det2 = Complex.of smin zero
-                    let n0a = Complex.mul (ref m11) (ref rhs0)
-                    let n0b = Complex.mul (ref m01) (ref rhs1)
-                    let num0 = Complex.sub (ref n0a) (ref n0b)
-                    let n1a = Complex.mul (ref m00) (ref rhs1)
-                    let n1b = Complex.mul (ref m10) (ref rhs0)
-                    let num1 = Complex.sub (ref n1a) (ref n1b)
-                    Array.write r0 (Complex.div (ref num0) (ref det2)) (ref mut w)
-                    Array.write r1 (Complex.div (ref num1) (ref det2)) (ref mut w)
+                    let (x0, x1) = solve_pair smin m00 m01 m10 m11 rhs0 rhs1
+                    Array.write r0 x0 (ref mut w)
+                    Array.write r1 x1 (ref mut w)
                     cur = cur - 2
                 else
                     let mut rhs = z0
@@ -3888,6 +3946,12 @@ private def schur_to_eigen :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -
                     if Complex.abs (ref denom) < smin then denom = Complex.of smin zero
                     Array.write cur (Complex.div (ref rhs) (ref denom)) (ref mut w)
                     cur = cur - 1
+                // One step grows `w` at most by about `1 / smin`: scale it down before the next step can overflow.
+                let mut size = zero
+                for j in (cur + 1) ..= solved do size = Math.max size (Complex.abs (ref w[j]))
+                if size > one / smin then
+                    for j in (cur + 1) ..= k_top do
+                        Array.write j (Complex.of (w[j].re / size) (w[j].im / size)) (ref mut w)
             // Transform `v = Q * w` and normalize to unit Euclidean norm.
             let mut v_col = new [Complex<'a>](n, \row ->
                 let mut acc = z0

@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | NC08・NC09 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。C と、B の 2 つ目の原因は起草のときに、D は修正を試したときに見つけた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜4 の修正は、ソースの複製に当てて試し、native の `-O0`・`-O3`・`--backend fast`・AddressSanitizer と、wasm32 の `-O0`・`-O3` で直ることを確かめた。GD40 と GD45 の修正も同時に当てた複製で、`suite_numeric` の `linalg::`・`polynomial::`・`tensor_ops::` のテスト 11 個が通った。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（文書に書いてある結果を返すように直すだけである） |
 | 影響 | `Linalg.eig`、`Linalg.eigvals`（B と D）、`Polynomial.roots`（B。D が起きるかは確かめていない）。`f32` と `f64`。native の `-O0`・`-O3`、`--backend fast`、wasm32 の `-O0`・`-O3` で同じ結果になる |
@@ -314,15 +314,15 @@ private def lift :: Elementary<'a> => own 'a -> own 'a -> 'a = \eps size ->
 
 ## 受け入れ条件
 
-- [ ] A〜C の再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、5 行とも `1e-14` 以下の値を表示する。wasm32 の `-O0` と `-O3` でも同じ計算の結果が `1e-14` 以下になる。
-- [ ] A: `[[0, -1, 0, 1], [1, 0, 1, 0], [0, 0, 0, -1], [0, 0, 1, 0]]` の 4 列とも、`|A v - w v|` が `1e-14` 以下になる。
-- [ ] B: 要素が 0 か 1 の 4 次の行列 65,536 個のすべてで、`Linalg.eig` が `Ok` を返し、`|A v - w v|` が `1e-12` 以下になる（`f32` では `1e-4` 以下）。
-- [ ] B: 「見つけ方」の表の下の 4 行のように作った行列で、`f64` と `f32` の `DidNotConverge` が 0 個になる。
-- [ ] C: `chain n` の誤差が、`f64` の `n = 21`・`22`・`40`・`60` で `1e-14` 以下、`f32` の `n = 7`・`8`・`15` で `1e-6` 以下になり、NaN を含まない。
-- [ ] D: D のプログラムの `f32` の行が、絶対値 `1e-6` 以下の値を 5 つと、1 との差が `1e-6` 以下の値を 2 つ返す。`f64` の行の 3 つの値は、1、1.25、0.25 と `1e-14` 以内で一致する。
-- [ ] D: D の表のように作った `f32` の射影行列（10 次 4,000 個、16 次 1,500 個、30 次 200 個）で、`Linalg.eig` が `Ok` を返し、`|A v - w v|` が最大の要素の `1e-5` 倍以下になる。
-- [ ] 要素が -1〜1 の 3 次の行列 19,683 個で、`|A v - w v|` が今と同じく、すべて `1e-12` 以下である。NaN か無限大を含む 2 次以上の行列は、今と同じく `DidNotConverge` を返す。
-- [ ] `cargo nextest run --locked --test suite_numeric linalg:: polynomial::` が通る。
+- [x] A〜C の再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、5 行とも `1e-14` 以下の値を表示する。wasm32 の `-O0` と `-O3` でも同じ計算の結果が `1e-14` 以下になる。
+- [x] A: `[[0, -1, 0, 1], [1, 0, 1, 0], [0, 0, 0, -1], [0, 0, 1, 0]]` の 4 列とも、`|A v - w v|` が `1e-14` 以下になる。
+- [x] B: 要素が 0 か 1 の 4 次の行列 65,536 個のすべてで、`Linalg.eig` が `Ok` を返し、`|A v - w v|` が `1e-12` 以下になる（`f32` では `1e-4` 以下）。
+- [x] B: 「見つけ方」の表の下の 4 行のように作った行列で、`f64` と `f32` の `DidNotConverge` が 0 個になる。
+- [x] C: `chain n` の誤差が、`f64` の `n = 21`・`22`・`40`・`60` で `1e-14` 以下、`f32` の `n = 7`・`8`・`15` で `1e-6` 以下になり、NaN を含まない。
+- [x] D: D のプログラムの `f32` の行が、絶対値 `1e-6` 以下の値を 5 つと、1 との差が `1e-6` 以下の値を 2 つ返す。`f64` の行の 3 つの値は、1、1.25、0.25 と `1e-14` 以内で一致する。
+- [x] D: D の表のように作った `f32` の射影行列（10 次 4,000 個、16 次 1,500 個、30 次 200 個）で、`Linalg.eig` が `Ok` を返し、`|A v - w v|` が最大の要素の `1e-5` 倍以下になる。
+- [x] 要素が -1〜1 の 3 次の行列 19,683 個で、`|A v - w v|` が今と同じく、すべて `1e-12` 以下である。NaN か無限大を含む 2 次以上の行列は、今と同じく `DidNotConverge` を返す。
+- [x] `cargo nextest run --locked --test suite_numeric linalg:: polynomial::` が通る。
 
 ## 対象外
 
@@ -330,3 +330,27 @@ private def lift :: Elementary<'a> => own 'a -> own 'a -> 'a = \eps size ->
 - `qr`・`eigh`・`eigh_complex` の、D と同じ原因の誤り（GD45）。
 - `svd` の `DidNotConverge`。別の反復なので、GB41 で直す。
 - 固有値が重複するときの、固有ベクトルどうしの 1 次独立。対角化できる行列でも、返す列が 1 次独立になるとは限らない（LAPACK も同じ）。各列は `A v = w v` を満たす。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容（`std/Linalg.tz`）:
+  - A: 完全ピボット選択による 2 元複素連立方程式ソルバー `solve_pair` を追加し、`schur_to_eigen` のクラメルの公式を置き換えた。ヒープ確保を避けるためスカラー引数 `m00..m11, rhs0, rhs1` で受け渡し、演算順序とピボット判定はチケット通りにした。
+  - C: `schur_to_eigen` の後退代入ループで各ブロック求解後に `w` の最大絶対値が `one / smin` を超えたらスケーリングして桁あふれを防いだ。
+  - B: `real_schur_2d_core` で副対角のゼロ判定に `local_iter >= 10` の下限 `eps * eps` を追加し、Francis ダブルシフトを `(T - mid)^2 + rest` 形式（実固有値 2 つのときは右下に近い方を 2 回使う LAPACK `dlahqr` 規則）に置き換えた。
+  - D: `lift` を `max_abs_slice` の直前に追加し、`hessenberg_2d_core`、`real_schur_2d_core` の 2×2 Givens 回転および QR バルジ追跡の鏡映に適用した。
+- 追加した回帰テスト（`tests/linalg.rs`）:
+  - `eig_handles_shared_blocks_shift_stalls_chains_and_tiny_columns`: A〜C の再現 5 行、`A^2 = -I`、`chain n`（`f64`: 20・21・22・40・60、`f32`: 7・8・15）、D の 3 行、`4x4 {0, 1}` の代表サンプル（全件 65,536 は下で確認）。
+  - `wasm_o0_and_o3_eig_gd41_cases_match_native`: A〜C の再現 5 行を `wasm32-unknown-unknown` `-O0`・`-O3` で実行検証。
+- 実行した検証:
+  - 再現プログラム（修正前）: `oscillators: 0.878966...`、`two swaps` / `projection`: `DidNotConverge`、`chain 22: nan`、D の `f32`: `5+0i`、`f64`: `2.4647...` / `0.2852...` で再現を確認。
+  - 再現プログラム（修正後、`target/debug/tsuzuri run` 既定・`-O0`・`-O3`・`--backend fast`）: 5 行とも `2.78e-15` 以下、D の `f32` は 0（`<= 2.98e-8`）が 5 個と `0.9999999` が 2 個、`f64` は `1`・`1.2499999999999993`・`0.24999999999999994`。
+  - `-O3` 網羅・乱数検証:
+    - 4 次 `{0, 1}` 全 65,536 個: `b64=0 w64=1.3211653993039363e-14 b32=0 w32=0.000005364418`（`two swaps` 系の `{0, 1}` 4 次 5,000 個もこの全件集合に含まれる）。
+    - `f32` 整数射影行列（10 次 4,000・16 次 1,500・30 次 200）: `dnc=0 bad=0 worst_rel=0.0000025629997`。
+    - 16 次射影 4,000・10 状態マルコフ連鎖 4,000・10 次上二重対角相似変換 3,000（`f64`・`f32` 計 22,000 件）: `fam_dnc=0`。
+    - 3 次 `{-1, 0, 1}` 全 19,683 個: `int3x3_bad=0`。
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo nextest run --locked --test suite_numeric linalg:: polynomial::`: 18 件通過（`linalg::` 13 件、`polynomial::` 5 件、exit 0）。
+- チケットから外れた判断: `solve_pair` は内部配列のヒープ確保を避けるためスカラー引数版にした（演算順・結果は同一）。
+- 更新した文書: なし（既存の仕様記述は変更不要）。`tsuzuri-docs` も変更不要。
+- 変更したファイル: `std/Linalg.tz`, `tests/linalg.rs`, `_features/_completed/GD41-eig-shared-blocks-and-shift-stalls.md`, `_features/_completed/GD41-appendix-model.md`。
