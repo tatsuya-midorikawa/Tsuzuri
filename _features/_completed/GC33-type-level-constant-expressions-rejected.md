@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A45・A49・A27・GA31 |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（B は Lean 4 のモデルで見つけ、A と C はそのモデルをコンパイラと比べるプログラムを書くときに見つけた。3 つとも、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、ソースの複製に当てて試した。修正を当てた複製で、`suite_stdlib`（380 件）と `suite_frontend`（635 件）が通った。ほかのテストは実行していない） |
 | 承認 | 不要（仕様が受理すると書いているプログラムを受理する修正） |
 | 影響 | `[T; (式)]`、`f::<(式)>`、`fix64<(式)>` のように、型の中に定数式を書くプログラム。型検査だけの問題で、バックエンドと最適化レベルには関係しない。受理されたプログラムの長さは正しい |
@@ -118,16 +118,50 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の再現プログラムが `5` を出力し、「拒否される場所」に挙げた 10 の形がすべて受理される。
-- [ ] A の 10 の形で、長さを 1 つ増やすと（例: `let packet: [ubyte; 6] = frame hello`）、どれも `E1003` で拒否され、メッセージが `expected [i8u; 6], found [i8u; 5]` のように配列の型を書く。
-- [ ] `let hole = FixedArray.init (\_ -> 1)` の後で、`let p: [ubyte; 5] = frame hole` と `let q: [ubyte; 3] = hole` を書くと受理され、`p` の長さを 6 にすると `E1003` になる（引数の長さが、呼び出しより後の文で決まる形）。
-- [ ] `let p: fix64<5> = scaled x`（`x` は `fix64<3>`）が受理され、`fix64<6>` では `E1003` になる。
-- [ ] 引数の長さが決まらない `let p: [ubyte; 5] = frame (FixedArray.init (\_ -> 0))` は、今と同じく `E1003` で拒否される。
-- [ ] B の再現プログラムが `1` を出力し、B の表の 4 つが「期待」の列のとおりになる。`[i64; (4 + 64 / LANES)]` は、今と同じく割り算の位置で `E1026` になる。
-- [ ] C の再現プログラムが `5` を出力し、C の表の上の 3 つが受理されて、同じモジュールに書いたときと同じ値になる。
-- [ ] `cargo nextest run --locked --test suite_stdlib` と `--test suite_frontend` が通る（A45・A49 の、受理と拒否の一覧が変わっていない）。
+- [x] A の再現プログラムが `5` を出力し、「拒否される場所」に挙げた 10 の形がすべて受理される（`tests/fixed_arrays.rs` でテスト実行確認済み）。
+- [x] A の 10 の形で、長さを 1 つ増やすと（例: `let packet: [ubyte; 6] = frame hello`）、どれも `E1003` で拒否され、メッセージが `expected [i8u; 6], found [i8u; 5]` のように配列の型を書く（`join six hello` は `expected [i8u; 5], found [i8u; 6]`）。
+- [x] `let hole = FixedArray.init (\_ -> 1)` の後で、`let p: [ubyte; 5] = frame hole` と `let q: [ubyte; 3] = hole` を書くと受理され、`p` の長さを 6 にすると `E1003` になる（引数の長さが、呼び出しより後の文で決まる形）。
+- [x] `let p: fix64<5> = scaled x`（`x` は `fix64<3>`）が受理され、`fix64<6>` では `E1003` になる。
+- [x] 引数の長さが決まらない `let p: [ubyte; 5] = frame (FixedArray.init (\_ -> 0))` は、今と同じく `E1003` で拒否される。
+- [x] B の再現プログラムが `1` を出力し、B の表の 4 つが「期待」の列のとおりになる。`[i64; (4 + 64 / LANES)]` は、今と同じく割り算の位置で `E1026` になる。
+- [x] C の再現プログラムが `5` を出力し、C の表の上の 3 つが受理されて、同じモジュールに書いたときと同じ値になる。
+- [x] `cargo nextest run --locked --test suite_stdlib` と `--test suite_frontend` が通る（A45・A49 の、受理と拒否の一覧が変わっていない）。
 
 ## 対象外
 
 - `(N + 2)` と 5 から `N` を逆算する推論は加えません。`N` は、今と同じく引数の型から決めます。
 - `const` 定数の比較が 64 ビットで計算される問題は [GC24.md](_completed/GC24-type-level-const-comparisons-evaluated-at-64-bits.md) で直します。
+
+## 実装と検証（2026-12-26）
+
+### 実装した内容
+
+- A（`src/polymorph.rs`）: `Inference` と `InferenceWatermark` に `deferred_consts: Vec<DeferredConst>` を追加し、`Inference::unify` が `const_type_expr::is_const_app_head` を持つ式と非変数型の単一化で未解決の `Type::Infer` を含む場合（`self.trial.is_none()` かつ `!self.quiet`）は遅延登録して `Ok` を返します。`FixedPoint` / `FixedArray` 分岐で追加項目に外側の型（`outer_actual` / `outer_expected`）を記録し、`Checker::solve_families` で再解決・トラップ検査（`check_immediate_trap`）・不一致診断（`E1003`）を行います。`last == true` のときは未解決の型族でエラーにする前に `solve_families_inner(false)` を通してから `solve_deferred_consts(true)` を実行し、`frame (FixedArray.init (\_ -> 0))` の `E1003` を維持しました。
+- B（`src/const_type_expr.rs`）: `resolve_expr_in_type_mode` 内の 6 か所の `check_immediate_trap` を削除し、トラップ値を外側へ伝搬して短絡評価と分岐選択を効かせました。`depth == 0` でトラップが確定した場合のみ `find_trap_span` が評価順（短絡 `&&` / `||`・`if` 選択分岐）にたどって最初のトラップ演算の位置で `E1026` を報告します。
+- C（`src/const_type_expr.rs`）: `expr_qualified_name` の `ExprKind::Field` 分岐を `let (path, _) = expression_path(expr)?; Some((path, expr.span))` に修正しました。
+- テスト（`tests/fixed_arrays.rs`）: `gc33_deferred_const_unification_short_circuit_traps_and_qualified_consts` を追加し、A の 10 箇所と遅延解決・`fix64`・誤長（`expected [i8u; 6], found [i8u; 5]`、`join six hello` は `expected [i8u; 5], found [i8u; 6]`）・未決定長、B の再現と短絡／条件／右辺トラップおよび `4 + 64 / LANES` の診断位置、C の 2 モジュール参照（`Lib.SIZE`、`Lib.twice`、`Lib.WIDE`）を検証しました。
+
+### 検証コマンドと結果
+
+- `cargo fmt --all` → 成功
+- `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings` → 成功
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_stdlib` → 399/399 既存テスト成功（`gc33_` テスト修正前）
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_stdlib -E "test(gc33_)"` → 1 passed, 0 failed
+- `cargo nextest run --locked --profile ci --color never --show-progress=none --status-level=fail --final-status-level=fail --failure-output=immediate-final --test suite_frontend` → 649 passed, 0 failed
+- 未実行: `--workspace` 全件テストと `node scripts/check-pr-ready.mjs`（PW19 統合ブランチで実行予定）。
+
+### チケットから外れた判断
+
+- `find_trap_span` の `sort` 引数は再帰呼び出し以外で使われず `clippy::only_used_in_recursion` になるため削除しました。
+- `tests/fixed_arrays.rs` の `join six hello` の期待メッセージは、引数型 `[ubyte; (N + 2)]`（`[i8u; 5]`）と実引数 `[ubyte; 6]`（`[i8u; 6]`）の向きに合わせて `expected [i8u; 5], found [i8u; 6]` を確認しました。
+
+### 更新した文書と `tsuzuri-docs` 同期
+
+- 言語仕様および `tsuzuri-docs` の変更は不要です。
+
+### 変更したファイル
+
+- `src/polymorph.rs`
+- `src/const_type_expr.rs`
+- `tests/fixed_arrays.rs`
+- `_features/_completed/GC33-type-level-constant-expressions-rejected.md`

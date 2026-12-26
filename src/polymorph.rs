@@ -545,6 +545,27 @@ pub(super) struct Inference {
     literal_roots: BTreeSet<usize>,
     /// W44: where `unify` gave a variable of `literal_roots` a type that is no variable.
     literal_sites: BTreeMap<usize, Span>,
+    /// GC33: type-level constant expressions unified against a non-variable while containing an
+    /// open `Type::Infer`, re-checked once arguments and families resolve.
+    deferred_consts: Vec<DeferredConst>,
+}
+
+#[derive(Clone)]
+struct DeferredConst {
+    actual: Type,
+    expected: Type,
+    outer_actual: Option<Type>,
+    outer_expected: Option<Type>,
+    span: Span,
+}
+
+fn has_infer(ty: &Type) -> bool {
+    let mut found = false;
+    map_type(ty, &mut |sub| {
+        found |= matches!(sub, Type::Infer(_));
+        sub.clone()
+    });
+    found
 }
 
 #[cfg(test)]
@@ -583,6 +604,7 @@ pub(super) struct InferenceWatermark {
     solutions_len: usize,
     outer_trial: Option<Vec<usize>>,
     was_quiet: bool,
+    deferred_consts: Vec<DeferredConst>,
 }
 
 impl Inference {
@@ -719,6 +741,19 @@ impl Inference {
             {
                 if matches!(&**head, Type::Variable(name) if const_type_expr::is_const_app_head(name))
                 {
+                    if self.trial.is_none()
+                        && !self.quiet
+                        && (has_infer(&actual) || has_infer(&expected))
+                    {
+                        self.deferred_consts.push(DeferredConst {
+                            actual,
+                            expected,
+                            outer_actual: None,
+                            outer_expected: None,
+                            span,
+                        });
+                        return Ok(());
+                    }
                     return Err(self.type_mismatch(
                         span,
                         || self.resolve(&expected).display(types),
@@ -801,7 +836,8 @@ impl Inference {
             (Type::FixedPoint(a_bits, a_scale), Type::FixedPoint(b_bits, b_scale))
                 if a_bits == b_bits =>
             {
-                return self.unify(a_scale, b_scale, types, span).map_err(|error| {
+                let before = self.deferred_consts.len();
+                self.unify(a_scale, b_scale, types, span).map_err(|error| {
                     if error.code == "E1003" {
                         return self.type_mismatch(
                             error.span,
@@ -810,10 +846,16 @@ impl Inference {
                         );
                     }
                     error
-                });
+                })?;
+                for entry in &mut self.deferred_consts[before..] {
+                    entry.outer_actual.get_or_insert_with(|| actual.clone());
+                    entry.outer_expected.get_or_insert_with(|| expected.clone());
+                }
+                return Ok(());
             }
             // Lengths first, so a mismatch reports both array types (A16).
             (Type::FixedArray(a, n), Type::FixedArray(b, m)) => {
+                let before = self.deferred_consts.len();
                 self.unify(n, m, types, span).map_err(|error| {
                     if error.code == "E1003" {
                         return self.type_mismatch(
@@ -824,6 +866,10 @@ impl Inference {
                     }
                     error
                 })?;
+                for entry in &mut self.deferred_consts[before..] {
+                    entry.outer_actual.get_or_insert_with(|| actual.clone());
+                    entry.outer_expected.get_or_insert_with(|| expected.clone());
+                }
                 return self.unify(a, b, types, span);
             }
             (Type::Tuple(a), Type::Tuple(b)) if a.len() == b.len() => {
@@ -915,6 +961,7 @@ impl Inference {
             solutions_len: self.solutions.len(),
             outer_trial: self.trial.replace(Vec::new()),
             was_quiet: self.quiet,
+            deferred_consts: self.deferred_consts.clone(),
         }
     }
 
@@ -945,6 +992,7 @@ impl Inference {
         // The variables after the mark give their numbers to the next ones.
         self.literal_roots.retain(|&id| id < mark.solutions_len);
         self.literal_sites.retain(|&id, _| id < mark.solutions_len);
+        self.deferred_consts = mark.deferred_consts;
         self.quiet = mark.was_quiet;
     }
 
@@ -3472,6 +3520,44 @@ impl Checker<'_> {
     /// the end of a function (`last`), every remaining family is an error:
     /// phase 1 resolves them only at concrete call sites.
     pub(super) fn solve_families(&mut self, last: bool) -> Result<(), Diagnostic> {
+        if last {
+            self.solve_families_inner(false)?;
+            self.solve_deferred_consts(true)?;
+            self.solve_families_inner(true)
+        } else {
+            self.solve_families_inner(false)?;
+            self.solve_deferred_consts(false)
+        }
+    }
+
+    fn solve_deferred_consts(&mut self, last: bool) -> Result<(), Diagnostic> {
+        for entry in std::mem::take(&mut self.inference.deferred_consts) {
+            let actual = self.inference.resolve(&entry.actual);
+            let expected = self.inference.resolve(&entry.expected);
+            if actual.contains_error() || expected.contains_error() {
+                continue;
+            }
+            const_type_expr::check_immediate_trap(&actual, entry.span)?;
+            const_type_expr::check_immediate_trap(&expected, entry.span)?;
+            if actual == expected {
+                continue;
+            }
+            if !last && (has_infer(&actual) || has_infer(&expected)) {
+                self.inference.deferred_consts.push(entry);
+                continue;
+            }
+            let shown_expected = entry.outer_expected.as_ref().unwrap_or(&expected);
+            let shown_actual = entry.outer_actual.as_ref().unwrap_or(&actual);
+            return Err(self.inference.type_mismatch(
+                entry.span,
+                || self.inference.resolve(shown_expected).display(&self.types),
+                || self.inference.resolve(shown_actual).display(&self.types),
+            ));
+        }
+        Ok(())
+    }
+
+    fn solve_families_inner(&mut self, last: bool) -> Result<(), Diagnostic> {
         for family in std::mem::take(&mut self.families) {
             if matches!(family.kind, FamilyKind::IteratorItem) {
                 let input = self.inference.resolve(&family.input);

@@ -546,8 +546,8 @@ fn expr_qualified_name(expr: &Expr) -> Option<(String, Span)> {
             Some((ident.text.clone(), ident.span))
         }
         ExprKind::Field(_, _) => {
-            let (module_prefix, leaf) = expression_path(expr)?;
-            Some((format!("{module_prefix}.{}", leaf.text), expr.span))
+            let (path, _) = expression_path(expr)?;
+            Some((path, expr.span))
         }
         _ => None,
     }
@@ -645,7 +645,7 @@ pub(super) fn resolve_expr_in_type_mode(
             expr.span,
         ));
     }
-    match &expr.kind {
+    let result = match &expr.kind {
         ExprKind::Block { bindings, result } if bindings.is_empty() => {
             resolve_expr_in_type_mode(result, sort, module, names, depth + 1, allow_implicit)
         }
@@ -718,9 +718,7 @@ pub(super) fn resolve_expr_in_type_mode(
                 allow_implicit,
             )?;
             let head = Type::Variable(format!("{UNARY_PREFIX}{}", unary_code(*op)));
-            let applied = higher_kinds::apply(head, vec![inner_ty].into_boxed_slice());
-            check_immediate_trap(&applied, expr.span)?;
-            Ok(applied)
+            Ok(higher_kinds::apply(head, vec![inner_ty].into_boxed_slice()))
         }
         ExprKind::Call(callee, args)
             if args.len() == 1
@@ -738,9 +736,7 @@ pub(super) fn resolve_expr_in_type_mode(
                 allow_implicit,
             )?;
             let head = Type::Variable(format!("{UNARY_PREFIX}not"));
-            let applied = higher_kinds::apply(head, vec![inner_ty].into_boxed_slice());
-            check_immediate_trap(&applied, expr.span)?;
-            Ok(applied)
+            Ok(higher_kinds::apply(head, vec![inner_ty].into_boxed_slice()))
         }
         ExprKind::Binary(BinaryOp::Pipe, left, right) => {
             if let ExprKind::Name(id) = &right.kind
@@ -807,9 +803,7 @@ pub(super) fn resolve_expr_in_type_mode(
                         allow_implicit,
                     )?;
                     let head = Type::Variable(format!("{BINARY_PREFIX}{code}"));
-                    let applied = higher_kinds::apply(head, vec![l, r].into_boxed_slice());
-                    check_immediate_trap(&applied, expr.span)?;
-                    Ok(applied)
+                    Ok(higher_kinds::apply(head, vec![l, r].into_boxed_slice()))
                 }
                 BinaryOp::And | BinaryOp::Or => {
                     if sort != ExpectedConstSort::Bool {
@@ -832,9 +826,7 @@ pub(super) fn resolve_expr_in_type_mode(
                         allow_implicit,
                     )?;
                     let head = Type::Variable(format!("{BINARY_PREFIX}{code}"));
-                    let applied = higher_kinds::apply(head, vec![l, r].into_boxed_slice());
-                    check_immediate_trap(&applied, expr.span)?;
-                    Ok(applied)
+                    Ok(higher_kinds::apply(head, vec![l, r].into_boxed_slice()))
                 }
                 BinaryOp::Equal
                 | BinaryOp::NotEqual
@@ -882,9 +874,7 @@ pub(super) fn resolve_expr_in_type_mode(
                         (l_bool, r_bool)
                     };
                     let head = Type::Variable(format!("{BINARY_PREFIX}{code}"));
-                    let applied = higher_kinds::apply(head, vec![l, r].into_boxed_slice());
-                    check_immediate_trap(&applied, expr.span)?;
-                    Ok(applied)
+                    Ok(higher_kinds::apply(head, vec![l, r].into_boxed_slice()))
                 }
                 BinaryOp::Pipe => unreachable!(),
             }
@@ -919,28 +909,146 @@ pub(super) fn resolve_expr_in_type_mode(
                 allow_implicit,
             )?;
             let head = Type::Variable(IF_HEAD.into());
-            let applied =
-                higher_kinds::apply(head, vec![cond, then_ty, else_ty].into_boxed_slice());
-            check_immediate_trap(&applied, expr.span)?;
-            Ok(applied)
+            Ok(higher_kinds::apply(
+                head,
+                vec![cond, then_ty, else_ty].into_boxed_slice(),
+            ))
         }
         _ => {
             if let Some((name, span)) = expr_qualified_name(expr) {
-                return resolve_named_const_or_param_mode(
-                    &name,
-                    sort,
-                    module,
-                    names,
-                    span,
-                    allow_implicit,
-                );
+                resolve_named_const_or_param_mode(&name, sort, module, names, span, allow_implicit)
+            } else {
+                Err(Diagnostic::of(
+                    DiagnosticKind::InvalidLengthConstant,
+                    "unsupported expression in type-level constant; use literals, 'const' names, const parameters, or integer/boolean operators, or bind complex computations to a top-level 'const'",
+                    expr.span,
+                ))
             }
-            Err(Diagnostic::of(
-                DiagnosticKind::InvalidLengthConstant,
-                "unsupported expression in type-level constant; use literals, 'const' names, const parameters, or integer/boolean operators, or bind complex computations to a top-level 'const'",
-                expr.span,
-            ))
         }
+    }?;
+    if depth == 0 && trap_message(&result).is_some() {
+        let span = find_trap_span(expr, module, names, allow_implicit, 1);
+        check_immediate_trap(&result, span)?;
+    }
+    Ok(result)
+}
+
+/// Walks a trapping constant expression in evaluation order (short-circuiting `&&`, `||`, and
+/// `if`) to point `E1026` at the first operator that trapped.
+fn find_trap_span(
+    expr: &Expr,
+    module: &str,
+    names: &Names,
+    allow_implicit: bool,
+    depth: usize,
+) -> Span {
+    if depth > MAX_NESTING {
+        return expr.span;
+    }
+    let eval = |sub: &Expr, sub_sort: ExpectedConstSort| {
+        resolve_expr_in_type_mode(sub, sub_sort, module, names, depth + 1, allow_implicit).ok()
+    };
+    match &expr.kind {
+        ExprKind::Block { bindings, result } if bindings.is_empty() => {
+            find_trap_span(result, module, names, allow_implicit, depth + 1)
+        }
+        ExprKind::Unary(op, inner) => {
+            let inner_sort = match op {
+                UnaryOp::Not => ExpectedConstSort::Bool,
+                _ => ExpectedConstSort::I64,
+            };
+            if eval(inner, inner_sort).is_some_and(|ty| trap_message(&ty).is_some()) {
+                find_trap_span(inner, module, names, allow_implicit, depth + 1)
+            } else {
+                expr.span
+            }
+        }
+        ExprKind::Call(callee, args)
+            if args.len() == 1
+                && matches!(&callee.kind, ExprKind::Name(id) if id.text == "not") =>
+        {
+            if eval(&args[0], ExpectedConstSort::Bool).is_some_and(|ty| trap_message(&ty).is_some())
+            {
+                find_trap_span(&args[0], module, names, allow_implicit, depth + 1)
+            } else {
+                expr.span
+            }
+        }
+        ExprKind::Binary(BinaryOp::Pipe, left, right) if matches!(&right.kind, ExprKind::Name(id) if id.text == "not") => {
+            if eval(left, ExpectedConstSort::Bool).is_some_and(|ty| trap_message(&ty).is_some()) {
+                find_trap_span(left, module, names, allow_implicit, depth + 1)
+            } else {
+                expr.span
+            }
+        }
+        ExprKind::Binary(op, left, right) => {
+            let (left_sort, right_sort) = match op {
+                BinaryOp::And | BinaryOp::Or => (ExpectedConstSort::Bool, ExpectedConstSort::Bool),
+                BinaryOp::Equal
+                | BinaryOp::NotEqual
+                | BinaryOp::Less
+                | BinaryOp::LessEqual
+                | BinaryOp::Greater
+                | BinaryOp::GreaterEqual => {
+                    if eval(left, ExpectedConstSort::I64).is_some() {
+                        (ExpectedConstSort::I64, ExpectedConstSort::I64)
+                    } else {
+                        (ExpectedConstSort::Bool, ExpectedConstSort::Bool)
+                    }
+                }
+                _ => (ExpectedConstSort::I64, ExpectedConstSort::I64),
+            };
+            if let Some(l) = eval(left, left_sort) {
+                if trap_message(&l).is_some() {
+                    return find_trap_span(left, module, names, allow_implicit, depth + 1);
+                }
+                if matches!(op, BinaryOp::And) && concrete_bool(&l) == Some(false) {
+                    return expr.span;
+                }
+                if matches!(op, BinaryOp::Or) && concrete_bool(&l) == Some(true) {
+                    return expr.span;
+                }
+            }
+            if eval(right, right_sort).is_some_and(|r| trap_message(&r).is_some()) {
+                find_trap_span(right, module, names, allow_implicit, depth + 1)
+            } else {
+                expr.span
+            }
+        }
+        ExprKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            if let Some(cond) = eval(condition, ExpectedConstSort::Bool) {
+                if trap_message(&cond).is_some() {
+                    return find_trap_span(condition, module, names, allow_implicit, depth + 1);
+                }
+                match concrete_bool(&cond) {
+                    Some(true) => {
+                        return find_trap_span(
+                            then_branch,
+                            module,
+                            names,
+                            allow_implicit,
+                            depth + 1,
+                        );
+                    }
+                    Some(false) => {
+                        return find_trap_span(
+                            else_branch,
+                            module,
+                            names,
+                            allow_implicit,
+                            depth + 1,
+                        );
+                    }
+                    None => {}
+                }
+            }
+            expr.span
+        }
+        _ => expr.span,
     }
 }
 

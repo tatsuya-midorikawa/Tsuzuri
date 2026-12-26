@@ -2642,3 +2642,202 @@ test "PB46 boundaries, order, pipe, memset, reassignment, and owned early-exit d
         .expect("const_zero_fn coverage region");
     assert_eq!(cov.counts[zero_idx], 32, "{:?}", cov.counts);
 }
+
+#[test]
+fn gc33_deferred_const_unification_short_circuit_traps_and_qualified_consts() {
+    use tsuzuri::driver::{Backend, Target, TestOptions, run_tests};
+    use tsuzuri::{analyze_current, analyze_modules_current};
+
+    let run_test_src = |src: &str| {
+        let module =
+            analyze_current(src).unwrap_or_else(|e| panic!("{}: {}\n{src}", e.code, e.message));
+        let report = run_tests(
+            &module,
+            &TestOptions {
+                target: Target::Native,
+                optimization: 0,
+                backend: Backend::Llvm,
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("{}: {}\n{src}", e.code, e.message));
+        assert_eq!(report.results.len(), 1);
+        assert!(
+            report.results[0].failure.is_none(),
+            "{src}\n{:?}",
+            report.results[0]
+        );
+    };
+    let assert_err = |src: &str, code: &str, needle: &str| {
+        let err = analyze_current(src).expect_err(src);
+        assert_eq!(err.code, code, "{src}\n{}", err.message);
+        assert!(err.message.contains(needle), "{src}\n{}", err.message);
+    };
+
+    // Part A: reproducer and all 10 call sites (accepted at 5, rejected at 6 with full array type).
+    let frame = "\
+def frame :: [ubyte; N] -> [ubyte; (N + 2)]
+fn frame payload = FixedArray.init (\\i -> if i < 2 then 0 else payload[i - 2])
+def send :: [ubyte; 5] -> i64
+fn send p = p.length
+def join :: [ubyte; (N + 2)] -> [ubyte; N] -> i64
+fn join a b = a.length * 10 + b.length
+record Wrap { pkt: [ubyte; 5] }
+";
+    let hello = "    let hello: [ubyte; 3] = [104, 105, 33]\n";
+    let ok_cases = [
+        // 1. annotated let
+        format!(
+            "{frame}test \"a1\" =\n{hello}    let packet: [ubyte; 5] = frame hello\n    assert (packet.length == 5)\n"
+        ),
+        // 2. function argument
+        format!("{frame}test \"a2\" =\n{hello}    assert (send (frame hello) == 5)\n"),
+        // 3. function result
+        format!(
+            "{frame}def make :: [ubyte; 3] -> [ubyte; 5]\nfn make h = frame h\ntest \"a3\" =\n{hello}    assert ((make hello).length == 5)\n"
+        ),
+        // 4. record field
+        format!(
+            "{frame}test \"a4\" =\n{hello}    let w = Wrap {{ pkt: frame hello }}\n    assert (w.pkt.length == 5)\n"
+        ),
+        // 5. tuple element
+        format!(
+            "{frame}test \"a5\" =\n{hello}    let pair: ([ubyte; 5] * i64) = (frame hello, 1)\n    assert (match pair with | (p, _) -> p.length == 5)\n"
+        ),
+        // 6. annotated pipeline
+        format!(
+            "{frame}test \"a6\" =\n{hello}    let packet: [ubyte; 5] = hello |> frame\n    assert (packet.length == 5)\n"
+        ),
+        // 7. nested call
+        format!(
+            "{frame}def id3 :: [ubyte; 3] -> [ubyte; 3]\nfn id3 x = x\ntest \"a7\" =\n{hello}    let packet: [ubyte; 5] = frame (id3 hello)\n    assert (packet.length == 5)\n"
+        ),
+        // 8. assignment to typed variable
+        format!(
+            "{frame}def assign_case :: [ubyte; 3] -> i64\nfn assign_case h = {{ let mut packet: [ubyte; 5] = [0, 0, 0, 0, 0]; packet = frame h; packet.length }}\ntest \"a8\" =\n{hello}    assert (assign_case hello == 5)\n"
+        ),
+        // 9. if branch
+        format!(
+            "{frame}test \"a9\" =\n{hello}    let packet: [ubyte; 5] = if true then frame hello else [0, 0, 0, 0, 0]\n    assert (packet.length == 5)\n"
+        ),
+        // 10. expression-length argument before defining argument
+        format!(
+            "{frame}test \"a10\" =\n{hello}    let five: [ubyte; 5] = [1, 2, 3, 4, 5]\n    assert (join five hello == 53)\n"
+        ),
+        // Delayed argument resolution (`hole` typed after the call).
+        format!(
+            "{frame}test \"a_delayed\" =\n    let hole = FixedArray.init (\\_ -> 1)\n    let p: [ubyte; 5] = frame hole\n    let q: [ubyte; 3] = hole\n    assert (p.length == 5 && q.length == 3)\n"
+        ),
+        // Fixed-point scale expression in return type.
+        "def scaled<const S: i64> :: fix64<S> -> fix64<(S + 2)>\nfn scaled x = x as fix64<(S + 2)>\ntest \"a_fix\" =\n    let x: fix64<3> = 1.25\n    let p: fix64<5> = scaled x\n    assert (p == 1.25)\n".to_owned(),
+    ];
+    for case in &ok_cases {
+        run_test_src(case);
+    }
+
+    let hello_top = "let hello: [ubyte; 3] = [104, 105, 33]\n";
+    let err_cases = [
+        format!("{frame}{hello_top}let packet: [ubyte; 6] = frame hello\n"),
+        format!(
+            "{frame}def send6 :: [ubyte; 6] -> i64\nfn send6 p = p.length\n{hello_top}let _ = send6 (frame hello)\n"
+        ),
+        format!("{frame}def make6 :: [ubyte; 3] -> [ubyte; 6]\nfn make6 h = frame h\n"),
+        format!(
+            "{frame}record Wrap6 {{ pkt: [ubyte; 6] }}\n{hello_top}let _ = Wrap6 {{ pkt: frame hello }}\n"
+        ),
+        format!("{frame}{hello_top}let _: ([ubyte; 6] * i64) = (frame hello, 1)\n"),
+        format!("{frame}{hello_top}let packet: [ubyte; 6] = hello |> frame\n"),
+        format!(
+            "{frame}def id3 :: [ubyte; 3] -> [ubyte; 3]\nfn id3 x = x\n{hello_top}let packet: [ubyte; 6] = frame (id3 hello)\n"
+        ),
+        format!(
+            "{frame}def assign_bad :: [ubyte; 3] -> i64\nfn assign_bad h = {{ let mut packet: [ubyte; 6] = [0, 0, 0, 0, 0, 0]; packet = frame h; packet.length }}\n"
+        ),
+        format!(
+            "{frame}{hello_top}let packet: [ubyte; 6] = if true then frame hello else [0, 0, 0, 0, 0, 0]\n"
+        ),
+        format!(
+            "{frame}let hole = FixedArray.init (\\_ -> 1)\nlet p: [ubyte; 6] = frame hole\nlet q: [ubyte; 3] = hole\n"
+        ),
+    ];
+    for case in &err_cases {
+        assert_err(case, "E1003", "expected [i8u; 6], found [i8u; 5]");
+    }
+    assert_err(
+        &format!(
+            "{frame}{hello_top}let six: [ubyte; 6] = [1, 2, 3, 4, 5, 6]\nlet _ = join six hello\n"
+        ),
+        "E1003",
+        "expected [i8u; 5], found [i8u; 6]",
+    );
+    assert_err(
+        "def scaled<const S: i64> :: fix64<S> -> fix64<(S + 2)>\nfn scaled x = x as fix64<(S + 2)>\nlet x: fix64<3> = 1.25\nlet p: fix64<6> = scaled x\n",
+        "E1003",
+        "expected fix64<6>, found fix64<5>",
+    );
+    assert_err(
+        &format!("{frame}let p: [ubyte; 5] = frame (FixedArray.init (\\_ -> 0))\n"),
+        "E1003",
+        "expected [i8u; 5], found [i8u; (an undetermined type + 2)]",
+    );
+
+    // Part B: untaken branches and short-circuiting `&&`/`||` do not trap; real traps report E1026
+    // at the trapping division span.
+    run_test_src(
+        "const LANES: i64 = 0\n\
+         def pick<const OK: bool> :: i64 -> i64\n\
+         fn pick n = if OK then n else 0 - n\n\
+         test \"b\" =\n\
+             let block: [i64; (if LANES == 0 then 1 else 64 / LANES)] = FixedArray.init (\\i -> i)\n\
+             assert (block.length == 1)\n\
+             assert (pick::<(LANES != 0 && 64 / LANES > 1)> 7 == -7)\n\
+             assert (pick::<(LANES == 0 || 64 / LANES == 1)> 7 == 7)\n",
+    );
+    assert_err(
+        "const LANES: i64 = 0\nlet _: [i64; (if 64 / LANES == 0 then 4 else 5)] = FixedArray.init (\\i -> i)\n",
+        "E1026",
+        "const division trapped",
+    );
+    assert_err(
+        "const LANES: i64 = 0\ndef pick<const OK: bool> :: i64 -> i64\nfn pick n = if OK then n else 0\nlet _ = pick::<(LANES == 0 && 64 / LANES > 1)> 7\n",
+        "E1026",
+        "const division trapped",
+    );
+    let div_src =
+        "const LANES: i64 = 0\nlet _: [i64; (4 + 64 / LANES)] = FixedArray.init (\\i -> i)\n";
+    let div_err = analyze_current(div_src).expect_err(div_src);
+    assert_eq!(div_err.code, "E1026", "{}", div_err.message);
+    let div_start = div_src.find("64 / LANES").unwrap();
+    let div_end = div_start + "64 / LANES".len();
+    assert!(
+        div_err.span.start >= div_start && div_err.span.end <= div_end,
+        "expected span within '64 / LANES' ({div_start}..{div_end}), got {:?}",
+        div_err.span
+    );
+
+    // Part C: module-qualified constants and const def calls in type-level expressions and phase-1 consts.
+    let lib_src = "\
+const SIZE: i64 = 4
+const WIDE: bool = false
+const def twice :: i64 -> i64 = \\n -> n * 2
+";
+    let main_src = "\
+const COPY: i64 = Lib.SIZE
+const EIGHT: i64 = Lib.twice 4
+def pick<const OK: bool, const N: i64> :: unit -> i64
+fn pick _ = if OK then N else 0
+test \"c\" =\n\
+    let xs: [i64; (Lib.SIZE + 1)] = FixedArray.init (\\i -> i)\n\
+    let ys: [i64; COPY] = FixedArray.init (\\i -> i)\n\
+    let zs: [i64; EIGHT] = FixedArray.init (\\i -> i)\n\
+    assert (xs.length == 5 && ys.length == 4 && zs.length == 8)\n\
+    assert (pick::<(not Lib.WIDE), (Lib.SIZE / 2)> () == 2)\n";
+    let mod_c = analyze_modules_current(&[("Lib.tz", lib_src), ("Main.tz", main_src)])
+        .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    let report = run_tests(&mod_c, &TestOptions::default()).unwrap();
+    assert!(
+        report.results[0].failure.is_none(),
+        "{:?}",
+        report.results[0]
+    );
+}
