@@ -3576,8 +3576,14 @@ int tsuzuri_rat64_op(u64 *out_n, u64 *out_d, u64 raw_na, u64 raw_da, u64 raw_nb,
     }
     /* op == 0 (add) or op == 1 (sub) */
     if (op == 1) neg_b ^= 1;
-    if (!ma) { *out_n = neg_b ? -mb : mb; *out_d = can_db; return 0; }
-    if (!mb) { *out_n = neg_a ? -ma : ma; *out_d = can_da; return 0; }
+    if (!ma) {
+        if (mb > max64) { *out_n = 0; *out_d = 1; return 1; }
+        *out_n = neg_b ? -mb : mb; *out_d = can_db; return 0;
+    }
+    if (!mb) {
+        if (ma > max64) { *out_n = 0; *out_d = 1; return 1; }
+        *out_n = neg_a ? -ma : ma; *out_d = can_da; return 0;
+    }
     u64 g = tsuzuri_rat64_op_gcd(can_da, can_db);
     u64 ua = can_da / g, ub = can_db / g;
     u128 t1 = (u128)ma * ub;
@@ -3695,12 +3701,20 @@ int tsuzuri_rat128_op(u64 *out_nlo, u64 *out_nhi, u64 *out_dlo, u64 *out_dhi,
     }
     if (op == 1) neg_b ^= 1;
     if (!ma) {
+        if (mb > max128) {
+            *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
+            return 1;
+        }
         u128 sn = neg_b ? -mb : mb;
         *out_nlo = (u64)sn; *out_nhi = (u64)(sn >> 64);
         *out_dlo = (u64)can_db; *out_dhi = (u64)(can_db >> 64);
         return 0;
     }
     if (!mb) {
+        if (ma > max128) {
+            *out_nlo = 0; *out_nhi = 0; *out_dlo = 1; *out_dhi = 0;
+            return 1;
+        }
         u128 sn = neg_a ? -ma : ma;
         *out_nlo = (u64)sn; *out_nhi = (u64)(sn >> 64);
         *out_dlo = (u64)can_da; *out_dhi = (u64)(can_da >> 64);
@@ -3880,28 +3894,17 @@ static void tsuzuri_rat_approx_big(u128 *out_p, u128 *out_q, const tzrt_big *num
         tzrt_big rem = r0;
         tzrt_big a_big = divide(&rem, &r1);
         /* Check if q0 + a * q1 > max_den or p0 + a * p1 > max_num */
-        u128 room_q = q1 ? tsuzuri_rat_divmod128(max_den - q0, q1, 0) : max_den;
+        u128 room_q = q1 ? tsuzuri_rat_divmod128(max_den - q0, q1, 0) : max_num;
         u128 room_p = p1 ? tsuzuri_rat_divmod128(max_num - p0, p1, 0) : max_num;
         u128 k = room_q < room_p ? room_q : room_p;
         tzrt_big k_big = small(k);
         if (compare(&a_big, &k_big) > 0) {
             if (k == 0) {
-                if (q1 == 0) { *out_p = 0; *out_q = 1; }
-                else { *out_p = p1; *out_q = q1; }
+                *out_p = p1; *out_q = q1;
                 return;
             }
             u128 p2 = p0 + k * p1;
             u128 q2 = q0 + k * q1;
-            if (q1 == 0) {
-                /* Compare P/Q against 0/1 vs p2/q2: closer to 0 iff 2 * P * q2 <= Q * p2 */
-                tzrt_big q2_b = small(q2), p2_b = small(p2);
-                tzrt_big lhs = multiply(num_in, &q2_b);
-                shift(&lhs, 1);
-                tzrt_big rhs = multiply(den_in, &p2_b);
-                if (compare(&lhs, &rhs) <= 0) { *out_p = 0; *out_q = 1; }
-                else { *out_p = p2; *out_q = q2; }
-                return;
-            }
             /* Compare |P*q1 - Q*p1| * q2 vs |P*q2 - Q*p2| * q1 */
             tzrt_big p1_b = small(p1), q1_b = small(q1), p2_b = small(p2), q2_b = small(q2);
             tzrt_big nq1 = multiply(num_in, &q1_b), dp1 = multiply(den_in, &p1_b);
