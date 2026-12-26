@@ -839,3 +839,83 @@ def main :: unit -> i32 = \() ->
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gd05_inlined_lambda_with_loop_does_not_copy_single_use_inputs() {
+    let source = r#"
+record Pack { items: [i64] }
+
+@no_copy
+def total :: own ([i64] * i64) -> i64 = \pair ->
+    let sum = \(items: [i64]) ->
+        let mut out = 0
+        for item in items do out = out + item
+        out
+    let (values, extra) = pair
+    sum values + extra
+
+@no_copy
+def pair_sums :: own ([i64] * [i64]) -> i64 = \pair ->
+    let sum = \(items: [i64]) ->
+        let mut out = 0
+        for item in items do out = out + item
+        out
+    let (a, b) = pair
+    sum a + sum b
+
+def fn_array_sum :: own ([i64 -> i64] * i64) -> i64 = \pair ->
+    let run = \(steps: [i64 -> i64]) ->
+        let mut out = 0
+        for step in steps do out = out + step 0
+        out
+    let (steps, extra) = pair
+    run steps + extra
+
+@no_copy
+def list_sum :: own ([|i64|] * i64) -> i64 = \pair ->
+    let sum = \(items: [|i64|]) ->
+        let mut out = 0
+        for item in items do out = out + item
+        out
+    let (values, extra) = pair
+    sum values + extra
+
+@no_copy
+def some_sum :: own Maybe<[i64]> -> i64 = \given ->
+    let sum = \(items: [i64]) ->
+        let mut out = 0
+        for item in items do out = out + item
+        out
+    match given with
+    | Maybe.Some values -> sum values
+    | Maybe.None -> 0
+
+@no_copy
+def pack_sum :: own Pack -> i64 = \pack ->
+    let sum = \(items: [i64]) ->
+        let mut out = 0
+        for item in items do out = out + item
+        out
+    sum pack.items
+"#;
+    let module = analyze(source).expect("gd05 source must analyze");
+    let sim = llvm::emit_simplified(&module, options()).expect("emit_simplified must succeed");
+    assert_eq!(
+        sim,
+        llvm::emit_simplified(&module, options()).expect("deterministic emit_simplified")
+    );
+    for name in [
+        "total",
+        "pair_sums",
+        "fn_array_sum",
+        "list_sum",
+        "some_sum",
+        "pack_sum",
+    ] {
+        let body = function_body(&sim, &format!("@tz.fn.Main.{name}("));
+        assert!(
+            !body.contains("@tz.alloc("),
+            "unexpected allocation in {name}:\n{body}"
+        );
+    }
+}
