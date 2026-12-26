@@ -5767,18 +5767,51 @@ impl Classes {
         Ok(())
     }
 
+    pub(in crate::check) fn marker_class(&self, class: usize) -> Option<MarkerClass> {
+        let decl = &self.declarations[class];
+        if !decl.builtin {
+            return None;
+        }
+        match decl.name.as_str() {
+            "Copy" => Some(MarkerClass::Copy),
+            "Send" => Some(MarkerClass::Send),
+            "Sync" => Some(MarkerClass::Sync),
+            _ => None,
+        }
+    }
+
     pub(in crate::check) fn entails(
         &self,
         context: &[Constraint],
         required: &Constraint,
         types: &TypeContext<'_>,
     ) -> Result<bool, Diagnostic> {
+        let target_marker = self.marker_class(required.class);
+        let mut assumptions = Vec::new();
         for constraint in context {
             for available in self.normalize(constraint, types)? {
                 if available.class == required.class && available.ty == required.ty {
                     return Ok(true);
                 }
+                if target_marker.is_some()
+                    && let Some(marker) = self.marker_class(available.class)
+                {
+                    assumptions.push((marker, available.ty));
+                }
             }
+        }
+        if let Some(marker) = target_marker
+            && !assumptions.is_empty()
+        {
+            let assumed = |class: MarkerClass, ty: &Type| {
+                assumptions.iter().any(|(c, t)| *c == class && t == ty)
+            };
+            let ok = match marker {
+                MarkerClass::Copy => required.ty.is_copy_assuming(types, &assumed),
+                MarkerClass::Send => required.ty.can_send_assuming(types, &assumed),
+                MarkerClass::Sync => required.ty.can_sync_assuming(types, &assumed),
+            };
+            return Ok(ok);
         }
         Ok(false)
     }

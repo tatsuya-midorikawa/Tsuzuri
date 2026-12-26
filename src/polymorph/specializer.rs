@@ -215,9 +215,17 @@ pub(in crate::check) fn specialize_saving(
                     )
                     .map_err(|error| classes.derived_error(id, error))?;
                 for constraint in normalized {
+                    let types = TypeContext {
+                        records: &module.records,
+                        unions: &module.unions,
+                    };
                     if !function.constraints.iter().any(|existing| {
                         existing.class == constraint.class && existing.ty == constraint.ty
-                    }) {
+                    }) && !(classes.marker_class(constraint.class).is_some()
+                        && classes
+                            .entails(&function.constraints, &constraint, &types)
+                            .map_err(|error| classes.derived_error(id, error))?)
+                    {
                         if function.constraints.len() >= MAX_CONSTRAINTS {
                             return Err(Diagnostic::of(
                                 DiagnosticKind::PolymorphicConstraintLimit,

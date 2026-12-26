@@ -1641,3 +1641,180 @@ fn a_text_read_in_pieces_is_merged_as_a_whole() {
     }
     let _ = std::fs::remove_dir_all(&directory);
 }
+
+#[test]
+fn gb65_marker_constraints_entailed_structurally() {
+    // A: calling List.indexed (requires Copy<(i64 * 'p)>) under Copy<'p>.
+    accepts(
+        r#"record Ranking<'p> { names: [|'p|] }
+instance (Copy<'p>, Display<'p>) => Display<Ranking<'p>> {
+    fn display r =
+        let mut out = ""
+        for (i, name) in List.indexed r.names do
+            out = out + $"{i + 1}. {name}; "
+        out
+}
+def main :: unit -> i32 = \() ->
+    do! IO.puts $"{Ranking { names: [|10, 20|] }}"
+    0
+"#,
+    );
+
+    // B: superclass Copy / Send / Sync on records and tuples.
+    let token_copy = "class Copy<'t> => Token<'t> { def weight :: ref 't -> i64 }\n";
+    let token_send = "class Send<'t> => Token<'t> { def weight :: ref 't -> i64 }\n";
+    let token_sync = "class Sync<'t> => Token<'t> { def weight :: ref 't -> i64 }\n";
+    analyze_modules(&[
+        ("Token.tt", token_copy),
+        (
+            "Main.tz",
+            "record Span<'p> { first: 'p, last: 'p }\ninstance Copy<'p> => Token.Token<Span<'p>> { fn weight _s = 2 }\n",
+        ),
+    ])
+    .unwrap();
+    analyze_modules(&[
+        ("Token.tt", token_copy),
+        (
+            "Main.tz",
+            "instance Copy<'p> => Token.Token<('p * 'p)> { fn weight _s = 2 }\n",
+        ),
+    ])
+    .unwrap();
+    analyze_modules(&[
+        ("Token.tt", token_send),
+        (
+            "Main.tz",
+            "record Span<'p> { first: 'p, last: 'p }\ninstance Send<'p> => Token.Token<Span<'p>> { fn weight _s = 2 }\n",
+        ),
+    ])
+    .unwrap();
+    analyze_modules(&[
+        ("Token.tt", token_sync),
+        (
+            "Main.tz",
+            "record Span<'p> { first: 'p, last: 'p }\ninstance Sync<'p> => Token.Token<Span<'p>> { fn weight _s = 2 }\n",
+        ),
+    ])
+    .unwrap();
+
+    // Operator instance and default method.
+    accepts(
+        r#"record Path<'p> { stops: [|'p|] }
+instance Copy<'p> => Mul<Path<'p>, i64, i64> {
+    fn mul p _n =
+        let mut total = 0i64
+        for _pair in List.pairwise p.stops do
+            total = total + 1
+        total
+}
+"#,
+    );
+    analyze_modules(&[
+        (
+            "Pairs.tt",
+            r#"class Copy<'t> => Pairs<'t> {
+    def count :: ref 't -> i64
+    fn count x =
+        let mut n = 0i64
+        for _p in List.pairwise [|deref x|] do
+            n = n + 1
+        n
+}
+"#,
+        ),
+        ("Main.tz", "def main :: unit -> i32 = \\() -> 0\n"),
+    ])
+    .unwrap();
+
+    // Calling std helper requiring Copy on private entry type (`PriorityQueue.grow_mut`).
+    accepts(
+        r#"record QWrap<'p> { tag: i64, dummy: 'p }
+instance Copy<'p> => Display<QWrap<'p>> {
+    fn display _w =
+        let mut q: PriorityQueue<'p, i64> = PriorityQueue.empty()
+        PriorityQueue.grow_mut 4 (ref mut q)
+        "q"
+}
+"#,
+    );
+
+    // Constraint propagation in mutually recursive generic functions stops at Copy<'p>.
+    accepts(
+        r#"record Nest<'p> { inner: 'p, tag: bool }
+def rec depth<'p, const N: i64> :: Copy<'p> => own 'p -> i64 = \x ->
+    if N == 0 then 0 else 1 + deeper::<'p, N> x
+and deeper<'p, const N: i64> :: Copy<'p> => own 'p -> i64 = \x ->
+    depth::<Nest<'p>, (N - 1)> (Nest { inner: x, tag: true })
+def main :: unit -> i32 = \() ->
+    do! IO.puts (depth::<bool, 3> true)
+    0
+"#,
+    );
+
+    // Send distinguishes Send<'p> vs (Send<'p>, Sync<'p>) for Arc, rejects Rc, accepts recursive Tree.
+    analyze_modules(&[
+        ("Token.tt", token_send),
+        (
+            "Main.tz",
+            "record Hold<'p> { v: Arc<'p> }\ninstance (Send<'p>, Sync<'p>) => Token.Token<Hold<'p>> { fn weight _h = 1 }\n",
+        ),
+    ])
+    .unwrap();
+    let err = analyze_modules(&[
+        ("Token.tt", token_send),
+        (
+            "Main.tz",
+            "record Hold<'p> { v: Arc<'p> }\ninstance Send<'p> => Token.Token<Hold<'p>> { fn weight _h = 1 }\n",
+        ),
+    ])
+    .unwrap_err();
+    assert_eq!(err.code, "E1027", "{}", err.message);
+    for ctx in ["(Send<'p>, Sync<'p>)", "Send<'p>"] {
+        let err = analyze_modules(&[
+            ("Token.tt", token_send),
+            (
+                "Main.tz",
+                &format!(
+                    "record Hold<'p> {{ v: Rc<'p> }}\ninstance {ctx} => Token.Token<Hold<'p>> {{ fn weight _h = 1 }}\n"
+                ),
+            ),
+        ])
+        .unwrap_err();
+        assert_eq!(err.code, "E1027", "{ctx}: {}", err.message);
+    }
+    analyze_modules(&[
+        ("Token.tt", token_send),
+        (
+            "Main.tz",
+            "union Tree<'p> = Leaf | Node of 'p * Tree<'p>\ninstance Send<'p> => Token.Token<Tree<'p>> { fn weight _t = 1 }\n",
+        ),
+    ])
+    .unwrap();
+
+    // Non-Copy types and missing constraints remain E1027.
+    for (label, body) in [
+        (
+            "vec",
+            "record Hold<'p> { v: Vec<'p> }\ninstance Copy<'p> => Token.Token<Hold<'p>> { fn weight _h = 1 }\n",
+        ),
+        (
+            "drop",
+            "record Hold<'p> { v: 'p }\ninstance Drop<Hold<'p>> { fn drop _h = () }\ninstance Copy<'p> => Token.Token<Hold<'p>> { fn weight _h = 1 }\n",
+        ),
+        (
+            "recursive",
+            "union Tree<'p> = Leaf | Node of 'p * Tree<'p>\ninstance Copy<'p> => Token.Token<Tree<'p>> { fn weight _t = 1 }\n",
+        ),
+        (
+            "missing_q",
+            "record Hold<'p, 'q> { v: 'p, w: 'q }\ninstance Copy<'p> => Token.Token<Hold<'p, 'q>> { fn weight _h = 1 }\n",
+        ),
+        (
+            "no_context",
+            "record Span<'p> { first: 'p, last: 'p }\ninstance Token.Token<Span<'p>> { fn weight _s = 2 }\n",
+        ),
+    ] {
+        let err = analyze_modules(&[("Token.tt", token_copy), ("Main.tz", body)]).unwrap_err();
+        assert_eq!(err.code, "E1027", "{label}: {}", err.message);
+    }
+}
