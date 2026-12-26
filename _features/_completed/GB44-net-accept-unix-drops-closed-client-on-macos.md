@@ -10,7 +10,7 @@
 | 後続 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
 | 関連 | E09・E23 |
 | 親 | [PW17](../_perfs/PW17-wave17-p1-tzroutine-os-io-and-numerical-linalg-regex.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（`accept` のループの Lean 4 のモデルと実行で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正とテストは、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様のとおりに接続を返す修正で、文書の約束を変えない） |
 | 影響 | macOS の native の `Net.accept_unix`・`accept_unix_ctx`・`with_unix_accepted`。`-O0`・`-O3`・`--backend fast` のどれでも同じ（原因はランタイムの C にある）。Linux と Windows には、原因の `setsockopt` の呼び出しがない（ソースで確かめた。実行はしていない） |
@@ -130,11 +130,31 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] macOS で、`Main.tz` が既定・`-O0`・`-O3`・`--backend fast` のどれでも `client sent: true` と `server read: 5 bytes` を出す。
-- [ ] macOS で、2 つ目のプログラムが 3 回続けて `received 100 of 100` を出す。
-- [ ] macOS で、`Net.accept_unix_ctx`（500 ms の `Context.with_timeout`）が、書いて閉じた接続を返し、5 バイトを読める。
-- [ ] 手順 2 の C のテストが、修正前の `net.c` では macOS で失敗し、修正後は通る（LLVM 23 の clang でもコンパイルできる）。
-- [ ] `node tests/net.mjs target/debug/tsuzuri runtime` と `node tests/net.mjs target/debug/tsuzuri portable` が通る（`accept_reset` と、相手が切れたソケットへの書き込みが `ConnectionReset` になる既存の case を含む）。
+- [x] macOS で、`Main.tz` が既定・`-O0`・`-O3`・`--backend fast` のどれでも `client sent: true` と `server read: 5 bytes` を出す。
+- [x] macOS で、2 つ目のプログラムが 3 回続けて `received 100 of 100` を出す。
+- [x] macOS で、`Net.accept_unix_ctx`（500 ms の `Context.with_timeout`）が、書いて閉じた接続を返し、5 バイトを読める。
+- [x] 手順 2 の C のテストが、修正前の `net.c` では macOS で失敗し、修正後は通る（LLVM 23 の clang でもコンパイルできる。ローカルの clang で `tests/net_runtime.c` の plain / ASan+UBSan が通過）。
+- [x] `node tests/net.mjs target/debug/tsuzuri runtime` と `node tests/net.mjs target/debug/tsuzuri portable` が通る（`accept_reset` と、相手が切れたソケットへの書き込みが `ConnectionReset` になる既存の case を含む）。
+
+## 実装と検証（2026-12-25）
+
+- 実装した内容:
+  - `src/runtime/net.c`: `tz_net_prepare` で `setsockopt(SO_NOSIGPIPE)` が失敗したら `getsockopt(SO_NOSIGPIPE)` を読み、有効なら成功とし、無効または読み取り失敗時のみ元の `errno` で失敗を返す。
+  - `src/runtime/net.c`: `tz_net_accept_impl` と `tz_net_accept_unix_impl` から `error != TZ_NET_E_INVAL &&` と旧コメントを削除し、`tz_net_prepare` の `EINVAL` で接続を黙って捨てないようにした。
+  - `tests/net_runtime.c`: `test_accept_unix_closed_client` を追加し、`refuse_sendfile` に `__attribute__((unused))` を付与し、`test_accept_reset` のコメントを修正後の動作へ合わせた。
+  - `tests/net.mjs`: `portable` 節の非 Windows 経路に `once/Main.tz`（再現プログラム 1）と `burst/Main.tz`（再現プログラム 2、3 回反復）を追加した。
+- 変更前再現（HEAD `6a84cf85`、macOS arm64）:
+  - 再現プログラム 1: `client sent: true` / `accept failed: TimedOut`。
+  - 再現プログラム 2: `received 0 of 100`。
+- 変更後検証（macOS arm64）:
+  - 再現プログラム 1（既定・`-O0`・`-O3`・`--backend fast`）: 全 4 条件とも `client sent: true` / `server read: 5 bytes`。
+  - 再現プログラム 2（3 回連続）: 3/3 で `received 100 of 100`。
+  - `Net.accept_unix_ctx`（500 ms `Context.with_timeout`）: `client sent: true` / `server read: 5 bytes`。
+  - `sh scripts/check-runtime-includes.sh`: `runtime includes are tracked: 73 files`。
+  - `node tests/net.mjs target/debug/tsuzuri runtime`: 通過（plain + ASan/UBSan）。
+  - `node tests/net.mjs target/debug/tsuzuri portable`: 通過（GD02・GB44・`accept_reset`・E24・E26 を含む）。
+- `tsuzuri-docs` 同期: 不要（既存の `docs/language/02-io-trap-debug-test.md` の記載どおり）。
+- 変更したファイル: `src/runtime/net.c`, `tests/net_runtime.c`, `tests/net.mjs`, `_features/_completed/GB44-net-accept-unix-drops-closed-client-on-macos.md`。
 
 ## 対象外
 
