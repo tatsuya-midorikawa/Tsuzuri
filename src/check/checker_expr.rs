@@ -2092,81 +2092,17 @@ impl<'a> Checker<'a> {
             })
             .filter(|&cid| self.classes.has_oei(cid));
 
-        let (left, right) = if *operator == BinaryOp::Pipe {
-            if Self::untyped_numeric_tree(left) {
-                if Self::tree_has_float_literal(left) {
-                    let mark = self.begin_watermark();
-                    match self.pipe_left_first(left, right, expected, expression.span) {
-                        Ok(pair)
-                            if self.recovered.len() == mark.recovered_len
-                                && !self.has_unsatisfied_trial_constraint(mark.constraints_len) =>
-                        {
-                            self.commit_watermark(mark);
-                            pair
-                        }
-                        Err(err) if err.code == "E1009" => {
-                            self.commit_watermark(mark);
-                            return Err(err);
-                        }
-                        _ => {
-                            self.rollback_watermark(mark);
-                            let mark2 = self.begin_watermark();
-                            match self.pipe_right_first(left, right, expected, expression.span) {
-                                Ok(pair)
-                                    if self.recovered.len() == mark2.recovered_len
-                                        && !self.has_unsatisfied_trial_constraint(
-                                            mark2.constraints_len,
-                                        ) =>
-                                {
-                                    self.commit_watermark(mark2);
-                                    pair
-                                }
-                                Err(err) if err.code == "E1009" => {
-                                    self.commit_watermark(mark2);
-                                    return Err(err);
-                                }
-                                _ => {
-                                    self.rollback_watermark(mark2);
-                                    self.pipe_left_first(left, right, expected, expression.span)?
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    let mark = self.begin_watermark();
-                    match self.pipe_right_first(left, right, expected, expression.span) {
-                        Ok(pair)
-                            if self.recovered.len() == mark.recovered_len
-                                && !self.has_unsatisfied_trial_constraint(mark.constraints_len) =>
-                        {
-                            self.commit_watermark(mark);
-                            pair
-                        }
-                        Err(err) if err.code == "E1009" => {
-                            self.commit_watermark(mark);
-                            return Err(err);
-                        }
-                        _ => {
-                            self.rollback_watermark(mark);
-                            let mark2 = self.begin_watermark();
-                            if let Ok(pair) =
-                                self.pipe_left_first(left, right, expected, expression.span)
-                                && self.recovered.len() == mark2.recovered_len
-                                && !self.has_unsatisfied_trial_constraint(mark2.constraints_len)
-                            {
-                                self.commit_watermark(mark2);
-                                pair
-                            } else {
-                                self.rollback_watermark(mark2);
-                                self.pipe_right_first(left, right, expected, expression.span)?
-                            }
-                        }
-                    }
-                }
-            } else {
-                self.pipe_left_first(left, right, expected, expression.span)?
-            }
-        } else if let Some(cid) = oei_class {
+        if *operator == BinaryOp::Pipe {
+            return self.binary_pipe_expression(
+                left,
+                right,
+                expected,
+                false,
+                outer_soft,
+                expression.span,
+            );
+        }
+        let (left, right) = if let Some(cid) = oei_class {
             let hint = expected;
             let op_sym = Self::binary_op_symbol(*operator);
             if Self::untyped_number(left) && !Self::untyped_number(right) {
@@ -2425,6 +2361,59 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Result<TypedExpr, Diagnostic> {
         if operator == BinaryOp::Pipe {
+            if self.pipe_needs_call_rewrite(&right) {
+                let TypedExprKind::Call(callee, mut call_args) = right.kind else {
+                    unreachable!("pipe rewrite checked")
+                };
+                let left_span = left.span;
+                let (binding_val, last_arg) = match left.kind {
+                    TypedExprKind::Borrow(inner, false) if !inner.is_place() => {
+                        let inner_ty = self.inference.resolve(&inner.ty);
+                        let local = self.index_generated_local(
+                            TEMP_PIPE_LEFT_PREFIX,
+                            inner_ty.clone(),
+                            Span::default(),
+                        );
+                        let local_expr = TypedExpr {
+                            kind: TypedExprKind::Local(local.id),
+                            ty: inner_ty,
+                            span: left_span,
+                        };
+                        let borrow = TypedExpr {
+                            kind: TypedExprKind::Borrow(Box::new(local_expr), false),
+                            ty: left.ty,
+                            span: left_span,
+                        };
+                        ((local, *inner), borrow)
+                    }
+                    _ => {
+                        let left_ty = self.inference.resolve(&left.ty);
+                        let local = self.index_generated_local(
+                            TEMP_PIPE_LEFT_PREFIX,
+                            left_ty.clone(),
+                            Span::default(),
+                        );
+                        let local_expr = TypedExpr {
+                            kind: TypedExprKind::Local(local.id),
+                            ty: left_ty,
+                            span: left_span,
+                        };
+                        ((local, left), local_expr)
+                    }
+                };
+                call_args.push(last_arg);
+                self.temporary_borrows(&callee, &mut call_args, &result, span)?;
+                let call = TypedExpr {
+                    kind: TypedExprKind::Call(callee, call_args),
+                    ty: result.clone(),
+                    span,
+                };
+                let kind = TypedExprKind::Block {
+                    bindings: vec![binding_val],
+                    result: Box::new(call),
+                };
+                return self.finish_expression_with_soft(kind, result, expected, soft, span);
+            }
             self.temporary_borrows(&right, std::slice::from_mut(&mut left), &result, span)?;
         }
         let kind = match &right.kind {
@@ -5933,7 +5922,11 @@ impl<'a> Checker<'a> {
                 if self.shared_reference(expected)
                     || (op != BinaryOp::Pipe && self.exclusive_reference(expected)) =>
             {
-                self.temporary_argument(expression, expected)
+                if op == BinaryOp::Pipe {
+                    self.pipe_argument(expression, expected)
+                } else {
+                    self.temporary_argument(expression, expected)
+                }
             }
             ExprKind::Checked(ref inner)
                 if self.shared_reference(expected) || self.exclusive_reference(expected) =>
@@ -15050,11 +15043,179 @@ impl<'a> Checker<'a> {
         }
     }
 
+    #[inline(never)]
+    fn pipe_argument(
+        &mut self,
+        expression: &Expr,
+        expected: &Type,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let Type::Reference(inner, false) = self.inference.resolve(expected) else {
+            unreachable!("shared reference checked")
+        };
+        let ExprKind::Binary(BinaryOp::Pipe, left, right) = &expression.kind else {
+            unreachable!("pipe expression checked")
+        };
+        let value =
+            self.binary_pipe_expression(left, right, Some(&inner), true, None, expression.span)?;
+        self.coerce_argument(value, expected)
+    }
+
+    fn pipe_needs_call_rewrite(&self, right: &TypedExpr) -> bool {
+        let TypedExprKind::Call(callee, call_args) = &right.kind else {
+            return false;
+        };
+        let arity_matches = match &callee.kind {
+            TypedExprKind::Function(FunctionRef::User(id))
+            | TypedExprKind::GenericFunction(id, _) => {
+                self.signatures[*id].signature.parameters.len() == call_args.len() + 1
+            }
+            TypedExprKind::Function(FunctionRef::Builtin(instance)) => {
+                instance.builtin.scheme().parameters.len() == call_args.len() + 1
+            }
+            TypedExprKind::Method(m) => {
+                let (class, method, ty) = m.as_ref();
+                self.classes
+                    .resolved_method(*class, *method, &self.inference.resolve(ty), &self.types)
+                    .is_some_and(|(function, _)| {
+                        self.signatures[function].signature.parameters.len() == call_args.len() + 1
+                    })
+            }
+            _ => false,
+        };
+        if !arity_matches {
+            return false;
+        }
+        let has_temp_borrow = |arg: &TypedExpr| {
+            let mut expr = arg;
+            while let TypedExprKind::Cast(inner) = &expr.kind
+                && inner.ty.function_purity().is_some()
+            {
+                expr = inner;
+            }
+            matches!(
+                &expr.kind,
+                TypedExprKind::Borrow(value, false)
+                    if !value.is_place()
+                        && !self.plain_constant(value)
+                        && !self.constant_part(value)
+            )
+        };
+        call_args.iter().any(has_temp_borrow)
+    }
+
+    fn binary_pipe_expression(
+        &mut self,
+        left: &Expr,
+        right: &Expr,
+        expected: Option<&Type>,
+        allow_ref_result: bool,
+        outer_soft: Option<usize>,
+        span: Span,
+    ) -> Result<TypedExpr, Diagnostic> {
+        let (left, right) = if Self::untyped_numeric_tree(left) {
+            if Self::tree_has_float_literal(left) {
+                let mark = self.begin_watermark();
+                match self.pipe_left_first(left, right, expected, allow_ref_result, span) {
+                    Ok(pair)
+                        if self.recovered.len() == mark.recovered_len
+                            && !self.has_unsatisfied_trial_constraint(mark.constraints_len) =>
+                    {
+                        self.commit_watermark(mark);
+                        pair
+                    }
+                    Err(err) if err.code == "E1009" => {
+                        self.commit_watermark(mark);
+                        return Err(err);
+                    }
+                    _ => {
+                        self.rollback_watermark(mark);
+                        let mark2 = self.begin_watermark();
+                        match self.pipe_right_first(left, right, expected, allow_ref_result, span) {
+                            Ok(pair)
+                                if self.recovered.len() == mark2.recovered_len
+                                    && !self.has_unsatisfied_trial_constraint(
+                                        mark2.constraints_len,
+                                    ) =>
+                            {
+                                self.commit_watermark(mark2);
+                                pair
+                            }
+                            Err(err) if err.code == "E1009" => {
+                                self.commit_watermark(mark2);
+                                return Err(err);
+                            }
+                            _ => {
+                                self.rollback_watermark(mark2);
+                                self.pipe_left_first(left, right, expected, allow_ref_result, span)?
+                            }
+                        }
+                    }
+                }
+            } else {
+                let mark = self.begin_watermark();
+                match self.pipe_right_first(left, right, expected, allow_ref_result, span) {
+                    Ok(pair)
+                        if self.recovered.len() == mark.recovered_len
+                            && !self.has_unsatisfied_trial_constraint(mark.constraints_len) =>
+                    {
+                        self.commit_watermark(mark);
+                        pair
+                    }
+                    Err(err) if err.code == "E1009" => {
+                        self.commit_watermark(mark);
+                        return Err(err);
+                    }
+                    _ => {
+                        self.rollback_watermark(mark);
+                        let mark2 = self.begin_watermark();
+                        if let Ok(pair) =
+                            self.pipe_left_first(left, right, expected, allow_ref_result, span)
+                            && self.recovered.len() == mark2.recovered_len
+                            && !self.has_unsatisfied_trial_constraint(mark2.constraints_len)
+                        {
+                            self.commit_watermark(mark2);
+                            pair
+                        } else {
+                            self.rollback_watermark(mark2);
+                            self.pipe_right_first(left, right, expected, allow_ref_result, span)?
+                        }
+                    }
+                }
+            }
+        } else {
+            self.pipe_left_first(left, right, expected, allow_ref_result, span)?
+        };
+        let signature = self.call_signature(&right.ty, 1, right.span);
+        let (parameters, result) = self.recover_signature(signature, 1, right.span)?;
+        let spellings = self.data_channel_spellings(&right);
+        self.same(&left.ty, &parameters[0], left.span)
+            .map_err(|mut error| {
+                Self::name_builtin(&right, spellings, &mut error);
+                error
+            })?;
+        self.solve_families(false)?;
+        let finish_expected = expected.filter(|exp| {
+            !(allow_ref_result
+                && matches!(self.inference.resolve(&result), Type::Reference(..))
+                && !matches!(self.inference.resolve(exp), Type::Reference(..)))
+        });
+        self.finish_binary_with_soft(
+            BinaryOp::Pipe,
+            left,
+            right,
+            result,
+            finish_expected,
+            outer_soft,
+            span,
+        )
+    }
+
     fn pipe_left_first(
         &mut self,
         left: &Expr,
         right: &Expr,
         expected: Option<&Type>,
+        allow_ref_result: bool,
         span: Span,
     ) -> Result<(TypedExpr, TypedExpr), Diagnostic> {
         let open = self.inference.fresh();
@@ -15075,7 +15236,14 @@ impl<'a> Checker<'a> {
         let signature = self.call_signature(&right.ty, 1, right.span);
         let (parameters, result) = self.recover_signature(signature, 1, right.span)?;
         if let Some(expected) = expected {
-            self.same(&result, expected, span)?;
+            let result_res = self.inference.resolve(&result);
+            let expected_res = self.inference.resolve(expected);
+            if !(allow_ref_result
+                && matches!(result_res, Type::Reference(..))
+                && !matches!(expected_res, Type::Reference(..)))
+            {
+                self.same(&result, expected, span)?;
+            }
         }
         let spellings = self.data_channel_spellings(&right);
         let left = self
@@ -15092,6 +15260,7 @@ impl<'a> Checker<'a> {
         left: &Expr,
         right: &Expr,
         expected: Option<&Type>,
+        allow_ref_result: bool,
         span: Span,
     ) -> Result<(TypedExpr, TypedExpr), Diagnostic> {
         self.piped = None;
@@ -15099,7 +15268,14 @@ impl<'a> Checker<'a> {
         let signature = self.call_signature(&right.ty, 1, right.span);
         let (parameters, result) = self.recover_signature(signature, 1, right.span)?;
         if let Some(expected) = expected {
-            self.same(&result, expected, span)?;
+            let result_res = self.inference.resolve(&result);
+            let expected_res = self.inference.resolve(expected);
+            if !(allow_ref_result
+                && matches!(result_res, Type::Reference(..))
+                && !matches!(expected_res, Type::Reference(..)))
+            {
+                self.same(&result, expected, span)?;
+            }
         }
         let spellings = self.data_channel_spellings(&right);
         let left = self.argument(left, &parameters[0]).map_err(|mut error| {

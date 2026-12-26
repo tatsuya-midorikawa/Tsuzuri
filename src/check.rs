@@ -3846,10 +3846,18 @@ pub(crate) const RETAGGED_PREFIX: &str = "$retag";
 /// The start of the name of a binding that holds a temporary base of `Index` (A38).
 pub(crate) const TEMP_INDEX_BASE_PREFIX: &str = "$index.temp_base.";
 
+/// The start of the name of a binding that holds the left operand of a rewritten pipe stage (GD43).
+pub(crate) const TEMP_PIPE_LEFT_PREFIX: &str = "$pipe.";
+
 impl Local {
     /// Whether this is a generated binding holding a temporary base of `Index` (A37, A38).
     pub(crate) fn is_temp_index_base(&self) -> bool {
         self.provenance == Provenance::Generated && self.name.starts_with(TEMP_INDEX_BASE_PREFIX)
+    }
+
+    /// Whether this is a generated binding holding the left operand of a rewritten pipe stage (GD43).
+    pub(crate) fn is_pipe_temp(&self) -> bool {
+        self.provenance == Provenance::Generated && self.name.starts_with(TEMP_PIPE_LEFT_PREFIX)
     }
 
     /// Whether this is the binding of a member's payload in a retagging (A25, `Checker::retag`).

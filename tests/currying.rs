@@ -598,3 +598,142 @@ fn pr55_pipe_and_chained_multi_arg_uncurried_application() {
         assert!(!ir.contains("@tz.desc.Main.add3."), "wasm={wasm}\n{ir}");
     }
 }
+
+#[test]
+fn gd43_pipe_stage_borrows_temporaries_like_direct_call() {
+    let source = "\
+def total :: (i64 -> i64) -> ref [i64] -> i64 = \\f xs ->
+    Array.fold (\\sum x -> sum + f x) 0 xs
+def double :: i64 -> i64 = \\x -> x * 2
+class Tag<'a> {
+    def tag :: ref string -> ref 'a -> i64
+}
+instance Tag.Tag<[i64]> {
+    fn tag s xs = String.len s + xs.length
+}
+def step :: ref string -> ref [i64] -> i64 = \\s xs ->
+    Debug.print s
+    xs.length
+def main :: unit -> i32 = \\() ->
+    let words = [\"red\", \"green\"]
+    let joined = words |> String.join \", \"
+    let doubled = [1, 2, 3] |> total (\\x -> x * 2)
+    let named = [1, 2, 3] |> total double
+    let found = \"abc\" |> String.find \"b\"
+    let split = \"a,b\" |> String.split \",\"
+    let has = \"abc\" |> String.contains \"b\"
+    let rep = \"a-b\" |> String.replace \"-\" \"_\"
+    let dyn_sep = words |> String.join (str 1)
+    let opt = Maybe.Some words |?> String.join \", \"
+    let tagged = [1i64, 2i64] |> Tag.Tag.tag \"hi\"
+    let _ordered = { Debug.print \"left\"; [1, 2] } |> step ({ Debug.print \"arg\"; \"mid\" })
+    do! IO.puts $\"{joined} {doubled} {named} {Maybe.or (-1) found} {split.length} {has} {rep} {dyn_sep} {Maybe.or \"\" opt} {tagged}\"
+    0
+";
+    let module = analyze_modules(&[
+        (
+            "Tag.tt",
+            "class Tag<'a> {\n    def tag :: ref string -> ref 'a -> i64\n}\n",
+        ),
+        (
+            "Main.tz",
+            &source.replace(
+                "class Tag<'a> {\n    def tag :: ref string -> ref 'a -> i64\n}\n",
+                "",
+            ),
+        ),
+    ])
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    for wasm in [false, true] {
+        let ir = llvm::emit_target(&module, llvm::Entry::Console, wasm).unwrap();
+        assert_eq!(
+            ir,
+            llvm::emit_target(&module, llvm::Entry::Console, wasm).unwrap()
+        );
+    }
+
+    // Partial application, composition, and returning a borrow of the temporary stay E1013.
+    for bad in [
+        "let g = String.join \", \"\ng [\"a\", \"b\"]",
+        "let f = String.join \", \" >> String.len\nf [\"a\", \"b\"]",
+        "def either :: ref string -> ref string -> ref string = \\a _b -> a\nlet text = \"ok\"\n(text |> either \"ab\").length",
+        // Mutex.with_lock must keep rejecting an escaping reference even through a pipe stage.
+        "let m = Mutex.create [1i64]\nlet bad = (\\r -> r) |> Mutex.with_lock (ref m)\n0",
+    ] {
+        rejects(bad, "E1013");
+    }
+}
+
+#[test]
+fn gd43_pipe_rewrite_preserves_left_temporary_drop_order() {
+    let source = r#"
+record Lock { id: i64, log: Arc<Atomic<i64>> }
+instance Drop<Lock> {
+    fn drop self =
+        let atom = Arc.get (ref self.log)
+        Atomic.store atom (Atomic.load atom * 10 + self.id)
+}
+def make_lock :: i64 -> ref Arc<Atomic<i64>> -> Lock = \id log -> Lock { id, log: Arc.share log }
+def take :: ref Lock -> own Lock -> i64 = \a b -> a.id + b.id
+def take_ref :: ref Lock -> ref Lock -> i64 = \a b -> a.id + b.id
+def outer :: own Lock -> i64 -> i64 = \l v -> l.id + v
+
+def case_early :: ref Arc<Atomic<i64>> -> bool -> i64 = \log stop ->
+    make_lock 1 log |> take (ref ({ let held = make_lock 2 log; if stop then return 0; held }))
+
+def case_outer :: ref Arc<Atomic<i64>> -> bool -> i64 = \log stop ->
+    outer (make_lock 0 log) (make_lock 1 log |> take (ref ({ let held = make_lock 2 log; if stop then return 0; held })))
+
+def case_borrowed_left :: ref Arc<Atomic<i64>> -> bool -> i64 = \log stop ->
+    let first = make_lock 1 log
+    (ref first) |> take_ref (ref ({ let held = make_lock 2 log; if stop then return 0; held }))
+
+def read_log :: ref Arc<Atomic<i64>> -> i64 = \log ->
+    Atomic.load (Arc.get log)
+
+def run_cases :: unit -> unit = \() ->
+    let log1 = Arc.new (Atomic.create 0)
+    assert (case_early (ref log1) true == 0)
+    assert (read_log (ref log1) == 12)
+
+    let log2 = Arc.new (Atomic.create 0)
+    assert (case_early (ref log2) false == 3)
+    assert (read_log (ref log2) == 12)
+
+    let log3 = Arc.new (Atomic.create 0)
+    assert (case_outer (ref log3) true == 0)
+    assert (read_log (ref log3) == 102)
+
+    let log4 = Arc.new (Atomic.create 0)
+    assert (case_borrowed_left (ref log4) true == 0)
+    assert (read_log (ref log4) == 21)
+
+test "gd43 pipe left temp drop order" =
+    let start = Alloc.snapshot ()
+    run_cases ()
+    let used = Alloc.since start
+    assert (used.allocs == used.frees)
+"#;
+    let module = analyze(source).unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    use tsuzuri::driver::{Target, TestOptions, run_tests};
+    for target in [Target::Native, Target::Wasm32] {
+        for optimization in [0, 3] {
+            let report = run_tests(
+                &module,
+                &TestOptions {
+                    target,
+                    optimization,
+                    ..Default::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{target:?} -O{optimization}: {}", e.message));
+            assert_eq!(report.results.len(), 1);
+            assert!(
+                report.results[0].failure.is_none(),
+                "{target:?} -O{optimization}: {:?}\n{}",
+                report.results[0].failure,
+                report.results[0].output
+            );
+        }
+    }
+}

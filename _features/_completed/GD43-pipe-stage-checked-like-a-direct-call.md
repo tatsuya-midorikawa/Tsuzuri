@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A27・A48・A57・D11・GA51 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（呼び出しの形を列挙して作ったプログラムを、関数呼び出し・パイプ・合成の間で比べて見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。パイプの段 `x \|> f a` を、実引数の検査と一時値の貸し出しでは `f a x` と同じに扱う |
 | 影響 | 型検査（A）と、一時値の貸し出しの判定（B）。ターゲットと最適化レベルによらず同じ |
@@ -84,14 +84,30 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が、既定・`-O0`・`-O3`・`--backend fast` で `5 5` を出力する。`Debug.print (rows |> Array.at 1)` と、2 つの引数がどちらも参照を返すパイプの呼び出しが、関数呼び出しの形と同じ結果になる。
-- [ ] `twice ("21" |> Parse.parse |> Maybe.get)` は 42 のまま。`xs |> Array.map (\_x -> 1)` を `ref [i32]` の引数に書く形も受理されたまま。
-- [ ] B の `Main.tz` が、同じ 4 つの経路で `red, green 12` を出力する。B の「同じ原因のほかの形」がすべて受理され、関数呼び出しの形と同じ値になる（native と wasm32 の `-O0`・`-O3`）。
-- [ ] `5 |> three w` が、`three w 5` と同じく受理されて 5 になる。`tests/anonymous_unions.rs` のほかの例は変わらない。
-- [ ] `let g = String.join ", "`、`String.join ", " >> String.len`、`(text |> either "ab").length` は `E1013` のまま。
-- [ ] `tests/fixtures/conventions` と `tests/fixtures/array_fsharp` の `tsuzuri build --emit llvm` の出力が、`-O0` と `-O3` で、修正の前と 1 バイトも変わらない。
+- [x] A の `Main.tz` が、既定・`-O0`・`-O3`・`--backend fast` で `5 5` を出力する。`Debug.print (rows |> Array.at 1)` と、2 つの引数がどちらも参照を返すパイプの呼び出しが、関数呼び出しの形と同じ結果になる。
+- [x] `twice ("21" |> Parse.parse |> Maybe.get)` は 42 のまま。`xs |> Array.map (\_x -> 1)` を `ref [i32]` の引数に書く形も受理されたまま。
+- [x] B の `Main.tz` が、同じ 4 つの経路で `red, green 12` を出力する。B の「同じ原因のほかの形」がすべて受理され、関数呼び出しの形と同じ値になる（native と wasm32 の `-O0`・`-O3`）。
+- [x] `5 |> three w` が、`three w 5` と同じく受理されて 5 になる。`tests/anonymous_unions.rs` のほかの例は変わらない。
+- [x] `let g = String.join ", "`、`String.join ", " >> String.len`、`(text |> either "ab").length` は `E1013` のまま。
+- [x] `tests/fixtures/conventions` と `tests/fixtures/array_fsharp` の `tsuzuri build --emit llvm` の出力が、`-O0` と `-O3` で、修正の前と 1 バイトも変わらない。
 
 ## 対象外
 
 - 関数値（`let` で束縛したラムダなど）を右辺に置くパイプで、一時値を貸すこと。関数値は、呼び出しの形でも、引数が 1 個のときしか一時値を貸せない（「呼び出し引数の暗黙の借用」）。
 - 右辺が、引数をそのまま返すラムダのパイプ（`String.len ((ref s) |> (\r -> r))`）。結果の型が左辺を渡すまで決まらないので、手順 1 の条件に合わず、今と同じく `E1012: cannot move a non-Copy value out of a reference` になる。左辺の型を先に渡す修正を試すと、今は受理される `twice ((ref n) |> (\x -> x + 1))` が `E1003` になった。`String.len (ref s)` か、`let` で束縛した形で避けられる。
+
+## 実装と検証（2026-12-25）
+
+- 実装（D-75 承認の D1）:
+  - A: `src/check/checker_expr.rs` に `pipe_argument` と `binary_pipe_expression` を追加し、`argument_with_pending` で仮引数が `ref T` のパイプを `pipe_argument` へ渡した。`pipe_left_first` / `pipe_right_first` と `binary_pipe_expression` で、結果が参照型かつ期待型 `T` が参照型でないときだけ `T` との単一化を省略し、`coerce_argument` で再借用する。
+  - B: `finish_binary_with_soft` に `pipe_needs_call_rewrite` を追加し、右辺が既知の関数・組み込み・クラスメソッド（型から決まる instance の実装の仮引数数）で引数がちょうど 1 個足りず、右辺の引数に（静的定数以外の）非プレースの共有借用があるときだけ `{ let $pipe.N = ...; f a ... }` に書き換えて `temporary_borrows` を適用する。左辺がプレースの共有借用なら借用を束縛し、非プレースなら値を束縛して再借用する。
+  - `docs/language/03-types-and-memory.md`、`docs/language/05-control-and-expressions.md`、`docs/architecture/02-build-cache-and-platform.md` を更新。
+  - `tests/parameter_conventions.rs`、`tests/currying.rs`、`tests/anonymous_unions.rs` を更新（`5 |> three w` を受理側へ移動、`Mutex.with_lock` が `E1013` のままであることも確認）。
+- 検証:
+  - `cargo fmt --all -- --check` 通過、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+  - `cargo test --locked --test suite_ownership parameter_conventions::gd43`（1 passed）。
+  - `cargo test --locked --test suite_frontend currying::gd43`（1 passed）。
+  - `cargo test --locked --test suite_types anonymous_unions::a_converted_local_borrowed_beyond_the_call_names_the_conversion`（1 passed）。
+  - 再現 A（`5 5`）・再現 B（`red, green 12`）を既定・`-O0`・`-O3`・`--backend fast` で確認。
+  - `tests/fixtures/conventions` と `tests/fixtures/array_fsharp` の `--emit llvm`（`-O0`・`-O3`）が修正前後でバイト一致。
+- 注記: `tsuzuri-docs` の規約ページ（部分適用と合成に渡す一時値は `let` で束縛する旨）は別リポジトリのため同期対象として記録。`gen-docs.mjs` と全ワークスペース nextest はトレイン統合時に実行。

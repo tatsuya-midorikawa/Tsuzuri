@@ -1488,7 +1488,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 self.borrowed_slot_paths.insert(slot.clone(), paths.clone());
                 self.make_dynamic(local.id);
             }
-            self.own_slot(local.id, slot, &local.ty);
+            self.own_slot_staged(
+                local.id,
+                slot,
+                &local.ty,
+                local.is_pipe_temp().then_some(self.temporaries.len()),
+            );
         }
     }
 
@@ -1579,7 +1584,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                     if local.ty.needs_drop(&self.module.types())
                         && !self.borrowed_locals.contains(&local.id)
                     {
-                        self.own_slot(local.id, result_slot, &local.ty);
+                        self.own_slot_staged(
+                            local.id,
+                            result_slot,
+                            &local.ty,
+                            local.is_pipe_temp().then_some(self.temporaries.len()),
+                        );
                     }
                 }
                 continue;
@@ -1653,7 +1663,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
                 if local.ty.needs_drop(&self.module.types())
                     && !self.borrowed_locals.contains(&local.id)
                 {
-                    self.own_slot(local.id, slot, &local.ty);
+                    self.own_slot_staged(
+                        local.id,
+                        slot,
+                        &local.ty,
+                        local.is_pipe_temp().then_some(self.temporaries.len()),
+                    );
                 }
                 self.ranges.bind(self.module, local, expression);
                 self.bind_frames(local, frames);
@@ -7612,11 +7627,12 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
         exit: Option<Exit>,
     ) {
         let temporaries = self.temporaries.clone();
+        let moved = self.moved_slots.clone();
         // From the outermost scope in, so that the newest is the last.
         let mut staged: Vec<Owned> = self.scopes[scope_base..]
             .iter()
             .flatten()
-            .filter(|owned| owned.staged.is_some())
+            .filter(|owned| owned.staged.is_some() && !moved.contains(&owned.slot))
             .cloned()
             .collect();
         for (index, (ty, value, frames)) in
