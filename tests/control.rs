@@ -953,6 +953,88 @@ fn active_aliases_follow_module_origin_and_report_ambiguity() {
 }
 
 #[test]
+fn private_union_case_does_not_hide_active_pattern() {
+    let std_files = [
+        (
+            "std/HashMap.tz",
+            "private union Slots = Empty | B1 of i64 | B2 of i64 | B4 of i64 | B8 of i64",
+        ),
+        ("std/Maybe.tz", "union Maybe<'T> = None | Some of 'T"),
+    ];
+    let repro = "def (|Empty|Word|) :: ref string -> 'T = \\text ->\n    if text.length == 0 then Empty else Word text.length\n\ndef show :: ref string -> string = \\text ->\n    match text with\n    | Empty -> \"empty\"\n    | Word n -> $\"{n} characters\"\n    | _ -> \"?\"";
+    let b1 = repro.replace("Empty", "B1");
+    let partial_b1 = "def (|B1|_|) :: ref string -> Maybe<i64> = \\text ->\n    if text.length == 0 then Some 0 else None\n\ndef f :: ref string -> i64 = \\text ->\n    match text with\n    | B1 n -> n\n    | _ -> 1";
+    let single_b1_lambda =
+        "def (|B1|) :: i64 -> i64 = \\x -> x\ndef f :: i64 -> i64 = \\(B1 x) -> x";
+    let single_b1_let =
+        "def (|B1|) :: i64 -> i64 = \\x -> x\ndef f :: i64 = { let (B1 y) = 4i64; y }";
+    let words = "def (|Empty|Word|) :: ref string -> 'T = \\text ->\n    if text.length == 0 then Empty else Word text.length";
+    let uses_words = "def show :: ref string -> string = \\text ->\n    match text with\n    | Empty -> \"empty\"\n    | Word n -> $\"{n} characters\"\n    | _ -> \"?\"";
+    let shapes = "private union Kind = Hollow | Solid of i64";
+    let hollow = repro.replace("Empty", "Hollow");
+
+    for modules in [
+        vec![("Main.tz", repro)],
+        vec![("Main.tz", b1.as_str())],
+        vec![("Main.tz", partial_b1)],
+        vec![("Main.tz", single_b1_lambda)],
+        vec![("Main.tz", single_b1_let)],
+        vec![("Words.tz", words), ("Main.tz", uses_words)],
+        vec![("Shapes.tz", shapes), ("Main.tz", hollow.as_str())],
+    ] {
+        tsuzuri::analyze_modules_with_std(&modules, &std_files).unwrap_or_else(|error| {
+            panic!("{}: {} at {:?}", error.code, error.message, error.span);
+        });
+    }
+
+    let qualified = tsuzuri::analyze_modules_with_std(
+        &[("Main.tz", "match 0 with | HashMap.Empty -> 1 | _ -> 0")],
+        &std_files,
+    )
+    .unwrap_err();
+    assert_eq!(qualified.code, "E1022", "{}", qualified.message);
+
+    let no_active = tsuzuri::analyze_modules_with_std(
+        &[(
+            "Main.tz",
+            "def f :: i64 -> i64 = \\n -> match n with | Empty -> 1 | _ -> 0",
+        )],
+        &std_files,
+    )
+    .unwrap_err();
+    assert_eq!(no_active.code, "E1022", "{}", no_active.message);
+
+    let public_collision = tsuzuri::analyze_modules_with_std(
+        &[("Main.tz", repro.replace("Empty", "None").as_str())],
+        &std_files,
+    )
+    .unwrap_err();
+    assert_eq!(
+        public_collision.code, "E1004",
+        "{}",
+        public_collision.message
+    );
+    assert!(
+        public_collision
+            .message
+            .contains("qualify the case as 'Maybe.None'"),
+        "{}",
+        public_collision.message
+    );
+
+    let ambiguous = tsuzuri::analyze_modules_with_std(
+        &[
+            ("First.tz", "def (|Empty|) :: i64 -> i64 = \\x -> x"),
+            ("Second.tz", "def (|Empty|) :: i64 -> i64 = \\x -> x"),
+            ("Main.tz", "def f :: i64 -> i64 = \\(Empty x) -> x"),
+        ],
+        &std_files,
+    )
+    .unwrap_err();
+    assert_eq!(ambiguous.code, "E1004", "{}", ambiguous.message);
+}
+
+#[test]
 fn active_recognizers_are_typed_calls_with_ordered_patterns() {
     for source in [
         "def (|Even|_|) :: i64 -> bool\nfn (|Even|_|) n = n % 2 == 0\nmatch 42 with | Even -> 1 | _ -> 0",

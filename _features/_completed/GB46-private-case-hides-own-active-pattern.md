@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A02・B04・E01 |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルと照合するプログラムを書くときに見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。修正は試していない） |
 | 承認 | 不要（仕様に書かれた解決の順序に合わせる修正で、今受理されるプログラムの意味は変わらない） |
 | 影響 | アクティブパターンのケースを修飾せずに書くパターン（`match`、ラムダの引数、`let`、`for`）。型検査の誤りなので、最適化レベルとターゲットによらない |
@@ -75,14 +75,28 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] 再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`5 characters` と出力する。
-- [ ] 「同じ原因のほかの形」の 5 つを、`tsuzuri check` が受理する。
-- [ ] `| HashMap.Empty ->` と修飾したパターンは、今と同じ `E1022` になる。
-- [ ] `def f :: i64 -> i64 = \n -> match n with | Empty -> 1 | _ -> 0` は、今と同じ `E1022` になる。
-- [ ] `(|None|Word|)` を宣言して `| None ->` と書くと、今と同じ `E1004`（`qualify the case as 'Maybe.None'`）になる。
-- [ ] `cargo nextest run --locked --test suite_frontend control:: visibility::` が通る。
+- [x] 再現プログラムを `tsuzuri run` の既定・`-O0`・`-O3`・`--backend fast` で実行すると、`5 characters` と出力する。
+- [x] 「同じ原因のほかの形」の 5 つを、`tsuzuri check` が受理する。
+- [x] `| HashMap.Empty ->` と修飾したパターンは、今と同じ `E1022` になる。
+- [x] `def f :: i64 -> i64 = \n -> match n with | Empty -> 1 | _ -> 0` は、今と同じ `E1022` になる。
+- [x] `(|None|Word|)` を宣言して `| None ->` と書くと、今と同じ `E1004`（`qualify the case as 'Maybe.None'`）になる。
+- [x] `cargo nextest run --locked --test suite_frontend control:: visibility::` が通る。
 
 ## 対象外
 
 - 標準ライブラリの `private` なケースの名前を変えること。名前が増えるたびに同じ誤りが起きるので、解決の規則を直す。
 - `public` なケース（`Maybe.None` など）と重なるアクティブパターンの扱い。
+
+## 実装と検証（2026-12-26）
+
+- 実装: `src/control.rs` の `Checker::pattern_case` で、修飾のない名前（`.` も `:` も含まない）に対して `Names::case_path` が `DiagnosticKind::PrivateNameAccess`（`E1022`）を返したとき、`self.active_recognizer(name)?` を確認し、`Some(_)` なら `Ok(None)`（呼び出し元でアクティブパターンとして解決）、`None` なら元の `E1022` を返すように変更した。曖昧なアクティブパターン（`E1004`）はそのまま返す。`Names::case` や修飾付きパターン・`public` ケースとの衝突（`E1004`）の扱いは変更していない。
+- テスト: `tests/control.rs` の `active_aliases_follow_module_origin_and_report_ambiguity` の隣に `private_union_case_does_not_hide_active_pattern` を追加し、再現プログラム、表の 5 形（`B1`・部分 `(|B1|_|)`・別モジュール `Words`・単一ケース `(|B1|)` のラムダと `let`・ユーザーモジュール `Shapes` の `private union`）、修飾 `HashMap.Empty`（`E1022`）、アクティブパターンなしの `Empty`（`E1022`）、`public` ケース `Maybe.None` との衝突（`E1004`）、複数アクティブパターンの曖昧性（`E1004`）を確認した。
+- 実行したコマンドと結果:
+  - `cargo fmt --all -- --check`: 成功
+  - `cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功
+  - `cargo nextest run --locked --test suite_frontend control:: visibility::`: 52 passed (0 failed; `control::` 41 / `visibility::` 11)
+  - `target/debug/tsuzuri run`（既定・`-O0`・`-O3`・`--backend fast`）で再現プログラムがいずれも `5 characters` を出力することを確認。
+  - `target/debug/tsuzuri check` で「同じ原因のほかの形」の 5 つが受理され、`HashMap.Empty`（`E1022`）、アクティブパターンなしの `Empty`（`E1022`）、`(|None|Word|)`（`E1004` / `qualify the case as 'Maybe.None'`）が期待通り拒否されることを確認。
+- チケットから外れた判断: なし（`error.kind == Some(DiagnosticKind::PrivateNameAccess.id())` で判定）。
+- 更新した文書のページ: なし（仕様と `tsuzuri-docs` は修正後の動作と一致）。
+- 変更したファイル: `src/control.rs`, `tests/control.rs`, `_features/_completed/GB46-private-case-hides-own-active-pattern.md`（`_features/` から移動）。
