@@ -3559,4 +3559,76 @@ mod tests {
         assert!(active.is_none());
         assert!(!marker.exists());
     }
+
+    #[test]
+    fn gc90_select_trap_site_matches_line_ends_and_prefers_raw_site() {
+        use crate::trap::{RawTrapReport, TrapKind, TrapSite, TrapSource};
+
+        let text = "let n = 2\n10 / n + 100 / (n - 2)\n";
+        let sources = [TrapSource {
+            path: "./Main.tz",
+            text,
+        }];
+        let site = |id: u32, start: usize| TrapSite {
+            id,
+            kind: TrapKind::IntegerDivisionByZero,
+            span: Span {
+                start,
+                end: start + 1,
+                source: Some(0),
+            },
+        };
+        let raw = |id: u32| RawTrapReport {
+            site: id,
+            slide: 0,
+            truncated: false,
+            addresses: Vec::new(),
+        };
+        let col1 = site(2, 10); // line 2, column 1
+        let col10 = site(22, 19); // line 2, column 10
+        let col10_dup = site(23, 19); // same span as col10
+
+        // Column 1 must not prefix-match column 10, even when raw.site points to column 1 (child report).
+        let stderr = "trap: integer division by zero at ./Main.tz:2:10\n";
+        let sites = [col1.clone(), col10.clone()];
+        assert_eq!(
+            select_trap_site(&sites, &sources, stderr, None).map(|s| s.id),
+            Some(22)
+        );
+        let child_raw = raw(2);
+        assert_eq!(
+            select_trap_site(&sites, &sources, stderr, Some(&child_raw)).map(|s| s.id),
+            Some(22)
+        );
+
+        // Output without a trailing newline right before the trap line still matches.
+        let concatenated = "partial outputtrap: integer division by zero at ./Main.tz:2:10\r\n";
+        assert_eq!(
+            select_trap_site(&sites, &sources, concatenated, None).map(|s| s.id),
+            Some(22)
+        );
+
+        // Same-span sites are disambiguated by raw.site, falling back to the first reported site.
+        let dup_sites = [col10.clone(), col10_dup];
+        let dup_raw = raw(23);
+        assert_eq!(
+            select_trap_site(&dup_sites, &sources, stderr, Some(&dup_raw)).map(|s| s.id),
+            Some(23)
+        );
+        assert_eq!(
+            select_trap_site(&dup_sites, &sources, stderr, None).map(|s| s.id),
+            Some(22)
+        );
+
+        // A message not at the end of a line does not match, even when raw.site matches a site id.
+        let mid_line = "trap: integer division by zero at ./Main.tz:2:10 trailing\n";
+        assert_eq!(
+            select_trap_site(&sites, &sources, mid_line, Some(&child_raw)),
+            None
+        );
+        assert_eq!(
+            select_trap_site(&sites, &sources, "", Some(&child_raw)),
+            None
+        );
+    }
 }

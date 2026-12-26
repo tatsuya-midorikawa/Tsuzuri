@@ -538,4 +538,131 @@ mod native {
         );
         assert!(!stderr.contains("  at "), "{stderr}");
     }
+
+    #[test]
+    fn gc90_run_reports_exact_trap_column_and_site_id() {
+        use std::io::Write;
+        use std::process::Stdio;
+
+        let root = scratch("gc90");
+        let cache = root.join("cache");
+        let main = root.join("Main.tz");
+        fs::write(&main, "let n = 2\n10 / n + 100 / (n - 2)\n").unwrap();
+        let bin = root.join("main");
+        let built = tsuzuri(&[
+            "build",
+            main.to_str().unwrap(),
+            "-O0",
+            "--trap-info",
+            "--no-cache",
+            "-o",
+            bin.to_str().unwrap(),
+        ]);
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let sidecar: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(root.join("main.trap.json")).unwrap())
+                .unwrap();
+        let expected_site = sidecar["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|site| {
+                site["span"]["line"] == 2
+                    && site["span"]["column"] == 10
+                    && site["kind"] == "integer division by zero"
+            })
+            .unwrap_or_else(|| panic!("{sidecar}"))["id"]
+            .as_u64()
+            .unwrap();
+
+        let parse_e2005 = |args: &[&str]| -> serde_json::Value {
+            let output = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+                .args(args)
+                .env("TSUZURI_CACHE_DIR", &cache)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {output:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            let line = stderr
+                .lines()
+                .find(|line| line.contains("\"code\":\"E2005\""))
+                .unwrap_or_else(|| panic!("{args:?}: {stderr}"));
+            serde_json::from_str(line).unwrap()
+        };
+
+        for args in [
+            vec!["run", main.to_str().unwrap(), "--json"],
+            vec!["run", main.to_str().unwrap(), "-O0", "--json"],
+            vec!["run", main.to_str().unwrap(), "-O0", "--json"],
+            vec!["run", main.to_str().unwrap(), "--backend", "fast", "--json"],
+        ] {
+            let diagnostic = parse_e2005(&args);
+            assert_eq!(diagnostic["span"]["line"], 2, "{args:?}: {diagnostic}");
+            assert_eq!(diagnostic["span"]["column"], 10, "{args:?}: {diagnostic}");
+            if args.contains(&"-O0") {
+                assert_eq!(
+                    diagnostic["trap"]["site"], expected_site,
+                    "{args:?}: {diagnostic}"
+                );
+            }
+        }
+
+        // `tsuzuri script` emits human-readable E2005 pointing at `Main.tz:2:10`.
+        let script = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .args(["script", main.to_str().unwrap()])
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .output()
+            .unwrap();
+        assert_eq!(script.status.code(), Some(1), "{script:?}");
+        let script_stderr = String::from_utf8_lossy(&script.stderr);
+        assert!(
+            script_stderr.contains("Main.tz:2:10: error[E2005]"),
+            "{script_stderr}"
+        );
+
+        // `tsuzuri repl`: entering the two lines reports `input:1:10`.
+        let mut child = Command::new(env!("CARGO_BIN_EXE_tsuzuri"))
+            .arg("repl")
+            .env("TSUZURI_CACHE_DIR", &cache)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(b"let n = 2\n10 / n + 100 / (n - 2)\n:quit\n")
+            .unwrap();
+        let repl = child.wait_with_output().unwrap();
+        let repl_stderr = String::from_utf8_lossy(&repl.stderr);
+        let repl_stdout = String::from_utf8_lossy(&repl.stdout);
+        assert!(
+            repl_stderr.contains("input:1:10: error[E2005]")
+                || repl_stdout.contains("input:1:10: error[E2005]"),
+            "stdout={repl_stdout}\nstderr={repl_stderr}"
+        );
+
+        // Bounds-check case (`xs[i]` at col 5 vs `xs[j]` at col 55) at both -O0 and -O3.
+        let pick_dir = root.join("pick");
+        fs::create_dir_all(&pick_dir).unwrap();
+        let pick = pick_dir.join("Main.tz");
+        fs::write(
+            &pick,
+            "def pick :: ref [i64] -> i64 -> i64 -> i64 = \\xs i j ->\n    xs[i] * 1000 + xs[i + 1] * 100 + xs[i + 2] * 10 + xs[j]\n\ndef main :: Array<string> -> i32 = \\args ->\n    let xs = [1i64, 2, 3]\n    do! IO.puts $\"{pick (ref xs) args.length 9}\"\n    0\n",
+        )
+        .unwrap();
+        for opt in ["-O0", "-O3"] {
+            let diagnostic = parse_e2005(&["run", pick.to_str().unwrap(), opt, "--json"]);
+            assert_eq!(diagnostic["span"]["line"], 2, "{opt}: {diagnostic}");
+            assert_eq!(diagnostic["span"]["column"], 55, "{opt}: {diagnostic}");
+        }
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }

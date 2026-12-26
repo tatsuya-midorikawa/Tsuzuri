@@ -4250,12 +4250,8 @@ pub fn diagnose_failed_cached_run(
     });
     let _ = temp.close();
     let stderr_str = String::from_utf8_lossy(&stderr);
-    let found = project.with_trap_sources(|sources| {
-        sites.iter().find(|site| {
-            site.message(sources)
-                .is_ok_and(|message| stderr_str.contains(&message))
-        })
-    });
+    let found = project
+        .with_trap_sources(|sources| select_trap_site(&sites, sources, &stderr_str, raw.as_ref()));
     let trap = trap_report(
         found,
         raw.as_ref(),
@@ -8833,12 +8829,8 @@ fn run_process(
     temporary.close()?;
     if !status.success() {
         let stderr = String::from_utf8_lossy(&stderr);
-        let found = project.with_trap_sources(|sources| {
-            sites.iter().find(|site| {
-                site.message(sources)
-                    .is_ok_and(|message| stderr.contains(&message))
-            })
-        });
+        let found = project
+            .with_trap_sources(|sources| select_trap_site(&sites, sources, &stderr, raw.as_ref()));
         let trap = trap_report(found, raw.as_ref(), symbolized.flatten(), &sites, &stderr);
         let site = found.map(|site| (site.span, site.kind));
         if let Some(code) = returned_code(&status, site.is_some(), llvm::exit_code_entry(module)) {
@@ -8902,6 +8894,35 @@ fn run_process(
 /// The variable that names the file a native executable built with `--trap-info` appends the chain of frames of a
 /// trap to (B10, `src/runtime/backtrace.c`); `tsuzuri run` sets it for the program.
 pub(crate) const TRAP_REPORT_VARIABLE: &str = "TSUZURI_TRAP_REPORT";
+
+/// Picks the trap site reported on `stderr` (GC90). A site matches when its message ends a line of
+/// `stderr` (not merely appears as a substring, so `...:2:1` does not match `...:2:10`, while a
+/// message appended after output without a trailing newline still matches). When several sites
+/// match (e.g. `a / b / c` at the same span), prefers the one matching `raw.site`, then the first.
+fn select_trap_site<'a>(
+    sites: &'a [crate::trap::TrapSite],
+    sources: &[crate::trap::TrapSource<'_>],
+    stderr: &str,
+    raw: Option<&crate::trap::RawTrapReport>,
+) -> Option<&'a crate::trap::TrapSite> {
+    let raw_site = raw.map(|raw| raw.site);
+    let mut first = None;
+    for site in sites {
+        if !site
+            .message(sources)
+            .is_ok_and(|message| stderr.lines().any(|line| line.ends_with(&message)))
+        {
+            continue;
+        }
+        if raw_site == Some(site.id) {
+            return Some(site);
+        }
+        if first.is_none() {
+            first = Some(site);
+        }
+    }
+    first
+}
 
 /// The `trap` object of the `E2005` of a program that failed (B10): the site that its stderr names, or else the one
 /// of its crash report, or else a stack overflow; and the frames of the report, named by `symbolized` when a
