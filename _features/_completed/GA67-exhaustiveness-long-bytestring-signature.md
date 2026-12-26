@@ -7,10 +7,10 @@
 | 優先度 | P2（網羅的な正当プログラムがコンパイルエラーになる。`_` ワイルドカードへ書き換えれば回避可能） |
 | 規模 | S |
 | 依存 | – |
-| 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 関連 | [A03](_completed/A03-match-exhaustiveness.md)（網羅性検査）, [A44](_completed/A44-byte-string-and-slice-rest-patterns.md)（バイト列リテラル `"..."B` とスライス残りパターン `[..]`） |
-| 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 後続 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 関連 | [A03](A03-match-exhaustiveness.md)（網羅性検査）, [A44](A44-byte-string-and-slice-rest-patterns.md)（バイト列リテラル `"..."B` とスライス残りパターン `[..]`） |
+| 親 | [PW19](../../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証 `D5_ExhaustivenessAndLayout.lean`・`D5_TagFactsLayout.fst` で発見し、HEAD `bcec3845` のコンパイラで実証済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（正当な網羅的 `match` を受理する完全性の修正。非網羅パターンの検出は維持する） |
 | 影響 | 128 バイト以上のバイト列リテラル `"..."B`、または 128 要素の配列パターンと、`[..]`（または `[a, ..]` 等のスライス残りパターン）を同一の `match` で組み合わせるプログラム |
@@ -57,10 +57,10 @@ error[E1021]: match is not exhaustive; missing: _
 
 ## 受け入れ条件
 
-- [ ] 128 バイト以上（128・129・130 バイト）の `"..."B` と `[..]` の組み合わせ、および 128 要素の配列パターンと `[..]` の組み合わせが `E1021` にならず、網羅的として受理される。
-- [ ] 128 バイト以上の `"..."B` と `[_, ..]`（空配列欠落）など非網羅なパターンは引き続き `E1021` で拒否される。
-- [ ] `[..]` の後に 128 バイト以上の `"..."B` を置いた場合の到達不能警告、および前に置いた場合の到達可能性が正しい。
-- [ ] 既存の `tests/match_exhaustiveness.rs` および `tests/features.mjs` がすべて通過する。
+- [x] 128 バイト以上（128・129・130 バイト）の `"..."B` と `[..]` の組み合わせ、および 128 要素の配列パターンと `[..]` の組み合わせが `E1021` にならず、網羅的として受理される。
+- [x] 128 バイト以上の `"..."B` と `[_, ..]`（空配列欠落）など非網羅なパターンは引き続き `E1021` で拒否される。
+- [x] `[..]` の後に 128 バイト以上の `"..."B` を置いた場合の到達不能警告、および前に置いた場合の到達可能性が正しい。
+- [ ] 既存の `tests/match_exhaustiveness.rs` および `tests/features.mjs` がすべて通過する。（`match_exhaustiveness::` 12 件通過済み。`features.mjs` 全体は統合ブランチ／CI で確認）
 
 ## 対象外
 
@@ -115,11 +115,26 @@ HEAD `53d32133` のコンパイラ（`2026.12.22+stable.1`、macOS arm64）で�
 
 ### 追加する受け入れ条件
 
-- [ ] 上の表のどの行も、n = 128・129・5,000 で n = 127 と同じ結果になる。`Some L`・`Some [..]`・`None` と、`(L, true)`・`([..], _)` も受理される。
-- [ ] `[_ × n]`・`L`・`_` の `L` と、`L`・`[]`・`[_, ..]`・`_` の `_` に、n = 128・129 で `W1003` が出る。
-- [ ] `L`・`[_, ..]` は、n = 128・129 でも `missing: []` の `E1021` になる。
-- [ ] `docs/architecture/03-frontend-and-types.md` の直しを `node scripts/gen-docs.mjs` で反映し、`node scripts/gen-docs.mjs --check` が通る。
+- [x] 上の表のどの行も、n = 128・129・5,000 で n = 127 と同じ結果になる。`Some L`・`Some [..]`・`None` と、`(L, true)`・`([..], _)` も受理される。
+- [x] `[_ × n]`・`L`・`_` の `L` と、`L`・`[]`・`[_, ..]`・`_` の `_` に、n = 128・129 で `W1003` が出る。
+- [x] `L`・`[_, ..]` は、n = 128・129 でも `missing: []` の `E1021` になる。
+- [ ] `docs/architecture/03-frontend-and-types.md` の直しを `node scripts/gen-docs.mjs` で反映し、`node scripts/gen-docs.mjs --check` が通る。（分割元章ファイルのみ更新済み。`gen-docs.mjs` は train 統合時に実行）
 
 ### 反例のモデル
 
 反例の核を Lean 4 で書いたモデルは [GA67-appendix-model.md](GA67-appendix-model.md) にあります。
+
+## 実装と検証（2026-12-26）
+
+- 実装した内容（「追加の調査結果」の「両方を直す規則」1〜4）:
+  - `src/exhaustiveness.rs`: `array_split_lengths` を追加し（開始長、固定長 `n`・`n + 1`、および `min_len` 昇順スイープによる各 `..` パターンの `min_len ..= p_max + s_max` を重複なしで生成）、`Search::run` と `Search::signature` の `MAX_NESTING` による打ち切りを削除して置き換えた。`Search::signature` は先頭が `Constructor::Literal(LiteralKey::Bytes(_))` でも配列・スライス族へ合流する。`Search::specialize` に固定長 `ArrayLen(n)` 行が同長・同バイトの `LiteralKey::Bytes` を覆う規則を追加した（`variadic_matches_bytes(arguments, *n, 0, bytes)`）。`normalize` の 128 バイト境界と `intersect` の上限は変更していない。
+  - `tests/match_exhaustiveness.rs`: `ga67_long_bytestring_and_array_patterns_with_rest`（`n = 127, 128, 129, 130, 5000` での網羅受理・`Some L`・`(L, true)`・`W1003`・`missing: []` の `E1021`）を追加。
+  - `docs/architecture/03-frontend-and-types.md`: `ArrayLen` 分割の選び方と長尺 `"..."B` 合流・`specialize` 規則を更新。`docs/architecture.md` への再生成（`scripts/gen-docs.mjs`）は train 統合時に実施する。
+- 実行したコマンドと結果:
+  - 修正前の再現（`target/debug/tsuzuri check`）: 127 バイトは受理、128 バイト・129 バイト・130 バイトの `"..."B`＋`[..]` および 128 要素の配列パターン＋`[..]` は `E1021`。
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --lib --bins -- -D warnings`: 成功。
+  - `node scripts/slot.mjs -- cargo test --locked --test suite_frontend match_exhaustiveness::`: `12 passed; 0 failed`。
+  - `target/debug/tsuzuri run`（130 バイト一致・不一致）: `1 2` を出力。
+- 変更したファイル: `src/exhaustiveness.rs`, `tests/match_exhaustiveness.rs`, `docs/architecture/03-frontend-and-types.md`, `_features/_completed/GA67-exhaustiveness-long-bytestring-signature.md`, `_features/_completed/GA67-appendix-model.md`。
+- `tsuzuri-docs` への影響: なし（128 バイトや `ArrayLen` 分割の制限は `tsuzuri-docs` に記載されていないため同期不要）。

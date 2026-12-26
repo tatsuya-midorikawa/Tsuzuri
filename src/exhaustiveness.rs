@@ -1088,12 +1088,17 @@ impl Search<'_, '_> {
                     let mut max_p = *qp;
                     let mut max_s = *qs;
                     let mut split_len = (*qmin).max(qp + qs);
+                    let mut exact_lens = Vec::new();
+                    let mut variadics = vec![(*qp, *qs, *qmin)];
                     for row in &rows {
                         if let Node::Ctor(head, _) =
                             &*row.as_ref().expect("rows are as wide as the query").head
                         {
                             match head {
-                                Constructor::ArrayLen(len) => split_len = split_len.max(len + 1),
+                                Constructor::ArrayLen(len) => {
+                                    split_len = split_len.max(len + 1);
+                                    exact_lens.push(*len);
+                                }
                                 Constructor::ArrayAtLeast {
                                     prefix,
                                     suffix,
@@ -1102,61 +1107,49 @@ impl Search<'_, '_> {
                                     max_p = max_p.max(*prefix);
                                     max_s = max_s.max(*suffix);
                                     split_len = split_len.max(*min_len).max(prefix + suffix);
+                                    variadics.push((*prefix, *suffix, *min_len));
                                 }
                                 _ => {}
                             }
                         }
                     }
                     split_len = split_len.max(max_p + max_s);
-                    if split_len > MAX_NESTING {
-                        let ctor = Constructor::ArrayAtLeast {
-                            prefix: *qp,
-                            suffix: *qs,
-                            min_len: *qmin,
-                        };
-                        let rows = self.specialize(&rows, &ctor, q_args.len())?;
-                        let query = q_args
-                            .iter()
-                            .rev()
-                            .fold(cell.tail.clone(), |tail, arg| push(arg.clone(), tail));
-                        let trace = self.step(describe, trace, Step::Apply(ctor, q_args.len()));
-                        tasks.push(Task { rows, query, trace });
-                    } else {
-                        let ge_ctor = Constructor::ArrayAtLeast {
-                            prefix: max_p,
-                            suffix: max_s,
-                            min_len: split_len,
-                        };
-                        let ge_arity = max_p + max_s;
-                        let ge_rows = self.specialize(&rows, &ge_ctor, ge_arity)?;
-                        let ge_args = pad_variadic(q_args, *qp, *qs, max_p, max_s, &self.wild);
-                        let ge_query = ge_args
+                    let ge_ctor = Constructor::ArrayAtLeast {
+                        prefix: max_p,
+                        suffix: max_s,
+                        min_len: split_len,
+                    };
+                    let ge_arity = max_p + max_s;
+                    let ge_rows = self.specialize(&rows, &ge_ctor, ge_arity)?;
+                    let ge_args = pad_variadic(q_args, *qp, *qs, max_p, max_s, &self.wild);
+                    let ge_query = ge_args
+                        .into_iter()
+                        .rev()
+                        .fold(cell.tail.clone(), |tail, arg| push(arg, tail));
+                    let ge_trace = self.step(describe, trace, Step::Apply(ge_ctor, ge_arity));
+                    tasks.push(Task {
+                        rows: ge_rows,
+                        query: ge_query,
+                        trace: ge_trace,
+                    });
+                    for len in array_split_lengths(*qmin, split_len, &exact_lens, variadics)
+                        .into_iter()
+                        .rev()
+                    {
+                        let exact_ctor = Constructor::ArrayLen(len);
+                        let exact_rows = self.specialize(&rows, &exact_ctor, len)?;
+                        let exact_args =
+                            expand_variadic_to_exact(q_args, *qp, *qs, len, &self.wild);
+                        let exact_query = exact_args
                             .into_iter()
                             .rev()
                             .fold(cell.tail.clone(), |tail, arg| push(arg, tail));
-                        let ge_trace = self.step(describe, trace, Step::Apply(ge_ctor, ge_arity));
+                        let exact_trace = self.step(describe, trace, Step::Apply(exact_ctor, len));
                         tasks.push(Task {
-                            rows: ge_rows,
-                            query: ge_query,
-                            trace: ge_trace,
+                            rows: exact_rows,
+                            query: exact_query,
+                            trace: exact_trace,
                         });
-                        for len in (*qmin..split_len).rev() {
-                            let exact_ctor = Constructor::ArrayLen(len);
-                            let exact_rows = self.specialize(&rows, &exact_ctor, len)?;
-                            let exact_args =
-                                expand_variadic_to_exact(q_args, *qp, *qs, len, &self.wild);
-                            let exact_query = exact_args
-                                .into_iter()
-                                .rev()
-                                .fold(cell.tail.clone(), |tail, arg| push(arg, tail));
-                            let exact_trace =
-                                self.step(describe, trace, Step::Apply(exact_ctor, len));
-                            tasks.push(Task {
-                                rows: exact_rows,
-                                query: exact_query,
-                                trace: exact_trace,
-                            });
-                        }
                     }
                 }
                 Node::Ctor(constructor, arguments) => {
@@ -1295,6 +1288,12 @@ impl Search<'_, '_> {
                         )
                     }
                     (
+                        Node::Ctor(Constructor::ArrayLen(n), arguments),
+                        Constructor::Literal(LiteralKey::Bytes(bytes)),
+                    ) if *n == bytes.len() && variadic_matches_bytes(arguments, *n, 0, bytes) => {
+                        Some(cell.tail.clone())
+                    }
+                    (
                         Node::Ctor(
                             Constructor::ArrayAtLeast {
                                 prefix,
@@ -1370,14 +1369,21 @@ impl Search<'_, '_> {
             Constructor::Unit | Constructor::Tuple(_) | Constructor::Record { .. } => {
                 return Signature::Complete(vec![first.clone()]);
             }
-            Constructor::ArrayLen(_) | Constructor::ArrayAtLeast { .. } => {
-                let mut has_variadic = matches!(first, Constructor::ArrayAtLeast { .. });
+            Constructor::ArrayLen(_)
+            | Constructor::ArrayAtLeast { .. }
+            | Constructor::Literal(LiteralKey::Bytes(_)) => {
+                let mut has_variadic = false;
                 let mut max_p = 0usize;
                 let mut max_s = 0usize;
                 let mut split_len = 0usize;
+                let mut exact_lens = Vec::new();
+                let mut variadics = Vec::new();
                 for head in std::iter::once(first).chain(heads) {
                     match head {
-                        Constructor::ArrayLen(len) => split_len = split_len.max(len + 1),
+                        Constructor::ArrayLen(len) => {
+                            split_len = split_len.max(len + 1);
+                            exact_lens.push(*len);
+                        }
                         Constructor::ArrayAtLeast {
                             prefix,
                             suffix,
@@ -1387,15 +1393,20 @@ impl Search<'_, '_> {
                             max_p = max_p.max(*prefix);
                             max_s = max_s.max(*suffix);
                             split_len = split_len.max(*min_len).max(prefix + suffix);
+                            variadics.push((*prefix, *suffix, *min_len));
                         }
                         _ => {}
                     }
                 }
                 split_len = split_len.max(max_p + max_s);
-                if !has_variadic || split_len > MAX_NESTING {
+                if !has_variadic {
                     return Signature::Missing(Witness::Wild);
                 }
-                let mut all: Vec<Constructor> = (0..split_len).map(Constructor::ArrayLen).collect();
+                let mut all: Vec<Constructor> =
+                    array_split_lengths(0, split_len, &exact_lens, variadics)
+                        .into_iter()
+                        .map(Constructor::ArrayLen)
+                        .collect();
                 all.push(Constructor::ArrayAtLeast {
                     prefix: max_p,
                     suffix: max_s,
@@ -1429,6 +1440,52 @@ impl Search<'_, '_> {
             None => Signature::Complete(all),
         }
     }
+}
+
+/// Distinct array lengths in `start..split_len` where the set of matching
+/// rows or prefix/suffix overlap can change. Every omitted length matches the
+/// same rows as the nearest smaller included length.
+fn array_split_lengths(
+    start: usize,
+    split_len: usize,
+    exact_lens: &[usize],
+    mut variadics: Vec<(usize, usize, usize)>,
+) -> Vec<usize> {
+    if start >= split_len {
+        return Vec::new();
+    }
+    let mut lengths = vec![start];
+    for &len in exact_lens {
+        if len >= start && len < split_len {
+            lengths.push(len);
+        }
+        let next = len.saturating_add(1);
+        if next >= start && next < split_len {
+            lengths.push(next);
+        }
+    }
+    variadics.sort_unstable_by_key(|&(_, _, min_len)| min_len);
+    let (mut p_max, mut s_max) = (0usize, 0usize);
+    let mut i = 0;
+    while i < variadics.len() {
+        let min_len = variadics[i].2;
+        while i < variadics.len() && variadics[i].2 == min_len {
+            p_max = p_max.max(variadics[i].0);
+            s_max = s_max.max(variadics[i].1);
+            i += 1;
+        }
+        if min_len >= split_len {
+            break;
+        }
+        let lo = min_len.max(start);
+        let hi = p_max.saturating_add(s_max).min(split_len - 1);
+        if lo <= hi {
+            lengths.extend(lo..=hi);
+        }
+    }
+    lengths.sort_unstable();
+    lengths.dedup();
+    lengths
 }
 
 fn expand_variadic_to_exact(
