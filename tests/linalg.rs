@@ -2009,3 +2009,119 @@ fn verify_gd41_wasm seed =
         );
     }
 }
+
+#[test]
+fn eig_and_eigvals_balance_unscaled_matrices() {
+    run_tz_test(
+        r#"using std
+
+def nearest_rel :: own Complex<f64> -> ref [Complex<f64>] -> f64 = \target got ->
+    let mut best = 1e300
+    for i in 0i64 ..< got.length do
+        let d = Complex.sub (ref got[i]) (ref target)
+        let dist = Complex.abs (ref d)
+        if dist < best then best = dist
+    best / (Complex.abs (ref target))
+
+test "eig and eigvals handle unbalanced matrices and match bit-for-bit" =
+    // [[0, 1, 0], [1, 0, 0], [0, 0, 1e20]]
+    let m1 = Tensor.of_array [3, 3] [0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1e20]
+    match Linalg.eigvals (Tensor.view (ref m1)) with
+    | Result.Ok w ->
+        let ws = Tensor.as_array (ref w)
+        assert (nearest_rel (Complex.of 1.0 0.0) (ref ws) <= 1e-14)
+        assert (nearest_rel (Complex.of (-1.0) 0.0) (ref ws) <= 1e-14)
+        assert (nearest_rel (Complex.of 1e20 0.0) (ref ws) <= 1e-14)
+    | Result.Error _ -> assert false
+
+    // [[0, 1e20], [1e-20, 0]]
+    let m2 = Tensor.of_array [2, 2] [0.0, 1e20, 1e-20, 0.0]
+    match Linalg.eig (Tensor.view (ref m2)) with
+    | Result.Ok (w, v) ->
+        let ws = Tensor.as_array (ref w)
+        let vs = Tensor.as_array (ref v)
+        assert (nearest_rel (Complex.of 1.0 0.0) (ref ws) <= 1e-14)
+        assert (nearest_rel (Complex.of (-1.0) 0.0) (ref ws) <= 1e-14)
+        for k in 0i64 ..< 2 do
+            let v0 = vs[k]
+            let v1 = vs[2 + k]
+            let nrm = Math.hypot (Complex.abs (ref v0)) (Complex.abs (ref v1))
+            assert (Math.abs (nrm - 1.0) <= 1e-14)
+            let lam = ws[k].re
+            assert (Math.abs (Math.abs v0.re - 1.0) <= 1e-14 && Math.abs v0.im <= 1e-14)
+            assert (Math.abs (v1.re - lam * 1e-20 * v0.re) <= 1e-34 && Math.abs v1.im <= 1e-34)
+    | Result.Error _ -> assert false
+
+    // D * A * D^-1 with A = [[1, 2, -1], [0.5, -3, 4], [2, 1, 3]], d = [1, 2^30, 2^-30]
+    let base_data = [1.0, 2.0, -1.0, 0.5, -3.0, 4.0, 2.0, 1.0, 3.0]
+    let base = Tensor.of_array [3, 3] (Array.copy (ref base_data))
+    let mut p30 = 1.0
+    for _ in 0i64 ..< 30 do p30 = p30 * 2.0
+    let ds: [f64] = [1.0, p30, 1.0 / p30]
+    let scaled_data = new [f64](9, \idx ->
+        let r = idx / 3
+        let c = idx % 3
+        base_data[idx] * ds[r] / ds[c])
+    let m3 = Tensor.of_array [3, 3] scaled_data
+    match (Linalg.eigvals (Tensor.view (ref base)), Linalg.eigvals (Tensor.view (ref m3)), Linalg.eig (Tensor.view (ref m3))) with
+    | (Result.Ok w0, Result.Ok w1, Result.Ok (w2, v2)) ->
+        let a0 = Tensor.as_array (ref w0)
+        let a1 = Tensor.as_array (ref w1)
+        let a2 = Tensor.as_array (ref w2)
+        let vs = Tensor.as_array (ref v2)
+        for i in 0i64 ..< 3 do
+            assert (nearest_rel a0[i] (ref a1) <= 1e-14)
+            assert (a1[i].re == a2[i].re && a1[i].im == a2[i].im)
+            let mut nrm = 0.0
+            for r in 0i64 ..< 3 do
+                let vr = vs[r * 3 + i]
+                nrm = Math.hypot nrm (Complex.abs (ref vr))
+            assert (Math.abs (nrm - 1.0) <= 1e-14)
+    | _ -> assert false
+
+    // Disconnected blocks producing D = [2^1000, 1, 2^-1000, 1]: global D/d_max would zero D[2].
+    let p1000 = Math.ldexp 1.0 1000
+    let m1000 = Math.ldexp 1.0 (-1000)
+    let p1001 = Math.ldexp 1.0 1001
+    let m999 = Math.ldexp 1.0 (-999)
+    let m4 = Tensor.of_array [4, 4] [
+        0.0, p1000, 0.0, 0.0,
+        m1000, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, m999,
+        0.0, 0.0, p1001, 0.0
+    ]
+    let m4_data = Tensor.as_array (ref m4)
+    match Linalg.eig (Tensor.view (ref m4)) with
+    | Result.Ok (w4, v4) ->
+        let ws = Tensor.as_array (ref w4)
+        let vs = Tensor.as_array (ref v4)
+        let mut saw_plus2 = false
+        for k in 0i64 ..< 4 do
+            let lam = ws[k]
+            let mut nrm = 0.0
+            for r in 0i64 ..< 4 do
+                let vr = vs[r * 4 + k]
+                nrm = Math.hypot nrm (Complex.abs (ref vr))
+            assert (Math.abs (nrm - 1.0) <= 1e-14)
+            let mut res = 0.0
+            for r in 0i64 ..< 4 do
+                let mut av = Complex.zero ()
+                for c in 0i64 ..< 4 do
+                    let a_rc = Complex.of m4_data[r * 4 + c] 0.0
+                    let v_ck = vs[c * 4 + k]
+                    let prod = Complex.mul (ref a_rc) (ref v_ck)
+                    av = Complex.add (ref av) (ref prod)
+                let v_rk = vs[r * 4 + k]
+                let lv = Complex.mul (ref lam) (ref v_rk)
+                let diff = Complex.sub (ref av) (ref lv)
+                res = Math.hypot res (Complex.abs (ref diff))
+            assert (res <= 1e-14 * (1.0 + Complex.abs (ref lam)))
+            if Math.abs (lam.re - 2.0) <= 1e-14 && Math.abs lam.im <= 1e-14 then
+                saw_plus2 = true
+                assert (Math.abs (Math.abs vs[2 * 4 + k].re - m1000) <= 1e-14 * m1000)
+                assert (Math.abs (Math.abs vs[3 * 4 + k].re - 1.0) <= 1e-14)
+        assert saw_plus2
+    | Result.Error _ -> assert false
+"#,
+    );
+}

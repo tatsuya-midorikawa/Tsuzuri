@@ -3587,14 +3587,79 @@ def eigvalsh_complex :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<Complex<'a>
     | Result.Ok (w, _) -> Result.Ok w
     | Result.Error e -> Result.Error e
 
-// ---- General Real Nonsymmetric Eigenvalue Decomposition (Hessenberg + Francis Double-Shift Real Schur) ----
+// ---- General Real Nonsymmetric Eigenvalue Decomposition (Balance + Hessenberg + Francis Double-Shift Real Schur) ----
 
-private def hessenberg_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a] * ['a]) = \n src ->
+private def max_abs_mat :: Elementary<'a> => own i64 -> ref ['a] -> 'a = \len a ->
+    let mut mx = 0i64 as 'a
+    for i in 0i64 ..< len do
+        let ax = Math.abs a[i]
+        if Math.is_nan ax then mx = ax
+        elif !(Math.is_nan mx) && ax > mx then mx = ax
+    mx
+
+// `D^-1 A D` in place for a diagonal `D` of powers of two that gives row `i` and column `i` about the same length outside
+// the diagonal (Parlett and Reinsch, LAPACK dgebal). Returns the diagonal of `D`, `[]` for the identity. Only an underflow rounds.
+private def balance_2d_core :: Elementary<'a> => own i64 -> ref mut ['a..] -> ['a] = \n a ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
-    let mut h = Array.copy src
-    let mut q = new ['a](n * n, \idx -> if idx / n == idx % n then one else zero)
+    let shrink: 'a = 0.95 as 'a
+    let mut d: ['a] = []
+    let mut again = true
+    while again do
+        again = false
+        for i in 0i64 ..< n do
+            let mut c = zero
+            let mut r = zero
+            for j in 0i64 ..< n do
+                if j != i then
+                    c = c + Math.abs a[j * n + i]
+                    r = r + Math.abs a[i * n + j]
+            let total = c + r
+            if (c < r / two || r <= c / two) && c > zero && r > zero && !(Math.is_infinite total) then
+                let mut f = one
+                while c < r / two do
+                    f = f * two
+                    c = c * two
+                    r = r / two
+                while r <= c / two do
+                    f = f / two
+                    c = c / two
+                    r = r * two
+                let di = (if d.length == 0 then one else d[i]) * f
+                if c + r < shrink * total && di > zero && !(Math.is_infinite di) then
+                    again = true
+                    if d.length == 0 then d = new ['a](n, \_ -> one)
+                    Array.write i di (ref mut d)
+                    for j in 0i64 ..< n do
+                        if j != i then
+                            Array.write (i * n + j) (a[i * n + j] / f) a
+                            Array.write (j * n + i) (a[j * n + i] * f) a
+    d
+
+// Whether the subdiagonal entry left of `t[i, i]` counts as zero in the active block that ends at `hi`: it is at most `least`,
+// or small next to the diagonal and without effect on the smaller of the two eigenvalues (Ahues and Tisseur, LAPACK dlahqr).
+private def negligible :: Elementary<'a> => own i64 -> ref ['a] -> own i64 -> own i64 -> own 'a -> own 'a -> bool = \n t i hi eps least ->
+    let zero: 'a = 0i64 as 'a
+    let below = Math.abs t[i * n + (i - 1)]
+    let lower = Math.abs t[i * n + i]
+    let mut near = Math.abs t[(i - 1) * n + (i - 1)] + lower
+    if near == zero then
+        if i > 1 then near = near + Math.abs t[(i - 1) * n + (i - 2)]
+        if i < hi then near = near + Math.abs t[(i + 1) * n + i]
+    if below <= least then true
+    elif below > eps * near then false
+    else
+        let above = Math.abs t[(i - 1) * n + i]
+        let gap = Math.abs (t[(i - 1) * n + (i - 1)] - t[i * n + i])
+        let wide = Math.max lower gap + Math.max below above
+        Math.min below above * (Math.max below above / wide) <= eps * (Math.min lower gap * (Math.max lower gap / wide))
+
+private def hessenberg_2d_core :: Elementary<'a> => own bool -> own i64 -> ref mut ['a..] -> ['a] = \want_vec n h ->
+    let zero: 'a = 0i64 as 'a
+    let one: 'a = 1i64 as 'a
+    let two: 'a = 2i64 as 'a
+    let mut q: ['a] = if want_vec then new ['a](n * n, \idx -> if idx / n == idx % n then one else zero) else []
     let eps = machine_eps ()
     for k in 0i64 ..< (n - 2) do
         let v_len = n - (k + 1)
@@ -3623,7 +3688,7 @@ private def hessenberg_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a]
                     let sc = two * dot_vh
                     for i in 0i64 ..< v_len do
                         let row = k + 1 + i
-                        Array.write (row * n + col) (h[row * n + col] - sc * v[i]) (ref mut h)
+                        Array.write (row * n + col) (h[row * n + col] - sc * v[i]) h
                 // Right multiply `H[0..n, k+1..n] <- H[0..n, k+1..n] (I - 2 v v^T)`
                 for row in 0i64 ..< n do
                     let mut dot_hv = zero
@@ -3632,183 +3697,170 @@ private def hessenberg_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> (['a]
                     let sc = two * dot_hv
                     for i in 0i64 ..< v_len do
                         let col = k + 1 + i
-                        Array.write (row * n + col) (h[row * n + col] - sc * v[i]) (ref mut h)
-                // Accumulate `Q <- Q (I - 2 v v^T)`
-                for row in 0i64 ..< n do
-                    let mut dot_qv = zero
-                    for i in 0i64 ..< v_len do
-                        dot_qv = dot_qv + q[row * n + (k + 1 + i)] * v[i]
-                    let sc = two * dot_qv
-                    for i in 0i64 ..< v_len do
-                        let col = k + 1 + i
-                        Array.write (row * n + col) (q[row * n + col] - sc * v[i]) (ref mut q)
+                        Array.write (row * n + col) (h[row * n + col] - sc * v[i]) h
+                if want_vec then
+                    // Accumulate `Q <- Q (I - 2 v v^T)`
+                    for row in 0i64 ..< n do
+                        let mut dot_qv = zero
+                        for i in 0i64 ..< v_len do
+                            dot_qv = dot_qv + q[row * n + (k + 1 + i)] * v[i]
+                        let sc = two * dot_qv
+                        for i in 0i64 ..< v_len do
+                            let col = k + 1 + i
+                            Array.write (row * n + col) (q[row * n + col] - sc * v[i]) (ref mut q)
                 for i in 1i64 ..< v_len do
-                    Array.write ((k + 1 + i) * n + k) zero (ref mut h)
-    (h, q)
+                    Array.write ((k + 1 + i) * n + k) zero h
+    q
 
-// Francis implicit double-shift QR iteration reducing upper Hessenberg `H` to real Schur form `A = Q * T * Q^T`.
-private def real_schur_2d_core :: Elementary<'a> => own i64 -> ref ['a] -> Result<(['a] * ['a] * 'a), Error> = \n src ->
+// Francis implicit double-shift QR iteration reducing upper Hessenberg `t` in place to real Schur form `A = Q * T * Q^T`.
+// When `want_vec` is false, `q` is unused and updates stay inside the active block `lo ..= hi`.
+private def real_schur_2d_core :: Elementary<'a> => own bool -> own i64 -> ref mut ['a..] -> ref mut ['a] -> Result<unit, Error> = \want_vec n t q ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
     let half: 'a = one / two
-    if n == 0 then Result.Ok ([], [], one)
-    elif n == 1 then Result.Ok ([src[0]], [one], one)
-    else
-        let scale = max_abs_slice src
-        if Math.is_nan scale || Math.is_infinite scale then Result.Error Error.DidNotConverge
-        elif scale == zero then
-            let z_mat = new ['a](n * n, \_ -> zero)
-            let id_mat = new ['a](n * n, \idx -> if idx / n == idx % n then one else zero)
-            Result.Ok (z_mat, id_mat, one)
+    let eps = machine_eps ()
+    let tiny = Math.nextafter zero one / eps / eps * (n as 'a)
+    let mut hi = n - 1
+    let mut total_iter = 0
+    let max_iter = 50 * n
+    let mut local_iter = 0
+    let mut ok = true
+    while hi > 0 && ok do
+        // Find active unreduced block `[lo ..= hi]`: the last subdiagonal entry that counts as zero ends the block.
+        let least = if local_iter >= 10 then Math.sqrt tiny else tiny
+        let mut lo = hi
+        while lo > 0 && !(negligible n (ref t) lo hi eps least) do
+            lo = lo - 1
+        if lo > 0 then Array.write (lo * n + (lo - 1)) zero t
+        if lo == hi then
+            hi = hi - 1
+            local_iter = 0
+        elif lo == hi - 1 then
+            // 2x2 trailing block: check discriminant `(a - d)^2 / 4 + b * c`.
+            let a11 = t[lo * n + lo]
+            let a12 = t[lo * n + hi]
+            let a21 = t[hi * n + lo]
+            let a22 = t[hi * n + hi]
+            let p_half = half * (a11 - a22)
+            let disc = p_half * p_half + a12 * a21
+            if disc >= zero then
+                // Real eigenvalues: triangularize 2x2 block with real Givens rotation!
+                let z_raw = if p_half >= zero then p_half + Math.sqrt disc else p_half - Math.sqrt disc
+                let up = lift eps (Math.hypot z_raw a21)
+                let z_rt = z_raw * up
+                let r_giv = Math.hypot z_rt (a21 * up)
+                if r_giv > zero then
+                    let cs = z_rt / r_giv
+                    let sn = a21 * up / r_giv
+                    let col_end = if want_vec then n else hi + 1
+                    for col in lo ..< col_end do
+                        let r1 = t[lo * n + col]
+                        let r2 = t[hi * n + col]
+                        Array.write (lo * n + col) (cs * r1 + sn * r2) t
+                        Array.write (hi * n + col) (cs * r2 - sn * r1) t
+                    let row_start = if want_vec then 0i64 else lo
+                    for row in row_start ..= hi do
+                        let c1 = t[row * n + lo]
+                        let c2 = t[row * n + hi]
+                        Array.write (row * n + lo) (cs * c1 + sn * c2) t
+                        Array.write (row * n + hi) (cs * c2 - sn * c1) t
+                    if want_vec then
+                        for row in 0i64 ..< n do
+                            let q1 = q[row * n + lo]
+                            let q2 = q[row * n + hi]
+                            Array.write (row * n + lo) (cs * q1 + sn * q2) q
+                            Array.write (row * n + hi) (cs * q2 - sn * q1) q
+                Array.write (hi * n + lo) zero t
+            hi = lo - 1
+            local_iter = 0
+        elif total_iter >= max_iter then
+            ok = false
         else
-            let eps = machine_eps ()
-            let scaled_src = new ['a](n * n, \i -> src[i] / scale)
-            let (h_init, q_init) = hessenberg_2d_core n (ref scaled_src)
-            let mut t = h_init
-            let mut q = q_init
-            let mut hi = n - 1
-            let mut total_iter = 0
-            let max_iter = 50 * n
-            let mut local_iter = 0
-            let mut ok = true
-            while hi > 0 && ok do
-                // Zero tiny subdiagonals across `1 ..= hi`.
-                for i in 1i64 ..= hi do
-                    let ref_mag = Math.abs t[(i - 1) * n + (i - 1)] + Math.abs t[i * n + i]
-                    let floor = if ref_mag == zero then eps elif local_iter >= 10 then eps * eps else zero
-                    let thresh = Math.max floor (eps * ref_mag)
-                    if Math.abs t[i * n + (i - 1)] <= thresh then
-                        Array.write (i * n + (i - 1)) zero (ref mut t)
-                // Find active unreduced block `[lo ..= hi]`.
-                let mut lo = hi
-                while lo > 0 && t[lo * n + (lo - 1)] != zero do
-                    lo = lo - 1
-                if lo == hi then
-                    hi = hi - 1
-                    local_iter = 0
-                elif lo == hi - 1 then
-                    // 2x2 trailing block: check discriminant `(a - d)^2 / 4 + b * c`.
-                    let a11 = t[lo * n + lo]
-                    let a12 = t[lo * n + hi]
-                    let a21 = t[hi * n + lo]
-                    let a22 = t[hi * n + hi]
-                    let p_half = half * (a11 - a22)
-                    let disc = p_half * p_half + a12 * a21
-                    if disc >= zero then
-                        // Real eigenvalues: triangularize 2x2 block with real Givens rotation!
-                        let z_raw = if p_half >= zero then p_half + Math.sqrt disc else p_half - Math.sqrt disc
-                        let up = lift eps (Math.hypot z_raw a21)
-                        let z_rt = z_raw * up
-                        let r_giv = Math.hypot z_rt (a21 * up)
-                        if r_giv > zero then
-                            let cs = z_rt / r_giv
-                            let sn = a21 * up / r_giv
-                            for col in lo ..< n do
-                                let r1 = t[lo * n + col]
-                                let r2 = t[hi * n + col]
-                                Array.write (lo * n + col) (cs * r1 + sn * r2) (ref mut t)
-                                Array.write (hi * n + col) (cs * r2 - sn * r1) (ref mut t)
-                                // Wait: Givens `G = [[cs, sn], [-sn, cs]]` -> `G * T` has row2 `-sn * r1 + cs * r2`!
-                                Array.write (hi * n + col) (cs * r2 - sn * r1) (ref mut t)
-                            for row in 0i64 ..= hi do
-                                let c1 = t[row * n + lo]
-                                let c2 = t[row * n + hi]
-                                Array.write (row * n + lo) (cs * c1 + sn * c2) (ref mut t)
-                                Array.write (row * n + hi) (cs * c2 - sn * c1) (ref mut t)
+            total_iter = total_iter + 1
+            local_iter = local_iter + 1
+            // The step uses `(T - mid)^2 + rest`: expanding it would cancel when the eigenvalues are close.
+            let last = t[hi * n + hi]
+            let gap = half * (t[(hi - 1) * n + (hi - 1)] - last)
+            let disc = gap * gap + t[(hi - 1) * n + hi] * t[hi * n + (hi - 1)]
+            let mut mid = last + gap
+            let mut rest = zero - disc
+            if disc >= zero then
+                // Two real eigenvalues: the one closer to `t[hi, hi]`, twice (LAPACK `dlahqr`).
+                let root = Math.sqrt disc
+                mid = last + (if gap >= zero then gap - root else gap + root)
+                rest = zero
+            // Exceptional shift every 10 local steps.
+            if local_iter % 10 == 0 then
+                let w_ex = Math.abs t[hi * n + (hi - 1)] + Math.abs t[(hi - 1) * n + (hi - 2)]
+                mid = (3i64 as 'a) / (4i64 as 'a) * w_ex
+                rest = (7i64 as 'a) / (16i64 as 'a) * w_ex * w_ex
+            let d0 = t[lo * n + lo] - mid
+            let d1 = t[(lo + 1) * n + (lo + 1)] - mid
+            let h10 = t[(lo + 1) * n + lo]
+            let mut x = d0 * d0 + rest + t[lo * n + (lo + 1)] * h10
+            let mut y = h10 * (d0 + d1)
+            let mut z_b = h10 * t[(lo + 2) * n + (lo + 1)]
+            let col_end = if want_vec then n else hi + 1
+            let row_start = if want_vec then 0i64 else lo
+            for k in lo ..= (hi - 1) do
+                let nr = if k < hi - 1 then 3 else 2
+                let mut sigma = Math.hypot x y
+                if nr == 3 then sigma = Math.hypot sigma z_b
+                let up = lift eps sigma
+                if up > one then
+                    x = x * up
+                    y = y * up
+                    z_b = z_b * up
+                    sigma = Math.hypot x y
+                    if nr == 3 then sigma = Math.hypot sigma z_b
+                if sigma > zero then
+                    let alpha = if x >= zero then zero - sigma else sigma
+                    let mut v0 = x - alpha
+                    let mut v1 = y
+                    let mut v2 = if nr == 3 then z_b else zero
+                    let mut nv = Math.hypot v0 v1
+                    if nr == 3 then nv = Math.hypot nv v2
+                    if nv > zero then
+                        v0 = v0 / nv
+                        v1 = v1 / nv
+                        v2 = v2 / nv
+                        let col_start = if k > lo then k - 1 else lo
+                        for col in col_start ..< col_end do
+                            let mut d_vh = v0 * t[k * n + col] + v1 * t[(k + 1) * n + col]
+                            if nr == 3 then d_vh = d_vh + v2 * t[(k + 2) * n + col]
+                            let sc = two * d_vh
+                            Array.write (k * n + col) (t[k * n + col] - sc * v0) t
+                            Array.write ((k + 1) * n + col) (t[(k + 1) * n + col] - sc * v1) t
+                            if nr == 3 then
+                                Array.write ((k + 2) * n + col) (t[(k + 2) * n + col] - sc * v2) t
+                        let row_end = if k + 3 <= hi then k + 3 else hi
+                        for row in row_start ..= row_end do
+                            let mut d_tv = t[row * n + k] * v0 + t[row * n + (k + 1)] * v1
+                            if nr == 3 then d_tv = d_tv + t[row * n + (k + 2)] * v2
+                            let sc = two * d_tv
+                            Array.write (row * n + k) (t[row * n + k] - sc * v0) t
+                            Array.write (row * n + (k + 1)) (t[row * n + (k + 1)] - sc * v1) t
+                            if nr == 3 then
+                                Array.write (row * n + (k + 2)) (t[row * n + (k + 2)] - sc * v2) t
+                        if want_vec then
                             for row in 0i64 ..< n do
-                                let q1 = q[row * n + lo]
-                                let q2 = q[row * n + hi]
-                                Array.write (row * n + lo) (cs * q1 + sn * q2) (ref mut q)
-                                Array.write (row * n + hi) (cs * q2 - sn * q1) (ref mut q)
-                        Array.write (hi * n + lo) zero (ref mut t)
-                    hi = lo - 1
-                    local_iter = 0
-                elif total_iter >= max_iter then
-                    ok = false
-                else
-                    total_iter = total_iter + 1
-                    local_iter = local_iter + 1
-                    // The step uses `(T - mid)^2 + rest`: expanding it would cancel when the eigenvalues are close.
-                    let last = t[hi * n + hi]
-                    let gap = half * (t[(hi - 1) * n + (hi - 1)] - last)
-                    let disc = gap * gap + t[(hi - 1) * n + hi] * t[hi * n + (hi - 1)]
-                    let mut mid = last + gap
-                    let mut rest = zero - disc
-                    if disc >= zero then
-                        // Two real eigenvalues: the one closer to `t[hi, hi]`, twice (LAPACK `dlahqr`).
-                        let root = Math.sqrt disc
-                        mid = last + (if gap >= zero then gap - root else gap + root)
-                        rest = zero
-                    // Exceptional shift every 10 local steps.
-                    if local_iter % 10 == 0 then
-                        let w_ex = Math.abs t[hi * n + (hi - 1)] + Math.abs t[(hi - 1) * n + (hi - 2)]
-                        mid = (3i64 as 'a) / (4i64 as 'a) * w_ex
-                        rest = (7i64 as 'a) / (16i64 as 'a) * w_ex * w_ex
-                    let d0 = t[lo * n + lo] - mid
-                    let d1 = t[(lo + 1) * n + (lo + 1)] - mid
-                    let h10 = t[(lo + 1) * n + lo]
-                    let mut x = d0 * d0 + rest + t[lo * n + (lo + 1)] * h10
-                    let mut y = h10 * (d0 + d1)
-                    let mut z_b = h10 * t[(lo + 2) * n + (lo + 1)]
-                    for k in lo ..= (hi - 1) do
-                        let nr = if k < hi - 1 then 3 else 2
-                        let mut sigma = Math.hypot x y
-                        if nr == 3 then sigma = Math.hypot sigma z_b
-                        let up = lift eps sigma
-                        if up > one then
-                            x = x * up
-                            y = y * up
-                            z_b = z_b * up
-                            sigma = Math.hypot x y
-                            if nr == 3 then sigma = Math.hypot sigma z_b
-                        if sigma > zero then
-                            let alpha = if x >= zero then zero - sigma else sigma
-                            let mut v0 = x - alpha
-                            let mut v1 = y
-                            let mut v2 = if nr == 3 then z_b else zero
-                            let mut nv = Math.hypot v0 v1
-                            if nr == 3 then nv = Math.hypot nv v2
-                            if nv > zero then
-                                v0 = v0 / nv
-                                v1 = v1 / nv
-                                v2 = v2 / nv
-                                let col_start = if k > lo then k - 1 else lo
-                                for col in col_start ..< n do
-                                    let mut d_vh = v0 * t[k * n + col] + v1 * t[(k + 1) * n + col]
-                                    if nr == 3 then d_vh = d_vh + v2 * t[(k + 2) * n + col]
-                                    let sc = two * d_vh
-                                    Array.write (k * n + col) (t[k * n + col] - sc * v0) (ref mut t)
-                                    Array.write ((k + 1) * n + col) (t[(k + 1) * n + col] - sc * v1) (ref mut t)
-                                    if nr == 3 then
-                                        Array.write ((k + 2) * n + col) (t[(k + 2) * n + col] - sc * v2) (ref mut t)
-                                let row_end = if k + 3 <= hi then k + 3 else hi
-                                for row in 0i64 ..= row_end do
-                                    let mut d_tv = t[row * n + k] * v0 + t[row * n + (k + 1)] * v1
-                                    if nr == 3 then d_tv = d_tv + t[row * n + (k + 2)] * v2
-                                    let sc = two * d_tv
-                                    Array.write (row * n + k) (t[row * n + k] - sc * v0) (ref mut t)
-                                    Array.write (row * n + (k + 1)) (t[row * n + (k + 1)] - sc * v1) (ref mut t)
-                                    if nr == 3 then
-                                        Array.write (row * n + (k + 2)) (t[row * n + (k + 2)] - sc * v2) (ref mut t)
-                                for row in 0i64 ..< n do
-                                    let mut d_qv = q[row * n + k] * v0 + q[row * n + (k + 1)] * v1
-                                    if nr == 3 then d_qv = d_qv + q[row * n + (k + 2)] * v2
-                                    let sc = two * d_qv
-                                    Array.write (row * n + k) (q[row * n + k] - sc * v0) (ref mut q)
-                                    Array.write (row * n + (k + 1)) (q[row * n + (k + 1)] - sc * v1) (ref mut q)
-                                    if nr == 3 then
-                                        Array.write (row * n + (k + 2)) (q[row * n + (k + 2)] - sc * v2) (ref mut q)
-                                if k > lo then
-                                    Array.write ((k + 1) * n + (k - 1)) zero (ref mut t)
-                                    if nr == 3 then
-                                        Array.write ((k + 2) * n + (k - 1)) zero (ref mut t)
-                        if k + 1 <= hi - 1 then
-                            x = t[(k + 1) * n + k]
-                            y = t[(k + 2) * n + k]
-                            z_b = if k + 3 <= hi then t[(k + 3) * n + k] else zero
-            if !ok then Result.Error Error.DidNotConverge
-            else Result.Ok (t, q, scale)
+                                let mut d_qv = q[row * n + k] * v0 + q[row * n + (k + 1)] * v1
+                                if nr == 3 then d_qv = d_qv + q[row * n + (k + 2)] * v2
+                                let sc = two * d_qv
+                                Array.write (row * n + k) (q[row * n + k] - sc * v0) q
+                                Array.write (row * n + (k + 1)) (q[row * n + (k + 1)] - sc * v1) q
+                                if nr == 3 then
+                                    Array.write (row * n + (k + 2)) (q[row * n + (k + 2)] - sc * v2) q
+                        if k > lo then
+                            Array.write ((k + 1) * n + (k - 1)) zero t
+                            if nr == 3 then
+                                Array.write ((k + 2) * n + (k - 1)) zero t
+                if k + 1 <= hi - 1 then
+                    x = t[(k + 1) * n + k]
+                    y = t[(k + 2) * n + k]
+                    z_b = if k + 3 <= hi then t[(k + 3) * n + k] else zero
+    if !ok then Result.Error Error.DidNotConverge else Result.Ok ()
 
 // Solves the 2x2 system `m * x = rhs` by elimination with complete pivoting. A pivot smaller than `smin` counts as
 // `smin`, so the result solves a system whose matrix differs by a small multiple of `smin` (LAPACK `dlaln2`).
@@ -3846,128 +3898,219 @@ private def solve_pair :: (Elementary<'a>, Neg<'a>) => own 'a -> own Complex<'a>
     let x = Complex.div (ref high) (ref first)
     if top == 0 || top == 2 then (x, y) else (y, x)
 
-// Extracts complex eigenvalues and unit-norm right eigenvectors `V` (`A * V = V * diag(w)`) from real Schur `(T, Q)`.
-private def schur_to_eigen :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> ref ['a] -> ([Complex<'a>] * [Complex<'a>]) = \n t q ->
+// Extracts unscaled complex eigenvalues from normalized real Schur matrix `t` into `w_out[w_off ..< w_off + n]`.
+private def schur_evals :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> ref mut [Complex<'a>] -> own i64 -> unit = \n t w_out w_off ->
     let zero: 'a = 0i64 as 'a
     let one: 'a = 1i64 as 'a
     let two: 'a = 2i64 as 'a
     let half: 'a = one / two
+    let mut idx = 0
+    while idx < n do
+        if idx + 1 < n && t[(idx + 1) * n + idx] != zero then
+            let a11 = t[idx * n + idx]
+            let a12 = t[idx * n + (idx + 1)]
+            let a21 = t[(idx + 1) * n + idx]
+            let a22 = t[(idx + 1) * n + (idx + 1)]
+            let mu = half * (a11 + a22)
+            let p_half = half * (a11 - a22)
+            let disc = p_half * p_half + a12 * a21
+            if disc >= zero then
+                let rt = Math.sqrt disc
+                Array.write (w_off + idx) (Complex.of (mu + rt) zero) w_out
+                Array.write (w_off + idx + 1) (Complex.of (mu - rt) zero) w_out
+            else
+                let im = Math.sqrt (zero - disc)
+                Array.write (w_off + idx) (Complex.of mu im) w_out
+                Array.write (w_off + idx + 1) (Complex.of mu (zero - im)) w_out
+            idx = idx + 2
+        else
+            Array.write (w_off + idx) (Complex.of t[idx * n + idx] zero) w_out
+            idx = idx + 1
+
+// Extracts unit-norm right eigenvectors `V = D * Q * W` into `v_out[v_off ..< v_off + n * n]`.
+private def schur_evecs :: (Elementary<'a>, Neg<'a>) => own i64 -> ref ['a] -> ref ['a] -> ref mut ['a] -> ref [Complex<'a>] -> own i64 -> ref mut [Complex<'a>] -> own i64 -> unit = \n t q d evals w_off v_out v_off ->
+    let zero: 'a = 0i64 as 'a
+    let one: 'a = 1i64 as 'a
     let z0: Complex<'a> = Complex.zero ()
     let z1: Complex<'a> = Complex.one ()
-    if n == 0 then ([], [])
-    else
-        let eps = machine_eps ()
-        let t_scale = max_abs_slice t
-        let smin = eps * (if t_scale > zero then t_scale else one)
-        let mut evals = new [Complex<'a>](n, \_ -> z0)
-        let mut idx = 0
-        while idx < n do
-            if idx + 1 < n && t[(idx + 1) * n + idx] != zero then
-                let a11 = t[idx * n + idx]
-                let a12 = t[idx * n + (idx + 1)]
-                let a21 = t[(idx + 1) * n + idx]
-                let a22 = t[(idx + 1) * n + (idx + 1)]
-                let mu = half * (a11 + a22)
-                let p_half = half * (a11 - a22)
-                let disc = p_half * p_half + a12 * a21
-                if disc >= zero then
-                    let rt = Math.sqrt disc
-                    Array.write idx (Complex.of (mu + rt) zero) (ref mut evals)
-                    Array.write (idx + 1) (Complex.of (mu - rt) zero) (ref mut evals)
+    let eps = machine_eps ()
+    let t_scale = max_abs_mat (n * n) t
+    let smin = eps * (if t_scale > zero then t_scale else one)
+    let mut w = new [Complex<'a>](n, \_ -> z0)
+    for k in 0i64 ..< n do
+        let lam = evals[w_off + k]
+        let k_top = if k + 1 < n && t[(k + 1) * n + k] != zero then k + 1 else k
+        if k_top == k && !(k > 0 && t[k * n + (k - 1)] != zero) then
+            Array.write k z1 (ref mut w)
+        else
+            let b0 = if k_top > k then k else k - 1
+            let b1 = b0 + 1
+            let a11_l = Complex.of (t[b0 * n + b0] - lam.re) (zero - lam.im)
+            let a12_c = Complex.of t[b0 * n + b1] zero
+            let a21_c = Complex.of t[b1 * n + b0] zero
+            let a22_l = Complex.of (t[b1 * n + b1] - lam.re) (zero - lam.im)
+            let r1_nrm = Math.hypot (Complex.abs (ref a11_l)) (Complex.abs (ref a12_c))
+            let r2_nrm = Math.hypot (Complex.abs (ref a21_c)) (Complex.abs (ref a22_l))
+            if r1_nrm >= r2_nrm then
+                if r1_nrm == zero then
+                    Array.write b0 z1 (ref mut w)
+                    Array.write b1 z0 (ref mut w)
                 else
-                    let im = Math.sqrt (zero - disc)
-                    Array.write idx (Complex.of mu im) (ref mut evals)
-                    Array.write (idx + 1) (Complex.of mu (zero - im)) (ref mut evals)
-                idx = idx + 2
+                    Array.write b0 (Complex.neg (ref a12_c)) (ref mut w)
+                    Array.write b1 a11_l (ref mut w)
             else
-                Array.write idx (Complex.of t[idx * n + idx] zero) (ref mut evals)
-                idx = idx + 1
-        // Back-substitution in `Complex<'a>` on `(T - lambda * I) * w = 0` for each eigenvalue `k`, then `v = Q * w`.
-        let mut evecs = new [Complex<'a>](n * n, \_ -> z0)
-        for k in 0i64 ..< n do
-            let lam = evals[k]
-            // Determine block end `k_top` (`k` or `k+1` if `k` is top of a 2x2 block).
-            let k_top = if k + 1 < n && t[(k + 1) * n + k] != zero then k + 1 else k
-            let mut w = new [Complex<'a>](n, \_ -> z0)
-            if k_top == k && !(k > 0 && t[k * n + (k - 1)] != zero) then
-                Array.write k z1 (ref mut w)
+                Array.write b0 (Complex.neg (ref a22_l)) (ref mut w)
+                Array.write b1 a21_c (ref mut w)
+        let start_above = if k > 0 && t[k * n + (k - 1)] != zero then k - 2 else k - 1
+        let mut cur = start_above
+        while cur >= 0 do
+            let solved = cur
+            if cur > 0 && t[cur * n + (cur - 1)] != zero then
+                let r0 = cur - 1
+                let r1 = cur
+                let mut r0_re = zero
+                let mut r0_im = zero
+                let mut r1_re = zero
+                let mut r1_im = zero
+                for j in (r1 + 1) ..= k_top do
+                    let t0 = t[r0 * n + j]
+                    let t1 = t[r1 * n + j]
+                    let wj = w[j]
+                    r0_re = r0_re - t0 * wj.re
+                    r0_im = r0_im - t0 * wj.im
+                    r1_re = r1_re - t1 * wj.re
+                    r1_im = r1_im - t1 * wj.im
+                let m00 = Complex.of (t[r0 * n + r0] - lam.re) (zero - lam.im)
+                let m01 = Complex.of t[r0 * n + r1] zero
+                let m10 = Complex.of t[r1 * n + r0] zero
+                let m11 = Complex.of (t[r1 * n + r1] - lam.re) (zero - lam.im)
+                let (x0, x1) = solve_pair smin m00 m01 m10 m11 (Complex.of r0_re r0_im) (Complex.of r1_re r1_im)
+                Array.write r0 x0 (ref mut w)
+                Array.write r1 x1 (ref mut w)
+                cur = cur - 2
             else
-                // `k` belongs to 2x2 block `[b0, b1]`
-                let b0 = if k_top > k then k else k - 1
-                let b1 = b0 + 1
-                let a11_l = Complex.of (t[b0 * n + b0] - lam.re) (zero - lam.im)
-                let a12_c = Complex.of t[b0 * n + b1] zero
-                let a21_c = Complex.of t[b1 * n + b0] zero
-                let a22_l = Complex.of (t[b1 * n + b1] - lam.re) (zero - lam.im)
-                // Pick the larger-norm row of the 2x2 shifted block to form a non-zero null vector `(w[b0], w[b1])`.
-                let r1_nrm = Math.hypot (Complex.abs (ref a11_l)) (Complex.abs (ref a12_c))
-                let r2_nrm = Math.hypot (Complex.abs (ref a21_c)) (Complex.abs (ref a22_l))
-                if r1_nrm >= r2_nrm then
-                    if r1_nrm == zero then Array.write b0 z1 (ref mut w)
-                    else
-                        Array.write b0 (Complex.neg (ref a12_c)) (ref mut w)
-                        Array.write b1 a11_l (ref mut w)
-                else
-                    Array.write b0 (Complex.neg (ref a22_l)) (ref mut w)
-                    Array.write b1 a21_c (ref mut w)
-            // Back-solve blocks strictly above the eigenvalue's block (`i_hi` stepping down by 1 or 2).
-            let start_above = if k > 0 && t[k * n + (k - 1)] != zero then k - 2 else k - 1
-            let mut cur = start_above
-            while cur >= 0 do
-                let solved = cur
-                if cur > 0 && t[cur * n + (cur - 1)] != zero then
-                    // 2x2 diagonal block `[cur - 1, cur]`
-                    let r0 = cur - 1
-                    let r1 = cur
-                    let mut rhs0 = z0
-                    let mut rhs1 = z0
-                    for j in (r1 + 1) ..< n do
-                        let tr0 = Complex.of t[r0 * n + j] zero
-                        let tr1 = Complex.of t[r1 * n + j] zero
-                        let p0 = Complex.mul (ref tr0) (ref w[j])
-                        let p1 = Complex.mul (ref tr1) (ref w[j])
-                        rhs0 = Complex.sub (ref rhs0) (ref p0)
-                        rhs1 = Complex.sub (ref rhs1) (ref p1)
-                    let m00 = Complex.of (t[r0 * n + r0] - lam.re) (zero - lam.im)
-                    let m01 = Complex.of t[r0 * n + r1] zero
-                    let m10 = Complex.of t[r1 * n + r0] zero
-                    let m11 = Complex.of (t[r1 * n + r1] - lam.re) (zero - lam.im)
-                    let (x0, x1) = solve_pair smin m00 m01 m10 m11 rhs0 rhs1
-                    Array.write r0 x0 (ref mut w)
-                    Array.write r1 x1 (ref mut w)
-                    cur = cur - 2
-                else
-                    let mut rhs = z0
-                    for j in (cur + 1) ..< n do
-                        let tc = Complex.of t[cur * n + j] zero
-                        let pr = Complex.mul (ref tc) (ref w[j])
-                        rhs = Complex.sub (ref rhs) (ref pr)
-                    let mut denom = Complex.of (t[cur * n + cur] - lam.re) (zero - lam.im)
-                    if Complex.abs (ref denom) < smin then denom = Complex.of smin zero
-                    Array.write cur (Complex.div (ref rhs) (ref denom)) (ref mut w)
-                    cur = cur - 1
-                // One step grows `w` at most by about `1 / smin`: scale it down before the next step can overflow.
-                let mut size = zero
-                for j in (cur + 1) ..= solved do size = Math.max size (Complex.abs (ref w[j]))
-                if size > one / smin then
-                    for j in (cur + 1) ..= k_top do
-                        Array.write j (Complex.of (w[j].re / size) (w[j].im / size)) (ref mut w)
-            // Transform `v = Q * w` and normalize to unit Euclidean norm.
-            let mut v_col = new [Complex<'a>](n, \row ->
-                let mut acc = z0
-                for j in 0i64 ..< n do
+                let mut r_re = zero
+                let mut r_im = zero
+                for j in (cur + 1) ..= k_top do
+                    let tc = t[cur * n + j]
+                    let wj = w[j]
+                    r_re = r_re - tc * wj.re
+                    r_im = r_im - tc * wj.im
+                let rhs = Complex.of r_re r_im
+                let mut denom = Complex.of (t[cur * n + cur] - lam.re) (zero - lam.im)
+                if Complex.abs (ref denom) < smin then denom = Complex.of smin zero
+                Array.write cur (Complex.div (ref rhs) (ref denom)) (ref mut w)
+                cur = cur - 1
+            // One step grows `w` at most by about `1 / smin`: scale it down before the next step can overflow.
+            let mut size = zero
+            for j in (cur + 1) ..= solved do size = Math.max size (Complex.abs (ref w[j]))
+            if size > one / smin then
+                for j in (cur + 1) ..= k_top do
+                    Array.write j (Complex.of (w[j].re / size) (w[j].im / size)) (ref mut w)
+        // Transform `v = D * Q * w` over nonzero entries `0 ..= k_top` with exponent-aware per-column scaling.
+        let mut nrm = zero
+        if d.length > 0 then
+            let mut has_nz = false
+            let mut max_e = 0i32
+            for row in 0i64 ..< n do
+                let mut re_acc = zero
+                let mut im_acc = zero
+                for j in 0i64 ..= k_top do
                     let q_rj = q[row * n + j]
                     let wj = w[j]
-                    acc = Complex.of (acc.re + q_rj * wj.re) (acc.im + q_rj * wj.im)
-                acc)
-            let mut nrm = zero
-            for vc in ref v_col do nrm = Math.hypot nrm (Complex.abs (ref vc))
-            if nrm > zero then
+                    re_acc = re_acc + q_rj * wj.re
+                    im_acc = im_acc + q_rj * wj.im
+                Array.write (v_off + row * n + k) (Complex.of re_acc im_acc) v_out
+                let row_mag = Math.max (Math.abs re_acc) (Math.abs im_acc)
+                if row_mag > zero && d[row] != zero then
+                    let (_, e_v) = Math.frexp row_mag
+                    let (_, e_d) = Math.frexp d[row]
+                    let e_sum = e_v + e_d
+                    if !has_nz || e_sum > max_e then
+                        max_e = e_sum
+                        has_nz = true
+            if has_nz then
                 for row in 0i64 ..< n do
-                    Array.write (row * n + k) (Complex.of (v_col[row].re / nrm) (v_col[row].im / nrm)) (ref mut evecs)
+                    let idx = v_off + row * n + k
+                    let vr = v_out[idx]
+                    let (m_d, e_d) = Math.frexp d[row]
+                    let re_s =
+                        if vr.re != zero && m_d != zero then
+                            let (m_r, e_r) = Math.frexp vr.re
+                            Math.ldexp (m_r * m_d) (e_r + e_d - max_e)
+                        else
+                            zero
+                    let im_s =
+                        if vr.im != zero && m_d != zero then
+                            let (m_i, e_i) = Math.frexp vr.im
+                            Math.ldexp (m_i * m_d) (e_i + e_d - max_e)
+                        else
+                            zero
+                    Array.write idx (Complex.of re_s im_s) v_out
+                    nrm = Math.hypot nrm (Math.hypot re_s im_s)
+        else
+            for row in 0i64 ..< n do
+                let mut re_acc = zero
+                let mut im_acc = zero
+                for j in 0i64 ..= k_top do
+                    let q_rj = q[row * n + j]
+                    let wj = w[j]
+                    re_acc = re_acc + q_rj * wj.re
+                    im_acc = im_acc + q_rj * wj.im
+                Array.write (v_off + row * n + k) (Complex.of re_acc im_acc) v_out
+                nrm = Math.hypot nrm (Math.hypot re_acc im_acc)
+        if nrm > zero then
+            for row in 0i64 ..< n do
+                let idx = v_off + row * n + k
+                let vr = v_out[idx]
+                Array.write idx (Complex.of (vr.re / nrm) (vr.im / nrm)) v_out
+        else
+            Array.write (v_off + k * n + k) z1 v_out
+
+private def eigen :: (Elementary<'a>, Neg<'a>) => own bool -> own i64 -> own i64 -> ref Tensor.View<'a> -> Result<([Complex<'a>] * [Complex<'a>]), Error> = \want_vec batch_n n view ->
+    let zero: 'a = 0i64 as 'a
+    let z0: Complex<'a> = Complex.zero ()
+    let z1: Complex<'a> = Complex.one ()
+    let mat_len = n * n
+    let mut pd = Tensor.to_array (Tensor.own view)
+    let mut w_out = new [Complex<'a>](batch_n * n, \_ -> z0)
+    let mut v_out: [Complex<'a>] = if want_vec then new [Complex<'a>](batch_n * mat_len, \_ -> z0) else []
+    let mut err: Maybe<Error> = Maybe.None
+    for b in 0i64 ..< batch_n do
+        match err with
+        | Maybe.Some _ -> ()
+        | Maybe.None ->
+            let w_off = b * n
+            let v_off = b * mat_len
+            let (_, after) = Array.split_at_mut v_off (ref mut pd)
+            let (sub, _) = Array.split_at_mut mat_len after
+            if n == 1 then
+                Array.write w_off (Complex.of sub[0] zero) (ref mut w_out)
+                if want_vec then Array.write v_off z1 (ref mut v_out)
             else
-                Array.write (k * n + k) z1 (ref mut evecs)
-        (evals, evecs)
+                let scale0 = max_abs_mat mat_len (ref sub)
+                if Math.is_nan scale0 || Math.is_infinite scale0 then
+                    err = Maybe.Some Error.DidNotConverge
+                elif scale0 == zero then
+                    if want_vec then
+                        for i in 0i64 ..< n do Array.write (v_off + i * n + i) z1 (ref mut v_out)
+                else
+                    let mut d = balance_2d_core n sub
+                    let scale = if d.length == 0 then scale0 else max_abs_mat mat_len (ref sub)
+                    for i in 0i64 ..< mat_len do Array.write i (sub[i] / scale) sub
+                    let mut q = hessenberg_2d_core want_vec n sub
+                    match real_schur_2d_core want_vec n sub (ref mut q) with
+                    | Result.Error e -> err = Maybe.Some e
+                    | Result.Ok () ->
+                        schur_evals n (ref sub) (ref mut w_out) w_off
+                        if want_vec then
+                            schur_evecs n (ref sub) (ref q) (ref mut d) (ref w_out) w_off (ref mut v_out) v_off
+                        for i in 0i64 ..< n do
+                            let wi = w_out[w_off + i]
+                            Array.write (w_off + i) (Complex.of (wi.re * scale) (wi.im * scale)) (ref mut w_out)
+    match err with
+    | Maybe.Some e -> Result.Error e
+    | Maybe.None -> Result.Ok (w_out, v_out)
 
 /// General real nonsymmetric eigenvalue decomposition `A * V = V * diag(w)` returning complex `(w, V)`.
 ///
@@ -3993,28 +4136,9 @@ def eig :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<'a> -> Result<(Tensor<Co
         let v_sh = Array.copy sh
         if batch_n == 0 || n == 0 then Result.Ok (Tensor.of_array w_sh [], Tensor.of_array v_sh [])
         else
-            let z0: Complex<'a> = Complex.zero ()
-            let packed = Tensor.own view
-            let pd = Tensor.as_array (ref packed)
-            let mut w_out = new [Complex<'a>](batch_n * n, \_ -> z0)
-            let mut v_out = new [Complex<'a>](batch_n * n * n, \_ -> z0)
-            let mut err: Maybe<Error> = Maybe.None
-            for b in 0i64 ..< batch_n do
-                match err with
-                | Maybe.Some _ -> ()
-                | Maybe.None ->
-                    let sub = Array.sub (b * n * n) (n * n) pd
-                    match real_schur_2d_core n (ref sub) with
-                    | Result.Error e -> err = Maybe.Some e
-                    | Result.Ok (tb, qb, scale) ->
-                        let (wb, vb) = schur_to_eigen n (ref tb) (ref qb)
-                        for i in 0i64 ..< n do
-                            let wi = wb[i]
-                            Array.write (b * n + i) (Complex.of (wi.re * scale) (wi.im * scale)) (ref mut w_out)
-                        for i in 0i64 ..< (n * n) do Array.write (b * n * n + i) vb[i] (ref mut v_out)
-            match err with
-            | Maybe.Some e -> Result.Error e
-            | Maybe.None -> Result.Ok (Tensor.of_array w_sh w_out, Tensor.of_array v_sh v_out)
+            match eigen true batch_n n view with
+            | Result.Error e -> Result.Error e
+            | Result.Ok (w_out, v_out) -> Result.Ok (Tensor.of_array w_sh w_out, Tensor.of_array v_sh v_out)
 
 /// Complex eigenvalues of a general real square matrix (`np.linalg.eigvals`).
 ///
@@ -4028,6 +4152,17 @@ def eig :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<'a> -> Result<(Tensor<Co
 /// | Result.Error _ -> false
 /// ```
 def eigvals :: (Elementary<'a>, Neg<'a>) => ref Tensor.View<'a> -> Result<Tensor<Complex<'a>>, Error> = \view ->
-    match eig view with
-    | Result.Ok (w, _) -> Result.Ok w
-    | Result.Error e -> Result.Error e
+    let sh = Tensor.shape view
+    let rank = sh.length
+    if rank < 2 then Result.Error (Error.InvalidRank rank)
+    elif sh[rank - 2] != sh[rank - 1] then Result.Error (Error.NotSquare (Array.copy sh))
+    else
+        let n = sh[rank - 1]
+        let batch_sh = Array.sub 0 (rank - 2) sh
+        let batch_n = prod_shape (ref batch_sh)
+        let w_sh = append_dims (ref batch_sh) [n]
+        if batch_n == 0 || n == 0 then Result.Ok (Tensor.of_array w_sh [])
+        else
+            match eigen false batch_n n view with
+            | Result.Error e -> Result.Error e
+            | Result.Ok (w_out, _) -> Result.Ok (Tensor.of_array w_sh w_out)
