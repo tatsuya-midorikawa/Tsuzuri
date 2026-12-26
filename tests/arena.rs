@@ -2023,3 +2023,174 @@ sum_inc [Maybe.Some 1, Maybe.None] +
         "E1012",
     );
 }
+
+#[test]
+fn gd88_arena_bracket_write_guards_base_during_key() {
+    let assert_guard_err = |source: &str, needle: &str| {
+        let err = analyze_with_edition(source, Edition::E2028).expect_err(source);
+        assert_eq!(err.code, "E1014", "{source}\n{err:?}");
+        assert_eq!(err.kind, Some("borrow_conflict"), "{source}\n{err:?}");
+        let snippet = &source[err.span.start..err.span.end.min(source.len())];
+        assert!(
+            snippet.contains(needle) || needle.contains(snippet),
+            "{source}\nexpected span at {needle:?}, got {snippet:?}"
+        );
+    };
+    let header = "\
+record Node { value: i64, name: string, items: [i64] }
+record Holder { arena: Arena<Node>, tag: i64 }
+def fresh :: i64 -> Arena<Node> = \\n ->
+    let mut a: Arena<Node> = Arena.empty()
+    let _ = Arena.insert (Node { value: n, name: \"a\", items: [1i64] }) (ref mut a)
+    a
+def poke :: ref mut Arena<Node> -> Arena.Handle<Node> = \\a ->
+    Arena.insert (Node { value: 7, name: \"b\", items: [2i64] }) a
+def one :: unit -> i64 = \\() -> 1
+";
+
+    // Exact reproducers 1 and 2.
+    let r1 = format!(
+        "{header}let mut g = fresh 1\n\
+         g[Arena.insert (Node {{ value: 7, name: \"x\", items: [1i64] }}) (ref mut g)].value = 5\n\
+         Arena.len (ref g)"
+    );
+    assert_guard_err(&r1, "ref mut g");
+
+    let r2 = format!(
+        "{header}let mut xs = [fresh 1, fresh 2]\n\
+         let h = Arena.insert (Node {{ value: 3, name: \"x\", items: [1i64] }}) (ref mut xs[1])\n\
+         xs[1][{{ xs = [fresh 7]; h }}].value = 5\n\
+         xs.length"
+    );
+    assert_guard_err(&r2, "xs = [fresh 7]");
+
+    // 40 combinations: 5 bases x 4 write forms x 2 mutating key forms.
+    let bases = [
+        (
+            "let mut g = fresh 1\nlet h = poke (ref mut g)\nlet mut n = 0i64\n",
+            "g",
+            "ref mut g",
+            "g = fresh 4",
+            "g",
+        ),
+        (
+            "let mut r = Holder { arena: fresh 1, tag: 0 }\nlet h = poke (ref mut r.arena)\nlet mut n = 0i64\n",
+            "r.arena",
+            "ref mut r.arena",
+            "r.arena = fresh 4",
+            "r.arena",
+        ),
+        (
+            "let mut h0 = fresh 1\nlet h = poke (ref mut h0)\nlet p = ref mut h0\nlet mut n = 0i64\n",
+            "p",
+            "ref mut p",
+            "h0 = fresh 4",
+            "p",
+        ),
+        (
+            "let mut xs = [fresh 1, fresh 2]\nlet h = poke (ref mut xs[1])\nlet mut n = 0i64\n",
+            "xs[1]",
+            "ref mut xs[1]",
+            "xs = [fresh 4]",
+            "xs",
+        ),
+        (
+            "let mut xs = [fresh 1, fresh 2]\nlet h = poke (ref mut xs[1])\nlet mut n = 0i64\n",
+            "xs[one ()]",
+            "ref mut xs[1]",
+            "xs = [fresh 4]",
+            "xs",
+        ),
+    ];
+    for (setup, base, excl_arg, assign_stmt, assign_needle) in bases {
+        let keys = [
+            (format!("poke ({excl_arg})"), excl_arg.to_owned()),
+            (format!("{{ {assign_stmt}; h }}"), assign_needle.to_owned()),
+        ];
+        for (key, needle) in keys {
+            // Skip `p` with `h0 = fresh 4` because `p` is already pinned by `ref mut h0`;
+            // instead test assigning `r = ...` for `p` via a function returning `Arena<Node>` below.
+            let (setup_use, key_use, needle_use) = if base == "p" && assign_stmt == "h0 = fresh 4" {
+                (
+                    "def inner :: ref mut Arena<Node> -> Arena.Handle<Node> -> i64 = \\p h ->\n    ".to_owned(),
+                    "{ deref p = fresh 4; h }".to_owned(),
+                    "deref p = fresh 4".to_owned(),
+                )
+            } else {
+                (setup.to_owned(), key.clone(), needle.clone())
+            };
+            let wrap = |stmt: &str| {
+                if base == "p" && assign_stmt == "h0 = fresh 4" {
+                    format!("{header}{setup_use}let mut n = 0i64\n    {stmt}\n    n\n0")
+                } else {
+                    format!("{header}{setup_use}{stmt}\n0")
+                }
+            };
+            if base == "p" && needle_use == "ref mut p" {
+                let s = "def inner :: ref mut Arena<Node> -> Arena.Handle<Node> -> i64 = \\p h ->\n    let mut n = 0i64\n    ";
+                for stmt in [
+                    "p[poke (ref mut p)].value = 5".to_string(),
+                    "p[poke (ref mut p)].value += 5".to_string(),
+                    "p[poke (ref mut p)] = Node { value: 5, name: \"x\", items: [1i64] }"
+                        .to_string(),
+                    "(p[poke (ref mut p)].value, n) = (5, 6)".to_string(),
+                ] {
+                    assert_guard_err(&format!("{header}{s}{stmt}\n    n\n0"), "ref mut p");
+                }
+                continue;
+            }
+            for stmt in [
+                format!("{base}[{key_use}].value = 5"),
+                format!("{base}[{key_use}].value += 5"),
+                format!("{base}[{key_use}] = Node {{ value: 5, name: \"x\", items: [1i64] }}"),
+                format!("({base}[{key_use}].value, n) = (5, 6)"),
+            ] {
+                assert_guard_err(&wrap(&stmt), &needle_use);
+            }
+        }
+    }
+
+    // Remaining defective write forms from the ticket table, plus Step 3 sibling array element.
+    for (stmt, needle) in [
+        ("g[poke (ref mut g)].name += \"s\"", "ref mut g"),
+        (
+            "let p = ref mut g[poke (ref mut g)].value\nderef p = 5",
+            "ref mut g",
+        ),
+        ("g[poke (ref mut g)].items[0] = 5", "ref mut g"),
+        (
+            "Array.write 0 5 (ref mut g[poke (ref mut g)].items)",
+            "ref mut g",
+        ),
+        ("g[{ let q = g; g = q; h }].value = 5", "let q = g"),
+        (
+            "g[if Arena.len (ref g) > 100 then poke (ref mut g) else h].value = 5",
+            "ref mut g",
+        ),
+    ] {
+        let src = format!("{header}let mut g = fresh 1\nlet h = poke (ref mut g)\n{stmt}\n0");
+        assert_guard_err(&src, needle);
+    }
+
+    // Step 3: key exclusively borrows another element of the same array.
+    let sibling = format!(
+        "{header}let mut xs = [fresh 1, fresh 2]\n\
+         let h = poke (ref mut xs[1])\n\
+         xs[1][{{ let _ = poke (ref mut xs[0]); h }}].value = 5\n\
+         0"
+    );
+    assert_guard_err(&sibling, "ref mut xs[0]");
+
+    // Accepted forms: postfix `@[g]`, direct `Arena.at_mut`, and mutating a sibling record field.
+    emits_2028(&format!(
+        "{header}let mut g = fresh 1\n\
+         (poke (ref mut g))@[g].value = 5\n\
+         (deref (Arena.at_mut (poke (ref mut g)) (ref mut g))).value = 7\n\
+         let mut r = Holder {{ arena: g, tag: 0 }}\n\
+         let h = poke (ref mut r.arena)\n\
+         r.arena[{{ r.tag += 1; h }}].value = 20\n\
+         let mut p = ref mut r\n\
+         p.arena[{{ p.tag += 1; h }}].value += 1\n\
+         r.arena[h].value + r.tag"
+    ));
+}

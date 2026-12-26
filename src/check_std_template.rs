@@ -295,6 +295,11 @@ impl StdRemap {
                 .iter()
                 .map(|&k| self.remap_span_key(k))
                 .collect(),
+            arena_bracket_writes: meta
+                .arena_bracket_writes
+                .iter()
+                .map(|&k| self.remap_span_key(k))
+                .collect(),
             scoped_exclusive_lambdas: meta
                 .scoped_exclusive_lambdas
                 .iter()

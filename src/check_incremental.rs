@@ -2231,4 +2231,37 @@ def guarded :: i64 -> i64 = \\n ->
             assert_eq!(got, expected, "{label}");
         }
     }
+
+    #[test]
+    fn gd88_arena_bracket_write_guard_on_incremental_edit() {
+        let make = |stmt: &str| {
+            format!(
+                "record Node {{ value: i64 }}\n\
+                 def poke :: ref mut Arena<Node> -> Arena.Handle<Node> = \\a ->\n    \
+                     Arena.insert (Node {{ value: 7 }}) a\n\
+                 def run :: unit -> i64 = \\() ->\n    \
+                     let mut g: Arena<Node> = Arena.empty()\n    \
+                     {stmt}\n    \
+                     Arena.len (ref g)\n\
+                 def main :: unit -> i32 = \\() ->\n    \
+                     do! IO.puts (run ())\n    \
+                     0\n"
+            )
+        };
+        let postfix = make("(poke (ref mut g))@[g].value = 5");
+        let bracket = make("g[poke (ref mut g)].value = 5");
+        let check = |resident: &mut crate::resident::ResidentState, source: &str| {
+            let _scope = crate::resident::Scope::enter(resident);
+            crate::analyze_modules_with_edition(&[("Main", source)], Edition::LATEST)
+        };
+        let mut resident = crate::resident::ResidentState::new();
+        check(&mut resident, &postfix).expect("postfix write must succeed");
+        let err = check(&mut resident, &bracket).expect_err("bracket write must fail");
+        let cold_err = crate::analyze_modules_with_edition(&[("Main", &bracket)], Edition::LATEST)
+            .expect_err("cold bracket write must fail");
+        assert_eq!(err.code, "E1014");
+        assert_eq!(err.kind, Some("borrow_conflict"));
+        assert_eq!(err, cold_err);
+        check(&mut resident, &postfix).expect("restored postfix write must succeed");
+    }
 }

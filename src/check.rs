@@ -3277,6 +3277,8 @@ pub(crate) struct CompoundOwnershipMeta {
     pub(crate) chained_window_helps: BTreeMap<CompoundSpanKey, String>,
     /// A48: explicit shared borrows `ref <rvalue>` (`&<rvalue>`) promoted to statement-lived temporaries.
     pub(crate) explicit_rvalue_borrows: BTreeSet<CompoundSpanKey>,
+    /// GD88: bracket-form `Arena` write calls (`g[key] = ...`, `g[key].f = ...`, `op=`, `ref mut g[key].f`).
+    pub(crate) arena_bracket_writes: BTreeSet<CompoundSpanKey>,
     /// A52: lambdas directly in scoped callback positions that capture `ref mut` borrows.
     pub(crate) scoped_exclusive_lambdas: BTreeSet<CompoundSpanKey>,
     /// A52: `(lambda_span, local_id)` pairs where an outer `let mut` local was promoted to a `ref mut` capture.
@@ -3297,6 +3299,7 @@ impl CompoundOwnershipMeta {
         self.chained_window_helps.extend(other.chained_window_helps);
         self.explicit_rvalue_borrows
             .extend(other.explicit_rvalue_borrows);
+        self.arena_bracket_writes.extend(other.arena_bracket_writes);
         self.scoped_exclusive_lambdas
             .extend(other.scoped_exclusive_lambdas);
         self.exclusive_capture_borrows
@@ -13499,6 +13502,7 @@ struct CheckerWatermark {
     compound_element_helps_len: usize,
     chained_window_helps_len: usize,
     explicit_rvalue_borrows_len: usize,
+    arena_bracket_writes_len: usize,
     scoped_exclusive_lambdas_len: usize,
     exclusive_capture_borrows_len: usize,
     scoped_callback_lambda: bool,
@@ -13611,6 +13615,8 @@ struct Checker<'a> {
     chained_window_helps: Vec<(CompoundSpanKey, String)>,
     /// A48: recorded explicit `ref <rvalue>` shared borrow sites.
     explicit_rvalue_borrows: Vec<CompoundSpanKey>,
+    /// GD88: recorded bracket-form `Arena` write call spans.
+    arena_bracket_writes: Vec<CompoundSpanKey>,
     /// A52: recorded scoped callback lambdas that captured `ref mut`.
     pub(super) scoped_exclusive_lambdas: Vec<CompoundSpanKey>,
     /// A52: recorded `(lambda_span, local_id)` pairs promoted from `let mut` to `ref mut` captures.

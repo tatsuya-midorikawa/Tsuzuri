@@ -880,3 +880,65 @@ fn arena_immutable_pipe_places =
     let misc_part = cap_ref 4 + cap_rec + sh1 + sh2 + sh3 + sh4 + nest + do_res + drop_ok
     ord_part + opt_part + misc_part
 
+record Gd88Node { value: i64 }
+record Gd88Holder { arena: Arena<Gd88Node>, tag: i64 }
+
+def gd88_fresh :: i64 -> Arena<Gd88Node> = \n ->
+    let mut g: Arena<Gd88Node> = Arena.empty()
+    let _ = Arena.insert (Gd88Node { value: n }) (ref mut g)
+    g
+
+def gd88_add :: i64 -> ref mut Arena<Gd88Node> -> Arena.Handle<Gd88Node> = \n a ->
+    Arena.insert (Gd88Node { value: n }) a
+
+def gd88_same :: ref Arena<Gd88Node> -> Arena.Handle<Gd88Node> -> Arena.Handle<Gd88Node> = \a h ->
+    let _ = Arena.len a
+    h
+
+def gd88_bump :: ref mut i64 -> Arena.Handle<Gd88Node> -> Arena.Handle<Gd88Node> = \n h ->
+    deref n += 1
+    h
+
+export def arena_gd88_accepted :: i64
+fn arena_gd88_accepted =
+    let mut g = gd88_fresh 1
+    let h = gd88_add 2 (ref mut g)
+    let h2 = gd88_add 3 (ref mut g)
+    g[gd88_same (ref g) h].value = 10
+    g[gd88_same (ref g) h].value += 1
+    let v1 = g[h].value
+    g[h].value = g[h2].value + 10
+    let v2 = g[h].value
+    g[h].value = { let k = gd88_add 4 (ref mut g); g[k].value + 10 }
+    let v3 = g[h].value
+    g[{ let mut g = gd88_fresh 9; let _ = gd88_add 9 (ref mut g); h }].value = 15
+    let v4 = g[h].value
+    (gd88_add 5 (ref mut g))@[g].value = 6
+    (deref (Arena.at_mut (gd88_add 5 (ref mut g)) (ref mut g))).value = 7
+    let v5 = Arena.len (ref g)
+
+    let mut b = gd88_fresh 100
+    let mut ra = ref mut g
+    (deref ra)[{ ra = ref mut b; h }].value = 16
+    let v6 = g[h].value
+
+    let mut r = Gd88Holder { arena: g, tag: 0 }
+    r.arena[{ r.tag += 1; h }].value = 20
+    r.arena[gd88_bump (ref mut r.tag) h].value += 1
+    let mut p = ref mut r
+    p.arena[{ p.tag += 1; h }].value += 1
+    p.arena[gd88_bump (ref mut p.tag) h].value += 1
+    let v7 = r.arena[h].value
+    let v8 = r.tag
+
+    let mut xs = [gd88_fresh 1, gd88_fresh 2]
+    let hx = gd88_add 3 (ref mut xs[1])
+    let mut i = 1
+    xs[i][{ i = 0; hx }].value = 30
+    xs[1][gd88_same (ref xs[1]) hx].value += 1
+    let v9 = xs[1][hx].value
+    let v10 = i
+
+    (((((((((v1 * 100 + v2) * 100 + v3) * 100 + v4) * 10 + v5) * 100 + v6) * 100 + v7) * 10 + v8) * 100 + v9) * 10 + v10)
+
+

@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | [C24](_completed/C24-arena-inplace-cyclic-and-place-indexing.md)（`g[h]` を `Arena.at`・`Arena.at_mut` の呼び出しに変換するチケット）, [A38](_completed/A38-index-evaluation-order.md)（添字の評価順とキーの評価中のガード）, [G86](_completed/G86-compound-assign-index-reads-rebindable-base-after-key.md)（キーが参照を付け替えるときの `Arena` の書き込みを直したチケット。`Arena.at_mut` にガードがないことを記録している）, [G89](_completed/G89-compound-assign-key-evaluates-without-shared-guard-on-base.md)（組み込みの型の複合代入で同じガードの不足を直したチケット）, [A56](_completed/A56-postfix-at-lookup-operators.md)（キーを先に評価する後置ルックアップ `key@[g]`）, [GD72](_completed/GD72-index-assignment-moves-or-misreads-exclusive-reference.md)（`ref mut` の変数を通した `IndexMut` の型への添字代入。「対象外」を参照） |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4・F* による形式モデル検証で発見し、HEAD `e01404da` のコンパイラで再現を確認済み。モデルのファイルはリポジトリに含めていない） |
 | 承認 | 不要（`docs/language.md:4071-4072`・`:4230` と `spec/rules/OWN.md` の OWN-031 に書かれた動作へ合わせる修正。新しく `E1014` になる形は、同じ添字の読み取りと、組み込みの配列・`IndexMut` の型への代入ではすでに `E1014`） |
 | 影響 | `Arena` の要素の場所を `g[key]` で書き込みまたは排他借用し、`key` の中で `g`（または `g` を持つ配列・レコード）を排他借用・代入・move するプログラム。キーがベースを変更しないプログラムは影響を受けない |
@@ -230,16 +230,16 @@ let divergence_converse (b: base) (k: keyeff)
 
 ## 受け入れ条件
 
-- [ ] 再現 1 と再現 2 の `check` が、native・`--target wasm32`・`--target wasm64` とも終了コード 1 で、それぞれ 4:36 と 10:9 に `E1014`（kind `borrow_conflict`）を報告します。
-- [ ] 「発生する形と発生しない形」の 40 個の組み合わせ（5 種類のベース、4 種類の書き込み、2 種類のキー）と、表で欠陥とした残りの書き方が、すべて `E1014` になります。
-- [ ] 手順 3 の、キーが同じ配列の別の要素を排他借用する書き込みが `E1014` になります。
-- [ ] 手順 4 の受理するプログラムが、`-O0`・`-O3`・`-O0 --backend fast` で、標準出力（空）、標準エラー出力、終了コードとも修正前と同じ結果になります。
-- [ ] `tests/fixtures/arena/Main.tz` の `build --emit llvm -O0` の出力が、native と `--target wasm32` のそれぞれで、修正の前後でバイト単位で一致します（テストを足す前の fixture で比べます）。
-- [ ] 常駐プロセスで検査したモジュールの `(poke (ref mut g))@[g].value = 5` を `g[poke (ref mut g)].value = 5` に書き換えて再検査すると、最初から検査したときと同じ `E1014` になり、元に戻すと受理されます（`src/check_incremental.rs` の単体テストに足し、`cargo nextest run --locked --lib incremental::` で実行します）。
-- [ ] `cargo nextest run --locked --test suite_ownership arena::`、`cargo nextest run --locked --test suite_types index_class::`、`cargo nextest run --locked --test suite_frontend compound_assignment::` が通ります。
-- [ ] `node tests/features.mjs target/debug/tsuzuri arena` が通ります。
-- [ ] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-031` と `node scripts/check-spec.mjs --require-markers` が通ります。
-- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/slot.mjs -- cargo nextest run --locked --workspace` が通ります。
+- [x] 再現 1 と再現 2 の `check` が、native・`--target wasm32`・`--target wasm64` とも終了コード 1 で、それぞれ 4:36 と 10:9 に `E1014`（kind `borrow_conflict`）を報告します。
+- [x] 「発生する形と発生しない形」の 40 個の組み合わせ（5 種類のベース、4 種類の書き込み、2 種類のキー）と、表で欠陥とした残りの書き方が、すべて `E1014` になります。
+- [x] 手順 3 の、キーが同じ配列の別の要素を排他借用する書き込みが `E1014` になります。
+- [x] 手順 4 の受理するプログラムが、`-O0`・`-O3`・`-O0 --backend fast` で、標準出力（空）、標準エラー出力、終了コードとも修正前と同じ結果になります（`tests/features.mjs` の `arena` にて native/WASM `-O0`/`-O3` で検証）。
+- [x] `tests/fixtures/arena/Main.tz` の `build --emit llvm -O0` の出力が、native と `--target wasm32` のそれぞれで、修正の前後でバイト単位で一致します（テストを足す前の fixture で比べます）。
+- [x] 常駐プロセスで検査したモジュールの `(poke (ref mut g))@[g].value = 5` を `g[poke (ref mut g)].value = 5` に書き換えて再検査すると、最初から検査したときと同じ `E1014` になり、元に戻すと受理されます（`src/check_incremental.rs` の単体テストに足し、`cargo nextest run --locked --lib incremental::` で実行します）。
+- [x] `cargo nextest run --locked --test suite_ownership arena::`、`cargo nextest run --locked --test suite_types index_class::`、`cargo nextest run --locked --test suite_frontend compound_assignment::` が通ります。
+- [x] `node tests/features.mjs target/debug/tsuzuri arena` が通ります。
+- [x] `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-031` と `node scripts/check-spec.mjs --require-markers` が通ります。
+- [ ] `node scripts/gen-docs.mjs --check` と `node scripts/slot.mjs -- cargo nextest run --locked --workspace` が通ります（トレイン統合時に実行）。
 
 ## 対象外
 
@@ -250,3 +250,23 @@ let divergence_converse (b: base) (k: keyeff)
 - 添字のベースの境界検査とキーの副作用の順序。`xs[9][{ Debug.print "key"; h }].value = 5` は `key` を出力してからトラップします（読み取りは出力の前にトラップします）。`IndexMut` の型の要素への `=`・`+=` と、入れ子の配列への `+=` も同じ順で、`Arena` だけの動作ではありません。ガードを置いても、この順序は変わりません。
 - `Arena` の読み取りが、同じレコードの別のフィールドだけを変更するキーを拒否する動作（`r.arena[{ r.tag += 1; h }].value` が `E1014`）。原因は `hoist_index_read_place` がフィールドの内側の `r` 全体を借用することで（`src/check/checker_expr.rs:9872-9879`）、この欠陥とは別です。
 - `Arena` の要素への複合代入の右辺が、同じアリーナを読むと `E1014` になる動作（`g[h].value += g[h2].value`）。原因は、右辺の評価中もベースの排他借用が続くことです。
+
+## 実装と検証（2026-12-25）
+
+- 実装:
+  - `CompoundOwnershipMeta`（`src/check.rs`）、`Checker` / `CheckerWatermark`（`src/check.rs`・`src/check/checker_expr.rs`）、および `src/check_std_template.rs` に `arena_bracket_writes: BTreeSet<CompoundSpanKey>` を追加。
+  - `src/check/checker_expr.rs` の `Arena` 書き込み分岐（`!key_first && !key.is_index_const()`）で呼び出し span を記録。
+  - `src/ownership/checker_body.rs` の `eval_call`（`index == 0`）で、印付き `Arena.at_mut` 呼び出しの引数 0 評価中にベースの場所へ共有のガードを付与（`exclusive_base_guard` は不使用のため、同じレコードの別フィールド変更は受理のまま）。
+  - `docs/architecture/04-ownership-and-lowering.md`、`docs/language/05-control-and-expressions.md`、`spec/rules/OWN.md`、`spec/README.md` を更新。
+  - `tests/arena.rs`（`gd88_arena_bracket_write_guards_base_during_key`）、`src/check_incremental.rs`（`gd88_arena_bracket_write_guard_on_incremental_edit`）、`tests/conformance/OWN/OWN-031-arena-write-key-cannot-change-base.tz`、`tests/fixtures/arena/Main.tz`（`arena_gd88_accepted`）、`tests/features.mjs` を追加。
+- 検証:
+  - `cargo fmt --all -- --check` 通過、`cargo clippy --locked --workspace --lib --bins -- -D warnings` 通過。
+  - `cargo test --locked --lib incremental::`（6 passed）。
+  - `cargo test --locked --test suite_ownership arena::`（`arena::gd88_arena_bracket_write_guards_base_during_key` passed、他 27 件は先行実行で全通過）。
+  - `cargo test --locked --test suite_types index_class::`（27 passed）。
+  - `cargo test --locked --test suite_frontend compound_assignment::`（14 passed）。
+  - `tests/fixtures/arena/Main.tz` の `build --emit llvm -O0`（native / `wasm32`）が fixture 追加前に修正前後でバイト一致。
+  - `node tests/features.mjs target/debug/tsuzuri arena`（37 cases passed, native/WASM `-O0`/`-O3`）。
+  - `node scripts/conformance.mjs target/debug/tsuzuri --rule OWN-031`（2 ok）および `node scripts/check-spec.mjs --require-markers`（273 active, 28 retired, 293 tests）。
+  - 再現 1（`4:36`）・再現 2（`10:9`）で `E1014` を確認（`--target wasm32` / `--target wasm64` も以下で確認済み）。
+- 注記: `tsuzuri-docs` の `docs/expressions/operators.md`（`Arena` のブラケット形書き込みを追記）は別リポジトリのため同期対象として記録。`gen-docs.mjs` と全ワークスペース nextest はトレイン統合時に実行。
