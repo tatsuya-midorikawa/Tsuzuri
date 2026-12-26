@@ -2498,6 +2498,18 @@ fn index_instance_function(
     })
 }
 
+fn non_pure_function_arity(mut ty: &Type) -> Option<usize> {
+    let mut count = 0;
+    while let Type::Function(params, result) = ty {
+        if params.pure {
+            break;
+        }
+        count += params.len();
+        ty = result;
+    }
+    (count > 0).then_some(count)
+}
+
 fn instance_function(
     signature: &Signature,
     conventions: Option<&MethodConventions>,
@@ -2508,8 +2520,28 @@ fn instance_function(
     types: &TypeContext<'_>,
 ) -> Result<FunctionDecl, Diagnostic> {
     let pure = definition.pure || conventions.is_some_and(|conventions| conventions.pure);
-    let definition =
+    let mut definition =
         crate::parser::normalize_definition(definition.clone(), pure, signature.parameters.len())?;
+    // GB48: wrap trailing parameters into a returned lambda when the method's expanded result is
+    // a non-pure function type, keeping the method's parameter count aligned with `dyn` dispatch.
+    if !pure
+        && definition.parameters.len() > signature.parameters.len()
+        && !signature.parameters.is_empty()
+    {
+        let extra = definition.parameters.len() - signature.parameters.len();
+        if let Some(available) = non_pure_function_arity(&signature.result)
+            && extra <= available
+        {
+            let trailing = definition.parameters.split_off(signature.parameters.len());
+            let span = definition.body.span;
+            let depth = definition.body.depth + 1;
+            definition.body = Expr {
+                kind: ExprKind::Lambda(trailing, Box::new(definition.body)),
+                span,
+                depth,
+            };
+        }
+    }
     if definition.parameters.len() > signature.parameters.len()
         || (definition.parameters.is_empty() && !signature.parameters.is_empty())
     {

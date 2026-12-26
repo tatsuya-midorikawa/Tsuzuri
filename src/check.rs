@@ -7423,6 +7423,117 @@ fn check_modules_collect(
         }
     }
     names.flush_renamed(diagnostics).check()?;
+    // GB48: finish parameter-count binding for definitions whose trailing parameters were
+    // deferred behind a type-alias result in `Parser::define`.
+    for (module, function) in &mut function_declarations {
+        if diagnostics.is_full() {
+            break;
+        }
+        if function.pure
+            || function.constant
+            || !matches!(&function.body.kind, ExprKind::Lambda(..))
+        {
+            continue;
+        }
+        let Ok(expanded) = expand_type_aliases(&function.result, module, &names) else {
+            continue;
+        };
+        let alias_span = function.result.span;
+        let original_body = std::mem::replace(
+            &mut function.body,
+            Expr {
+                kind: ExprKind::Unit,
+                span: Span::default(),
+                depth: 0,
+            },
+        );
+        let ExprKind::Lambda(mut remaining_extra, inner_body) = original_body.kind else {
+            unreachable!("checked above")
+        };
+        let mut moved = Vec::new();
+        let mut cur_ty = expanded;
+        let mut stopped_on_pure = false;
+        while !remaining_extra.is_empty() {
+            match cur_ty.kind {
+                TypeExprKind::Function(mut fn_params, ret) => {
+                    let take = remaining_extra.len().min(fn_params.len());
+                    let taken_names: Vec<_> = remaining_extra.drain(..take).collect();
+                    let taken_types: Vec<_> = fn_params.drain(..take).collect();
+                    for ((name, mutable), mut ty) in taken_names.into_iter().zip(taken_types) {
+                        ty.span = alias_span;
+                        moved.push(Parameter {
+                            name,
+                            mutable,
+                            ty,
+                            json: None,
+                            bits: None,
+                        });
+                    }
+                    cur_ty = if fn_params.is_empty() {
+                        *ret
+                    } else {
+                        TypeExpr {
+                            kind: TypeExprKind::Function(fn_params, ret),
+                            span: alias_span,
+                        }
+                    };
+                }
+                TypeExprKind::Pure(_) => {
+                    stopped_on_pure = true;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        if stopped_on_pure {
+            let mut moved_all = moved;
+            if !moved_all.is_empty() {
+                function.parameters.append(&mut moved_all);
+                cur_ty.span = alias_span;
+                function.result = cur_ty;
+            }
+            if let Some(first) = function.contracts.first()
+                && let Some((first_param, _)) = remaining_extra.first()
+                && first.span.start >= first_param.span.start
+            {
+                diagnostics.push(
+                    Diagnostic::of(
+                        DiagnosticKind::ContractMisplaced,
+                        "a contract line must start the function's own body, not a lambda that the function returns: it would run when the function is called",
+                        first.span,
+                    )
+                    .with_help(
+                        "bind the lambda's parameters in the function's call stage, or remove the line",
+                    ),
+                );
+            }
+            function.body = Expr {
+                kind: ExprKind::Lambda(remaining_extra, inner_body),
+                span: original_body.span,
+                depth: original_body.depth,
+            };
+        } else if !remaining_extra.is_empty() {
+            let expected_count = function.parameters.len() + moved.len();
+            let actual_count = expected_count + remaining_extra.len();
+            diagnostics.push(Diagnostic::of(
+                DiagnosticKind::DefinitionParameterCountMismatch,
+                format!(
+                    "signature expects {expected_count} parameters, definition has {actual_count}"
+                ),
+                function.name.span,
+            ));
+            function.body = Expr {
+                kind: ExprKind::Lambda(remaining_extra, inner_body),
+                span: original_body.span,
+                depth: original_body.depth,
+            };
+        } else {
+            function.parameters.extend(moved);
+            cur_ty.span = alias_span;
+            function.result = cur_ty;
+            function.body = *inner_body;
+        }
+    }
     resolve_objc_classes(modules, &mut names, diagnostics);
     // M24: `@link` before an `extern class` asks for its library or framework when the class
     // object's symbol reaches the IR, as W17 and M20 do for an extern symbol.
@@ -11458,7 +11569,7 @@ fn is_fnptr_type_name(name: &str) -> bool {
 
 /// Whether an applied type name is a builtin type constructor rather than a declaration:
 /// `Vec`, `FnPtr`, or a shared pointer such as `Rc` or `Arc.Weak` (C10).
-fn builtin_type_head(name: &str) -> bool {
+pub(crate) fn builtin_type_head(name: &str) -> bool {
     name == "Vec" || is_fnptr_type_name(name) || SharedKind::named(name).is_some()
 }
 
