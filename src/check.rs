@@ -16,6 +16,7 @@ mod closures;
 use closures::LambdaKind;
 #[path = "computation.rs"]
 mod computation;
+pub(crate) use computation::is_builder_operation;
 #[path = "constants.rs"]
 mod constants;
 #[path = "control.rs"]

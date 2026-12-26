@@ -5599,13 +5599,7 @@ impl<'a> Checker<'a> {
                         let items: Vec<(TypedExpr, bool)> = pre
                             .into_iter()
                             .map(|item| match item {
-                                PreChecked::FromEnd {
-                                    mut offset,
-                                    span: comp_span,
-                                } => {
-                                    offset.span = comp_span;
-                                    (offset, true)
-                                }
+                                PreChecked::FromEnd { offset, .. } => (offset, true),
                                 PreChecked::Expr { typed, .. } => (typed, false),
                             })
                             .collect();
@@ -9054,11 +9048,10 @@ impl<'a> Checker<'a> {
             };
             if let ExprKind::FromEnd(offset) = &expr.kind {
                 self.negative_from_end_warning(offset);
-                let mut off = self.window_i64_bound(offset)?;
+                let off = self.window_i64_bound(offset)?;
                 if off.ty.contains_error() {
                     return Ok(None);
                 }
-                off.span = expr.span;
                 items.push((off, true));
             } else {
                 let typed = self.expression(expr, hint.as_ref())?;
@@ -9638,13 +9631,7 @@ impl<'a> Checker<'a> {
         let items: Vec<(TypedExpr, bool)> = pre
             .into_iter()
             .map(|item| match item {
-                PreChecked::FromEnd {
-                    mut offset,
-                    span: comp_span,
-                } => {
-                    offset.span = comp_span;
-                    (offset, true)
-                }
+                PreChecked::FromEnd { offset, .. } => (offset, true),
                 PreChecked::Expr { typed, .. } => (typed, false),
             })
             .collect();

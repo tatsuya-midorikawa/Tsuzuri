@@ -18,7 +18,7 @@ const OPERATIONS: &[&str] = &[
     "Using",
 ];
 
-pub(super) fn is_builder_operation(name: &str) -> bool {
+pub(crate) fn is_builder_operation(name: &str) -> bool {
     OPERATIONS.contains(&name)
 }
 

@@ -192,6 +192,23 @@ impl SemanticIndex {
                             && spelling == owned.rsplit('.').next()
                     }))
         });
+        let shorthands = &self.shorthand_fields;
+        let key = |reference: &Reference| {
+            (
+                reference.span.source,
+                reference.span.start,
+                reference.span.end,
+                shorthands
+                    .contains(&(
+                        reference.span.source,
+                        reference.span.start,
+                        reference.span.end,
+                    ))
+                    .then_some(reference.definition),
+            )
+        };
+        self.references.sort_by_key(key);
+        self.references.dedup_by_key(|reference| key(reference));
     }
 
     fn define(&mut self, definition: Definition) -> usize {
@@ -926,6 +943,7 @@ pub(super) fn collect_with_declarations(
         let program = module.program;
         let shown = names.module_display(module.name);
         let typed = |declared: &str| type_name(&shown, module.name, declared);
+        let no_const_params = BTreeSet::new();
         for external in &program.externs {
             index.document(&external.name, external.doc.as_ref());
             index.symbol(
@@ -935,11 +953,22 @@ pub(super) fn collect_with_declarations(
                 format!("extern def {shown}.{}", external.name.text),
             );
             for ty in external.parameters.iter().chain([&external.result]) {
-                type_entry(&mut index, ty, module.name, names, &types, links, true);
+                type_entry(
+                    &mut index,
+                    ty,
+                    module.name,
+                    functions,
+                    names,
+                    &types,
+                    links,
+                    &no_const_params,
+                    true,
+                );
             }
         }
         for record in &program.records {
             index.document(&record.name, record.doc.as_ref());
+            let record_const_params = const_params_of(&record.parameters);
             let record_id = names
                 .record(module.name, &record.name.text, record.name.span)
                 .ok();
@@ -969,9 +998,11 @@ pub(super) fn collect_with_declarations(
                         &mut index,
                         &field.ty,
                         module.name,
+                        functions,
                         names,
                         &types,
                         links,
+                        &record_const_params,
                         true,
                     );
                 }
@@ -981,6 +1012,7 @@ pub(super) fn collect_with_declarations(
             if union.name.provenance == Provenance::Generated {
                 continue;
             }
+            let union_const_params = const_params_of(&union.parameters);
             index.document(&union.name, union.doc.as_ref());
             index.symbol(
                 &union.name,
@@ -992,7 +1024,17 @@ pub(super) fn collect_with_declarations(
             );
             for case in &union.cases {
                 if let Some(ty) = &case.payload {
-                    type_entry(&mut index, ty, module.name, names, &types, links, true);
+                    type_entry(
+                        &mut index,
+                        ty,
+                        module.name,
+                        functions,
+                        names,
+                        &types,
+                        links,
+                        &union_const_params,
+                        true,
+                    );
                 }
             }
         }
@@ -1014,7 +1056,17 @@ pub(super) fn collect_with_declarations(
                 class.header_with(&typed(&class.name.text)),
             );
             for proto in &class.protocols {
-                type_entry(&mut index, proto, module.name, names, &types, links, true);
+                type_entry(
+                    &mut index,
+                    proto,
+                    module.name,
+                    functions,
+                    names,
+                    &types,
+                    links,
+                    &no_const_params,
+                    true,
+                );
             }
             let objc_info = names
                 .objc
@@ -1058,15 +1110,27 @@ pub(super) fn collect_with_declarations(
                 &mut index,
                 &iface.base,
                 module.name,
+                functions,
                 names,
                 &types,
                 links,
+                &no_const_params,
                 true,
             );
             for method in &iface.methods {
                 index.document(&method.name, method.doc.as_ref());
                 for ty in method.parameters.iter().chain([&method.result]) {
-                    type_entry(&mut index, ty, module.name, names, &types, links, true);
+                    type_entry(
+                        &mut index,
+                        ty,
+                        module.name,
+                        functions,
+                        names,
+                        &types,
+                        links,
+                        &no_const_params,
+                        true,
+                    );
                 }
             }
         }
@@ -1079,13 +1143,24 @@ pub(super) fn collect_with_declarations(
                 protocol.header_with(&typed(&protocol.name.text)),
             );
             for base in &protocol.bases {
-                type_entry(&mut index, base, module.name, names, &types, links, true);
+                type_entry(
+                    &mut index,
+                    base,
+                    module.name,
+                    functions,
+                    names,
+                    &types,
+                    links,
+                    &no_const_params,
+                    true,
+                );
             }
             for member in &protocol.members {
                 index.document(&member.name, member.doc.as_ref());
             }
         }
         for alias in &program.type_aliases {
+            let alias_const_params = const_params_of(&alias.parameters);
             index.document(&alias.name, alias.doc.as_ref());
             index.symbol(
                 &alias.name,
@@ -1097,9 +1172,11 @@ pub(super) fn collect_with_declarations(
                 &mut index,
                 &alias.target,
                 module.name,
+                functions,
                 names,
                 &types,
                 links,
+                &alias_const_params,
                 true,
             );
         }
@@ -1119,13 +1196,16 @@ pub(super) fn collect_with_declarations(
                 &mut index,
                 &constant.ty,
                 module.name,
+                functions,
                 names,
                 &types,
                 links,
+                &no_const_params,
                 true,
             );
         }
         for declaration in &program.functions {
+            let fn_const_params = const_params_of(&declaration.type_parameters);
             index.document(&declaration.name, declaration.doc.as_ref());
             if let Some(function) = functions.iter().find(|function| {
                 function.module == module.name && function.name == declaration.name.text
@@ -1158,9 +1238,11 @@ pub(super) fn collect_with_declarations(
                     &mut index,
                     &parameter.ty,
                     module.name,
+                    functions,
                     names,
                     &types,
                     links,
+                    &fn_const_params,
                     true,
                 );
             }
@@ -1168,13 +1250,25 @@ pub(super) fn collect_with_declarations(
                 &mut index,
                 &declaration.result,
                 module.name,
+                functions,
                 names,
                 &types,
                 links,
+                &fn_const_params,
                 true,
             );
             for ty in constraint_types(&declaration.constraints) {
-                type_entry(&mut index, ty, module.name, names, &types, links, true);
+                type_entry(
+                    &mut index,
+                    ty,
+                    module.name,
+                    functions,
+                    names,
+                    &types,
+                    links,
+                    &fn_const_params,
+                    true,
+                );
             }
         }
         for class in &program.classes {
@@ -1189,12 +1283,32 @@ pub(super) fn collect_with_declarations(
                 format!("class {shown}.{}", class.name.text),
             );
             for ty in constraint_types(&class.superclasses) {
-                type_entry(&mut index, ty, module.name, names, &types, links, true);
+                type_entry(
+                    &mut index,
+                    ty,
+                    module.name,
+                    functions,
+                    names,
+                    &types,
+                    links,
+                    &no_const_params,
+                    true,
+                );
             }
             for method in &class.methods {
                 index.document(&method.name, method.doc.as_ref());
                 for ty in method.parameters.iter().chain([&method.result]) {
-                    type_entry(&mut index, ty, module.name, names, &types, links, true);
+                    type_entry(
+                        &mut index,
+                        ty,
+                        module.name,
+                        functions,
+                        names,
+                        &types,
+                        links,
+                        &no_const_params,
+                        true,
+                    );
                 }
                 index.symbol(
                     &method.name,
@@ -1214,9 +1328,11 @@ pub(super) fn collect_with_declarations(
                 &mut index,
                 &instance.ty,
                 module.name,
+                functions,
                 names,
                 &types,
                 links,
+                &no_const_params,
                 true,
             );
             for ty in instance
@@ -1224,7 +1340,17 @@ pub(super) fn collect_with_declarations(
                 .iter()
                 .chain(constraint_types(&instance.constraints))
             {
-                type_entry(&mut index, ty, module.name, names, &types, links, true);
+                type_entry(
+                    &mut index,
+                    ty,
+                    module.name,
+                    functions,
+                    names,
+                    &types,
+                    links,
+                    &no_const_params,
+                    true,
+                );
             }
             index.symbol(
                 &instance.class,
@@ -1290,20 +1416,30 @@ pub(super) fn collect_with_declarations(
             }
         }
         // A function's contract lines are expressions of its own, outside its body (A21).
-        let fn_bodies: Vec<&Expr> = match declarations {
+        let fn_bodies: Vec<(&Expr, BTreeSet<String>)> = match declarations {
             Some(decls) => decls[mod_decl_start..mod_decl_start + mod_fn_count]
                 .iter()
                 .flat_map(|(_, function)| {
-                    std::iter::once(&function.body)
-                        .chain(function.contracts.iter().map(|clause| &clause.condition))
+                    let params = const_params_of(&function.type_parameters);
+                    std::iter::once((&function.body, params.clone())).chain(
+                        function
+                            .contracts
+                            .iter()
+                            .map(move |clause| (&clause.condition, params.clone())),
+                    )
                 })
                 .collect(),
             None => program
                 .functions
                 .iter()
                 .flat_map(|function| {
-                    std::iter::once(&function.body)
-                        .chain(function.contracts.iter().map(|clause| &clause.condition))
+                    let params = const_params_of(&function.type_parameters);
+                    std::iter::once((&function.body, params.clone())).chain(
+                        function
+                            .contracts
+                            .iter()
+                            .map(move |clause| (&clause.condition, params.clone())),
+                    )
                 })
                 .collect(),
         };
@@ -1320,17 +1456,33 @@ pub(super) fn collect_with_declarations(
                             .iter()
                             .flat_map(|instance| &instance.methods),
                     )
-                    .map(|method| &method.body),
+                    .map(|method| (&method.body, BTreeSet::new())),
             )
-            .chain(program.constants.iter().map(|constant| &constant.value))
-            .chain(program.tests.iter().map(|test| &test.body))
-            .chain(program.benches.iter().map(|bench| &bench.body))
-            .chain(program.entry.as_ref());
-        for body in bodies {
+            .chain(
+                program
+                    .constants
+                    .iter()
+                    .map(|constant| (&constant.value, BTreeSet::new())),
+            )
+            .chain(
+                program
+                    .tests
+                    .iter()
+                    .map(|test| (&test.body, BTreeSet::new())),
+            )
+            .chain(
+                program
+                    .benches
+                    .iter()
+                    .map(|bench| (&bench.body, BTreeSet::new())),
+            )
+            .chain(program.entry.as_ref().map(|e| (e, BTreeSet::new())));
+        for (body, body_const_params) in bodies {
             body.visit(&mut |expression| {
                 if let ExprKind::Name(name)
                 | ExprKind::Field(_, name)
                 | ExprKind::OptionalField(_, name) = &expression.kind
+                    && name.provenance == Provenance::User
                     && name.span.end != expression.span.end
                 {
                     let span = expression.span;
@@ -1339,14 +1491,34 @@ pub(super) fn collect_with_declarations(
                 let mut annotations = Vec::new();
                 expression_annotations(expression, &mut annotations);
                 for ty in annotations {
-                    type_entry(&mut index, ty, module.name, names, &types, links, false);
+                    type_entry(
+                        &mut index,
+                        ty,
+                        module.name,
+                        functions,
+                        names,
+                        &types,
+                        links,
+                        &body_const_params,
+                        false,
+                    );
                 }
                 // A type test `:? T` names a type as an annotation does (A24). Only a program
                 // with anonymous unions has one, so no other index changes.
                 let mut tested = Vec::new();
                 type_tests(expression, &mut tested);
                 for ty in tested {
-                    type_entry(&mut index, ty, module.name, names, &types, links, true);
+                    type_entry(
+                        &mut index,
+                        ty,
+                        module.name,
+                        functions,
+                        names,
+                        &types,
+                        links,
+                        &body_const_params,
+                        true,
+                    );
                 }
             });
         }
@@ -1385,19 +1557,14 @@ pub(super) fn collect_with_declarations(
     index
         .symbols
         .sort_by_key(|symbol| (symbol.selection.source, symbol.selection.start));
-    let shorthands = &index.shorthand_fields;
+    // Keep distinct definitions at the same span so a synthetic builder operation cannot shadow
+    // a spelled user reference before `retain_spelled_subset` drops unspelled entries (GB61).
     let key = |reference: &Reference| {
         (
             reference.span.source,
             reference.span.start,
             reference.span.end,
-            shorthands
-                .contains(&(
-                    reference.span.source,
-                    reference.span.start,
-                    reference.span.end,
-                ))
-                .then_some(reference.definition),
+            reference.definition,
         )
     };
     index.references.sort_by_key(key);
@@ -2432,15 +2599,75 @@ fn type_target(ty: &Type, types: &TypeContext<'_>) -> Option<Span> {
     }
 }
 
-/// Adds the hover entry (when `hover`) and the record or union reference of
+fn const_params_of(parameters: &[Ident]) -> BTreeSet<String> {
+    parameters
+        .iter()
+        .filter_map(|p| {
+            p.text
+                .strip_prefix("#?")
+                .or_else(|| p.text.strip_prefix('#'))
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn const_ref_entry(
+    index: &mut SemanticIndex,
+    expression: &TypeExpr,
+    module: &str,
+    functions: &[CheckedFunction],
+    names: &Names,
+    links: &Links,
+    const_params: &BTreeSet<String>,
+) {
+    let record = |index: &mut SemanticIndex, id: usize, span: Span| {
+        if let Some(&definition) = links.callables.get(&functions[id].qualified_name()) {
+            let start = span
+                .end
+                .saturating_sub(index.definitions[definition].name.len());
+            if start >= span.start {
+                index.reference(Span { start, ..span }, definition, Role::Read);
+            }
+        }
+    };
+    match &expression.kind {
+        TypeExprKind::Named(name) => {
+            if !const_params.contains(name)
+                && let Some((id, _)) = names.const_scalar(module, name, expression.span)
+            {
+                record(index, id, expression.span);
+            }
+        }
+        TypeExprKind::ConstExpr(expr) => {
+            crate::check::const_type_expr::visit_referenced_const_spans_excluding(
+                expr,
+                module,
+                names,
+                const_params,
+                &mut |id, span| record(index, id, span),
+            );
+        }
+        TypeExprKind::Tuple(factors) => {
+            for factor in factors {
+                const_ref_entry(index, factor, module, functions, names, links, const_params);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Adds the hover entry (when `hover`) and the record, union, or constant reference of
 /// a type expression and its parts.
+#[allow(clippy::too_many_arguments)]
 fn type_entry(
     index: &mut SemanticIndex,
     expression: &TypeExpr,
     module: &str,
+    functions: &[CheckedFunction],
     names: &Names,
     types: &TypeContext<'_>,
     links: &Links,
+    const_params: &BTreeSet<String>,
     hover: bool,
 ) {
     if let Ok(ty) = resolve_type(expression, module, names) {
@@ -2461,12 +2688,51 @@ fn type_entry(
             links.type_reference(index, text, span, &ty, types);
         }
     }
-    let mut recurse =
-        |inner: &TypeExpr| type_entry(index, inner, module, names, types, links, hover);
+    let mut recurse = |inner: &TypeExpr| {
+        type_entry(
+            index,
+            inner,
+            module,
+            functions,
+            names,
+            types,
+            links,
+            const_params,
+            hover,
+        );
+    };
     match &expression.kind {
         TypeExprKind::Apply(head, arguments) => {
             if crate::numeric::fixed_point_bits(&head.text).is_none() {
-                arguments.iter().for_each(&mut recurse);
+                let lengths = names
+                    .named_type(module, &head.text, head.span)
+                    .map(|named| names.length_parameters(named))
+                    .unwrap_or_default();
+                for (position, argument) in arguments.iter().enumerate() {
+                    if lengths.get(position).copied().unwrap_or(false) {
+                        const_ref_entry(
+                            index,
+                            argument,
+                            module,
+                            functions,
+                            names,
+                            links,
+                            const_params,
+                        );
+                    } else {
+                        type_entry(
+                            index,
+                            argument,
+                            module,
+                            functions,
+                            names,
+                            types,
+                            links,
+                            const_params,
+                            hover,
+                        );
+                    }
+                }
             }
         }
         TypeExprKind::Regions(inner, _)
@@ -2478,7 +2744,20 @@ fn type_entry(
         | TypeExprKind::Array(inner)
         | TypeExprKind::ArrayView(inner)
         | TypeExprKind::List(inner) => recurse(inner),
-        TypeExprKind::FixedArray(element, _) => recurse(element),
+        TypeExprKind::FixedArray(element, length) => {
+            type_entry(
+                index,
+                element,
+                module,
+                functions,
+                names,
+                types,
+                links,
+                const_params,
+                hover,
+            );
+            const_ref_entry(index, length, module, functions, names, links, const_params);
+        }
         TypeExprKind::Tuple(elements) => elements.iter().for_each(&mut recurse),
         TypeExprKind::AnonymousUnion(elements) => elements.iter().for_each(&mut recurse),
         TypeExprKind::Function(parameters, result) => {

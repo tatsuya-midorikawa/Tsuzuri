@@ -1583,6 +1583,34 @@ pub(crate) fn substitute_alias_in_expr(
     Ok(())
 }
 
+/// Visits every `const` referenced inside `expr` in `module`, calling `on_const(id, span)`.
+pub(super) fn visit_referenced_const_spans_excluding(
+    expr: &Expr,
+    module: &str,
+    names: &Names,
+    excluded: &BTreeSet<String>,
+    on_const: &mut impl FnMut(usize, Span),
+) {
+    expr.visit(&mut |sub| {
+        if let Some((name, span)) = expr_qualified_name(sub)
+            && !excluded.contains(&name)
+            && let Some((id, _)) = names.const_scalar(module, &name, span)
+        {
+            on_const(id, span);
+        }
+    });
+}
+
+pub(super) fn visit_referenced_const_spans(
+    expr: &Expr,
+    module: &str,
+    names: &Names,
+    on_const: &mut impl FnMut(usize, Span),
+) {
+    let empty = BTreeSet::new();
+    visit_referenced_const_spans_excluding(expr, module, names, &empty, on_const);
+}
+
 /// Visits every `const` referenced inside `expr` in `module`, calling `on_const(id)`.
 pub(super) fn visit_referenced_consts(
     expr: &Expr,
@@ -1590,13 +1618,7 @@ pub(super) fn visit_referenced_consts(
     names: &Names,
     on_const: &mut impl FnMut(usize),
 ) {
-    expr.visit(&mut |sub| {
-        if let Some((name, span)) = expr_qualified_name(sub)
-            && let Some((id, _)) = names.const_scalar(module, &name, span)
-        {
-            on_const(id);
-        }
-    });
+    visit_referenced_const_spans(expr, module, names, &mut |id, _| on_const(id));
 }
 
 // ---- Pre-evaluation of top-level `const` bindings referenced in type-level positions ----
