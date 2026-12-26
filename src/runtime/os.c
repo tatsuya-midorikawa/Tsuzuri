@@ -751,6 +751,16 @@ static int tz_os_is_std_handle(int64_t handle) {
     return handle == TZ_OS_HANDLE_STDIN || handle == TZ_OS_HANDLE_STDOUT || handle == TZ_OS_HANDLE_STDERR;
 }
 
+static int tz_os_std_absent(int descriptor) {
+#if defined(TZ_STD_RESERVE)
+    if (descriptor >= 0 && descriptor <= 2 && (tz_std_absent & (1 << descriptor))) {
+        errno = EBADF;
+        return 1;
+    }
+#endif
+    return fcntl(descriptor, F_GETFD) < 0;
+}
+
 // The slot of a closed file is free again (the table's lock held).
 static void tz_os_file_vacate(void) {
     if (--tz_os_files_open == 0) {
@@ -970,13 +980,13 @@ static int64_t tz_os_handle_file(struct tz_os_buffer *output, int32_t operation,
     }
     case 1: {
         if (!file->writable) return tz_os_bad_handle();
-        if (data_length == 0 && tz_os_is_std_handle(handle) && fcntl(file->descriptor, F_GETFD) < 0) {
+        if (data_length == 0 && tz_os_is_std_handle(handle) && tz_os_std_absent(file->descriptor)) {
             return tz_os_error(errno);
         }
         return tz_os_write_fd_all(file->descriptor, data, data_length, file->silent);
     }
     case 2:
-        if (tz_os_is_std_handle(handle) && fcntl(file->descriptor, F_GETFD) < 0) {
+        if (tz_os_is_std_handle(handle) && tz_os_std_absent(file->descriptor)) {
             return tz_os_error(errno);
         }
         return 0;
@@ -1063,7 +1073,7 @@ static int64_t tz_os_write_slice_file(int64_t handle, const struct tz_os_file *f
     if (!file->writable) return tz_os_bad_handle();
     if (data_length < 0) return tz_os_invalid_input();
     if (data_length == 0) {
-        if (tz_os_is_std_handle(handle) && fcntl(file->descriptor, F_GETFD) < 0) return tz_os_error(errno);
+        if (tz_os_is_std_handle(handle) && tz_os_std_absent(file->descriptor)) return tz_os_error(errno);
         return 0;
     }
     return tz_os_write_fd_all(file->descriptor, data, data_length, file->silent);

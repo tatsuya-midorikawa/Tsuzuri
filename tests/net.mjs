@@ -2031,6 +2031,73 @@ def main :: Array<string> -> i32 = \\args ->
       );
     }
 
+    // GD02: on POSIX, closing stdout before launch must not let the first Net.connect socket reuse fd 1.
+    if (process.platform !== "win32") {
+      const gd02NetDir = mkdtempSync(join(tmpdir(), "tsuzuri-net-gd02-"));
+      try {
+        const gd02NetSrc = join(gd02NetDir, "Main.tz");
+        const gd02NetExe = join(gd02NetDir, "app");
+        writeFileSync(gd02NetSrc, `def main :: Array<string> -> i32 = \\args ->
+    let address = Maybe.get (Net.parse_address (ref args[0]))
+    let! connected = Net.connect address (Maybe.Some 5000)
+    let stream = Result.get connected
+    let! logged = IO.try_puts "log: started"
+    let! _ = Net.write stream "HELLO"B (Maybe.Some 5000)
+    let! _ = Net.close stream
+    do! IO.eputs (match logged with
+        | Result.Ok _ -> "logged"
+        | Result.Error IO.Unavailable -> "no standard output"
+        | Result.Error _ -> "failed")
+    0
+`);
+        execute(compiler, ["build", gd02NetSrc, "-O3", "-o", gd02NetExe]);
+        let received = "";
+        let doneReceiving;
+        const allReceived = new Promise(r => { doneReceiving = r; });
+        const sockets = new Set();
+        const server = await listen(socket => {
+          sockets.add(socket);
+          socket.on("data", chunk => { received += chunk.toString("utf8"); });
+          socket.once("close", () => { sockets.delete(socket); doneReceiving(); });
+          socket.on("error", () => {});
+        });
+        const port = server.address().port;
+        let child;
+        try {
+          const netClosed = await new Promise((resolvePromise, rejectPromise) => {
+            child = spawn("sh", ["-c", 'exec "$1" "$2" >&-', "sh", gd02NetExe, `127.0.0.1:${port}`], {
+              stdio: ["ignore", "ignore", "pipe"],
+            });
+            let stderr = "";
+            const timer = setTimeout(() => {
+              child.kill("SIGKILL");
+              rejectPromise(new Error(`GD02 net child timed out; stderr=${stderr}`));
+            }, 15_000);
+            child.stderr.on("data", c => { stderr += c.toString("utf8"); });
+            child.on("error", err => { clearTimeout(timer); rejectPromise(err); });
+            child.on("close", (code, signal) => { clearTimeout(timer); resolvePromise({ code, signal, stderr }); });
+          });
+          assert.equal(netClosed.code, 0, `signal=${netClosed.signal} ${netClosed.stderr}`);
+          let receiveTimer;
+          await Promise.race([
+            allReceived,
+            new Promise((_, reject) => {
+              receiveTimer = setTimeout(() => reject(new Error("GD02 net server timed out waiting for socket close")), 5_000);
+            }),
+          ]).finally(() => clearTimeout(receiveTimer));
+          assert.equal(netClosed.stderr, "no standard output\n");
+          assert.equal(received, "HELLO");
+        } finally {
+          if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+          for (const socket of sockets) socket.destroy();
+          await stop(server).catch(() => {});
+        }
+      } finally {
+        rmSync(gd02NetDir, { recursive: true, force: true });
+      }
+      console.log("Net portable: GD02 closed stdout does not capture Net.connect traffic");
+    }
+
     console.log("Net portable: connect, accept (after a reset too), read, write, datagrams (to a closed port too), timeouts, closing, E24 BufIo, and E26 send_file passed at -O0 and -O3");
   }
 

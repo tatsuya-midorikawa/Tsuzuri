@@ -46,6 +46,9 @@ static int tz_io_absent(int fd) {
     intptr_t handle = _get_osfhandle(fd); /* under tz_io_quiet: a closed descriptor gives -1 and EBADF */
     return handle == -2 || (handle == -1 && errno == EBADF); /* -2 is _NO_CONSOLE_FILENO: no handle at startup */
 #else
+#if defined(TZ_STD_RESERVE)
+    if (fd >= 0 && fd <= 2 && (tz_std_absent & (1 << fd))) return 1;
+#endif
     int saved = errno;
     int absent = fcntl(fd, F_GETFD) == -1 && errno == EBADF;
     errno = saved;
@@ -57,7 +60,12 @@ extern void *tsuzuri_alloc(int64_t size);
 extern void tsuzuri_free(void *pointer);
 
 /* GD01: match trap.c / tzroutine.c so final line allocation uses the non-longjmping tracked
- * allocator inside trap boundaries (allowing malloc'd line buffers to be freed before trapping). */
+ * allocator inside trap boundaries (allowing malloc'd line buffers to be freed before trapping).
+ * When TZ_NO_BLOCKING_HOOKS is set without trap.c in the unit (PM17/PM22), omit the weak table
+ * so Mach-O does not emit a file-backed __DATA,__data section. */
+#if defined(TZ_NO_BLOCKING_HOOKS) && !defined(TSUZURI_TRAP_HOOKS_DEFINED)
+#define TZ_IO_ALLOCATE(length) tsuzuri_alloc(length)
+#else
 #if defined(_WIN32)
 #ifndef TSUZURI_TRAP_HOOKS_DEFINED
 #define TSUZURI_TRAP_HOOKS_DEFINED
@@ -83,6 +91,10 @@ struct tz_trap_hooks {
 };
 __attribute__((weak, visibility("hidden"))) struct tz_trap_hooks tsuzuri_trap_hooks;
 #endif
+#endif
+#define TZ_IO_ALLOCATE(length)                                                                   \
+    (tsuzuri_trap_hooks.allocate ? tsuzuri_trap_hooks.allocate((size_t)(length))                 \
+                                 : tsuzuri_alloc(length))
 #endif
 
 struct tz_io_buffer {
@@ -200,9 +212,7 @@ static int32_t tz_io_read_line_inner(struct tz_io_buffer *output) {
         if (on_heap) free(buf);
         return 0;
     }
-    unsigned char *result = tsuzuri_trap_hooks.allocate
-        ? (unsigned char *)tsuzuri_trap_hooks.allocate((size_t)length)
-        : (unsigned char *)tsuzuri_alloc(length);
+    unsigned char *result = (unsigned char *)TZ_IO_ALLOCATE(length);
     if (!result) {
         if (on_heap) free(buf);
         (void)tsuzuri_alloc(INT64_MAX);

@@ -594,6 +594,151 @@ do! IO.eputs (match r with | Result.Error IO.Unavailable -> "unavailable" | _ ->
       const dbgClosedExe = join(probeRoot, `dbg-closed${optimization}.bin`);
       execute(compiler, ["build", probeSource, optimization, "-o", dbgClosedExe]);
       assert.notEqual(execute("sh", ["-c", 'exec "$1" 2>&-', "sh", dbgClosedExe], {}, false).status, 0);
+
+      // GD02: closed standard descriptors 0..=2 must remain unavailable even after opening files.
+      const gd02Dir = mkdtempSync(join(tmpdir(), "tsuzuri-io-gd02-"));
+      try {
+        const writeAndCheck = (name, code, redir, expectOk = true) => {
+          const dir = join(gd02Dir, name);
+          mkdirSync(dir, { recursive: true });
+          const src = join(dir, "Main.tz");
+          const exe = join(dir, `app${optimization}.bin`);
+          writeFileSync(src, code);
+          execute(compiler, ["build", src, optimization, "-o", exe]);
+          return { dir, src, exe, res: execute("sh", ["-c", `exec "$1" ${redir}`, "sh", exe], { cwd: dir }, expectOk) };
+        };
+
+        // Reproducer: >&- with File.open before IO.try_puts.
+        const repro = writeAndCheck("repro", `def main :: unit -> i32 = \\() ->
+    let! opened = File.open "data.txt" File.Write
+    let file = Result.get opened
+    let! logged = IO.try_puts "log: started"
+    let! _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
+    let! _ = File.close file
+    do! IO.eputs (match logged with
+        | Result.Ok _ -> "logged"
+        | Result.Error IO.Unavailable -> "no standard output"
+        | Result.Error _ -> "failed")
+    0
+`, ">&-");
+        assert.equal(repro.res.stderr, "no standard output\n");
+        assert.equal(readFileSync(join(repro.dir, "data.txt"), "utf8"), "DATA\n");
+        const reproOpen = execute(repro.exe, [], { cwd: repro.dir });
+        assert.equal(reproOpen.stdout, "log: started\n");
+        assert.equal(reproOpen.stderr, "logged\n");
+
+        // Object emission must not include tz_std_reserve (descriptors belong to the host).
+        const reproObj = join(repro.dir, "repro.o");
+        execute(compiler, ["build", repro.src, optimization, "--emit", "object", "-o", reproObj]);
+        assert.ok(!readFileSync(reproObj).includes(Buffer.from("tz_std_reserve")), "object must not contain tz_std_reserve");
+
+        // Row 1: <&- with File.open before IO.try_gets.
+        const row1Dir = join(gd02Dir, "row1data");
+        mkdirSync(row1Dir, { recursive: true });
+        writeFileSync(join(row1Dir, "secret.txt"), "SECRET\n");
+        const row1Src = join(row1Dir, "Main.tz");
+        const row1Exe = join(row1Dir, `app${optimization}.bin`);
+        writeFileSync(row1Src, `def main :: unit -> i32 = \\() ->
+    let! opened = File.open "secret.txt" File.Read
+    let _file = Result.get opened
+    let! got = IO.try_gets ()
+    do! IO.eputs (match got with
+        | Result.Ok _ -> "read"
+        | Result.Error IO.Unavailable -> "unavailable"
+        | Result.Error _ -> "failed")
+    0
+`);
+        execute(compiler, ["build", row1Src, optimization, "-o", row1Exe]);
+        assert.equal(execute("sh", ["-c", 'exec "$1" <&-', "sh", row1Exe], { cwd: row1Dir }).stderr, "unavailable\n");
+
+        // Row 2: 2>&- with File.open before IO.try_eputs and Debug.print.
+        const row2a = writeAndCheck("row2a", `def main :: unit -> i32 = \\() ->
+    let! opened = File.open "data.txt" File.Write
+    let file = Result.get opened
+    let! logged = IO.try_eputs "warning"
+    let! _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
+    let! _ = File.close file
+    do! IO.puts (match logged with
+        | Result.Ok _ -> "logged"
+        | Result.Error IO.Unavailable -> "unavailable"
+        | Result.Error _ -> "failed")
+    0
+`, "2>&-");
+        assert.equal(row2a.res.stdout, "unavailable\n");
+        assert.equal(readFileSync(join(row2a.dir, "data.txt"), "utf8"), "DATA\n");
+
+        const row2b = writeAndCheck("row2b", `def main :: unit -> i32 = \\() ->
+    let! opened = File.open "data.txt" File.Write
+    let file = Result.get opened
+    let msg = "debug"
+    Debug.print (ref msg)
+    let! _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
+    let! _ = File.close file
+    0
+`, "2>&-", false);
+        assert.notEqual(row2b.res.status, 0);
+        assert.ok(!readFileSync(join(row2b.dir, "data.txt"), "utf8").includes("debug"));
+
+        // Row 3: >&- with File.open before File.write_slice (File.stdout ()).
+        const row3 = writeAndCheck("row3", `def main :: unit -> i32 = \\() ->
+    let! opened = File.open "data.txt" File.Write
+    let file = Result.get opened
+    let msg = Utf8String.to_bytes u8"log: started\\n"
+    let res = File.write_slice (File.stdout ()) (ref msg)
+    let! _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
+    let! _ = File.close file
+    do! IO.eputs (match res with
+        | Result.Ok () -> "ok"
+        | Result.Error e -> Os.message (ref e))
+    0
+`, ">&-");
+        assert.equal(row3.res.stderr, "other (os error 9)\n");
+        assert.equal(readFileSync(join(row3.dir, "data.txt"), "utf8"), "DATA\n");
+
+        // Row 5: >&- with IO.try_puts before File.open and File.write without closing.
+        const row5 = writeAndCheck("row5", `def main :: unit -> i32 = \\() ->
+    let! logged = IO.try_puts "log: started"
+    let! opened = File.open "data.txt" File.Write
+    let file = Result.get opened
+    let! _ = File.write file (Utf8String.to_bytes u8"DATA\\n")
+    do! IO.eputs (match logged with
+        | Result.Ok _ -> "logged"
+        | Result.Error IO.Unavailable -> "no standard output"
+        | Result.Error _ -> "failed")
+    0
+`, ">&-");
+        assert.equal(row5.res.stderr, "no standard output\n");
+        assert.equal(readFileSync(join(row5.dir, "data.txt"), "utf8"), "DATA\n");
+
+        // Closed standard handles with nothing opened beforehand: empty write_slice, 1-byte write_slice, flush, read.
+        const stdChecks = writeAndCheck("stdchecks", `def fmt :: own Result<unit, Os.Error> -> string = \\r ->
+    match r with
+    | Result.Ok () -> "ok"
+    | Result.Error e -> Os.message (ref e)
+
+def main :: unit -> i32 = \\() ->
+    let empty: [ubyte] = []
+    let one: [ubyte] = [65ubyte]
+    let e_res = File.write_slice (File.stdout ()) (ref empty)
+    let o_res = File.write_slice (File.stdout ()) (ref one)
+    let! f_res = File.flush (File.stdout ())
+    do! IO.eputs $"{fmt e_res}|{fmt o_res}|{fmt f_res}"
+    0
+`, ">&-");
+        assert.equal(stdChecks.res.stderr, "other (os error 9)|other (os error 9)|other (os error 9)\n");
+
+        const stdinCheck = writeAndCheck("stdincheck", `def main :: unit -> i32 = \\() ->
+    let! r = File.read (File.stdin ()) 10
+    do! IO.eputs (match r with
+        | Result.Ok _ -> "ok"
+        | Result.Error e -> Os.message (ref e))
+    0
+`, "<&-");
+        assert.equal(stdinCheck.res.stderr, "other (os error 9)\n");
+      } finally {
+        rmSync(gd02Dir, { recursive: true, force: true });
+      }
+      console.log(`IO: GD02 closed std descriptor reservation at ${optimization} passed`);
     }
     const wasm = join(root, `errors${optimization}.wasm`);
     execute(compiler, ["build", source, "--target", "wasm32", optimization, "-o", wasm]);
