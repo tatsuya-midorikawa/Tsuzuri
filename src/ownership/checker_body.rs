@@ -2726,7 +2726,11 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let value = self.eval(reference, Use::Read, live);
                 let holder_via = std::mem::replace(&mut self.last_read_via, outer_via);
                 let value = value?;
-                let mut places = Vec::new();
+                let mut places: Vec<(Place, BTreeSet<usize>)> = Vec::new();
+                // PR87: merge shared loans that share `loan_key`, `view`, and the set of
+                // exclusive borrows on `via`, keeping the first entry's position and uniting
+                // `via` so chained calls over borrowed arguments do not multiply duplicate loans.
+                let mut merged_shared: BTreeMap<_, usize> = BTreeMap::new();
                 // A34 (`loopplace`) / GD63 (A): only loans in `value.stored` represent borrows
                 // stored into cells reached through a reference (`store_hidden_except`), not
                 // targets the reference itself points at (including `read_places` loans in
@@ -2743,6 +2747,24 @@ impl<'a, 'run> Checker<'a, 'run> {
                     let mut via = loan.parents.clone();
                     via.insert(*id);
                     via.extend(holder_via.iter().copied());
+                    if !loan.mutable {
+                        let key = self.loan_key(
+                            *id,
+                            value.through.contains(id),
+                            value.stored.contains(id),
+                        );
+                        let exclusive_via: Vec<usize> = via
+                            .iter()
+                            .copied()
+                            .filter(|v| self.loans[*v].mutable)
+                            .collect();
+                        let merge_key = (key, loan.view.clone(), exclusive_via);
+                        if let Some(&index) = merged_shared.get(&merge_key) {
+                            places[index].1.extend(via);
+                            continue;
+                        }
+                        merged_shared.insert(merge_key, places.len());
+                    }
                     places.push((loan.place.clone(), via));
                 }
                 if places.is_empty() {

@@ -33,7 +33,7 @@ const LOAN_DIRECT_SHARE: u8 = 128;
 /// then gives their places too, so each iteration borrows places one field deeper, and the loans
 /// that an iteration makes grow without end: about twice those of the one before, three times
 /// through a choice between reborrows, and by 1.2 to 1.6 times when the borrow passes through two
-/// to nine locals before the store, after one more loan per iteration for about as many iterations
+/// to 13 locals before the store, after one more loan per iteration for about as many iterations
 /// as there are locals. Each doubling makes an iteration take about four times as long, and the
 /// state that the loop carries makes each iteration of a loop inside it longer too, so the check
 /// would not reach the limit of the iterations in practical time. Three stops end such checks with
@@ -152,11 +152,12 @@ pub(super) const LOOP_GROWING_ITERATIONS: usize = 24;
 /// stops have: a body that makes many of them takes long enough per iteration that 24 iterations
 /// would take seconds (a body of 1000 borrows and 40 locals that pass the borrow on took about 5
 /// seconds for 32), and this stops it after a third of that. A body of many statements that make
-/// few loans takes as long per iteration but runs all 24. A loop that copies a reference along 9 or
-/// more locals and makes more than 200 loans per iteration stops too. `tests/loop_growth.rs`
-/// checks settling corpus loops that exceed one eighth of the loan threshold against half of the
-/// iteration limit.
-pub(super) const LOOP_GROWING_LARGE: (usize, usize) = (8, 200);
+/// few loans takes as long per iteration but runs all 24. A loop that copies a reference along 13
+/// or more locals and makes more than 200 loans per iteration stops too. (Raised from 8 to 12 in
+/// PR87 so deduplicated 10-stage settling loops with `Arc.get` workarounds stay accepted.)
+/// `tests/loop_growth.rs` checks settling corpus loops that exceed one eighth of the loan
+/// threshold against half of the iteration limit.
+pub(super) const LOOP_GROWING_LARGE: (usize, usize) = (12, 200);
 
 /// A31: how many iterations in a row that did not settle may each leave the loop's state holding
 /// more loans than the one before it, and more of them than that one added
@@ -840,7 +841,12 @@ impl<'a> Checker<'a, '_> {
 
     /// The `LoanKey` of `loan`, held as what the holder read through a reference parameter when
     /// `through`, and stored into a cell behind a reference when `stored`.
-    fn loan_key(&self, loan: usize, through: bool, stored: bool) -> LoanKey {
+    pub(in crate::ownership) fn loan_key(
+        &self,
+        loan: usize,
+        through: bool,
+        stored: bool,
+    ) -> LoanKey {
         let held = &self.loans[loan];
         let mut flags = 0;
         for (set, flag) in [
