@@ -471,14 +471,10 @@ struct Parser<'a> {
     /// Every `dyn` type parsed so far, for `Program::dyn_types` (A14).
     dyn_types: Vec<TypeExpr>,
     /// Whether an anonymous union type or a type test pattern was parsed, for
-    /// `Program::uses_anonymous_unions` (A24). Only `own_type_ahead` and `annotation_end` parse
-    /// speculatively, on probes that they drop (`probe`), so the flag never comes from text that
+    /// `Program::uses_anonymous_unions` (A24). Only `own_type_ahead` parses
+    /// speculatively, on a probe that it drops (`probe`), so the flag never comes from text that
     /// is not a type or a pattern.
     uses_anonymous_unions: bool,
-    /// The index of the token after the last `:` and `?` written together, 0 without one (A24):
-    /// `type_test_ahead` finds a type test only before it, so from there on it answers at once,
-    /// and it reads the types of annotations (`annotation_end`) only in a source that writes one.
-    type_tests_end: usize,
     /// The token where the body of the top-level function being parsed starts, the only place
     /// where its contract lines may begin (A21). An explicit lambda moves it to its own body.
     contract_site: Option<usize>,
@@ -578,14 +574,6 @@ impl<'a> Parser<'a> {
             pending_statement: None,
             dyn_types: Vec::new(),
             uses_anonymous_unions: false,
-            type_tests_end: tokens
-                .windows(2)
-                .rposition(|pair| {
-                    pair[0].kind == TokenKind::Colon
-                        && pair[1].kind == TokenKind::Question
-                        && pair[0].span.end == pair[1].span.start
-                })
-                .map_or(0, |colon| colon + 1),
             contract_site: None,
             method_body: false,
             site_contracts: Vec::new(),
@@ -599,8 +587,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A copy of the parser for a read that is dropped afterwards (`own_type_ahead`,
-    /// `annotation_end`, `contract_clauses`): the position and every flag that steers the grammar,
-    /// but none of the
+    /// `contract_clauses`): the position and every flag that steers the grammar, but none of the
     /// records that only grow as the source is parsed (`noncanonical`, `dyn_types`,
     /// `active_patterns`, `site_contracts`, the pending statement). Reading a type consults none
     /// of them, and the probe's additions to them are dropped with it. A clone copied them, so a
@@ -641,7 +628,6 @@ impl<'a> Parser<'a> {
             pending_statement: None,
             dyn_types: Vec::new(),
             uses_anonymous_unions: self.uses_anonymous_unions,
-            type_tests_end: self.type_tests_end,
             contract_site: self.contract_site,
             method_body: self.method_body,
             site_contracts: Vec::new(),
@@ -9952,8 +9938,8 @@ mod tests {
     /// copied every `dyn` type parsed so far, so a source with many annotated patterns, many
     /// `dyn` types and a type test at its end parsed in quadratic time. By hand: each of the 40
     /// Each `own` before a type is probed once by `own_type_ahead` (41); the 80 probes that
-    /// `type_test_ahead` previously ran on each arm's annotations in `grouped_pattern` are gone
-    /// (GA80). At the 40th arm, 79 `dyn` types and the noncanonical `&i64` are already parsed.
+    /// `type_test_ahead` previously ran on each arm's annotations were removed (GA80, GC27).
+    /// At the 40th arm, 79 `dyn` types and the noncanonical `&i64` are already parsed.
     /// The parse itself is unchanged: 80 `dyn` types and a type test.
     #[test]
     fn probes_carry_no_records() {

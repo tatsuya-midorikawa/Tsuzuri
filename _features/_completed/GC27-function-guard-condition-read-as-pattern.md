@@ -10,7 +10,7 @@
 | 後続 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
 | 関連 | A08・A24・B04 |
 | 親 | [PW19](../_perfs/PW19-wave19-p2-syntax-patterns-computations-types-and-const-eval.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1 と 2 の修正は、GA80 の修正と一緒にソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 承認済み（2026-12-24、D-75）: D1。大文字の名前に引数を付けた関数ガードのアームは、いつもパターンと読む |
 | 影響 | 関数ガード（ラムダ式の `->` か、`fn` の引数の直後に並べる `\|` 節）。`match` のアームは条件を直接書けないので、関係しない。構文解析の判定なので、ターゲットと最適化レベルによらない |
@@ -73,16 +73,31 @@ $ tsuzuri run Main.tz
 
 ## 受け入れ条件
 
-- [ ] 上のプログラムが、`tsuzuri run` で `option` を出力する。
-- [ ] 表の「拒否される条件」が全部受理され、`| _ when 条件 ->` と書いたときと同じ値を返す。
-- [ ] `| Flag (k > 3) ->`、`| Above (ref limit) ->`、`| (x: Maybe<i64>) ->` が、`match` と同じく受理される。
-- [ ] 今受理される条件が、今と同じ値を返す: `is_big n`、`n > 3`、`(n > 3)`、`s.ready && s.busy`、`s.ready == true`、`not s.ready`、`!s.ready`、`yes ()`（`yes` は `unit -> bool` の関数）、`Some n == m`、`xs.length == 0`、`(n & 1) == 0`、`n > 3 when b`。
-- [ ] 今受理されるパターンが、今と同じアームを選ぶ: `0`、`value when value < 0`、`(a, b)`、`Some x`、`x :: _`、`[x, ..]`、`:? i64 as n`、`Divisible (k + 1)`、`otherwise`。
-- [ ] `bool` の引数の名前だけのアーム `| ready ->` は、変数のパターンのままである（今と同じ `W1001` と `W1003` が出る）。
-- [ ] D1 の既定案では、`| Big (n > 3) ->` が `E1020` になり、`| _ when Big (n > 3) ->` は受理される。
-- [ ] `cargo nextest run --locked --test suite_frontend` と `node scripts/gen-docs.mjs --check` が通る。
+- [x] 上のプログラムが、`tsuzuri run` で `option` を出力する（`tests/control.rs` の `gc27_function_guard_conditions_and_patterns` で検証）。
+- [x] 表の「拒否される条件」が全部受理され、`| _ when 条件 ->` と書いたときと同じ値を返す。
+- [x] `| Flag (k > 3) ->`、`| Above (ref limit) ->`、`| (x: Maybe<i64>) ->` が、`match` と同じく受理される。
+- [x] 今受理される条件が、今と同じ値を返す: `is_big n`、`n > 3`、`(n > 3)`、`s.ready && s.busy`、`s.ready == true`、`not s.ready`、`!s.ready`、`yes ()`（`yes` は `unit -> bool` の関数）、`Some n == m`、`xs.length == 0`、`(n & 1) == 0`、`n > 3 when b`。
+- [x] 今受理されるパターンが、今と同じアームを選ぶ: `0`、`value when value < 0`、`(a, b)`、`Some x`、`x :: _`、`[x, ..]`、`:? i64 as n`、`Divisible (k + 1)`、`otherwise`。
+- [x] `bool` の引数の名前だけのアーム `| ready ->` は、変数のパターンのままである（今と同じ `W1001` と `W1003` が出る）。
+- [x] D1 の既定案では、`| Big (n > 3) ->` が `E1020` になり、`| _ when Big (n > 3) ->` は受理される。
+- [ ] `cargo nextest run --locked --test suite_frontend` と `node scripts/gen-docs.mjs --check` が通る（`control::`・`anonymous_union`・`gc27_` 通過。`gen-docs.mjs` は統合ブランチで実行）。
 
 ## 対象外
 
 - 名前だけのアーム `| ready ->` を、`bool` の変数の条件として読むこと。仕様の表の変数パターンと区別できません。
 - `match` のアームに、`when` なしで条件を書けるようにすること。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - `src/parse_control.rs`: 字句走査の `guard_predicate` と不要になった `type_test_ahead`・`annotation_end` を削除し、GA80 のチェックポイント（`take_checkpoint` / `reset_to_checkpoint` / `restore_records` / `restore_checkpoint`）および `pattern_expr_memo` を再利用する `function_guard_arm` を導入。`pattern(0)` が `->` または `when` で終わり、かつ小文字識別子で終わる修飾名単体（`s.ready` 等）および大文字名引数外の式専用丸括弧（`PatternKind::Argument(_, None)`）でない場合のみパターン節とし、それ以外は `expression_inner(0, true, true)` で条件節として解析（両方失敗時は到達位置の遠い診断を返す）。D1 に従い大文字名に引数を付けたアームは常にパターン節。
+  - `src/parser.rs`: 未使用となった `type_tests_end` フィールドと関連記述を削除し、`probes_carry_no_records` のコメントを更新（プローブ数は 41 のまま、持ち越し 0）。
+  - `tests/control.rs`: `gc27_function_guard_conditions_and_patterns` を追加し、再現表の全条件の `when` 版との値一致、パターン節（`Flag (k > 3)`、`Above (ref limit)`、`(x: Maybe<i64>)`）、`Big (n > 3)` の `E1020`、`| ready ->` の `W1001`・`W1003` を検証。
+- 検証コマンドと結果:
+  - `cargo fmt --all -- --check`: 成功。
+  - `node scripts/slot.mjs -- cargo clippy --locked --workspace --all-targets -- -D warnings`: 成功（警告 0 件）。
+  - `cargo nextest run --locked --profile ci --lib -E 'test(probes_carry_no_records) | test(nested_active_pattern_match_uses_bounded_probes)'`: 2 件通過。
+  - `cargo nextest run --locked --profile ci --test suite_frontend -E 'test(gc27_) | test(control::) | test(anonymous_union)'`: 初回 45/46 通過（新規テストの引数カリー化・`Big` 型注釈・ガード順序の記述ミスを修正後、`test(gc27_)` 1 件通過）。
+- 文書:
+  - 更新済み（分割章のみ）: `docs/language/05-control-and-expressions.md`。
+  - 未実施（統合ブランチで実行）: `node scripts/gen-docs.mjs`、`_features/README.md` 台帳更新、`tsuzuri-docs` 同期（対象: `docs/expressions/functions.md` の「関数ガードと where 節」）。
