@@ -301,6 +301,10 @@ struct State<'a> {
     /// the owner (`Checker::same_block_loan`), which outlives the local while the owner holds it. A
     /// join keeps what both paths agree on.
     block_shares: BTreeMap<usize, BTreeSet<usize>>,
+    /// GD42 B: locals whose non-empty loans were cleared by `retain_live_loans` because they were
+    /// dead. Reading through one of these still reports `E1013`, distinguishing a liveness bug from
+    /// an empty reference extracted from `None` / `Error` / an empty collection.
+    cleared: BTreeSet<usize>,
 }
 
 impl State<'_> {
@@ -322,6 +326,7 @@ impl State<'_> {
             && self.kept_elsewhere == other.kept_elsewhere
             && self.contents_elsewhere == other.contents_elsewhere
             && self.block_shares == other.block_shares
+            && self.cleared == other.cleared
     }
 }
 
@@ -4020,6 +4025,254 @@ fn uses(expression: &TypedExpr, ids: &mut BTreeSet<usize>) {
                 Ok(())
             })
             .expect("collecting uses cannot fail"),
+    }
+}
+
+/// GD42 A: updates `live` (locals live after `expression`) to locals live before `expression`,
+/// walking sub-expressions in reverse evaluation order. Whole-local assignments remove the target
+/// before walking the RHS; loops and `try` conservatively union all uses without killing targets.
+fn live_before(module: &CheckedModule, expression: &TypedExpr, live: &mut BTreeSet<usize>) {
+    match &expression.kind {
+        E::Local(id) => {
+            live.insert(*id);
+        }
+        E::Lambda(lam) => {
+            live.extend(lam.captures.iter().map(|local| local.id));
+        }
+        E::Assign(place, value) => {
+            if let E::Local(id) = place.kind {
+                live.remove(&id);
+            } else {
+                live_before(module, place, live);
+            }
+            live_before(module, value, live);
+        }
+        E::Block { bindings, result } => {
+            live_before(module, result, live);
+            for (local, value) in bindings.iter().rev() {
+                live.remove(&local.id);
+                live_before(module, value, live);
+            }
+        }
+        E::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => {
+            let mut then_live = live.clone();
+            live_before(module, then_branch, &mut then_live);
+            live_before(module, else_branch, live);
+            live.extend(then_live);
+            live_before(module, condition, live);
+        }
+        E::Match(m) => {
+            live_before_match_arms(module, m.local.id, &m.arms, live);
+            live_before(module, &m.value, live);
+        }
+        E::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {
+            let mut right_live = live.clone();
+            live_before(module, right, &mut right_live);
+            live.extend(right_live);
+            live_before(module, left, live);
+        }
+        E::Binary(_, left, right) | E::Index(left, right) => {
+            live_before(module, right, live);
+            live_before(module, left, live);
+        }
+        E::Call(callee, arguments) => {
+            for argument in arguments.iter().rev() {
+                live_before(module, argument, live);
+            }
+            // A38 / NC20: `index_base_guard` reads the base argument before evaluating argument 0,
+            // so keep locals referenced by the base alive across key/RHS assignments.
+            if let Some(id) = known_callee(module, callee)
+                && let Some(index_method) = module.functions[id].origin.index_method
+                && arguments.len() > index_method.base_param_index()
+            {
+                uses(&arguments[index_method.base_param_index()], live);
+            }
+            live_before(module, callee, live);
+        }
+        E::Record(fields) => {
+            for (_, field) in fields.iter().rev() {
+                live_before(module, field, live);
+            }
+        }
+        E::RecordUpdate { base, fields } => {
+            if !Checker::is_place(base) {
+                for (_, field) in fields.iter().rev() {
+                    live_before(module, field, live);
+                }
+                live_before(module, base, live);
+            } else {
+                uses(base, live);
+                for (_, field) in fields.iter().rev() {
+                    live_before(module, field, live);
+                }
+            }
+        }
+        E::Closure(_, elements)
+        | E::Array(elements)
+        | E::List(elements)
+        | E::Tuple(elements)
+        | E::HostCall(_, elements)
+        | E::StructuralCompare(_, elements)
+        | E::StructuralHash(elements)
+        | E::StructuralDisplay(elements)
+        | E::Parallel(_, elements) => {
+            for element in elements.iter().rev() {
+                live_before(module, element, live);
+            }
+        }
+        E::Interpolated(interpolation) => {
+            for hole in interpolation.holes.iter().rev() {
+                live_before(module, &hole.operand, live);
+            }
+        }
+        E::NewArray(length, initializer) | E::NewList(length, initializer) => {
+            live_before(module, initializer, live);
+            live_before(module, length, live);
+        }
+        E::Slice { value, start, end } => {
+            for bound in start.iter().chain(end).rev() {
+                live_before(module, bound, live);
+            }
+            live_before(module, value, live);
+        }
+        E::ForRange(fr) => {
+            uses(&fr.body, live);
+            live.remove(&fr.local.id);
+            live_before(module, &fr.finish, live);
+            live_before(module, &fr.step, live);
+            live_before(module, &fr.start, live);
+        }
+        E::ForEach(fe) => {
+            uses(&fe.body, live);
+            live.remove(&fe.local.id);
+            live.remove(&fe.owner.id);
+            live_before(module, &fe.source, live);
+        }
+        // Loops and `try` bodies keep every local used anywhere inside them live conservatively.
+        E::While { .. } | E::Try(_) | E::SelectWait(_) => {
+            uses(expression, live);
+        }
+        _ => {
+            let mut children = Vec::new();
+            expression
+                .try_for_each_child(&mut |child| {
+                    children.push(child);
+                    Ok(())
+                })
+                .expect("collecting children cannot fail");
+            for child in children.into_iter().rev() {
+                live_before(module, child, live);
+            }
+        }
+    }
+}
+
+fn live_before_match_arms(
+    module: &CheckedModule,
+    subject_id: usize,
+    arms: &[crate::check::TypedMatchArm],
+    live: &mut BTreeSet<usize>,
+) {
+    let mut branch_live = BTreeSet::new();
+    for arm in arms {
+        let mut arm_live = live.clone();
+        live_before(module, &arm.body, &mut arm_live);
+        if let Some(guard) = &arm.guard {
+            let mut guard_live = live.clone();
+            guard_live.extend(arm_live.iter().copied());
+            live_before(module, guard, &mut guard_live);
+            arm_live = guard_live;
+        }
+        let body_and_guard = arm_live;
+        if arm.alternatives.is_empty() {
+            branch_live.extend(body_and_guard);
+        } else {
+            for alternative in &arm.alternatives {
+                let mut alt_live = body_and_guard.clone();
+                for (local, projection) in alternative.bindings.iter().rev() {
+                    alt_live.remove(&local.id);
+                    uses(projection, &mut alt_live);
+                }
+                for step in alternative.steps.iter().rev() {
+                    match step {
+                        crate::check::PatternStep::Bind(local, expr) => {
+                            alt_live.remove(&local.id);
+                            live_before(module, expr, &mut alt_live);
+                        }
+                        crate::check::PatternStep::Test(cond) => {
+                            live_before(module, cond, &mut alt_live)
+                        }
+                    }
+                }
+                branch_live.extend(alt_live);
+            }
+        }
+    }
+    branch_live.remove(&subject_id);
+    *live = branch_live;
+}
+
+/// Computes `(before_part[i], after_part[i])` for parts evaluated left to right with `live`
+/// surviving after the final part.
+fn part_liveness<'e>(
+    module: &CheckedModule,
+    parts: impl DoubleEndedIterator<Item = &'e TypedExpr> + ExactSizeIterator,
+    live: &BTreeSet<usize>,
+) -> Vec<(BTreeSet<usize>, BTreeSet<usize>)> {
+    let mut result = vec![(BTreeSet::new(), BTreeSet::new()); parts.len()];
+    let mut cursor = live.clone();
+    for (index, part) in parts.enumerate().rev() {
+        let after = cursor.clone();
+        live_before(module, part, &mut cursor);
+        result[index] = (cursor.clone(), after);
+    }
+    result
+}
+
+/// Collects locals that appear as the whole-local LHS of `E::Assign(E::Local(id), _)` outside
+/// loops, `try`, and nested lambdas.
+fn collect_whole_assigns(expression: &TypedExpr, out: &mut BTreeSet<usize>) {
+    match &expression.kind {
+        E::Assign(place, value) => {
+            if let E::Local(id) = place.kind {
+                out.insert(id);
+            }
+            collect_whole_assigns(place, out);
+            collect_whole_assigns(value, out);
+        }
+        E::While { .. }
+        | E::ForRange(_)
+        | E::ForEach(_)
+        | E::Try(_)
+        | E::Lambda(_)
+        | E::Closure(..)
+        | E::SelectWait(_) => {}
+        _ => expression
+            .try_for_each_child(&mut |child| {
+                collect_whole_assigns(child, out);
+                Ok(())
+            })
+            .expect("collecting assignments cannot fail"),
+    }
+}
+
+fn place_root(expr: &TypedExpr) -> Option<usize> {
+    let mut cur = expr;
+    loop {
+        match &cur.kind {
+            E::Local(id) => return Some(*id),
+            E::Field(inner, _)
+            | E::UnionPayload { value: inner, .. }
+            | E::Index(inner, _)
+            | E::ListTail(inner, _)
+            | E::Dereference(inner)
+            | E::ReferenceOperand(inner) => cur = inner,
+            _ => return None,
+        }
     }
 }
 

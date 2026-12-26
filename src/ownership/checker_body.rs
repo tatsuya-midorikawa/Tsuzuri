@@ -115,12 +115,22 @@ impl<'a, 'run> Checker<'a, 'run> {
         live: &BTreeSet<usize>,
     ) -> Result<(Value, Vec<Value>), Diagnostic> {
         let (callee, arguments) = piped_application(right);
-        let mut during = live.clone();
-        uses(right, &mut during);
+        let arg_lives = part_liveness(self.module, arguments.iter(), live);
+        let after_callee = arg_lives.first().map_or(live, |(before, _)| before);
         let start = self.held.len();
-        let mut result = self.eval(callee, Use::Consume, &during)?;
+        let mut pinned = BTreeSet::new();
+        let mut result = self.eval(callee, Use::Consume, after_callee)?;
+        if !result.loans.is_empty() {
+            uses(callee, &mut pinned);
+        }
         self.held.push(result.clone());
         for (index, argument) in arguments.iter().enumerate() {
+            let (before, after) = &arg_lives[index];
+            let mut step_before = before.clone();
+            step_before.extend(pinned.iter().copied());
+            self.retain_after_part(&step_before);
+            let mut step_after = after.clone();
+            step_after.extend(pinned.iter().copied());
             let mark = self.events.as_ref().map_or(0, |events| events.len());
             self.approved_exclusive_callback = super::call_facts::user_serial_callback_arity(
                 self.module,
@@ -128,9 +138,17 @@ impl<'a, 'run> Checker<'a, 'run> {
                 id,
                 index,
             );
-            let value = self.eval(argument, Use::Consume, &during)?;
+            let value = self.eval(argument, Use::Consume, &step_after)?;
             self.approved_exclusive_callback = None;
             self.event_targets(mark, argument.span, callee);
+            if !value.loans.is_empty()
+                || matches!(
+                    &argument.kind,
+                    E::BorrowOperand(inner) if inner.ty.carries_loans(&self.module.types())
+                )
+            {
+                uses(argument, &mut pinned);
+            }
             if !self.facts.temporary(id, index) {
                 result.absorb(&value);
             }
@@ -1115,7 +1133,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         &mut self,
         expression: &TypedExpr,
         live: &BTreeSet<usize>,
-        during: &BTreeSet<usize>,
+        _during: &BTreeSet<usize>,
     ) -> Result<Value, Diagnostic> {
         let module = self.module;
         let (base, fields) = match &expression.kind {
@@ -1135,26 +1153,33 @@ impl<'a, 'run> Checker<'a, 'run> {
         let start = self.held.len();
         if let Some(base) = base.filter(|base| Self::is_place(base)) {
             let overwritten: BTreeSet<usize> = fields.iter().map(|(index, _)| *index).collect();
-            let mut updates = Vec::with_capacity(fields.len());
-            for (pos, (index, field)) in fields.iter().enumerate() {
-                let mut field_live = live.clone();
-                uses(base, &mut field_live);
-                for (_, remaining) in &fields[pos..] {
-                    uses(remaining, &mut field_live);
-                }
-                let value = self.eval(field, Use::Consume, &field_live)?;
-                self.held.push(value.clone());
-                let mut keep = live.clone();
-                uses(base, &mut keep);
-                for (_, remaining) in &fields[pos + 1..] {
-                    uses(remaining, &mut keep);
-                }
-                self.keep_for_drop(&mut keep);
-                self.retain_live_loans(&keep);
-                updates.push((*index, field, value));
-            }
             let mut after_fields = live.clone();
             uses(base, &mut after_fields);
+            let part_lives =
+                part_liveness(self.module, fields.iter().map(|(_, f)| f), &after_fields);
+            let mut pinned = BTreeSet::new();
+            let mut updates = Vec::with_capacity(fields.len());
+            for (pos, (index, field)) in fields.iter().enumerate() {
+                let (before, after) = &part_lives[pos];
+                if pos > 0 {
+                    let mut step_before = before.clone();
+                    step_before.extend(pinned.iter().copied());
+                    self.retain_after_part(&step_before);
+                }
+                let mut field_live = after.clone();
+                field_live.extend(pinned.iter().copied());
+                let value = self.eval(field, Use::Consume, &field_live)?;
+                if !value.loans.is_empty() {
+                    uses(field, &mut pinned);
+                }
+                self.held.push(value.clone());
+                updates.push((*index, field, value));
+            }
+            if !fields.is_empty() {
+                let mut keep = after_fields.clone();
+                keep.extend(pinned.iter().copied());
+                self.retain_after_part(&keep);
+            }
             let base_value =
                 self.read_record_update_base(base, &expression.ty, &overwritten, &after_fields)?;
             if let Some(slots) = slots.as_mut() {
@@ -1186,12 +1211,26 @@ impl<'a, 'run> Checker<'a, 'run> {
             result.regions = slots.map(Vec::into_boxed_slice);
             return Ok(result);
         }
-        let parts = base
+        let parts: Vec<(Option<usize>, &TypedExpr)> = base
             .map(|base| (None, base))
             .into_iter()
-            .chain(fields.iter().map(|(index, value)| (Some(*index), value)));
-        for (index, field) in parts {
-            let value = self.eval(field, Use::Consume, during)?;
+            .chain(fields.iter().map(|(index, value)| (Some(*index), value)))
+            .collect();
+        let part_lives = part_liveness(self.module, parts.iter().map(|(_, expr)| *expr), live);
+        let mut pinned = BTreeSet::new();
+        for (pos, (index, field)) in parts.iter().enumerate() {
+            let (before, after) = &part_lives[pos];
+            if pos > 0 {
+                let mut step_before = before.clone();
+                step_before.extend(pinned.iter().copied());
+                self.retain_after_part(&step_before);
+            }
+            let mut field_live = after.clone();
+            field_live.extend(pinned.iter().copied());
+            let value = self.eval(field, Use::Consume, &field_live)?;
+            if !value.loans.is_empty() {
+                uses(field, &mut pinned);
+            }
             if let (Some(slots), Some(field_regions)) = (slots.as_mut(), field_regions) {
                 match index {
                     None => {
@@ -1200,7 +1239,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         }
                     }
                     Some(index) => {
-                        let masks = &field_regions[index];
+                        let masks = &field_regions[*index];
                         if masks.len() >= 2 && masks.len() == self.region_count(&field.ty) {
                             for (inner, mask) in masks.iter().enumerate() {
                                 let loans = self.slot_loans(&value, &field.ty, 1 << inner);
@@ -1577,9 +1616,45 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
         for (id, (_, value)) in &mut self.state.locals {
             if !keep.contains(id) {
+                if !value.loans.is_empty() {
+                    self.state.cleared.insert(*id);
+                }
                 value.clear_loans();
             }
         }
+    }
+
+    /// GD42 A: keeps drop-observed owners live and releases loans of locals dead at `next_live`.
+    pub(in crate::ownership) fn retain_after_part(&mut self, next_live: &BTreeSet<usize>) {
+        let mut keep = next_live.clone();
+        self.keep_for_drop(&mut keep);
+        self.retain_live_loans(&keep);
+    }
+
+    /// GD42 B: whether reading `expression` traverses a local whose loans were cleared as dead.
+    fn reads_cleared(&self, expression: &TypedExpr) -> bool {
+        if self.state.cleared.is_empty() {
+            return false;
+        }
+        let mut cur = expression;
+        loop {
+            match &cur.kind {
+                E::Local(id) => return self.state.cleared.contains(id),
+                E::Field(inner, _)
+                | E::UnionPayload { value: inner, .. }
+                | E::Index(inner, _)
+                | E::ListTail(inner, _)
+                | E::Dereference(inner)
+                | E::ReferenceOperand(inner) => cur = inner,
+                _ => return false,
+            }
+        }
+    }
+
+    /// GD42 B: whether `expression`'s place root already has a reported error.
+    fn has_reported_root(&self, expression: &TypedExpr) -> bool {
+        !self.reported.is_empty()
+            && place_root(expression).is_some_and(|id| self.reported.contains(&id))
     }
 
     /// The `E1014` of moving the exclusive reference `value` while an active loan reborrows it.
@@ -2615,7 +2690,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                 ) =>
             {
                 let array_element = matches!(value.ty, Type::Array(_) | Type::FixedArray(..));
-                let mut places = self.place(value, live)?;
+                let mut value_live = live.clone();
+                uses(index, &mut value_live);
+                let mut places = self.place(value, &value_live)?;
                 let mut guard = Value::default();
                 for (place, via) in &places {
                     self.access(place, via, Use::Borrow, value.span)?;
@@ -2659,7 +2736,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                     places.push((loan.place.clone(), via));
                 }
                 if places.is_empty() {
-                    if matches!(reference.kind, E::Local(id) if self.reported.contains(&id)) {
+                    if matches!(reference.kind, E::Local(id) if self.reported.contains(&id))
+                        || !self.reads_cleared(reference)
+                    {
                         return Ok(places);
                     }
                     return Err(error(
@@ -8016,16 +8095,31 @@ impl<'a, 'run> Checker<'a, 'run> {
                 expression.span,
             ));
         }
+        if moving
+            && places.is_empty()
+            && !self.has_reported_root(expression)
+            && matches!(
+                expression.kind,
+                E::Dereference(_) | E::Field(..) | E::ListTail(..)
+            )
+        {
+            return Err(error(
+                DiagnosticKind::MoveOutOfReferenceBinding,
+                "cannot move a non-Copy value out of a reference",
+                expression.span,
+            ));
+        }
         let mut value = Value {
             closed_result: std::array::from_fn(|index| {
-                places.iter().all(|(place, _)| {
-                    place.fields.is_empty()
-                        && self
-                            .state
-                            .locals
-                            .get(&place.root)
-                            .is_some_and(|(_, value)| value.closed_result[index])
-                })
+                !places.is_empty()
+                    && places.iter().all(|(place, _)| {
+                        place.fields.is_empty()
+                            && self
+                                .state
+                                .locals
+                                .get(&place.root)
+                                .is_some_and(|(_, value)| value.closed_result[index])
+                    })
             }),
             ..Value::default()
         };
@@ -9015,6 +9109,32 @@ impl<'a, 'run> Checker<'a, 'run> {
         for (_, value) in bindings {
             count_uses(value, &mut future);
         }
+        let killed_after: Option<Vec<Vec<usize>>> =
+            if self.loop_flows.is_empty() && self.try_flows.is_empty() {
+                let mut assigned = BTreeSet::new();
+                for (_, value) in bindings {
+                    collect_whole_assigns(value, &mut assigned);
+                }
+                if assigned.is_empty() {
+                    None
+                } else {
+                    let mut cur = live.clone();
+                    live_before(self.module, tail, &mut cur);
+                    let mut killed = vec![Vec::new(); bindings.len()];
+                    for (index, (local, value)) in bindings.iter().enumerate().rev() {
+                        killed[index] = assigned
+                            .iter()
+                            .copied()
+                            .filter(|id| !cur.contains(id))
+                            .collect();
+                        cur.remove(&local.id);
+                        live_before(self.module, value, &mut cur);
+                    }
+                    Some(killed)
+                }
+            } else {
+                None
+            };
         let compound_block_meta = self
             .module
             .compound_assigns
@@ -9043,9 +9163,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                 })
         });
         let mut ids = BTreeSet::new();
-        for (local, value) in bindings {
+        for (binding_index, (local, value)) in bindings.iter().enumerate() {
             let mut current = live.clone();
             current.extend(future.keys().copied());
+            if let Some(killed) = killed_after.as_ref().map(|v| &v[binding_index]) {
+                for id in killed {
+                    current.remove(id);
+                }
+            }
             let is_compound_key = local.name.starts_with("$compound.key.");
             let is_compound_rhs = local.name.starts_with("$compound.rhs.");
             let is_compound_idx = local.name.starts_with("$compound.idx.");
@@ -9093,6 +9218,11 @@ impl<'a, 'run> Checker<'a, 'run> {
             }
             let mut after = live.clone();
             after.extend(future.keys().copied());
+            if let Some(killed) = killed_after.as_ref().map(|v| &v[binding_index]) {
+                for id in killed {
+                    after.remove(id);
+                }
+            }
             let loan_mark = self.loans.len();
             // A31: the drops of the temporaries of the bound value are reported at the binding.
             let mark = self.hidden_log.len();
@@ -9158,6 +9288,7 @@ impl<'a, 'run> Checker<'a, 'run> {
             self.state
                 .locals
                 .insert(local.id, (self.declarations[&local.id], value_result));
+            self.state.cleared.remove(&local.id);
             if !local.mutable {
                 if let Some(parts) = self.parameter_parts(value) {
                     self.local_param_parts.insert(local.id, parts);
@@ -9177,6 +9308,11 @@ impl<'a, 'run> Checker<'a, 'run> {
             self.drop_keeps_self(local.id, &local.ty, local.span);
             let mut keep = live.clone();
             keep.extend(future.keys().copied());
+            if let Some(killed) = killed_after.as_ref().map(|v| &v[binding_index]) {
+                for id in killed {
+                    keep.remove(id);
+                }
+            }
             self.keep_for_drop(&mut keep);
             self.retain_live_loans(&keep);
             if self.reachable {
@@ -10776,8 +10912,9 @@ impl<'a, 'run> Checker<'a, 'run> {
             unreachable!("eval dispatches calls here")
         };
         let total_call_args = arguments.len() + usize::from(has_piped);
-        let mut during = live.clone();
-        uses(expression, &mut during);
+        let arg_lives = part_liveness(self.module, arguments.iter(), live);
+        let after_callee = arg_lives.first().map_or(live, |(before, _)| before);
+        let mut pinned = BTreeSet::new();
         let mut result = Value::default();
         let start = self.held.len();
         // A direct call of `Mutex.with_lock` checks its callback's result with its arguments below,
@@ -10821,8 +10958,11 @@ impl<'a, 'run> Checker<'a, 'run> {
             // A31: a callee read from a place is called where it is, not copied: the call drops
             // nothing of it (the place's own drop is accounted where the place is bound).
             self.bound_next = Self::is_place(callee);
-            self.eval(callee, Use::Consume, &during)?
+            self.eval(callee, Use::Consume, after_callee)?
         };
+        if !value.loans.is_empty() {
+            uses(callee, &mut pinned);
+        }
         let (known, region_sources, callback) = self.call_contract(callee, arguments)?;
         let module = self.module;
         let slots = known
@@ -10884,18 +11024,32 @@ impl<'a, 'run> Checker<'a, 'run> {
         self.operand_guard_depth += 1;
         let eval_args_res: Result<(), Diagnostic> = (|| {
             for (index, argument) in arguments.iter().enumerate() {
+                let (before_arg, after_arg) = &arg_lives[index];
+                let mut step_before = before_arg.clone();
+                step_before.extend(pinned.iter().copied());
                 // A38 / NC20: while evaluating the key / RHS (`index == 0`) of an `Index`, `IndexMut`,
                 // `IndexBorrowMut`, or `AddAssign`..`RemAssign` call, hold a shared guard on the base
                 // place so it may be read but cannot be assigned, moved, or exclusively borrowed (`E1014`).
-                let index_guard = if index == 0
+                let index_guard_meta = if index == 0
                     && let Some(id) = known
                     && let Some(index_method) = self.module.functions[id].origin.index_method
                     && arguments.len() > index_method.base_param_index()
                 {
+                    Some((index_method, index_method.base_param_index()))
+                } else {
+                    None
+                };
+                if let Some((_, base_index)) = index_guard_meta {
+                    uses(&arguments[base_index], &mut step_before);
+                }
+                self.retain_after_part(&step_before);
+                let mut step_live = after_arg.clone();
+                step_live.extend(pinned.iter().copied());
+                let index_guard = if let Some((index_method, _)) = index_guard_meta {
                     self.index_base_guard(
                         index_method,
                         arguments,
-                        &during,
+                        &step_before,
                         compound_call_meta.as_ref(),
                     )?
                 } else if index == 0
@@ -10912,7 +11066,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         ))
                     && known.is_some()
                 {
-                    let places = self.place(base, &during)?;
+                    let places = self.place(base, &step_before)?;
                     let mut guard = Value::default();
                     for (place, via) in &places {
                         self.access(place, via, Use::Borrow, base_arg.span)?;
@@ -11018,9 +11172,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                             "an operator result borrows this operand; bind it with 'let' first, or move the field reads into a helper 'def' taking 'own' parameters",
                         ));
                     }
-                    self.eval_borrow_place(argument, inner, false, false, &during)
+                    self.eval_borrow_place(argument, inner, false, false, &step_live)
                 } else {
-                    self.eval(argument, Use::Consume, &during)
+                    self.eval(argument, Use::Consume, &step_live)
                 };
                 self.approved_exclusive_callback = None;
                 self.drop_site = site;
@@ -11034,10 +11188,19 @@ impl<'a, 'run> Checker<'a, 'run> {
                     self.held.pop();
                 }
                 let mut value = value?;
+                if !value.loans.is_empty()
+                    || matches!(
+                        &argument.kind,
+                        E::BorrowOperand(inner) if inner.ty.carries_loans(&self.module.types())
+                    )
+                {
+                    uses(argument, &mut pinned);
+                    step_live.extend(pinned.iter().copied());
+                }
                 if borrow_key
                     && let E::BorrowOperand(inner) = &argument.kind
                     && Self::is_place(inner)
-                    && let Ok(places) = self.place(inner, &during)
+                    && let Ok(places) = self.place(inner, &step_live)
                 {
                     let exact = self.exact_place(inner);
                     for (place, via) in places {
@@ -11419,7 +11582,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         let mut held: Vec<Arg<'_>> = Vec::with_capacity(index + 1);
                         for (at, argument) in arguments[..=index].iter().enumerate() {
                             let value = self.held[start + 1 + at].clone();
-                            held.push(self.argument(argument, value, &during));
+                            held.push(self.argument(argument, value, &step_live));
                         }
                         self.apply_facts(id, &held, expression.span, 0);
                     }
@@ -11450,6 +11613,8 @@ impl<'a, 'run> Checker<'a, 'run> {
         }
         eval_args_res?;
         if self.tracks_stores() {
+            let mut call_live = live.clone();
+            call_live.extend(pinned.iter().copied());
             self.call_stores(
                 callee,
                 arguments,
@@ -11457,7 +11622,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                 boundary,
                 start,
                 expression.span,
-                &during,
+                &call_live,
             );
         }
         if expression.ty.carries_loans(&self.module.types()) {
@@ -11851,14 +12016,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.eval_loop_jump(matches!(expression.kind, E::Break), expression.span)?;
             }
             E::Return(value) => {
-                result = self.eval_return(value, &during, expression.span)?;
+                result = self.eval_return(value, live, expression.span)?;
             }
             E::Checked(value) => {
-                result = self.eval(value, Use::Consume, &during)?;
+                result = self.eval(value, Use::Consume, live)?;
                 self.raise_edge(expression.span)?;
             }
             E::Try(handled) => {
-                result = self.eval_try(handled, &during, expression.span)?;
+                result = self.eval_try(handled, live, expression.span)?;
             }
             E::Reraise => {
                 self.raise_edge(expression.span)?;
@@ -11892,8 +12057,23 @@ impl<'a, 'run> Checker<'a, 'run> {
                         .insert(self.loan(place, false, via, expression.span));
                 }
                 self.held.push(result.clone());
-                for bound in start.iter().chain(end) {
-                    self.eval(bound, Use::Consume, &during)?;
+                let bounds: Vec<&TypedExpr> =
+                    start.as_deref().into_iter().chain(end.as_deref()).collect();
+                let bound_lives = part_liveness(self.module, bounds.iter().copied(), live);
+                let mut pinned = BTreeSet::new();
+                if !result.loans.is_empty() {
+                    uses(value, &mut pinned);
+                }
+                for (bound, (before, after)) in bounds.into_iter().zip(&bound_lives) {
+                    let mut step_before = before.clone();
+                    step_before.extend(pinned.iter().copied());
+                    self.retain_after_part(&step_before);
+                    let mut step_after = after.clone();
+                    step_after.extend(pinned.iter().copied());
+                    let bound_val = self.eval(bound, Use::Consume, &step_after)?;
+                    if !bound_val.loans.is_empty() {
+                        uses(bound, &mut pinned);
+                    }
                 }
                 self.held.pop();
             }
@@ -11950,6 +12130,21 @@ impl<'a, 'run> Checker<'a, 'run> {
             E::Assign(place, value) => {
                 self.shared_exclusive(place, expression.span)?;
                 let assigned = &**value;
+                let whole_local = matches!(place.kind, E::Local(_));
+                let mut after_value = live.clone();
+                if whole_local {
+                    if let E::Local(id) = place.kind
+                        && self.loop_flows.is_empty()
+                        && self.try_flows.is_empty()
+                    {
+                        after_value.remove(&id);
+                        let mut before = after_value.clone();
+                        live_before(self.module, value, &mut before);
+                        self.retain_after_part(&before);
+                    }
+                } else {
+                    live_before(self.module, place, &mut after_value);
+                }
                 let value = if let Some((op, target_span, target_name)) = self
                     .module
                     .compound_assigns
@@ -12022,12 +12217,25 @@ impl<'a, 'run> Checker<'a, 'run> {
                         let _ = read_res?;
                         Value::default()
                     } else {
-                        self.eval(value, Use::Consume, &during)?
+                        self.eval(value, Use::Consume, &after_value)?
                     }
                 } else {
-                    self.eval(value, Use::Consume, &during)?
+                    self.eval(value, Use::Consume, &after_value)?
                 };
                 self.held.push(value.clone());
+                let mut write_live = if whole_local {
+                    after_value.clone()
+                } else {
+                    live.clone()
+                };
+                if !value.loans.is_empty() {
+                    uses(assigned, &mut write_live);
+                }
+                let mut place_live = write_live.clone();
+                if !whole_local {
+                    live_before(self.module, place, &mut place_live);
+                }
+                self.retain_after_part(&place_live);
                 let target_span = place.span;
                 let assign_key = (
                     expression.span.source,
@@ -12065,7 +12273,14 @@ impl<'a, 'run> Checker<'a, 'run> {
                         }
                     }
                 };
-                for (place, via) in self.exclusive_places(place, &during)? {
+                let target_places = self.exclusive_places(place, &place_live)?;
+                if !whole_local {
+                    if let Some(root) = place_root(place) {
+                        write_live.insert(root);
+                    }
+                    self.retain_after_part(&write_live);
+                }
+                for (place, via) in target_places {
                     if let Some((leaves, seen)) = self.tuple_assign_stack.last_mut()
                         && leaves.contains(&assign_key)
                     {
@@ -12142,6 +12357,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         let ty = local.ty.clone();
                         let whole = place.fields.is_empty();
                         let old = if whole {
+                            self.state.cleared.remove(&place.root);
                             Some(std::mem::replace(stored, value.clone()))
                         } else if part.is_some() {
                             // The replaced part holds all that the local holds.
@@ -12191,15 +12407,23 @@ impl<'a, 'run> Checker<'a, 'run> {
                 else_branch,
             } => {
                 let tail_bound = self.tail_bound;
-                self.eval_scoped(condition, Use::Consume, &during)?;
+                let mut then_live = live.clone();
+                live_before(self.module, then_branch, &mut then_live);
+                let mut else_live = live.clone();
+                live_before(self.module, else_branch, &mut else_live);
+                let mut branch_live = then_live.clone();
+                branch_live.extend(else_live.iter().copied());
+                self.eval_scoped(condition, Use::Consume, &branch_live)?;
                 let before = self.state.clone();
                 let before_reachable = self.reachable;
+                self.retain_after_part(&then_live);
                 self.bound_next = tail_bound;
                 let then_value = self.eval_scoped(then_branch, usage, live)?;
                 let then_state = self.state.clone();
                 let then_reachable = self.reachable;
                 self.state = before;
                 self.reachable = before_reachable;
+                self.retain_after_part(&else_live);
                 self.bound_next = tail_bound;
                 let else_value = self.eval_scoped(else_branch, usage, live)?;
                 result.closed_result = std::array::from_fn(|index| {
@@ -12218,25 +12442,43 @@ impl<'a, 'run> Checker<'a, 'run> {
                 }
             }
             E::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {
-                self.eval_scoped(left, Use::Consume, &during)?;
+                let mut right_live = live.clone();
+                live_before(self.module, right, &mut right_live);
+                let mut left_after = live.clone();
+                left_after.extend(right_live.iter().copied());
+                self.eval_scoped(left, Use::Consume, &left_after)?;
                 let before = self.state.clone();
                 let before_reachable = self.reachable;
-                self.eval_scoped(right, Use::Consume, &during)?;
+                self.retain_after_part(&right_live);
+                self.eval_scoped(right, Use::Consume, live)?;
                 self.merge_reachable(&before, before_reachable);
             }
             E::Closure(id, captures) => {
                 result.closed_result = std::array::from_fn(|index| {
                     self.callback_returns_closed(expression, index + 1)
                 });
+                let capture_lives = part_liveness(self.module, captures.iter(), live);
+                let mut pinned = BTreeSet::new();
                 let mut bound = Vec::with_capacity(captures.len());
-                for capture in captures {
+                for (index, capture) in captures.iter().enumerate() {
+                    let (before, after) = &capture_lives[index];
+                    if index > 0 {
+                        let mut step_before = before.clone();
+                        step_before.extend(pinned.iter().copied());
+                        self.retain_after_part(&step_before);
+                    }
+                    let mut step_after = after.clone();
+                    step_after.extend(pinned.iter().copied());
                     // A31: whether the capture is an immutable local that points at its loans'
                     // places here, where the lambda is made (`bound_value`).
                     let pointing = match &capture.kind {
                         E::Local(local_id) => Some(self.pointing_local(*local_id)),
                         _ => None,
                     };
-                    let value = self.eval(capture, Use::Consume, &during)?;
+                    let value = self.eval(capture, Use::Consume, &step_after)?;
+                    if !value.loans.is_empty() {
+                        uses(capture, &mut pinned);
+                    }
                     if matches!(expression.ty, Type::Once(_)) && !value.loans.is_empty() {
                         return Err(error(DiagnosticKind::TaskCaptureRetainsBorrow,
                             "the captures of a tzroutine cannot retain borrowed values, including borrowed function environments",
@@ -12247,7 +12489,7 @@ impl<'a, 'run> Checker<'a, 'run> {
                         self.note_capture(capture, pointing, &value);
                     }
                     result.absorb(&value);
-                    bound.push(self.argument(capture, value, &during));
+                    bound.push(self.argument(capture, value, &step_after));
                 }
                 if self.tracks_stores() && !bound.is_empty() {
                     self.bound_calls(*id, &bound, expression.span);
@@ -12301,9 +12543,23 @@ impl<'a, 'run> Checker<'a, 'run> {
             E::StructuralCompare(_, arguments)
             | E::StructuralHash(arguments)
             | E::StructuralDisplay(arguments) => {
+                let arg_lives = part_liveness(self.module, arguments.iter(), live);
+                let mut pinned = BTreeSet::new();
                 let mut values = Vec::with_capacity(arguments.len());
-                for argument in arguments {
-                    values.push(self.eval(argument, Use::Consume, &during)?);
+                for (index, argument) in arguments.iter().enumerate() {
+                    let (before, after) = &arg_lives[index];
+                    if index > 0 {
+                        let mut step_before = before.clone();
+                        step_before.extend(pinned.iter().copied());
+                        self.retain_after_part(&step_before);
+                    }
+                    let mut step_after = after.clone();
+                    step_after.extend(pinned.iter().copied());
+                    let value = self.eval(argument, Use::Consume, &step_after)?;
+                    if !value.loans.is_empty() {
+                        uses(argument, &mut pinned);
+                    }
+                    values.push(value);
                 }
                 // A31: they run the methods of the dyn values that they reach, and the method of
                 // each element type (`Eq.eq`, `Hash.hash` or `Display.display`: the function
@@ -12383,8 +12639,21 @@ impl<'a, 'run> Checker<'a, 'run> {
                     _ => 0,
                 };
                 let base = self.held.len();
+                let arg_lives = part_liveness(self.module, arguments.iter(), live);
+                let mut pinned = BTreeSet::new();
                 for (index, argument) in arguments.iter().enumerate() {
-                    let value = self.eval(argument, Use::Consume, &during)?;
+                    let (before, after) = &arg_lives[index];
+                    if index > 0 {
+                        let mut step_before = before.clone();
+                        step_before.extend(pinned.iter().copied());
+                        self.retain_after_part(&step_before);
+                    }
+                    let mut step_after = after.clone();
+                    step_after.extend(pinned.iter().copied());
+                    let value = self.eval(argument, Use::Consume, &step_after)?;
+                    if !value.loans.is_empty() {
+                        uses(argument, &mut pinned);
+                    }
                     if scope && index == 0 {
                         // Every child reads the shared borrow, which lasts for the call. A value
                         // that may hold function values needs an environment proven to hold no
@@ -12596,21 +12865,33 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let completed = (*operator == BinaryOp::Pipe)
                     .then(|| self.piped_callee(expression, right))
                     .flatten();
+                let mut right_before = live.clone();
+                live_before(self.module, right, &mut right_before);
                 let mut piped = None;
+                let mut pinned = BTreeSet::new();
                 let operand_guard_mark = self.operand_guards.len();
                 self.operand_guard_depth += 1;
                 let bin_eval_res = (|| -> Result<(Value, Value), Diagnostic> {
                     let value = if left_usage == Use::Read
                         && !matches!(left.kind, E::BorrowOperand(_))
                     {
-                        let res = self.eval_read_with_holder_guard(left, &during, left.span);
+                        let res = self.eval_read_with_holder_guard(left, &right_before, left.span);
                         self.approved_exclusive_callback = None;
                         res?
                     } else {
-                        let res = self.eval(left, left_usage, &during);
+                        let res = self.eval(left, left_usage, &right_before);
                         self.approved_exclusive_callback = None;
                         res?
                     };
+                    if !value.loans.is_empty()
+                        || (*operator == BinaryOp::Pipe
+                            && matches!(
+                                &left.kind,
+                                E::BorrowOperand(inner) if inner.ty.carries_loans(&self.module.types())
+                            ))
+                    {
+                        uses(left, &mut pinned);
+                    }
                     if *operator == BinaryOp::Pipe {
                         // `text |> consume` gives its argument to `consume`, as `consume text` does.
                         self.event_targets(mark, left.span, right);
@@ -12652,10 +12933,15 @@ impl<'a, 'run> Checker<'a, 'run> {
                         self.exclusive_argument(left, &value, left.span)?;
                     }
                     self.held.push(value.clone());
+                    let mut step_before = right_before.clone();
+                    step_before.extend(pinned.iter().copied());
+                    self.retain_after_part(&step_before);
+                    let mut right_live = live.clone();
+                    right_live.extend(pinned.iter().copied());
                     let callee_res = if owned_function || anchor_create {
                         Ok(Value::default())
                     } else if let Some(id) = completed {
-                        self.eval_piped_arguments(id, right, &during)
+                        self.eval_piped_arguments(id, right, &right_live)
                             .map(|(callee, values)| {
                                 piped = Some(values);
                                 callee
@@ -12669,9 +12955,9 @@ impl<'a, 'run> Checker<'a, 'run> {
                         let res = if right_usage == Use::Read
                             && !matches!(right.kind, E::BorrowOperand(_))
                         {
-                            self.eval_read_with_holder_guard(right, &during, right.span)
+                            self.eval_read_with_holder_guard(right, &right_live, right.span)
                         } else {
-                            self.eval(right, right_usage, &during)
+                            self.eval(right, right_usage, &right_live)
                         };
                         self.piped_call_arg = false;
                         res
@@ -12685,8 +12971,25 @@ impl<'a, 'run> Checker<'a, 'run> {
                 let owned_function = *operator == BinaryOp::Pipe
                     && self.builtin_called(right) == Some(crate::check::Builtin::OwnedFunction);
                 if *operator == BinaryOp::Pipe && !owned_function && self.tracks_stores() {
+                    let mut pipe_live = live.clone();
+                    pipe_live.extend(pinned.iter().copied());
+                    if !callee.loans.is_empty()
+                        || piped
+                            .as_ref()
+                            .is_some_and(|vals| vals.iter().any(|v| !v.loans.is_empty()))
+                    {
+                        uses(right, &mut pipe_live);
+                    }
                     self.drop_stores(&value, &left.ty, expression.span, Some(left), Some(left));
-                    self.pipe_stores(left, right, &value, &callee, piped, expression.span, &during);
+                    self.pipe_stores(
+                        left,
+                        right,
+                        &value,
+                        &callee,
+                        piped,
+                        expression.span,
+                        &pipe_live,
+                    );
                 }
                 if *operator == BinaryOp::Pipe && expression.ty.carries_loans(&self.module.types())
                 {
@@ -12842,8 +13145,21 @@ impl<'a, 'run> Checker<'a, 'run> {
             | E::Tuple(elements)
             | E::HostCall(_, elements) => {
                 let start = self.held.len();
-                for element in elements {
-                    let value = self.eval(element, Use::Consume, &during)?;
+                let elem_lives = part_liveness(self.module, elements.iter(), live);
+                let mut pinned = BTreeSet::new();
+                for (index, element) in elements.iter().enumerate() {
+                    let (before, after) = &elem_lives[index];
+                    if index > 0 {
+                        let mut step_before = before.clone();
+                        step_before.extend(pinned.iter().copied());
+                        self.retain_after_part(&step_before);
+                    }
+                    let mut step_after = after.clone();
+                    step_after.extend(pinned.iter().copied());
+                    let value = self.eval(element, Use::Consume, &step_after)?;
+                    if !value.loans.is_empty() {
+                        uses(element, &mut pinned);
+                    }
                     if !matches!(expression.kind, E::HostCall(..)) {
                         result.absorb(&value);
                     }
@@ -12866,17 +13182,41 @@ impl<'a, 'run> Checker<'a, 'run> {
             E::Interpolated(interpolation) => {
                 // Every hole stays borrowed until the pieces are joined, as call arguments do.
                 let start = self.held.len();
-                for hole in &interpolation.holes {
-                    let value = self.eval(&hole.operand, Use::Consume, &during)?;
+                let hole_lives = part_liveness(
+                    self.module,
+                    interpolation.holes.iter().map(|h| &h.operand),
+                    live,
+                );
+                let mut pinned = BTreeSet::new();
+                for (index, hole) in interpolation.holes.iter().enumerate() {
+                    let (before, after) = &hole_lives[index];
+                    if index > 0 {
+                        let mut step_before = before.clone();
+                        step_before.extend(pinned.iter().copied());
+                        self.retain_after_part(&step_before);
+                    }
+                    let mut step_after = after.clone();
+                    step_after.extend(pinned.iter().copied());
+                    let value = self.eval(&hole.operand, Use::Consume, &step_after)?;
+                    if !value.loans.is_empty()
+                        || matches!(
+                            &hole.operand.kind,
+                            E::BorrowOperand(inner) if inner.ty.carries_loans(&self.module.types())
+                        )
+                    {
+                        uses(&hole.operand, &mut pinned);
+                    }
                     self.held.push(value);
                 }
                 // A31/A33: a hole's method is a call of the instance (or of a dyn value's method).
                 // Custom `Format` holes take `(ref self, ref spec)` (2 arguments).
                 if self.tracks_stores() {
+                    let mut hole_live = live.clone();
+                    hole_live.extend(pinned.iter().copied());
                     for (hole, value) in interpolation.holes.iter().zip(start..) {
                         if let Some(method) = &hole.method {
                             let operand =
-                                self.argument(&hole.operand, self.held[value].clone(), &during);
+                                self.argument(&hole.operand, self.held[value].clone(), &hole_live);
                             let method = Arg::of(Some(method), Value::default());
                             if hole.custom {
                                 self.apply_higher(
@@ -12894,9 +13234,18 @@ impl<'a, 'run> Checker<'a, 'run> {
                 self.held.truncate(start);
             }
             E::NewArray(length, initializer) | E::NewList(length, initializer) => {
-                self.eval(length, Use::Consume, &during)?;
+                let mut after_length = live.clone();
+                live_before(self.module, initializer, &mut after_length);
+                let len_val = self.eval(length, Use::Consume, &after_length)?;
+                let mut init_before = after_length;
+                let mut init_live = live.clone();
+                if !len_val.loans.is_empty() {
+                    uses(length, &mut init_before);
+                    uses(length, &mut init_live);
+                }
+                self.retain_after_part(&init_before);
                 self.approved_exclusive_callback = Some(1);
-                let value_res = self.eval(initializer, Use::Consume, &during);
+                let value_res = self.eval(initializer, Use::Consume, &init_live);
                 self.approved_exclusive_callback = None;
                 let value = value_res?;
                 // A31: the initializer runs with each index.
@@ -12965,9 +13314,18 @@ impl<'a, 'run> Checker<'a, 'run> {
                     ));
                 }
                 self.note_copy(expression, expression.span, CopyKind::Temporary, false, None);
-                let container = self.eval(value, Use::Read, &during)?;
+                let mut after_value = live.clone();
+                live_before(self.module, index, &mut after_value);
+                let container = self.eval(value, Use::Read, &after_value)?;
+                let mut index_before = after_value;
+                let mut index_live = live.clone();
+                if !container.loans.is_empty() {
+                    uses(value, &mut index_before);
+                    uses(value, &mut index_live);
+                }
+                self.retain_after_part(&index_before);
                 self.held.push(container.clone());
-                self.eval(index, Use::Consume, &during)?;
+                self.eval(index, Use::Consume, &index_live)?;
                 self.held.pop();
                 if expression.ty.carries_loans(&self.module.types()) {
                     result = container;
@@ -13058,6 +13416,7 @@ impl<'a, 'run> Checker<'a, 'run> {
         self.state
             .block_shares
             .retain(|id, owners| other.block_shares.get(id) == Some(owners));
+        self.state.cleared.extend(other.cleared.iter().copied());
         // The latest move of a place is kept, so the result does not depend on the order of the
         // merged branches.
         for (place, span) in &other.moved {

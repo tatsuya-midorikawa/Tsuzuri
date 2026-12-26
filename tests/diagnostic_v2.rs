@@ -1536,9 +1536,10 @@ fn the_control_flow_decides_borrow_and_move_notes() {
     // A read after the loop runs when the loop ends, not in its next iteration.
     let source = "let mut n = 0\nlet r = ref n\nfor i in 0 .. 2 do\n    n = 1\nderef r\n";
     assert_eq!(used(source), Some((5, false)));
-    // A slice reaches its source before its bounds, which replace the holder.
+    // GD42 A: `r`'s old borrow of `values` is never read before `r = ref mut other` replaces it
+    // in the slice bound, so this slice is accepted without a borrow conflict.
     let source = "def f :: unit -> i64 = \\_ ->\n    let mut values = [1, 2]\n    let mut other = [3]\n    let mut r = ref mut values\n    let _s = ref values[{ r = ref mut other; 0 }..1]\n    r.length\n\n0\n";
-    assert_eq!(used(source), None);
+    assert!(analyze_all(source).is_ok(), "{source}");
     // Both branches replace the holder: the read after them never reads `n`.
     let source = "def both :: ref i64 -> ref mut i64 -> unit = \\a b -> ()\n\ndef f :: bool -> i64 = \\flag ->\n    let mut n = 0\n    let m = 1\n    let k = 2\n    let mut r = ref n\n    both r (ref mut n)\n    if flag then r = ref m else r = ref k\n    deref r\n\n0\n";
     assert_eq!(used(source), None);

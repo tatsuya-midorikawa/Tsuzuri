@@ -548,7 +548,9 @@ def main :: unit -> i32 = \\() ->
 
 #[test]
 fn reference_operands_keep_borrow_conflicts() {
-    let bump_conflict = "\
+    // GD42 A: the `i64` copy on the left of `+` is the last use of `r`, so `r`'s borrow ends
+    // before `bump (ref mut x)` runs on the right (left-to-right result: 1 + 2 = 3).
+    let bump_after_last_use = "\
 def bump :: ref mut i64 -> i64
 fn bump p =
     deref p = deref p + 1
@@ -557,10 +559,10 @@ fn bump p =
 def main :: unit -> i32 = \\() ->
     let mut x: i64 = 1
     let r = ref x
-    let _ = r + bump (ref mut x)
-    0i32
+    let total = r + bump (ref mut x)
+    if total == 3 && x == 2 then 0i32 else 1i32
 ";
-    rejects(bump_conflict, "E1014");
+    emits(bump_after_last_use);
 
     let string_move_conflict = "\
 def take :: own string -> string

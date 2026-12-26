@@ -1,0 +1,163 @@
+// GD42: borrows ending after their last use within an expression/statement, and empty references.
+
+def eat :: own string -> i64
+fn eat s = s.length
+
+def two :: i64 -> i64 -> i64
+fn two a b = a * 10 + b
+
+def bump :: ref mut i64 -> i64
+fn bump p =
+    deref p = deref p + 1
+    deref p
+
+record Pair { x: i64, y: i64 }
+
+def cond_fn :: own string -> string
+fn cond_fn text =
+    let mut a = text
+    let r = ref a
+    if r.length > 5 then a = "long"
+    a
+
+def right_fn :: own string -> string
+fn right_fn text =
+    let mut a = text
+    let r = ref a
+    a = String.trim r
+    a
+
+def first_fn :: own string -> (i64 * i64)
+fn first_fn text =
+    let mut a = text
+    let r = ref a
+    (r.length, { a = "x"; a.length })
+
+def again_fn :: unit -> i64
+fn again_fn _unit =
+    let mut n = 1i64
+    let mut m = ref mut n
+    deref m = 2
+    m = ref mut n
+    deref m = deref m + 1
+    n
+
+export def gd42_main_a :: i64
+fn gd42_main_a =
+    let (x, y) = first_fn "four"
+    let c = cond_fn "a long text"
+    let t = right_fn " ab "
+    (c.length * 1000 + t.length * 100 + x * 10 + y) * 10 + again_fn ()
+
+export def gd42_branches_and_short_circuit :: i64
+fn gd42_branches_and_short_circuit =
+    let mut a = "hello"
+    let mut k = 0i64
+    let r = ref a
+    if r.length > 3 then a = "z" else k = r.length
+    let mut b = "abcd"
+    let rb = ref b
+    let ok1 = if rb.length > 3 && eat b > 3 then 1i64 else 0i64
+    let mut c = "ab"
+    let rc = ref c
+    let ok2 = if rc.length > 3 || eat c > 1 then 1i64 else 0i64
+    k * 100 + ok1 * 10 + ok2
+
+export def gd42_for_range_and_exprs :: i64
+fn gd42_for_range_and_exprs =
+    let mut a = "four"
+    let r = ref a
+    for _i in 0 ..< r.length do a = "z"
+    let mut b = "abcd"
+    let rb = ref b
+    let sum = rb.length + eat b
+    let mut x = 1i64
+    let rx = ref x
+    let bumped = rx + bump (ref mut x)
+    let mut c = "abc"
+    let rc = ref c
+    let called = two rc.length (eat c)
+    let mut d = "ab"
+    let rd = ref d
+    let p = Pair { x: rd.length, y: eat d }
+    let mut e = "ab"
+    let re = ref e
+    let arr = [re.length, eat e]
+    let mut f = "ab"
+    let rf = ref f
+    let m = match (rf.length, eat f) with | (u, v) -> u * 10 + v
+    let mut g = "ab"
+    let rg = ref mut g
+    let s = $"{rg.length} {g.length}"
+    a.length + sum + bumped + called + p.x + p.y + arr[0] + arr[1] + m + s.length
+
+export def gd42_assign_and_try_and_overwrite :: i64
+fn gd42_assign_and_try_and_overwrite =
+    let mut xs = [1i64, 2i64, 3i64]
+    let rxs = ref xs
+    xs[rxs.length - 1] = 7
+    let mut p = Pair { x: 4, y: 0 }
+    let rp = ref p
+    p.y = rp.x
+    let mut a = "ab"
+    let b = "cde"
+    let mut r = ref a
+    a = "z"
+    r = ref b
+    let overwritten = r.length
+    let mut t = "abcd"
+    let rt = ref t
+    let n = 10i64
+    let res =
+        try
+            let k = rt.length
+            t = "z"
+            @checked (n + k)
+        with
+        | e -> e
+    let rv = match res with | Ok v -> v | Error _ -> -1
+    xs[2] + p.y + a.length + overwritten + rv
+
+def return_sum :: own string -> i64
+fn return_sum text =
+    let mut a = text
+    let r = ref a
+    return r.length + eat a
+
+export def gd42_return_sum :: i64
+fn gd42_return_sum = return_sum "abcd"
+
+def longer :: ref [string] -> i64
+fn longer words =
+    let mut prev : Maybe<ref string> = None
+    let mut count = 0i64
+    for i in 0 ..< words.length do
+        if let Some p = prev then
+            if words[i].length > p.length then count = count + 1
+        prev = Some (ref words[i])
+    count
+
+record Node { value: i64, next: Maybe<ref i64> }
+
+def leaf :: i64 -> i64
+fn leaf value =
+    let node = Node { value, next: None }
+    match node.next with
+    | Some r -> node.value + deref r
+    | None -> node.value
+
+export def gd42_empty_refs :: i64
+fn gd42_empty_refs =
+    let words = ["a", "bbb", "cc", "dddd"]
+    let err_val: Result<ref string, i64> = Error 5
+    let ok_len = match err_val with | Ok s -> s.length | Error n -> n
+    let empty_refs: [ref string] = []
+    let mut loop_sum = 0i64
+    for s in empty_refs do loop_sum = loop_sum + s.length
+    let empty_list: [|ref string|] = [||]
+    let head_len = match empty_list with | h :: _ -> h.length | [||] -> 9
+    let inner = "hello"
+    let mut slots: [Maybe<ref string>] = [None, None]
+    Array.write 0 (Some (ref inner)) (ref mut slots)
+    let slot_len = match slots[0] with | Some s -> s.length | None -> 0
+    longer words * 10000 + leaf 4 * 1000 + ok_len * 100 + loop_sum * 10 + head_len + slot_len * 100000

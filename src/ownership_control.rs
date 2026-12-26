@@ -436,16 +436,23 @@ impl<'a> Checker<'a, '_> {
     pub(super) fn eval_try(
         &mut self,
         handled: &crate::check::TypedTry,
-        during: &BTreeSet<usize>,
+        live: &BTreeSet<usize>,
         span: Span,
     ) -> Result<Value, Diagnostic> {
         let locals: BTreeSet<usize> = self.state.locals.keys().copied().collect();
         let entry = self.state.clone();
+        let mut handler_live = live.clone();
+        let finally = handled.finally.as_ref();
+        if let Some(finally) = finally {
+            uses(finally, &mut handler_live);
+        }
+        let mut body_live = handler_live.clone();
+        uses(&handled.handler, &mut body_live);
         self.try_flows.push(TryFlow {
             locals: locals.clone(),
             raises: Vec::new(),
         });
-        let body = self.eval_scoped(&handled.body, Use::Consume, during);
+        let body = self.eval_scoped(&handled.body, Use::Consume, &body_live);
         let raised = self.try_flows.pop().unwrap().raises;
         let body = body?;
         let after_body = self.state.clone();
@@ -458,14 +465,16 @@ impl<'a> Checker<'a, '_> {
                 self.merge(edge);
             }
         }
-        let finally = handled.finally.as_ref();
         if finally.is_some() {
             self.try_flows.push(TryFlow {
                 locals,
                 raises: Vec::new(),
             });
         }
-        let handler = self.eval_scoped(&handled.handler, Use::Consume, during);
+        let mut before_handler = handler_live.clone();
+        uses(&handled.handler, &mut before_handler);
+        self.retain_after_part(&before_handler);
+        let handler = self.eval_scoped(&handled.handler, Use::Consume, &handler_live);
         let escapes = if finally.is_some() {
             self.try_flows.pop().unwrap().raises
         } else {
@@ -481,6 +490,8 @@ impl<'a> Checker<'a, '_> {
             join(&mut result, body);
         }
         if let Some(finally) = finally {
+            let mut before_finally = live.clone();
+            uses(finally, &mut before_finally);
             self.held.push(result.clone());
             if let Some((first, rest)) = escapes.split_first() {
                 let normal = std::mem::replace(&mut self.state, first.clone());
@@ -488,12 +499,14 @@ impl<'a> Checker<'a, '_> {
                 for edge in rest {
                     self.merge(edge);
                 }
-                self.eval_scoped(finally, Use::Consume, during)?;
+                self.retain_after_part(&before_finally);
+                self.eval_scoped(finally, Use::Consume, live)?;
                 self.raise_edge(span)?;
                 self.state = normal;
                 self.reachable = normal_reachable;
             }
-            self.eval_scoped(finally, Use::Consume, during)?;
+            self.retain_after_part(&before_finally);
+            self.eval_scoped(finally, Use::Consume, live)?;
             self.held.pop();
         }
         Ok(result)
@@ -662,6 +675,7 @@ impl<'a> Checker<'a, '_> {
         for id in ids {
             self.state.locals.remove(id);
             self.state.aliases.remove(id);
+            self.state.cleared.remove(id);
         }
         self.state
             .moved
@@ -812,6 +826,7 @@ impl<'a> Checker<'a, '_> {
         for id in ids {
             self.state.locals.remove(id);
             self.state.aliases.remove(id);
+            self.state.cleared.remove(id);
         }
         self.state
             .moved
@@ -1018,14 +1033,33 @@ impl<'a> Checker<'a, '_> {
             E::ForRange(fr) => {
                 let (local, start, step, finish, body) =
                     (&fr.local, &fr.start, &fr.step, &fr.finish, &fr.body);
-                self.eval_scoped(start, Use::Consume, &during)?;
-                self.eval_scoped(step, Use::Consume, &during)?;
-                self.eval_scoped(finish, Use::Consume, &during)?;
+                let mut body_live = live.clone();
+                uses(body, &mut body_live);
+                body_live.remove(&local.id);
+                let parts = part_liveness(
+                    self.module,
+                    [start.as_ref(), step.as_ref(), finish.as_ref()].into_iter(),
+                    &body_live,
+                );
+                let mut pinned = BTreeSet::new();
+                for (expr, (before, after)) in [start, step, finish].into_iter().zip(&parts) {
+                    let mut step_before = before.clone();
+                    step_before.extend(pinned.iter().copied());
+                    self.retain_after_part(&step_before);
+                    let mut step_after = after.clone();
+                    step_after.extend(pinned.iter().copied());
+                    let val = self.eval_scoped(expr, Use::Consume, &step_after)?;
+                    if !val.loans.is_empty() {
+                        uses(expr, &mut pinned);
+                    }
+                }
+                self.retain_after_part(&body_live);
                 self.state
                     .locals
                     .insert(local.id, (self.declarations[&local.id], Value::default()));
+                self.state.cleared.remove(&local.id);
                 self.note_binding(local.id);
-                self.check_loop(None, body, &during)?;
+                self.check_loop(None, body, &body_live)?;
                 self.finish_control_scope(
                     &BTreeSet::from([local.id]),
                     &Value::default(),
@@ -1102,8 +1136,10 @@ impl<'a> Checker<'a, '_> {
             .filter(|id| self.state.locals.contains_key(id))
             .collect();
         let outer = self.matched_by.replace(span);
+        let mut after_matched = live.clone();
+        live_before_match_arms(self.module, subject.id, arms, &mut after_matched);
         self.stmt_temps.push(Vec::new());
-        let temporary = self.alias_source(subject, matched, during);
+        let temporary = self.alias_source(subject, matched, &after_matched);
         let scru_temps = self.stmt_temps.pop().unwrap_or_default();
         self.matched_by = outer;
         let temporary = temporary?;
@@ -1242,6 +1278,7 @@ impl<'a> Checker<'a, '_> {
                         self.state
                             .locals
                             .insert(local.id, (self.declarations[&local.id], Value::default()));
+                        self.state.cleared.remove(&local.id);
                         self.state.moved.retain(|place, _| place.root != local.id);
                         self.state.moved_always.remove(&local.id);
                         self.state
@@ -1306,6 +1343,7 @@ impl<'a> Checker<'a, '_> {
                         self.state
                             .locals
                             .insert(local.id, (self.declarations[&local.id], value));
+                        self.state.cleared.remove(&local.id);
                         self.state.moved.retain(|place, _| place.root != local.id);
                         self.state.moved_always.remove(&local.id);
                         self.state
