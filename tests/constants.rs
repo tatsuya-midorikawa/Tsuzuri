@@ -916,6 +916,59 @@ fn bounds_const_def_calls_steps_and_values() {
         ),
         50_005_000
     );
+
+    // GC66: mutating a Vec nested inside a record or array raises ancestor depth so the 128 limit
+    // triggers E1026 instead of overflowing the compiler stack. (Sub-place `ref mut` needs >= E2027.)
+    let integer_e2028 = |source: &str| {
+        let module = tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::E2028)
+            .unwrap_or_else(|error| panic!("{source}\n{error:?}"));
+        let body = &module.functions[module.entry.unwrap()].body;
+        let kind = match &body.kind {
+            TypedExprKind::Block { bindings, result } if bindings.is_empty() => &result.kind,
+            kind => kind,
+        };
+        match kind {
+            TypedExprKind::Int(value) => *value,
+            other => panic!("{source}\nexpected integer, got {other:?}"),
+        }
+    };
+    let rejected_e2028 = |source: &str| {
+        tsuzuri::analyze_with_edition(source, tsuzuri::syntax::Edition::E2028)
+            .expect_err("expected error")
+    };
+    let nested_record = |n: u32, call: &str| {
+        format!(
+            "record Kids {{ items: Vec<Tree> }}\nunion Tree = Leaf | Node of Kids\nconst def nest :: i64 -> i64 = \\n ->\n    let mut node = Kids {{ items: Vec.empty() }}\n    for _ in 0 ..< n do\n        let mut next = Kids {{ items: Vec.empty() }}\n        {call}\n        node = next\n    n\nconst DEPTH: i64 = nest {n}\nDEPTH"
+        )
+    };
+    let push_mut = "Vec.push_mut (Node node) (ref mut next.items)";
+    let push_std_pipe = "next.items |> Vec.push (Node node)";
+    assert_eq!(integer_e2028(&nested_record(42, push_mut)), 42);
+    assert_eq!(integer_e2028(&nested_record(42, push_std_pipe)), 42);
+    for (n, call) in [
+        (43, push_mut),
+        (40_000, push_mut),
+        (43, push_std_pipe),
+        (2_000, push_std_pipe),
+    ] {
+        let error = rejected_e2028(&nested_record(n, call));
+        assert_eq!(error.code, "E1026", "{n} {call}\n{error:?}");
+        assert!(
+            error.message.contains("compiler limit"),
+            "{n} {call}\n{error:?}"
+        );
+    }
+    let nested_array = "union Tree = Leaf | Node of [Vec<Tree>]\nconst def nest :: i64 -> i64 = \\n ->\n    let mut node: [Vec<Tree>] = [Vec.empty()]\n    for _ in 0 ..< n do\n        let mut next: [Vec<Tree>] = [Vec.empty()]\n        Vec.push_mut (Node node) (ref mut next[0])\n        node = next\n    n\nconst DEPTH: i64 = nest 2000\nDEPTH";
+    let error = rejected_e2028(nested_array);
+    assert_eq!(error.code, "E1026", "{error:?}");
+    assert!(error.message.contains("compiler limit"), "{error:?}");
+    // Shallow pushes into a record-held Vec stay accepted.
+    assert_eq!(
+        integer_e2028(
+            "record Row { cells: Vec<i64> }\nconst def total :: i64 -> i64 = \\n ->\n    let mut row = Row { cells: Vec.empty() }\n    for i in 0 ..< n do Vec.push_mut i (ref mut row.cells)\n    let mut sum = 0\n    for i in 0 ..< n do sum = sum + row.cells[i]\n    sum\nconst DEPTH: i64 = total 1000\nDEPTH"
+        ),
+        499_500
+    );
 }
 
 const PLAIN: &str = "const Table: [i64] = [10, 20, 30, 40]\n\
