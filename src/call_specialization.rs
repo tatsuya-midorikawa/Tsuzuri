@@ -791,6 +791,21 @@ pub(super) fn may_mutate(expression: &TypedExpr, module: &CheckedModule) -> bool
         || !all_children(expression, &mut |child| !may_mutate(child, module))
 }
 
+/// Whether evaluating `argument` may mutate the function value stored at `callee`.
+/// A direct `ref mut` borrow of a sibling field whose path diverges from `callee` cannot reach
+/// `callee`'s slot; all other arguments keep `may_mutate`'s conservative answer.
+pub(super) fn may_change(callee: &TypedExpr, argument: &TypedExpr, module: &CheckedModule) -> bool {
+    if let TypedExprKind::Borrow(place, true) = &argument.kind
+        && let Some((callee_root, callee_path)) = place_path(transparent(callee, module))
+        && let Some((place_root, borrowed_path)) = place_path(place)
+        && callee_root == place_root
+        && paths_diverge(&callee_path, &borrowed_path)
+    {
+        return false;
+    }
+    may_mutate(argument, module)
+}
+
 fn place_root(mut expression: &TypedExpr) -> Option<usize> {
     loop {
         match &expression.kind {

@@ -6,7 +6,7 @@ use crate::check::{
     TypedExprKind, TypedMatchArm,
 };
 use crate::diagnostic::Span;
-use crate::llvm::call_specialization::{field_root, may_mutate};
+use crate::llvm::call_specialization::{field_root, may_change};
 use crate::syntax::BinaryOp;
 
 /// A position of the typed body, the key of the analyses that the emitter asks while it writes.
@@ -883,7 +883,7 @@ impl Analysis<'_> {
                     let function = root(callee).map(held).filter(|_| {
                         !arguments
                             .iter()
-                            .any(|argument| may_mutate(argument, self.module))
+                            .any(|argument| may_change(callee, argument, self.module))
                     });
                     let entered = function.is_some_and(|function| live.insert(function));
                     self.visit(first, live, depth + 1);

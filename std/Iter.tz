@@ -191,9 +191,7 @@ instance Iterator<DrainBack<'a>, 'a> {
 }
 
 instance Iterator<Unfold<'state, 'a>, 'a> {
-    fn next self =
-        let f = self.step
-        f (ref mut self.state)
+    fn next self = self.step (ref mut self.state)
 }
 
 instance Iterator<ByteLines, ref [ubyte]> {

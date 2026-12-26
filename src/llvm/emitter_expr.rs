@@ -7396,7 +7396,7 @@ impl<'a, 'b> FunctionEmitter<'a, 'b> {
     fn closure_unmutated_by(&self, expression: &TypedExpr, later: &[&TypedExpr]) -> bool {
         if !later
             .iter()
-            .any(|argument| call_specialization::may_mutate(argument, self.module))
+            .any(|argument| call_specialization::may_change(expression, argument, self.module))
         {
             return true;
         }
