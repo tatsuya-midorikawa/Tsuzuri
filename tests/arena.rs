@@ -1773,7 +1773,8 @@ def consume_arc :: own Arc<Bag> -> i64 = \\b -> b.count
 def consume_shelf :: own Shelf -> i64 = \\s -> s.n
 ";
 
-    // Program A: field through a reference field of a moved holder -> E1012 and E1013 both have `$`'s 1-byte span.
+    // Program A: field through a reference field of a moved holder -> E1012 has `$`'s 1-byte span.
+    // GD42 B: no spurious E1013 is reported on top of E1012.
     let prog_a = format!(
         "{common}def f :: i64 =\n\
          \x20   let bag = Bag {{ label: \"ab\", count: 1 }}\n\
@@ -1783,22 +1784,15 @@ def consume_shelf :: own Shelf -> i64 = \\s -> s.n
     );
     let dollar_a = prog_a.find("$ 1").unwrap();
     let errs_a = analyze_all(&prog_a).expect_err("program A").diagnostics;
-    assert!(
-        errs_a.iter().any(|d| d.code == "E1012"),
-        "expected E1012: {errs_a:?}"
+    assert_eq!(errs_a.len(), 1, "expected only E1012: {errs_a:?}");
+    assert_eq!(errs_a[0].code, "E1012", "expected E1012: {errs_a:?}");
+    assert_eq!(
+        (errs_a[0].span.start, errs_a[0].span.end),
+        (dollar_a, dollar_a + 1),
+        "program A diagnostic {}: {:?}",
+        errs_a[0].code,
+        errs_a[0]
     );
-    assert!(
-        errs_a.iter().any(|d| d.code == "E1013"),
-        "expected E1013: {errs_a:?}"
-    );
-    for d in &errs_a {
-        assert_eq!(
-            (d.span.start, d.span.end),
-            (dollar_a, dollar_a + 1),
-            "program A diagnostic {}: {d:?}",
-            d.code
-        );
-    }
 
     // Program B (Rc, nested Shelf.rc, move inside stage block, Arc): E1012 carries `$`'s 1-byte span.
     for (label, body) in [

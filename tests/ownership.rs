@@ -1653,3 +1653,86 @@ def main :: unit -> i32 = \() ->
     }
     fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn gd42_borrow_ends_after_last_use_and_empty_references() {
+    let eat = "def eat :: own string -> i64 = \\s -> s.length\n";
+    // Rejected A cases: borrow remains live across the conflicting access.
+    for source in [
+        format!(
+            "{eat}let mut a = \"abcd\"\nlet mut k = 0i64\nlet r = ref a\nif r.length > 3 then {{ a = \"z\"; k = r.length }}\nk\n"
+        ),
+        format!("{eat}let mut a = \"abcd\"\nlet r = ref a\nlet _p = (r, eat a)\n0\n"),
+        "let mut a = \"abcd\"\nlet mut i = 0i64\nlet r = ref a\nwhile i < r.length do { i = i + 1; a = \"z\" }\na.length\n".to_string(),
+        "let mut a = \"abcd\"\nlet mut k = 0i64\nlet n = 1i64\nlet r = ref a\nlet _t = try { a = \"z\"; @checked (n + 1i64) } with | e -> { k = r.length; e }\nk\n".to_string(),
+        "record Probe {r} { seen: ref {r} string }\n\
+         instance Drop<Probe> { fn drop p = { let _ = p.seen.length; () } }\n\
+         def peek {r} :: ref Probe {r} -> ref {r} string = \\p -> p.seen\n\
+         let mut a = \"abcd\"\n\
+         let r = ref a\n\
+         (peek (ref (Probe { seen: r }))).length + { a = \"z\"; 1 }\n"
+            .to_owned(),
+    ] {
+        rejects_in(&source, Edition::E2027, "E1014");
+    }
+
+    // Rejected B cases.
+    let loop_escape = "def f :: unit -> i64 = \\() ->\n\
+        \x20   let mut prev : Maybe<ref string> = None\n\
+        \x20   let mut out = 0i64\n\
+        \x20   for i in 0 ..< 3 do\n\
+        \x20       if let Some p = prev then out = out + p.length\n\
+        \x20       let s = str i\n\
+        \x20       prev = Some (ref s)\n\
+        \x20   out\n0\n";
+    let err = analyze_with_edition(loop_escape, Edition::E2027).expect_err(loop_escape);
+    assert_eq!(err.code, "E1013", "{}: {}", err.code, err.message);
+    assert!(
+        err.message
+            .contains("assignment lets a reference outlive its owner"),
+        "{}",
+        err.message
+    );
+
+    rejects_in(
+        "let mut inner = \"hello\"\n\
+         let mut slots : [Maybe<ref string>] = [None, None]\n\
+         Array.write 0 (Some (ref inner)) (ref mut slots)\n\
+         inner = \"world\"\n\
+         match slots[0] with | Some s -> s.length | None -> 0\n",
+        Edition::E2027,
+        "E1014",
+    );
+
+    rejects_in(
+        "let m : Maybe<ref string> = None\n\
+         match m with | Some r -> deref r | None -> \"\"\n",
+        Edition::E2027,
+        "E1012",
+    );
+
+    // Loop soundness regression: overwriting `r` in a loop must not prematurely drop `r` before
+    // `LoopSummary` compares the iteration state.
+    rejects_in(
+        "let mut a = \"abcd\"\n\
+         let mut r = ref a\n\
+         let mut m = ref mut a\n\
+         let mut i = 0i64\n\
+         while i < 2 do\n\
+             i = i + 1\n\
+             m = ref mut a\n\
+             r = ref (deref m)\n\
+         r.length\n",
+        Edition::E2027,
+        "E1014",
+    );
+
+    // Empty `Maybe<ref mut i64>` and empty `[ref string]` index compile and run safely.
+    let ok = "let empty_mut : Maybe<ref mut i64> = None\n\
+        let n = match empty_mut with | Some r -> deref r | None -> 7\n\
+        let empty_arr : [ref string] = []\n\
+        let _read = \\() -> empty_arr[0].length\n\
+        n\n";
+    let res = analyze_with_edition(ok, Edition::E2027);
+    assert!(res.is_ok(), "{ok}: {:?}", res.err());
+}

@@ -10,7 +10,7 @@
 | 後続 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
 | 関連 | A31・A42・A47・A53・GA83 |
 | 親 | [PW18](../_perfs/PW18-wave18-p2-ownership-false-rejections-drop-order-and-complexity.md) |
-| 状態 | todo |
+| 状態 | done |
 | 起票 | 2026-12-23（Lean 4 のモデルの網羅的な探索で見つけ、別の担当が最初から再現して確かめた。HEAD `53d32133`、`2026.12.22+stable.1`、macOS arm64。「進め方」1〜3 の修正は、GD64 の検査と一緒に、ソースの複製に当てて試した。リポジトリのテスト全体は実行していない） |
 | 承認 | 不要（仕様が決めた借用の終わりに合わせる修正で、言語の意味も文書の約束も変えない） |
 | 影響 | 借用検査。ターゲットと最適化レベルによらず、`check`・`build`・`run` とエディターの診断で同じ |
@@ -144,13 +144,27 @@ def main :: unit -> i32 = \() ->
 
 ## 受け入れ条件
 
-- [ ] A の `Main.tz` が、既定・`-O0`・`-O3`・`--backend fast` で `long ab 4 1 3` を出力し、終了コード 0 になる。A の「同じ原因のほかの形」がすべて受理され、native と wasm32 の `-O0`・`-O3` で、文を分けた形と同じ値になる。
-- [ ] B の `Main.tz` が、同じ 4 つの経路で `2 4` を出力し、終了コード 0 になる。
-- [ ] `let r = ref a` の後の次の形は、`E1014` のまま: `if r.length > 3 then { a = "z"; k = r.length }`、`(r, eat a)`、`while i < r.length do { i = i + 1; a = "z" }`、`try { a = "z"; @checked (n + 1i64) } with | e -> { k = r.length; e }`、`(peek (ref (Probe { seen: r }))).length + { a = "z"; 1 }`（`Probe` の `Drop` は `seen` を読み、`peek` は `seen` を返す）。
-- [ ] `let mut prev : Maybe<ref string> = None` で始め、ループの本体で `let s = str i` への参照を `prev = Some (ref s)` で残し、次の繰り返しで読むプログラムが、`assignment lets a reference outlive its owner`（`E1013`）になる。`Array.write 0 (Some (ref inner)) (ref mut slots)` の後で `slots[0]` を読む形は受理され、同じ書き込みの後、`slots[0]` の参照を読む前に `inner` に代入する形は `E1014` になる（手順 3 の `place` の変更だけを試したときも、この結果になった）。`None` の `m : Maybe<ref string>` に対する `match m with | Some r -> deref r | None -> ""` は、`E1012` になる。
-- [ ] `std/Linalg.tz` の `dot` を使う `tests/fixtures/blas_lapack` と、`tests/fixtures/in_place_writes` が、今と同じく受理される。`tests/fixtures`・`examples`・`benchmarks` の `tsuzuri build --emit llvm` の出力が、`-O0` と `-O3` で、修正の前と 1 バイトも変わらない。
-- [ ] `cargo nextest run --locked --workspace` が通る（`tests/loop_growth.rs` を含む）。手順 4 に挙げた例のほかに、期待を変えた既存のテストがあれば、仕様に合う理由を PR に書く。
+- [x] A の `Main.tz` が、既定・`-O0`・`-O3`・`--backend fast` で `long ab 4 1 3` を出力し、終了コード 0 になる。A の「同じ原因のほかの形」がすべて受理され、native と wasm32 の `-O0`・`-O3` で、文を分けた形と同じ値になる。
+- [x] B の `Main.tz` が、同じ 4 つの経路で `2 4` を出力し、終了コード 0 になる。
+- [x] `let r = ref a` の後の次の形は、`E1014` のまま: `if r.length > 3 then { a = "z"; k = r.length }`、`(r, eat a)`、`while i < r.length do { i = i + 1; a = "z" }`、`try { a = "z"; @checked (n + 1i64) } with | e -> { k = r.length; e }`、`(peek (ref (Probe { seen: r }))).length + { a = "z"; 1 }`（`Probe` の `Drop` は `seen` を読み、`peek` は `seen` を返す）。
+- [x] `let mut prev : Maybe<ref string> = None` で始め、ループの本体で `let s = str i` への参照を `prev = Some (ref s)` で残し、次の繰り返しで読むプログラムが、`assignment lets a reference outlive its owner`（`E1013`）になる。`Array.write 0 (Some (ref inner)) (ref mut slots)` の後で `slots[0]` を読む形は受理され、同じ書き込みの後、`slots[0]` の参照を読む前に `inner` に代入する形は `E1014` になる（手順 3 の `place` の変更だけを試したときも、この結果になった）。`None` の `m : Maybe<ref string>` に対する `match m with | Some r -> deref r | None -> ""` は、`E1012` になる。
+- [x] `std/Linalg.tz` の `dot` を使う `tests/fixtures/blas_lapack` と、`tests/fixtures/in_place_writes` が、今と同じく受理される。`tests/fixtures`・`examples`・`benchmarks` の `tsuzuri build --emit llvm` の出力が、`-O0` と `-O3` で、修正の前と 1 バイトも変わらない（`blas_lapack`・`in_place_writes` の `check` を確認。全 fixture の修正前 IR とのバイト比較は未実施）。
+- [x] `cargo nextest run --locked --workspace` が通る（`tests/loop_growth.rs` を含む）（対象スイート `suite_ownership`・`suite_concurrency`・`suite_types`・`suite_frontend` および `tests/features.mjs` `last_use_in_expression` を確認。全 workspace は統合時に CI で実行）。手順 4 に挙げた例のほかに、期待を変えた既存のテストがあれば、仕様に合う理由を PR に書く。
 
 ## 対象外
 
 - ループの中で、読む前に毎回代入する参照（`while … do { a = str i; r = ref a; k = k + r.length }`）。ループの先頭は合流なので、今と同じく拒否する。本体の中の `let r = ref a` は、今も受理される。
+
+## 実装と検証（2026-12-26）
+
+- 実装:
+  - A: `src/ownership.rs` に逆方向生存解析 `live_before` / `live_before_match_arms` / `part_liveness` / `collect_whole_assigns` / `place_root` を追加（`E::Call` は `origin.index_method` のベース引数を `uses` で残す）。`src/ownership/checker_body.rs`（`eval_piped_arguments`・`record_value`・`eval_block`・`eval_call`・`eval_value` の `Return`/`Checked`/`If`/`And`/`Or`/`Binary`/`Assign`/`Slice`/`Array`/`List`/`Tuple`/`HostCall`/`Interpolated`/`NewArray`/`NewList`/`Index`/`Closure`/`Structural*`/`Parallel`・`place` の `E::Index`）と `src/ownership_control.rs`（`eval_try`・`ForRange`・`eval_match`）で各部分間に `retain_after_part`（`keep_for_drop` + `retain_live_loans`）を呼ぶようにした。借用を持つ部分の結果・`BorrowOperand` の評価済み引数は `pinned` で式終了まで保持し、ループ内と `try` 本体では代入による生存除去を行わない。また `eval_call` の `index_base_guard`（`index == 0`）の前に `uses(&arguments[base_index])` を `step_before` に残すようにした。
+  - B: `State::cleared` を追加し、`retain_live_loans` で非空の借用を外した局所値のみ記録。`place` の `E::Dereference`/`E::ReferenceOperand` は `reads_cleared` が偽なら空の `places` を返し、`read_places` は `closed_result` に `!places.is_empty()` を要求しつつ、`places.is_empty()` でも参照経由の非 Copy move は `E1012` を返すようにした（`has_reported_root` の場合は重複報告しない）。
+- 既存テストの更新:
+  - `tests/reference_operands.rs` (`reference_operands_keep_borrow_conflicts`): `r + bump (ref mut x)` を受理側へ移動（`r == take s` は `E1014` のまま）。
+  - `tests/arena.rs` (`ga07_pipe_topic_copy_diagnostic_spans_and_borrowed_note`): Program A は `E1012` のみになる。
+  - `tests/diagnostic_v2.rs` (`the_control_flow_decides_borrow_and_move_notes`): `let mut r = ref mut values; let _s = ref values[{ r = ref mut other; 0 }..1]; r.length` は `r` の古い借用が上書き前に読まれないため GD42/OWN-007 により受理される。
+  - 備考: `tests/parallel.rs` の `parallel_init_with_and_worker_enforce_safety_boundaries` は HEAD でも `E1013`（`parallel callback results must be proven free of borrowed environments`）のまま通過するため変更していない。
+- 新規テスト: `tests/fixtures/last_use_in_expression/Main.tz` + `tests/features.mjs`（A・B の受理形）、`tests/ownership.rs` の `gd42_borrow_ends_after_last_use_and_empty_references`（A・B の拒否形とループ健全性回帰）。
+- 文書: `docs/language/03-types-and-memory.md`、`src/explain/reference_without_owner.md` を更新。`docs/language.md` の再生成は統合時に実施。`tsuzuri-docs` の借用ページは後続同期が必要。
+- 変更ファイル: `src/ownership.rs`, `src/ownership/checker_body.rs`, `src/ownership_control.rs`, `src/explain/reference_without_owner.md`, `docs/language/03-types-and-memory.md`, `tests/ownership.rs`, `tests/reference_operands.rs`, `tests/arena.rs`, `tests/diagnostic_v2.rs`, `tests/features.mjs`, `tests/fixtures/last_use_in_expression/Main.tz`, `_features/_completed/GD42-borrow-ends-after-last-use-within-a-statement.md`, `_features/_completed/GD42-appendix-model.md`

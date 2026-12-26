@@ -4935,7 +4935,7 @@ def consume_rc :: own Rc<Bag> -> i64 = \\b -> b.count
             .clone()
     };
 
-    // Program A: E1012 and E1013 both span the 1-character `$`.
+    // Program A: E1012 spans the 1-character `$` (GD42 B: no spurious E1013).
     let prog_a = format!(
         "{common}def f :: i64 =\n\
          \x20   let bag = Bag {{ label: \"ab\", count: 1 }}\n\
@@ -4950,11 +4950,13 @@ def consume_rc :: own Rc<Bag> -> i64 = \\b -> b.count
         pos_a["character"].as_u64().unwrap() as usize + 1,
     );
     let diags_a = published_for(&prog_a);
-    assert!(diags_a.iter().any(|d| d["code"] == "E1012"), "{diags_a:?}");
-    assert!(diags_a.iter().any(|d| d["code"] == "E1013"), "{diags_a:?}");
-    for d in &diags_a {
-        assert_eq!(d["range"], expected_a, "program A diag: {d}");
-    }
+    assert_eq!(diags_a.len(), 1, "{diags_a:?}");
+    assert_eq!(diags_a[0]["code"], "E1012", "{diags_a:?}");
+    assert_eq!(
+        diags_a[0]["range"], expected_a,
+        "program A diag: {}",
+        diags_a[0]
+    );
 
     // Program B: E1012 on `rc.label |> pad $ 1` spans the 1-character `$`.
     let prog_b = format!(

@@ -5876,6 +5876,16 @@ const suites = {
     ],
     trapKind: "index out of bounds",
   },
+  last_use_in_expression: {
+    cases: [
+      ["gd42_main_a", [], ((4n * 1000n + 2n * 100n + 4n * 10n + 1n) * 10n + 3n)],
+      ["gd42_branches_and_short_circuit", [], 11n],
+      ["gd42_for_range_and_exprs", [], 1n + 8n + 3n + 33n + 4n + 4n + 22n + 3n],
+      ["gd42_assign_and_try_and_overwrite", [], 7n + 4n + 1n + 3n + 14n],
+      ["gd42_return_sum", [], 8n],
+      ["gd42_empty_refs", [], 5n * 100000n + 2n * 10000n + 4n * 1000n + 5n * 100n + 9n],
+    ],
+  },
 };
 
 const stringSamples = ["", "hello hello", "l", "a\0b", "\u{1f600}", "\ue000", " \tAbC\r\n", "\ud800", "\ude00", "aa"];
